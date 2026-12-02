@@ -884,8 +884,17 @@ pub(crate) fn build_locus_scene(
                                     clip,
                                 );
 
-                                let acc_label = if is_active { "Active" } else { "Space" };
-                                let acc_w = 52.0 * s;
+                                let tag_prefix = domain
+                                    .locus
+                                    .tag_for_space(&sp.name)
+                                    .map(|t| format!("T{t}"));
+                                let acc_label = match (is_active, tag_prefix) {
+                                    (true, Some(t)) => format!("{t} · Active"),
+                                    (true, None) => "Active".to_string(),
+                                    (false, Some(t)) => t,
+                                    (false, None) => "Space".to_string(),
+                                };
+                                let acc_w = if is_active { 78.0 * s } else { 44.0 * s };
                                 if is_active {
                                     let ab_h = 20.0 * s;
                                     let ab_y = y + (rh - ab_h) * 0.5;

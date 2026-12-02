@@ -513,6 +513,27 @@ impl LocusState {
         self.selected = 0;
         self.scroll = 0;
     }
+
+    /// Stable 1-based MangoWC tag (`1..=9`) assigned to a Space ordered by `id`.
+    pub fn tag_for_space(&self, space_name: &str) -> Option<usize> {
+        let mut ordered: Vec<&LocusSpace> = self.spaces.iter().collect();
+        ordered.sort_by_key(|s| s.id);
+        ordered
+            .iter()
+            .take(9)
+            .position(|s| s.name.eq_ignore_ascii_case(space_name))
+            .map(|idx| idx + 1)
+    }
+
+    /// Resolves the Space bound to a 1-based MangoWC tag (`1..=9`), ordered by `id`.
+    pub fn space_for_tag(&self, tag_1_based: usize) -> Option<&LocusSpace> {
+        if tag_1_based == 0 || tag_1_based > 9 {
+            return None;
+        }
+        let mut ordered: Vec<&LocusSpace> = self.spaces.iter().collect();
+        ordered.sort_by_key(|s| s.id);
+        ordered.get(tag_1_based - 1).copied()
+    }
 }
 
 pub fn command_def(id: LocusCommandId) -> &'static LocusCommandDef {
@@ -619,5 +640,17 @@ mod tests {
         assert_eq!(st.selected, 4);
         st.move_selection(1, 5);
         assert_eq!(st.selected, 0);
+    }
+
+    #[test]
+    fn space_and_mango_tag_mapping_is_stable_by_id() {
+        let st = sample_state();
+        assert_eq!(st.tag_for_space("Inbox"), Some(1));
+        assert_eq!(st.tag_for_space("Dev"), Some(2));
+        assert_eq!(st.tag_for_space("Missing"), None);
+        assert_eq!(st.space_for_tag(1).map(|s| s.name.as_str()), Some("Inbox"));
+        assert_eq!(st.space_for_tag(2).map(|s| s.name.as_str()), Some("Dev"));
+        assert_eq!(st.space_for_tag(0), None);
+        assert_eq!(st.space_for_tag(9), None);
     }
 }

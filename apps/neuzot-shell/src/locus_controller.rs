@@ -246,12 +246,15 @@ impl AppState {
         };
         match item {
             LocusItem::Space(sp) => {
+                if let Some(tag) = self.domain.locus.tag_for_space(&sp.name) {
+                    crate::mango_ipc::switch_tag(tag);
+                }
                 self.runtime
                     .store_client
                     .send(StoreRequest::SetActiveSpace(sp.name.clone()));
                 self.domain.locus.active_space = sp.name;
                 self.domain.locus.action_panel = ActionPanelMode::Closed;
-                self.domain.drawer.dirty = true;
+                self.close_drawer();
             }
             LocusItem::Object(obj) => {
                 self.runtime

@@ -599,6 +599,9 @@ fn run_daemon() {
     let (ipc_tx, ipc_rx) = channel::channel::<IpcCommand>();
     let (store_tx, store_rx) = channel::channel::<StoreEvent>();
     let store_client = StoreClientHandle::spawn(store_tx);
+    store_client.send(crate::services::store_client::StoreRequest::RefreshAll {
+        scope_space: None,
+    });
     let (control_tx, control_rx) = channel::channel::<ControlEvent>();
     let control_client = ControlClientHandle::spawn(control_tx);
     let persisted = load_persisted_drawer_state();
@@ -716,9 +719,24 @@ fn run_daemon() {
                         tag_counts,
                         layout,
                     } => {
+                        let prev_tag = state.domain.mango.active_tag;
                         state.domain.mango.active_tag = active_tag;
                         state.domain.mango.tag_counts = tag_counts;
                         state.domain.mango.layout = layout;
+                        if prev_tag != active_tag
+                            && let Some(sp) = state.domain.locus.space_for_tag(active_tag)
+                            && !sp
+                                .name
+                                .eq_ignore_ascii_case(&state.domain.locus.active_space)
+                        {
+                            let new_space = sp.name.clone();
+                            state.domain.locus.active_space = new_space.clone();
+                            state.runtime.store_client.send(
+                                crate::services::store_client::StoreRequest::SetActiveSpace(
+                                    new_space,
+                                ),
+                            );
+                        }
                         if state.domain.drawer.surface_mode != SurfaceMode::None {
                             state.domain.drawer.dirty = true;
                         }
