@@ -121,6 +121,21 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                 effects.push(SideEffect::OpenCheatsheet);
             }
         }
+        AppCommand::LocusToggle => {
+            if state.drawer.surface_mode == SurfaceMode::Locus {
+                effects.push(SideEffect::CloseDrawer);
+            } else {
+                effects.push(SideEffect::OpenLocus);
+            }
+        }
+        AppCommand::LocusOpen => {
+            effects.push(SideEffect::OpenLocus);
+        }
+        AppCommand::LocusClose => {
+            if state.drawer.surface_mode == SurfaceMode::Locus {
+                effects.push(SideEffect::CloseDrawer);
+            }
+        }
         AppCommand::ZoomDelta(delta) => {
             state.drawer.font_size = (state.drawer.font_size + delta).clamp(16.0, 32.0);
             effects.push(SideEffect::Redraw);
@@ -789,6 +804,17 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         ClickAction::OpenKbdKeymapEditor => {
             effects.push(SideEffect::OpenKbdKeymapEditor);
         }
+        act @ (ClickAction::LocusActivateRow(_)
+        | ClickAction::LocusToggleScope
+        | ClickAction::LocusToggleActions
+        | ClickAction::LocusToggleInspector
+        | ClickAction::LocusRunAction(_)
+        | ClickAction::LocusMirrorPickSpace(_)
+        | ClickAction::LocusCreateSpaceFocus(_)
+        | ClickAction::LocusCreateSpaceSubmit
+        | ClickAction::LocusCreateSpaceCancel) => {
+            effects.push(SideEffect::LocusClick(act));
+        }
         ClickAction::ToggleMenu => {
             state.drawer.menu_open = !state.drawer.menu_open;
             effects.push(SideEffect::Redraw);
@@ -986,6 +1012,7 @@ mod tests {
             ai: AiState::new("gemini".into()),
             translate: TranslateState::new(vec![], vec![], PopupTranslateConfig::default()),
             apps: AppsState::new(vec![]),
+            locus: crate::state::locus_state::LocusState::new(),
             kbd: KbdState::new(
                 KbdKeymapData {
                     source: "mock".into(),

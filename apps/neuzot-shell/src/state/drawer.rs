@@ -12,6 +12,7 @@ pub enum SurfaceMode {
     None,
     Drawer,
     Cheatsheet,
+    Locus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -35,6 +35,9 @@ pub enum IpcCommand {
     TranslatePopup,
     TranslatePopupClose,
     CheatsheetToggle,
+    LocusToggle,
+    LocusOpen,
+    LocusClose,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -73,6 +76,9 @@ pub enum ParsedIpcLine {
     TranslatePopup,
     TranslatePopupClose,
     CheatsheetToggle,
+    LocusToggle,
+    LocusOpen,
+    LocusClose,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -137,6 +143,9 @@ pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
         "translate popup" | "translate cursor" => Some(ParsedIpcLine::TranslatePopup),
         "translate popup-close" => Some(ParsedIpcLine::TranslatePopupClose),
         "cheatsheet toggle" | "cheatsheet" => Some(ParsedIpcLine::CheatsheetToggle),
+        "locus toggle" | "locus" => Some(ParsedIpcLine::LocusToggle),
+        "locus open" => Some(ParsedIpcLine::LocusOpen),
+        "locus close" => Some(ParsedIpcLine::LocusClose),
         "zoom in" | "zoomin" => Some(ParsedIpcLine::ZoomIn),
         "zoom out" | "zoomout" => Some(ParsedIpcLine::ZoomOut),
         "zoom reset" | "zoomreset" => Some(ParsedIpcLine::ZoomReset),
@@ -368,6 +377,15 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
                     }
                     ParsedIpcLine::CheatsheetToggle => {
                         let _ = tx.send(IpcCommand::CheatsheetToggle);
+                    }
+                    ParsedIpcLine::LocusToggle => {
+                        let _ = tx.send(IpcCommand::LocusToggle);
+                    }
+                    ParsedIpcLine::LocusOpen => {
+                        let _ = tx.send(IpcCommand::LocusOpen);
+                    }
+                    ParsedIpcLine::LocusClose => {
+                        let _ = tx.send(IpcCommand::LocusClose);
                     }
                     ParsedIpcLine::ZoomIn => {
                         let _ = tx.send(IpcCommand::ZoomIn);

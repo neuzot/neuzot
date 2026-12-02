@@ -54,6 +54,9 @@ pub enum AppCommand {
     OpenTab(TabId),
     CycleTab { reverse: bool },
     CheatsheetToggle,
+    LocusToggle,
+    LocusOpen,
+    LocusClose,
     ZoomDelta(f32),
     ZoomReset,
     SetWidthPreset(u8),
@@ -82,6 +85,8 @@ pub enum SideEffect {
     SyncDrawerSize,
     SyncDrawerSide,
     OpenCheatsheet,
+    OpenLocus,
+    LocusClick(ClickAction),
     ResetImeInput,
     /// Marks the drawer as needing a new frame. Invariant: the pure reducer never
     /// touches `drawer.dirty` directly; it emits this effect instead.

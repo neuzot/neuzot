@@ -1,0 +1,616 @@
+//! Pure domain state and query/filtering logic for the Raycast-inspired
+//! Omni-Locus & Spaces floating palette (`SurfaceMode::Locus`).
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use crate::apps::{AppEntry, AppId, FrecencyEntry};
+use crate::services::store_client::{LocusObject, LocusSpace};
+
+pub const LOCUS_WIDTH: u32 = 780;
+pub const LOCUS_HEIGHT: u32 = 520;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocusScope {
+    All,
+    ActiveSpace,
+    Space(String),
+}
+
+impl LocusScope {
+    pub fn filter_space<'a>(&'a self, active_space: &'a str) -> Option<&'a str> {
+        match self {
+            Self::All => None,
+            Self::ActiveSpace => Some(active_space),
+            Self::Space(name) => Some(name.as_str()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryPrefix {
+    None,
+    Spaces,   // @
+    Commands, // >
+    Tag,      // #
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocusCommandId {
+    CreateSpace,
+    GarbageCollect,
+    ToggleTheme,
+    OpenDrawer,
+    OpenCheatsheet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocusCommandDef {
+    pub id: LocusCommandId,
+    pub title: &'static str,
+    pub subtitle: &'static str,
+    pub keywords: &'static str,
+}
+
+pub const LOCUS_COMMANDS: [LocusCommandDef; 5] = [
+    LocusCommandDef {
+        id: LocusCommandId::CreateSpace,
+        title: "Create New Space...",
+        subtitle: "Add an intent-based workspace in neuzot-store",
+        keywords: "new space create workspace",
+    },
+    LocusCommandDef {
+        id: LocusCommandId::GarbageCollect,
+        title: "Garbage Collect Store",
+        subtitle: "Remove stale objects whose backing files no longer exist",
+        keywords: "gc clean store prune",
+    },
+    LocusCommandDef {
+        id: LocusCommandId::ToggleTheme,
+        title: "Toggle Theme",
+        subtitle: "Cycle Liquid Glass Dark / Basic Dark / Light",
+        keywords: "theme dark light appearance",
+    },
+    LocusCommandDef {
+        id: LocusCommandId::OpenDrawer,
+        title: "Open Side Drawer",
+        subtitle: "Switch to AI · Translate · Apps · Term drawer",
+        keywords: "drawer sidebar ai translate terminal",
+    },
+    LocusCommandDef {
+        id: LocusCommandId::OpenCheatsheet,
+        title: "Show Keybinds Cheatsheet",
+        subtitle: "Display MangoWC & Neuzot keyboard shortcuts",
+        keywords: "keys shortcuts cheatsheet help",
+    },
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocusItem {
+    Space(LocusSpace),
+    Object(LocusObject),
+    App {
+        app_idx: usize,
+        name: String,
+        subtitle: String,
+    },
+    Command(LocusCommandId),
+}
+
+impl LocusItem {
+    pub fn primary_action_label(&self) -> &'static str {
+        match self {
+            Self::Space(_) => "Switch Space",
+            Self::Object(_) => "Open",
+            Self::App { .. } => "Launch",
+            Self::Command(_) => "Run",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocusRow {
+    Section(String),
+    Item(LocusItem),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocusActionId {
+    Primary,
+    MirrorToSpace,
+    CopyPath,
+    OpenInTerminal,
+    BrowseSpace,
+    CreateSpace,
+    CopyExec,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocusActionEntry {
+    pub id: LocusActionId,
+    pub label: &'static str,
+    pub shortcut: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub enum ActionPanelMode {
+    Closed,
+    Root {
+        selected: usize,
+    },
+    MirrorPicker {
+        object_id: i64,
+        selected: usize,
+    },
+    CreateSpace {
+        name: rice_input::InputBuffer,
+        intent: rice_input::InputBuffer,
+        focus_intent: bool,
+    },
+}
+
+pub struct LocusState {
+    pub input: rice_input::InputBuffer,
+    pub scope: LocusScope,
+    pub store_online: bool,
+    pub active_space: String,
+    pub spaces: Vec<LocusSpace>,
+    pub objects: Vec<LocusObject>,
+    pub selected: usize,
+    pub scroll: usize,
+    pub inspector_open: bool,
+    pub action_panel: ActionPanelMode,
+    pub status_flash: Option<(String, Instant)>,
+    pub last_queried: String,
+}
+
+impl Default for LocusState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LocusState {
+    pub fn new() -> Self {
+        Self {
+            input: rice_input::InputBuffer::new(),
+            scope: LocusScope::All,
+            store_online: false,
+            active_space: "Inbox".to_string(),
+            spaces: Vec::new(),
+            objects: Vec::new(),
+            selected: 0,
+            scroll: 0,
+            inspector_open: false,
+            action_panel: ActionPanelMode::Closed,
+            status_flash: None,
+            last_queried: String::new(),
+        }
+    }
+
+    pub fn reset_on_open(&mut self) {
+        self.input.text.clear();
+        self.input.cursor = 0;
+        self.input.sel_anchor = None;
+        self.selected = 0;
+        self.scroll = 0;
+        self.action_panel = ActionPanelMode::Closed;
+        self.last_queried.clear();
+    }
+
+    pub fn set_flash(&mut self, msg: impl Into<String>) {
+        self.status_flash = Some((msg.into(), Instant::now() + Duration::from_secs(3)));
+    }
+
+    pub fn active_flash(&self) -> Option<&str> {
+        let (msg, until) = self.status_flash.as_ref()?;
+        if Instant::now() <= *until {
+            Some(msg.as_str())
+        } else {
+            None
+        }
+    }
+
+    pub fn parse_query<'a>(&self, raw: &'a str) -> (QueryPrefix, &'a str) {
+        let trimmed = raw.trim_start();
+        if let Some(rest) = trimmed.strip_prefix('@') {
+            (QueryPrefix::Spaces, rest.trim())
+        } else if let Some(rest) = trimmed.strip_prefix('>') {
+            (QueryPrefix::Commands, rest.trim())
+        } else if let Some(rest) = trimmed.strip_prefix('#') {
+            (QueryPrefix::Tag, rest.trim())
+        } else {
+            (QueryPrefix::None, trimmed.trim())
+        }
+    }
+
+    pub fn build_rows(
+        &self,
+        ime_preedit: &str,
+        all_apps: &[AppEntry],
+        frecency: &HashMap<AppId, FrecencyEntry>,
+    ) -> Vec<LocusRow> {
+        let full_query = if ime_preedit.is_empty() {
+            self.input.text.clone()
+        } else {
+            rice_input::format_input_text(&self.input.text, self.input.cursor, ime_preedit).0
+        };
+        let (prefix, term) = self.parse_query(&full_query);
+        let term_lower = term.to_ascii_lowercase();
+        let mut rows = Vec::new();
+
+        // 1. SPACES section
+        if matches!(prefix, QueryPrefix::None | QueryPrefix::Spaces) {
+            let mut matched_spaces: Vec<&LocusSpace> = self
+                .spaces
+                .iter()
+                .filter(|sp| {
+                    if term_lower.is_empty() {
+                        true
+                    } else {
+                        sp.name.to_ascii_lowercase().contains(&term_lower)
+                            || sp.intent.to_ascii_lowercase().contains(&term_lower)
+                    }
+                })
+                .collect();
+            // Active space first
+            matched_spaces.sort_by_key(|sp| !sp.name.eq_ignore_ascii_case(&self.active_space));
+            let cap = if prefix == QueryPrefix::Spaces { 12 } else { 3 };
+            if !matched_spaces.is_empty() {
+                rows.push(LocusRow::Section("SPACES".to_string()));
+                for sp in matched_spaces.into_iter().take(cap) {
+                    rows.push(LocusRow::Item(LocusItem::Space(sp.clone())));
+                }
+            }
+        }
+
+        // 2. OBJECTS section (from neuzot-store)
+        if matches!(prefix, QueryPrefix::None | QueryPrefix::Tag) {
+            let filtered_objs: Vec<&LocusObject> = self
+                .objects
+                .iter()
+                .filter(|obj| {
+                    if let Some(sp) = self.scope.filter_space(&self.active_space) {
+                        if !obj.spaces.iter().any(|s| s.eq_ignore_ascii_case(sp)) {
+                            return false;
+                        }
+                    }
+                    if prefix == QueryPrefix::Tag {
+                        if term_lower.is_empty() {
+                            return !obj.tags.is_empty();
+                        }
+                        return obj
+                            .tags
+                            .iter()
+                            .any(|t| t.to_ascii_lowercase().contains(&term_lower));
+                    }
+                    if term_lower.is_empty() {
+                        return true;
+                    }
+                    obj.title.to_ascii_lowercase().contains(&term_lower)
+                        || obj
+                            .tags
+                            .iter()
+                            .any(|t| t.to_ascii_lowercase().contains(&term_lower))
+                        || obj
+                            .spaces
+                            .iter()
+                            .any(|s| s.to_ascii_lowercase().contains(&term_lower))
+                        || obj.backing_path.to_ascii_lowercase().contains(&term_lower)
+                })
+                .collect();
+
+            if !filtered_objs.is_empty() {
+                let header = if term_lower.is_empty() && prefix == QueryPrefix::None {
+                    match &self.scope {
+                        LocusScope::All => {
+                            format!("ACTIVE SPACE · {}", self.active_space.to_uppercase())
+                        }
+                        LocusScope::ActiveSpace => {
+                            format!("ACTIVE SPACE · {}", self.active_space.to_uppercase())
+                        }
+                        LocusScope::Space(name) => format!("SPACE · {}", name.to_uppercase()),
+                    }
+                } else if prefix == QueryPrefix::Tag {
+                    "TAGGED OBJECTS".to_string()
+                } else {
+                    "OBJECTS".to_string()
+                };
+                rows.push(LocusRow::Section(header));
+                let cap = if term_lower.is_empty() { 6 } else { 12 };
+                for obj in filtered_objs.into_iter().take(cap) {
+                    rows.push(LocusRow::Item(LocusItem::Object(obj.clone())));
+                }
+            }
+        }
+
+        // 3. APPLICATIONS section (reuses existing neuzot-shell frecency catalog)
+        if prefix == QueryPrefix::None && matches!(self.scope, LocusScope::All) {
+            let mut apps: Vec<(usize, &AppEntry, u32)> = all_apps
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| {
+                    if term_lower.is_empty() {
+                        true
+                    } else {
+                        a.name.to_ascii_lowercase().contains(&term_lower)
+                            || a.generic_name.to_ascii_lowercase().contains(&term_lower)
+                            || a.comment.to_ascii_lowercase().contains(&term_lower)
+                    }
+                })
+                .map(|(idx, a)| {
+                    let count = frecency.get(&a.id).map(|f| f.count).unwrap_or(0);
+                    (idx, a, count)
+                })
+                .collect();
+            apps.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.name.cmp(&b.1.name)));
+            let cap = if term_lower.is_empty() { 4 } else { 8 };
+            if !apps.is_empty() {
+                rows.push(LocusRow::Section(if term_lower.is_empty() {
+                    "FREQUENT APPS".to_string()
+                } else {
+                    "APPLICATIONS".to_string()
+                }));
+                for (app_idx, app, _) in apps.into_iter().take(cap) {
+                    let subtitle = if !app.comment.is_empty() {
+                        app.comment.clone()
+                    } else if !app.generic_name.is_empty() {
+                        app.generic_name.clone()
+                    } else {
+                        "Application".to_string()
+                    };
+                    rows.push(LocusRow::Item(LocusItem::App {
+                        app_idx,
+                        name: app.name.clone(),
+                        subtitle,
+                    }));
+                }
+            }
+        }
+
+        // 4. COMMANDS section
+        if matches!(prefix, QueryPrefix::None | QueryPrefix::Commands) {
+            let cmds: Vec<&LocusCommandDef> = LOCUS_COMMANDS
+                .iter()
+                .filter(|c| {
+                    if prefix == QueryPrefix::Commands {
+                        term_lower.is_empty()
+                            || c.title.to_ascii_lowercase().contains(&term_lower)
+                            || c.subtitle.to_ascii_lowercase().contains(&term_lower)
+                            || c.keywords.contains(&term_lower)
+                    } else if term_lower.is_empty() {
+                        // Show Create Space on empty query as a subtle discovery affordance
+                        c.id == LocusCommandId::CreateSpace
+                    } else {
+                        c.title.to_ascii_lowercase().contains(&term_lower)
+                            || c.keywords.contains(&term_lower)
+                    }
+                })
+                .collect();
+            if !cmds.is_empty() {
+                rows.push(LocusRow::Section("COMMANDS".to_string()));
+                for c in cmds {
+                    rows.push(LocusRow::Item(LocusItem::Command(c.id)));
+                }
+            }
+        }
+
+        rows
+    }
+
+    pub fn selectable_items(rows: &[LocusRow]) -> Vec<(usize, &LocusItem)> {
+        rows.iter()
+            .enumerate()
+            .filter_map(|(idx, r)| match r {
+                LocusRow::Item(item) => Some((idx, item)),
+                LocusRow::Section(_) => None,
+            })
+            .collect()
+    }
+
+    pub fn clamp_selection(&mut self, item_count: usize) {
+        if item_count == 0 {
+            self.selected = 0;
+            self.scroll = 0;
+        } else if self.selected >= item_count {
+            self.selected = item_count - 1;
+        }
+    }
+
+    pub fn move_selection(&mut self, delta: isize, item_count: usize) {
+        if item_count == 0 {
+            self.selected = 0;
+            return;
+        }
+        let next = (self.selected as isize + delta).rem_euclid(item_count as isize) as usize;
+        self.selected = next;
+    }
+
+    pub fn actions_for_item(item: &LocusItem) -> Vec<LocusActionEntry> {
+        match item {
+            LocusItem::Object(_) => vec![
+                LocusActionEntry {
+                    id: LocusActionId::Primary,
+                    label: "Open Object",
+                    shortcut: "↵",
+                },
+                LocusActionEntry {
+                    id: LocusActionId::MirrorToSpace,
+                    label: "Mirror to Space...",
+                    shortcut: "^M",
+                },
+                LocusActionEntry {
+                    id: LocusActionId::CopyPath,
+                    label: "Copy Backing Path",
+                    shortcut: "^⇧C",
+                },
+                LocusActionEntry {
+                    id: LocusActionId::OpenInTerminal,
+                    label: "Open Parent in Terminal",
+                    shortcut: "^T",
+                },
+            ],
+            LocusItem::Space(_) => vec![
+                LocusActionEntry {
+                    id: LocusActionId::Primary,
+                    label: "Switch Active Space",
+                    shortcut: "↵",
+                },
+                LocusActionEntry {
+                    id: LocusActionId::BrowseSpace,
+                    label: "Browse Objects in Space",
+                    shortcut: "Tab",
+                },
+                LocusActionEntry {
+                    id: LocusActionId::CreateSpace,
+                    label: "Create New Space...",
+                    shortcut: "^N",
+                },
+            ],
+            LocusItem::App { .. } => vec![
+                LocusActionEntry {
+                    id: LocusActionId::Primary,
+                    label: "Launch Application",
+                    shortcut: "↵",
+                },
+                LocusActionEntry {
+                    id: LocusActionId::CopyExec,
+                    label: "Copy Exec Command",
+                    shortcut: "^⇧C",
+                },
+            ],
+            LocusItem::Command(_) => vec![LocusActionEntry {
+                id: LocusActionId::Primary,
+                label: "Run Command",
+                shortcut: "↵",
+            }],
+        }
+    }
+
+    pub fn open_create_space_form(&mut self, prefill_name: &str) {
+        let mut name = rice_input::InputBuffer::new();
+        name.text = prefill_name.trim().to_string();
+        name.cursor = name.text.len();
+        self.action_panel = ActionPanelMode::CreateSpace {
+            name,
+            intent: rice_input::InputBuffer::new(),
+            focus_intent: false,
+        };
+    }
+
+    pub fn toggle_scope(&mut self) {
+        self.scope = match &self.scope {
+            LocusScope::All => LocusScope::ActiveSpace,
+            LocusScope::ActiveSpace | LocusScope::Space(_) => LocusScope::All,
+        };
+        self.selected = 0;
+        self.scroll = 0;
+    }
+}
+
+pub fn command_def(id: LocusCommandId) -> &'static LocusCommandDef {
+    LOCUS_COMMANDS
+        .iter()
+        .find(|c| c.id == id)
+        .expect("command id must exist in LOCUS_COMMANDS")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn sample_state() -> LocusState {
+        let mut st = LocusState::new();
+        st.store_online = true;
+        st.active_space = "Dev".to_string();
+        st.spaces = vec![
+            LocusSpace {
+                id: 1,
+                name: "Inbox".to_string(),
+                intent: "Default".to_string(),
+                created_at: 1,
+            },
+            LocusSpace {
+                id: 2,
+                name: "Dev".to_string(),
+                intent: "Rust & Wayland".to_string(),
+                created_at: 2,
+            },
+        ];
+        st.objects = vec![
+            LocusObject {
+                id: 10,
+                title: "ADR-002-neuzot.md".to_string(),
+                backing_path: "/home/han/docs/adr.md".to_string(),
+                mime_type: "text/markdown".to_string(),
+                tags: vec!["adr".to_string(), "no-fs".to_string()],
+                spaces: vec!["Dev".to_string(), "Inbox".to_string()],
+                last_used_at: 100,
+            },
+            LocusObject {
+                id: 11,
+                title: "invoice.pdf".to_string(),
+                backing_path: "/home/han/docs/invoice.pdf".to_string(),
+                mime_type: "application/pdf".to_string(),
+                tags: vec!["finance".to_string()],
+                spaces: vec!["Inbox".to_string()],
+                last_used_at: 90,
+            },
+        ];
+        st
+    }
+
+    #[test]
+    fn prefix_parsing_works() {
+        let st = LocusState::new();
+        assert_eq!(st.parse_query("@dev"), (QueryPrefix::Spaces, "dev"));
+        assert_eq!(st.parse_query("  >gc "), (QueryPrefix::Commands, "gc"));
+        assert_eq!(st.parse_query("#adr"), (QueryPrefix::Tag, "adr"));
+        assert_eq!(st.parse_query("firefox"), (QueryPrefix::None, "firefox"));
+    }
+
+    #[test]
+    fn empty_query_shows_active_space_first_and_objects() {
+        let st = sample_state();
+        let rows = st.build_rows("", &[], &HashMap::new());
+        let items = LocusState::selectable_items(&rows);
+        assert!(matches!(items[0].1, LocusItem::Space(sp) if sp.name == "Dev"));
+        assert!(items.iter().any(|(_, it)| matches!(it, LocusItem::Object(o) if o.id == 10)));
+        assert!(items.iter().any(|(_, it)| matches!(it, LocusItem::Command(LocusCommandId::CreateSpace))));
+    }
+
+    #[test]
+    fn space_scope_filters_objects() {
+        let mut st = sample_state();
+        st.scope = LocusScope::ActiveSpace; // "Dev"
+        let rows = st.build_rows("", &[], &HashMap::new());
+        let objs: Vec<i64> = LocusState::selectable_items(&rows)
+            .into_iter()
+            .filter_map(|(_, it)| match it {
+                LocusItem::Object(o) => Some(o.id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(objs, vec![10]);
+    }
+
+    #[test]
+    fn tag_prefix_filters_by_tag_only() {
+        let mut st = sample_state();
+        st.input.text = "#fin".to_string();
+        let rows = st.build_rows("", &[], &HashMap::new());
+        let items = LocusState::selectable_items(&rows);
+        assert_eq!(items.len(), 1);
+        assert!(matches!(items[0].1, LocusItem::Object(o) if o.id == 11));
+    }
+
+    #[test]
+    fn selection_wraps_cleanly() {
+        let mut st = sample_state();
+        st.move_selection(-1, 5);
+        assert_eq!(st.selected, 4);
+        st.move_selection(1, 5);
+        assert_eq!(st.selected, 0);
+    }
+}

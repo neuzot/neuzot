@@ -159,6 +159,8 @@ impl AppState {
                 SideEffect::SyncDrawerSize => self.sync_drawer_size(),
                 SideEffect::SyncDrawerSide => self.sync_drawer_side(),
                 SideEffect::OpenCheatsheet => self.open_cheatsheet(),
+                SideEffect::OpenLocus => self.open_locus(),
+                SideEffect::LocusClick(act) => self.handle_locus_click(act),
                 SideEffect::ResetImeInput => self.reset_ime_input(),
                 SideEffect::MaybeAutoloadPrimaryTranslate => {
                     self.maybe_autoload_primary_translate();

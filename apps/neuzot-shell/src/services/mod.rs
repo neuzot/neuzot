@@ -3,6 +3,7 @@ pub mod cursor_ocr;
 pub mod drawer_persistence;
 pub mod process;
 pub mod qmk_service;
+pub mod store_client;
 pub mod translate_provider;
 pub mod translate_store;
 pub mod wm_adapter;

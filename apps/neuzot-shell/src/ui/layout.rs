@@ -542,6 +542,7 @@ mod tests {
             ai: AiState::new("gemini".into()),
             translate: TranslateState::new(vec![], vec![], PopupTranslateConfig::default()),
             apps: AppsState::new(vec![]),
+            locus: crate::state::locus_state::LocusState::new(),
             kbd: KbdState::new(KbdKeymapData::default(), "keyboard-us".into()),
         }
     }

@@ -4,6 +4,7 @@ mod apps;
 mod cheatsheet;
 mod input_edit;
 mod ipc;
+mod locus_controller;
 mod mango_ipc;
 mod osd;
 mod paths;
@@ -48,6 +49,7 @@ use crate::services::{
     drawer_persistence::load_persisted_drawer_state,
     process::{kill_pid, load_cli_backend},
     qmk_service::load_kbd_keymap,
+    store_client::{StoreClientHandle, StoreEvent},
     translate_store::{load_glossary, load_translate_history, save_translate_history},
 };
 pub(crate) use crate::state::drawer::{
@@ -59,6 +61,7 @@ use crate::state::{
     apps_state::AppsState,
     drawer::DrawerWindowState,
     kbd_state::KbdState,
+    locus_state::LocusState,
     theme_state::ThemeState,
     translate_state::TranslateState,
 };
@@ -138,7 +141,10 @@ impl AppState {
             self.maybe_autoload_primary_translate();
         }
 
-        if self.domain.drawer.surface_mode == SurfaceMode::Cheatsheet {
+        if matches!(
+            self.domain.drawer.surface_mode,
+            SurfaceMode::Cheatsheet | SurfaceMode::Locus
+        ) {
             self.close_drawer();
         }
         if self.domain.drawer.surface_mode == SurfaceMode::Drawer {
@@ -446,6 +452,34 @@ impl AppState {
             self.domain.drawer.dirty = false;
             return;
         }
+        if self.domain.drawer.surface_mode == SurfaceMode::Locus {
+            let Some(mut renderer) = self.runtime.renderer.take() else {
+                return;
+            };
+            let scene = ui::locus::build_locus_scene(
+                &mut self.domain,
+                &self.runtime.wl.ime_preedit,
+                &mut renderer,
+            );
+            if let Some([ix, iy, iw, ih]) = scene.desired_ime_rect {
+                self.update_ime_cursor_rect(ix, iy, iw, ih);
+            }
+            self.domain.drawer.hitboxes = scene.hitboxes;
+            if let Err(e) = renderer.render_with_overlay(
+                &self.domain.theme.theme,
+                &scene.capsules,
+                &scene.icons,
+                &scene.texts,
+                &scene.overlay_capsules,
+                &scene.overlay_icons,
+                &scene.overlay_texts,
+            ) {
+                eprintln!("Render error: {e}");
+            }
+            self.runtime.renderer = Some(renderer);
+            self.domain.drawer.dirty = false;
+            return;
+        }
 
         if self.domain.drawer.active_tab == TabId::Term {
             if self.domain.kbd.keymap.layers.is_empty() {
@@ -544,6 +578,8 @@ fn run_daemon() {
     let init_im = cheatsheet::current_fcitx_im();
 
     let (ipc_tx, ipc_rx) = channel::channel::<IpcCommand>();
+    let (store_tx, store_rx) = channel::channel::<StoreEvent>();
+    let store_client = StoreClientHandle::spawn(store_tx);
     let persisted = load_persisted_drawer_state();
 
     let domain = DomainState {
@@ -590,6 +626,7 @@ fn run_daemon() {
                 .with_view_mode(app_config.apps.view_mode.into())
         },
         kbd: KbdState::new(load_kbd_keymap(), init_im),
+        locus: LocusState::new(),
     };
 
     let wl = WaylandHandles {
@@ -630,6 +667,7 @@ fn run_daemon() {
             ai_tx,
             ai_stdin_tx: None,
             ipc_tx,
+            store_client,
             clipboard_requests: std::collections::HashMap::new(),
             clipboard_next_id: 0,
         },
@@ -684,6 +722,14 @@ fn run_daemon() {
             }
         })
         .expect("Failed to insert im_rx");
+
+    loop_handle
+        .insert_source(store_rx, |event, _, state| {
+            if let channel::Event::Msg(ev) = event {
+                state.handle_store_event(ev);
+            }
+        })
+        .expect("Failed to insert store_rx");
 
     loop_handle
         .insert_source(ai_rx, |event, _, state| {

@@ -1,0 +1,270 @@
+//! Non-blocking D-Bus client for `org.neuzot.Store`.
+//!
+//! Runs blocking `zbus` calls on a dedicated worker thread so the Wayland
+//! `calloop` event loop never stalls even if `neuzot-store` is busy or offline.
+
+use std::sync::mpsc;
+use std::thread;
+
+use serde::Deserialize;
+use smithay_client_toolkit::reexports::calloop::channel;
+
+const STORE_BUS: &str = "org.neuzot.Store";
+const STORE_PATH: &str = "/org/neuzot/Store";
+const STORE_IFACE: &str = "org.neuzot.Store";
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LocusSpace {
+    #[serde(default)]
+    pub id: i64,
+    pub name: String,
+    #[serde(default)]
+    pub intent: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LocusObject {
+    pub id: i64,
+    pub title: String,
+    pub backing_path: String,
+    #[serde(default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub spaces: Vec<String>,
+    #[serde(default)]
+    pub last_used_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub enum StoreRequest {
+    RefreshAll {
+        scope_space: Option<String>,
+    },
+    Query {
+        query: String,
+        scope_space: Option<String>,
+        limit: u32,
+    },
+    SetActiveSpace(String),
+    CreateSpace {
+        name: String,
+        intent: String,
+    },
+    MirrorObject {
+        object_id: i64,
+        space: String,
+    },
+    TouchObject(i64),
+    GarbageCollect,
+}
+
+#[derive(Debug, Clone)]
+pub enum StoreEvent {
+    Snapshot {
+        online: bool,
+        active_space: String,
+        spaces: Vec<LocusSpace>,
+        objects: Vec<LocusObject>,
+    },
+    QueryResults {
+        query: String,
+        objects: Vec<LocusObject>,
+    },
+    ActionFeedback {
+        message: String,
+        active_space: Option<String>,
+        refresh: bool,
+    },
+}
+
+pub struct StoreClientHandle {
+    req_tx: mpsc::Sender<StoreRequest>,
+}
+
+impl StoreClientHandle {
+    pub fn spawn(event_tx: channel::Sender<StoreEvent>) -> Self {
+        let (req_tx, req_rx) = mpsc::channel::<StoreRequest>();
+        thread::Builder::new()
+            .name("neuzot-store-dbus".to_string())
+            .spawn(move || worker_loop(req_rx, event_tx))
+            .expect("failed to spawn neuzot-store D-Bus worker");
+        Self { req_tx }
+    }
+
+    pub fn send(&self, req: StoreRequest) {
+        let _ = self.req_tx.send(req);
+    }
+}
+
+fn worker_loop(req_rx: mpsc::Receiver<StoreRequest>, event_tx: channel::Sender<StoreEvent>) {
+    let mut conn: Option<zbus::blocking::Connection> = None;
+
+    while let Ok(req) = req_rx.recv() {
+        if conn.is_none() {
+            conn = zbus::blocking::Connection::session().ok();
+        }
+        let Some(ref c) = conn else {
+            if matches!(req, StoreRequest::RefreshAll { .. }) {
+                let _ = event_tx.send(StoreEvent::Snapshot {
+                    online: false,
+                    active_space: "Inbox".to_string(),
+                    spaces: Vec::new(),
+                    objects: Vec::new(),
+                });
+            }
+            continue;
+        };
+
+        let proxy = match zbus::blocking::Proxy::new(c, STORE_BUS, STORE_PATH, STORE_IFACE) {
+            Ok(p) => p,
+            Err(_) => {
+                conn = None;
+                continue;
+            }
+        };
+
+        match req {
+            StoreRequest::RefreshAll { scope_space } => {
+                let active_res = proxy.call::<_, _, String>("GetActiveSpace", &());
+                let Ok(active_space) = active_res else {
+                    let _ = event_tx.send(StoreEvent::Snapshot {
+                        online: false,
+                        active_space: "Inbox".to_string(),
+                        spaces: Vec::new(),
+                        objects: Vec::new(),
+                    });
+                    continue;
+                };
+
+                let spaces: Vec<LocusSpace> = proxy
+                    .call::<_, _, String>("ListSpaces", &())
+                    .ok()
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .unwrap_or_default();
+
+                let filter = scope_space.as_deref().unwrap_or(active_space.as_str());
+                let objects: Vec<LocusObject> = proxy
+                    .call::<_, _, String>("ListObjects", &(filter, 40u32))
+                    .ok()
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .unwrap_or_default();
+
+                let _ = event_tx.send(StoreEvent::Snapshot {
+                    online: true,
+                    active_space,
+                    spaces,
+                    objects,
+                });
+            }
+            StoreRequest::Query {
+                query,
+                scope_space,
+                limit,
+            } => {
+                let trimmed = query.trim();
+                let mut objects: Vec<LocusObject> = if trimmed.is_empty() {
+                    let filter = scope_space.as_deref().unwrap_or("");
+                    proxy
+                        .call::<_, _, String>("ListObjects", &(filter, limit))
+                        .ok()
+                        .and_then(|raw| serde_json::from_str(&raw).ok())
+                        .unwrap_or_default()
+                } else {
+                    proxy
+                        .call::<_, _, String>("Search", &(trimmed, limit))
+                        .ok()
+                        .and_then(|raw| serde_json::from_str(&raw).ok())
+                        .unwrap_or_default()
+                };
+
+                if let Some(ref sp) = scope_space {
+                    if !trimmed.is_empty() {
+                        objects.retain(|o| o.spaces.iter().any(|s| s.eq_ignore_ascii_case(sp)));
+                    }
+                }
+
+                let _ = event_tx.send(StoreEvent::QueryResults { query, objects });
+            }
+            StoreRequest::SetActiveSpace(space) => {
+                match proxy.call::<_, _, String>("SetActiveSpace", &(space.as_str(),)) {
+                    Ok(new_active) => {
+                        let _ = event_tx.send(StoreEvent::ActionFeedback {
+                            message: format!("Switched to {new_active}"),
+                            active_space: Some(new_active),
+                            refresh: true,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = event_tx.send(StoreEvent::ActionFeedback {
+                            message: format!("Space switch failed: {e}"),
+                            active_space: None,
+                            refresh: false,
+                        });
+                    }
+                }
+            }
+            StoreRequest::CreateSpace { name, intent } => {
+                match proxy.call::<_, _, String>("CreateSpace", &(name.as_str(), intent.as_str())) {
+                    Ok(_) => {
+                        let _ = proxy.call::<_, _, String>("SetActiveSpace", &(name.as_str(),));
+                        let _ = event_tx.send(StoreEvent::ActionFeedback {
+                            message: format!("Created Space \"{name}\""),
+                            active_space: Some(name),
+                            refresh: true,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = event_tx.send(StoreEvent::ActionFeedback {
+                            message: format!("Create Space failed: {e}"),
+                            active_space: None,
+                            refresh: false,
+                        });
+                    }
+                }
+            }
+            StoreRequest::MirrorObject { object_id, space } => {
+                match proxy.call::<_, _, ()>("MirrorObject", &(object_id, space.as_str())) {
+                    Ok(()) => {
+                        let _ = event_tx.send(StoreEvent::ActionFeedback {
+                            message: format!("Mirrored to \"{space}\""),
+                            active_space: None,
+                            refresh: true,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = event_tx.send(StoreEvent::ActionFeedback {
+                            message: format!("Mirror failed: {e}"),
+                            active_space: None,
+                            refresh: false,
+                        });
+                    }
+                }
+            }
+            StoreRequest::TouchObject(object_id) => {
+                let _ = proxy.call::<_, _, ()>("TouchObject", &(object_id,));
+            }
+            StoreRequest::GarbageCollect => {
+                match proxy.call::<_, _, u32>("GarbageCollect", &()) {
+                    Ok(removed) => {
+                        let _ = event_tx.send(StoreEvent::ActionFeedback {
+                            message: format!("GC removed {removed} stale objects"),
+                            active_space: None,
+                            refresh: true,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = event_tx.send(StoreEvent::ActionFeedback {
+                            message: format!("GC failed: {e}"),
+                            active_space: None,
+                            refresh: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+}

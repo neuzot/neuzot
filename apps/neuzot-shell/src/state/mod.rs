@@ -2,6 +2,7 @@ pub mod ai_state;
 pub mod apps_state;
 pub mod drawer;
 pub mod kbd_state;
+pub mod locus_state;
 pub mod theme_state;
 pub mod translate_state;
 
@@ -10,6 +11,7 @@ use ai_state::AiState;
 use apps_state::AppsState;
 use drawer::DrawerWindowState;
 use kbd_state::KbdState;
+use locus_state::LocusState;
 use theme_state::ThemeState;
 use translate_state::TranslateState;
 
@@ -64,10 +66,21 @@ pub struct DomainState {
     pub translate: TranslateState,
     pub apps: AppsState,
     pub kbd: KbdState,
+    pub locus: LocusState,
 }
 
 impl DomainState {
     pub fn active_input(&self) -> Option<&rice_input::InputBuffer> {
+        if self.drawer.surface_mode == drawer::SurfaceMode::Locus {
+            return match &self.locus.action_panel {
+                locus_state::ActionPanelMode::CreateSpace {
+                    name,
+                    intent,
+                    focus_intent,
+                } => Some(if *focus_intent { intent } else { name }),
+                _ => Some(&self.locus.input),
+            };
+        }
         match self.drawer.active_tab {
             TabId::Ai => Some(&self.ai.input),
             TabId::Translate => Some(&self.translate.input),
@@ -77,6 +90,16 @@ impl DomainState {
     }
 
     pub fn active_input_mut(&mut self) -> Option<&mut rice_input::InputBuffer> {
+        if self.drawer.surface_mode == drawer::SurfaceMode::Locus {
+            return match &mut self.locus.action_panel {
+                locus_state::ActionPanelMode::CreateSpace {
+                    name,
+                    intent,
+                    focus_intent,
+                } => Some(if *focus_intent { intent } else { name }),
+                _ => Some(&mut self.locus.input),
+            };
+        }
         match self.drawer.active_tab {
             TabId::Ai => Some(&mut self.ai.input),
             TabId::Translate => Some(&mut self.translate.input),

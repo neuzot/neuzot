@@ -2,6 +2,7 @@ pub mod ai_tab;
 pub mod apps_tab;
 pub mod cheatsheet;
 pub mod layout;
+pub mod locus;
 pub mod lucide;
 pub mod markdown;
 pub mod modals;
@@ -156,6 +157,15 @@ pub enum ClickAction {
     RefreshKbdKeymap,
     ToggleKbdHangul,
     OpenKbdKeymapEditor,
+    LocusActivateRow(usize),
+    LocusToggleScope,
+    LocusToggleActions,
+    LocusToggleInspector,
+    LocusRunAction(usize),
+    LocusMirrorPickSpace(usize),
+    LocusCreateSpaceFocus(bool),
+    LocusCreateSpaceSubmit,
+    LocusCreateSpaceCancel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
