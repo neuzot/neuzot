@@ -1,0 +1,9 @@
+[package]
+name = "neuzot-ui"
+version = "0.1.0"
+edition = "2024"
+description = "Neuzot 0S shared Liquid Glass UI layout (taffy Flexbox/Grid), theme tokens, draw commands, and hit testing"
+
+[dependencies]
+taffy = "0.7"
+serde = { version = "1", features = ["derive"] }

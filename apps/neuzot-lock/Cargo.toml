@@ -1,0 +1,11 @@
+[package]
+name = "neuzot-lock"
+version = "0.1.0"
+edition = "2024"
+description = "Neuzot 0S native Wayland session lock (ext-session-lock-v1) and idle daemon (ext-idle-notify-v1)"
+
+[dependencies]
+libc = "0.2"
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["xkbcommon"] }
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }

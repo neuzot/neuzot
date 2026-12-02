@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/neuzot-proto",
+    "crates/neuzot-ui",
+    "crates/neuzot-input",
+    "apps/neuzot-store",
+    "apps/neuzot-portal",
+    "apps/neuzot-polkit",
+    "apps/neuzot-notify",
+    "apps/neuzot-tray",
+    "apps/neuzot-lock",
+]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,374 @@
+//! Reusable text input buffer with UTF-8 safe cursor movement, selection,
+//! undo/redo history, and Wayland IME preedit display helpers.
+
+const MAX_UNDO_HISTORY: usize = 100;
+
+/// Clamps `cursor` to `buf.len()` and backs up to a valid UTF-8 char boundary.
+pub fn clamp_cursor(buf: &str, cursor: usize) -> usize {
+    let mut c = cursor.min(buf.len());
+    while c > 0 && !buf.is_char_boundary(c) {
+        c -= 1;
+    }
+    c
+}
+
+/// Inserts `preedit` at `cursor` for rendering and returns `(display_text, visual_cursor)`.
+pub fn format_input_text(buf: &str, cursor: usize, preedit: &str) -> (String, usize) {
+    let c = clamp_cursor(buf, cursor);
+    let text = format!("{}{preedit}{}", &buf[..c], &buf[c..]);
+    (text, c + preedit.len())
+}
+
+pub fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+pub fn prev_word_boundary(buf: &str, cursor: usize) -> usize {
+    let c = clamp_cursor(buf, cursor);
+    if c == 0 {
+        return 0;
+    }
+    let mut iter = buf[..c].char_indices().rev().peekable();
+    while let Some(&(_, ch)) = iter.peek() {
+        if ch.is_whitespace() {
+            iter.next();
+        } else {
+            break;
+        }
+    }
+    let Some((idx, first_ch)) = iter.next() else {
+        return 0;
+    };
+    let mut last = idx;
+    let word = is_word_char(first_ch);
+    for (i, ch) in iter {
+        if is_word_char(ch) != word || ch.is_whitespace() {
+            break;
+        }
+        last = i;
+    }
+    last
+}
+
+pub fn next_word_boundary(buf: &str, cursor: usize) -> usize {
+    let c = clamp_cursor(buf, cursor);
+    if c >= buf.len() {
+        return buf.len();
+    }
+    let mut iter = buf[c..].char_indices().peekable();
+    let Some(&(_, first_ch)) = iter.peek() else {
+        return buf.len();
+    };
+    if first_ch.is_whitespace() {
+        while let Some(&(_, ch)) = iter.peek() {
+            if ch.is_whitespace() {
+                iter.next();
+            } else {
+                break;
+            }
+        }
+    } else {
+        let word = is_word_char(first_ch);
+        while let Some(&(_, ch)) = iter.peek() {
+            if ch.is_whitespace() || is_word_char(ch) != word {
+                break;
+            }
+            iter.next();
+        }
+        while let Some(&(_, ch)) = iter.peek() {
+            if ch.is_whitespace() {
+                iter.next();
+            } else {
+                break;
+            }
+        }
+    }
+    iter.peek().map(|&(i, _)| c + i).unwrap_or(buf.len())
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct InputBuffer {
+    pub text: String,
+    pub cursor: usize,
+    pub sel_anchor: Option<usize>,
+    pub preedit: String,
+    undo_stack: Vec<(String, usize)>,
+    redo_stack: Vec<(String, usize)>,
+}
+
+impl InputBuffer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push_undo(&mut self) {
+        let c = clamp_cursor(&self.text, self.cursor);
+        if self.undo_stack.last().is_some_and(|(t, p)| t == &self.text && *p == c) {
+            return;
+        }
+        self.undo_stack.push((self.text.clone(), c));
+        if self.undo_stack.len() > MAX_UNDO_HISTORY {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+    }
+
+    pub fn selection_range(&self) -> Option<(usize, usize)> {
+        let anchor = self.sel_anchor?;
+        let a = clamp_cursor(&self.text, anchor);
+        let b = clamp_cursor(&self.text, self.cursor);
+        if a != b {
+            Some((a.min(b), a.max(b)))
+        } else {
+            None
+        }
+    }
+
+    pub fn selection_range_for_display(&self) -> Option<(usize, usize)> {
+        let (s, e) = self.selection_range()?;
+        let pre_len = self.preedit.len();
+        if pre_len == 0 {
+            return Some((s, e));
+        }
+        let c = clamp_cursor(&self.text, self.cursor);
+        let adj = |idx: usize| if idx >= c { idx + pre_len } else { idx };
+        Some((adj(s), adj(e)))
+    }
+
+    pub fn selected_text(&self) -> Option<&str> {
+        let (s, e) = self.selection_range()?;
+        Some(&self.text[s..e])
+    }
+
+    pub fn display_text(&self) -> (String, usize) {
+        format_input_text(&self.text, self.cursor, &self.preedit)
+    }
+
+    pub fn select_all(&mut self) -> bool {
+        if self.text.is_empty() {
+            return false;
+        }
+        self.sel_anchor = Some(0);
+        self.cursor = self.text.len();
+        true
+    }
+
+    pub fn insert_text(&mut self, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        self.push_undo();
+        let sel = self.selection_range();
+        self.sel_anchor = None;
+        if let Some((start, end)) = sel {
+            self.text.drain(start..end);
+            self.cursor = start;
+        }
+        let pos = clamp_cursor(&self.text, self.cursor);
+        self.text.insert_str(pos, s);
+        self.cursor = pos + s.len();
+    }
+
+    pub fn backspace(&mut self) -> bool {
+        if let Some((start, end)) = self.selection_range() {
+            self.push_undo();
+            self.sel_anchor = None;
+            self.text.drain(start..end);
+            self.cursor = start;
+            return true;
+        }
+        let c = clamp_cursor(&self.text, self.cursor);
+        if c == 0 {
+            return false;
+        }
+        self.push_undo();
+        let prev = self.text[..c]
+            .char_indices()
+            .next_back()
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        self.text.drain(prev..c);
+        self.cursor = prev;
+        true
+    }
+
+    pub fn delete_forward(&mut self) -> bool {
+        if let Some((start, end)) = self.selection_range() {
+            self.push_undo();
+            self.sel_anchor = None;
+            self.text.drain(start..end);
+            self.cursor = start;
+            return true;
+        }
+        let c = clamp_cursor(&self.text, self.cursor);
+        if c >= self.text.len() {
+            return false;
+        }
+        self.push_undo();
+        let next = c + self.text[c..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(0);
+        self.text.drain(c..next);
+        true
+    }
+
+    pub fn move_left(&mut self, extend: bool) {
+        let sel = self.selection_range();
+        if extend && self.sel_anchor.is_none() {
+            self.sel_anchor = Some(clamp_cursor(&self.text, self.cursor));
+        } else if !extend {
+            self.sel_anchor = None;
+            if let Some((start, _)) = sel {
+                self.cursor = start;
+                return;
+            }
+        }
+        let c = clamp_cursor(&self.text, self.cursor);
+        if c > 0 {
+            self.cursor = self.text[..c]
+                .char_indices()
+                .next_back()
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+        }
+    }
+
+    pub fn move_right(&mut self, extend: bool) {
+        let sel = self.selection_range();
+        if extend && self.sel_anchor.is_none() {
+            self.sel_anchor = Some(clamp_cursor(&self.text, self.cursor));
+        } else if !extend {
+            self.sel_anchor = None;
+            if let Some((_, end)) = sel {
+                self.cursor = end;
+                return;
+            }
+        }
+        let c = clamp_cursor(&self.text, self.cursor);
+        if c < self.text.len() {
+            let step = self.text[c..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(0);
+            self.cursor = c + step;
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some((prev_buf, prev_cur)) = self.undo_stack.pop() else {
+            return false;
+        };
+        let c = clamp_cursor(&self.text, self.cursor);
+        self.redo_stack.push((self.text.clone(), c));
+        self.text = prev_buf;
+        self.cursor = clamp_cursor(&self.text, prev_cur);
+        self.sel_anchor = None;
+        self.preedit.clear();
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some((next_buf, next_cur)) = self.redo_stack.pop() else {
+            return false;
+        };
+        let c = clamp_cursor(&self.text, self.cursor);
+        self.undo_stack.push((self.text.clone(), c));
+        self.text = next_buf;
+        self.cursor = clamp_cursor(&self.text, next_cur);
+        self.sel_anchor = None;
+        self.preedit.clear();
+        true
+    }
+
+    pub fn delete_word_backward(&mut self) -> bool {
+        if self.selection_range().is_some() {
+            return self.backspace();
+        }
+        let c = clamp_cursor(&self.text, self.cursor);
+        if c == 0 {
+            return false;
+        }
+        self.push_undo();
+        let prev = prev_word_boundary(&self.text, c);
+        self.text.drain(prev..c);
+        self.cursor = prev;
+        true
+    }
+
+    pub fn delete_word_forward(&mut self) -> bool {
+        if self.selection_range().is_some() {
+            return self.delete_forward();
+        }
+        let c = clamp_cursor(&self.text, self.cursor);
+        if c >= self.text.len() {
+            return false;
+        }
+        self.push_undo();
+        let next = next_word_boundary(&self.text, c);
+        self.text.drain(c..next);
+        true
+    }
+
+    pub fn move_word_left(&mut self, extend: bool) {
+        if extend && self.sel_anchor.is_none() {
+            self.sel_anchor = Some(clamp_cursor(&self.text, self.cursor));
+        } else if !extend {
+            self.sel_anchor = None;
+        }
+        self.cursor = prev_word_boundary(&self.text, self.cursor);
+    }
+
+    pub fn move_word_right(&mut self, extend: bool) {
+        if extend && self.sel_anchor.is_none() {
+            self.sel_anchor = Some(clamp_cursor(&self.text, self.cursor));
+        } else if !extend {
+            self.sel_anchor = None;
+        }
+        self.cursor = next_word_boundary(&self.text, self.cursor);
+    }
+
+    pub fn move_home(&mut self, extend: bool) {
+        if extend && self.sel_anchor.is_none() {
+            self.sel_anchor = Some(clamp_cursor(&self.text, self.cursor));
+        } else if !extend {
+            self.sel_anchor = None;
+        }
+        let c = clamp_cursor(&self.text, self.cursor);
+        self.cursor = self.text[..c].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    }
+
+    pub fn move_end(&mut self, extend: bool) {
+        if extend && self.sel_anchor.is_none() {
+            self.sel_anchor = Some(clamp_cursor(&self.text, self.cursor));
+        } else if !extend {
+            self.sel_anchor = None;
+        }
+        let c = clamp_cursor(&self.text, self.cursor);
+        self.cursor = self.text[c..].find('\n').map(|i| c + i).unwrap_or(self.text.len());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_all_and_replace_utf8() {
+        let mut buf = InputBuffer::new();
+        buf.insert_text("안녕 rice");
+        assert!(buf.select_all());
+        assert_eq!(buf.selected_text(), Some("안녕 rice"));
+        buf.insert_text("hello");
+        assert_eq!(buf.text, "hello");
+        assert!(buf.undo());
+        assert_eq!(buf.text, "안녕 rice");
+        assert!(buf.redo());
+        assert_eq!(buf.text, "hello");
+    }
+
+    #[test]
+    fn selection_with_preedit_offset() {
+        let mut buf = InputBuffer::new();
+        buf.insert_text("ab");
+        buf.move_left(false);
+        buf.sel_anchor = Some(0);
+        buf.preedit = "가".to_string();
+        assert_eq!(buf.selection_range(), Some((0, 1)));
+        assert_eq!(buf.selection_range_for_display(), Some((0, 1 + "가".len())));
+    }
+}

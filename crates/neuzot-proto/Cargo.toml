@@ -1,0 +1,8 @@
+[package]
+name = "neuzot-proto"
+version = "0.1.0"
+edition = "2024"
+description = "Neuzot 0S shared zero-runtime IPC/D-Bus contract types (serde only)"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

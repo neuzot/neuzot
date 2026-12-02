@@ -1,0 +1,11 @@
+[package]
+name = "neuzot-notify"
+version = "0.1.0"
+edition = "2024"
+description = "Neuzot 0S native org.freedesktop.Notifications daemon with Liquid Glass toast sink and history"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
