@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Neuzot 0S
+Comment=No-Filesystem Wayland Desktop (MangoWC + Neuzot 0S)
+Exec=/usr/local/bin/neuzot-session
+Type=Application
+DesktopNames=Neuzot;MangoWC

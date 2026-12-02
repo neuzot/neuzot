@@ -1,0 +1,117 @@
+# syntax=docker/dockerfile:1
+
+# Neuzot 0S immutable image.
+#
+# Build from the repository root:
+#   sudo podman build -t localhost/neuzot-os:latest -f os/Containerfile .
+#
+# The runtime stage is a Fedora bootc image. Turn it into a bootable disk with
+# os/scripts/build-disk.sh.
+
+ARG FEDORA_VERSION=44
+
+# ---------------------------------------------------------------------------
+# Builder: compile the Neuzot 0S Rust workspace.
+# ---------------------------------------------------------------------------
+FROM quay.io/fedora/fedora:${FEDORA_VERSION} AS builder
+
+RUN dnf install -y \
+      cargo \
+      rust \
+      gcc \
+      gcc-c++ \
+      make \
+      pkgconf-pkg-config \
+      wayland-devel \
+      wayland-protocols-devel \
+      libxkbcommon-devel \
+      mesa-libEGL-devel \
+      mesa-libGL-devel \
+      vulkan-loader-devel \
+      fontconfig-devel \
+      freetype-devel \
+      git \
+    && dnf clean all
+
+WORKDIR /src
+
+# Keep dependency resolution reproducible and cache-friendly.
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY apps ./apps
+
+RUN cargo build --release --locked --workspace
+
+# ---------------------------------------------------------------------------
+# Runtime: Fedora bootc plus the Neuzot 0S desktop stack.
+# ---------------------------------------------------------------------------
+FROM quay.io/fedora/fedora-bootc:${FEDORA_VERSION}
+
+ARG FEDORA_VERSION
+
+# Base desktop, session, audio, network, and hardware support.
+RUN dnf install -y \
+      greetd \
+      tuigreet \
+      dbus-tools \
+      polkit \
+      pipewire \
+      pipewire-pulseaudio \
+      pipewire-alsa \
+      wireplumber \
+      NetworkManager \
+      NetworkManager-wifi \
+      bluez \
+      bluez-obexd \
+      xdg-desktop-portal \
+      xdg-user-dirs \
+      xdg-utils \
+      mesa-dri-drivers \
+      mesa-libEGL \
+      mesa-libGL \
+      vulkan-loader \
+      libxkbcommon \
+      fontconfig \
+      freetype \
+      fontawesome-fonts \
+      google-noto-sans-fonts \
+      google-noto-color-emoji-fonts \
+      dejavu-sans-fonts \
+      grim \
+      slurp \
+      wl-clipboard \
+      swaybg \
+      brightnessctl \
+      playerctl \
+      pam \
+      sudo \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf /var/cache/libdnf5
+
+# MangoWC is the compositor used by the Neuzot session. It is currently in
+# Fedora 44 updates-testing. Try stable first, then the testing repository.
+RUN dnf install -y mango \
+    || dnf install -y --enablerepo=updates-testing mango
+
+# Root filesystem overlay: greetd config, systemd user units, session launcher,
+# Wayland session entry, and the XDG portal backend configuration.
+COPY os/rootfs/ /
+
+# Neuzot 0S binaries from the builder stage.
+COPY --from=builder /src/target/release/neuzot-shell  /usr/local/bin/neuzot-shell
+COPY --from=builder /src/target/release/neuzot-store  /usr/local/bin/neuzot-store
+COPY --from=builder /src/target/release/neuzot-portal /usr/local/bin/neuzot-portal
+COPY --from=builder /src/target/release/neuzot-polkit /usr/local/bin/neuzot-polkit
+COPY --from=builder /src/target/release/neuzot-notify /usr/local/bin/neuzot-notify
+COPY --from=builder /src/target/release/neuzot-tray   /usr/local/bin/neuzot-tray
+COPY --from=builder /src/target/release/neuzot-lock   /usr/local/bin/neuzot-lock
+
+# Boot into greetd / the Neuzot Wayland session.
+RUN systemctl enable greetd.service \
+    && systemctl enable NetworkManager.service \
+    && systemctl enable bluetooth.service \
+    && systemctl set-default graphical.target
+
+LABEL org.opencontainers.image.title="Neuzot 0S" \
+      org.opencontainers.image.description="Immutable Fedora bootc desktop with the Neuzot 0S Wayland session" \
+      org.opencontainers.image.source="https://github.com/ruukr8080/neuzot"

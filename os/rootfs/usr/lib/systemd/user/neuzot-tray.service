@@ -1,0 +1,10 @@
+[Unit]
+Description=Neuzot Status Notifier Watcher
+PartOf=graphical-session.target
+After=graphical-session.target
+Restart=on-failure
+
+[Service]
+Type=dbus
+BusName=org.kde.StatusNotifierWatcher
+ExecStart=/usr/local/bin/neuzot-tray

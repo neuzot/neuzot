@@ -1,0 +1,4 @@
+[Unit]
+Description=Neuzot Desktop Session Target
+BindsTo=graphical-session.target
+Wants=neuzot-shell.service neuzot-store.service neuzot-portal.service neuzot-polkit.service neuzot-notify.service neuzot-tray.service neuzot-idle.service

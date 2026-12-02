@@ -1,0 +1,8 @@
+[Unit]
+Description=Neuzot Idle / Lock Service
+PartOf=graphical-session.target
+After=graphical-session.target
+Restart=on-failure
+
+[Service]
+ExecStart=/usr/local/bin/neuzot-lock idle

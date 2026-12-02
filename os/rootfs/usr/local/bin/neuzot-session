@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export XDG_CURRENT_DESKTOP=Neuzot
+export XDG_SESSION_TYPE=wayland
+export MOZ_ENABLE_WAYLAND=1
+export GTK_USE_PORTAL=1
+export QT_QPA_PLATFORM=wayland
+
+systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+
+systemctl --user start neuzot-session.target
+
+trap 'systemctl --user stop neuzot-session.target' EXIT
+
+if command -v mango &>/dev/null; then
+    exec mango
+else
+    echo "Mango compositor not found in PATH, waiting..." >&2
+    exec sleep infinity
+fi

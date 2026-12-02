@@ -1,0 +1,10 @@
+[Unit]
+Description=Neuzot Store Service
+PartOf=graphical-session.target
+After=graphical-session.target
+Restart=on-failure
+
+[Service]
+Type=dbus
+BusName=org.neuzot.Store
+ExecStart=/usr/local/bin/neuzot-store

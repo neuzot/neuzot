@@ -1,0 +1,14 @@
+# bootc-image-builder blueprint for Neuzot 0S VM / bare-metal images.
+# Usage: ./os/scripts/build-disk.sh --type qcow2
+
+[[customizations.user]]
+name = "neuzot"
+groups = ["wheel", "video", "input", "audio"]
+# Set an initial password hash or SSH public key before building a VM image:
+# password = "$6$..."
+# key = "ssh-ed25519 AAAA..."
+
+[customizations.filesystem]
+# Default rootfs is ext4/btrfs managed by bootc-image-builder.
+mountpoint = "/"
+minsize = "12 GiB"
