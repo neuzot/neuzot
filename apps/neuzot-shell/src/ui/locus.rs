@@ -172,37 +172,18 @@ pub(crate) fn build_locus_scene(
     let mut desired_ime_rect: Option<[f32; 4]> = None;
 
     // 1. Main Raycast-faithful translucent Liquid Glass palette (MangoWC blur_layer=1)
+    let pal = neuzot_ui::GlassPalette::for_mode(is_light);
     let bg_main = if is_light {
         [0.92, 0.92, 0.94, 0.78]
     } else {
-        [0.011, 0.012, 0.016, 0.76]
+        [pal.surface_main[0], pal.surface_main[1], pal.surface_main[2], 0.76]
     };
-    let border_outer = if is_light {
-        [0.0, 0.0, 0.0, 0.14]
-    } else {
-        [1.0, 1.0, 1.0, 0.035]
-    };
-    let divider_col = if is_light {
-        [0.0, 0.0, 0.0, 0.08]
-    } else {
-        [1.0, 1.0, 1.0, 0.018]
-    };
-    let row_sel_bg = if is_light {
-        [0.0, 0.0, 0.0, 0.06]
-    } else {
-        [1.0, 1.0, 1.0, 0.016]
-    };
+    let border_outer = pal.border_outer;
+    let divider_col = pal.divider;
+    let row_sel_bg = pal.row_selected;
     let row_sel_border = [0.0, 0.0, 0.0, 0.0];
-    let row_hov_bg = if is_light {
-        [0.0, 0.0, 0.0, 0.03]
-    } else {
-        [1.0, 1.0, 1.0, 0.008]
-    };
-    let pill_bg = if is_light {
-        [0.0, 0.0, 0.0, 0.04]
-    } else {
-        [1.0, 1.0, 1.0, 0.010]
-    };
+    let row_hov_bg = pal.row_hover;
+    let pill_bg = pal.pill_bg;
     let footer_bg = [0.0, 0.0, 0.0, 0.0];
 
     push_rect(

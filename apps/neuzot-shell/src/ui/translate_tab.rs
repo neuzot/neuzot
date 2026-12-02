@@ -36,21 +36,10 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
     let btn_gap = 6.0 * s;
     let ctrl_fs = 11.2 * s * ui;
     let is_light = domain.theme.theme.is_light > 0.5;
-    let hairline = if is_light {
-        [0.0, 0.0, 0.0, 0.08]
-    } else {
-        [1.0, 1.0, 1.0, 0.08]
-    };
-    let raycast_card_bg = if is_light {
-        [0.0, 0.0, 0.0, 0.03]
-    } else {
-        [1.0, 1.0, 1.0, 0.035]
-    };
-    let raycast_card_bd = if is_light {
-        [0.0, 0.0, 0.0, 0.10]
-    } else {
-        [1.0, 1.0, 1.0, 0.11]
-    };
+    let pal = neuzot_ui::GlassPalette::for_mode(is_light);
+    let hairline = pal.divider;
+    let raycast_card_bg = pal.card_bg;
+    let raycast_card_bd = pal.card_border;
 
     // Row 1: Raycast-style quiet borderless language/mode/tone selectors (zero box clutter)
     let mode_label = format!("{} ▾", domain.translate.force_mode.drawer_label());
