@@ -2,10 +2,14 @@
 name = "neuzot-polkit"
 version = "0.1.0"
 edition = "2024"
-description = "Neuzot 0S native PolicyKit Authentication Agent (Zero GTK/Qt) with built-in TUI prompt"
+description = "Neuzot 0S native PolicyKit Authentication Agent (Zero GTK/Qt) with Liquid Glass Wayland GUI & TUI fallback prompt"
 
 [dependencies]
 crossterm = "0.28"
+glyphon = "0.12"
 libc = "0.2"
+neuzot-ui = { path = "../../crates/neuzot-ui", features = ["glass-renderer"] }
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["xkbcommon"] }
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "sync"] }
+wayland-client = { version = "0.31", features = ["system"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }

@@ -1,4 +1,5 @@
 mod agent;
+mod gui_prompt;
 mod helper;
 mod prompt;
 mod session;
@@ -10,22 +11,29 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use agent::{AGENT_OBJECT_PATH, NeuzotPolkitAgent, register_agent, unregister_agent};
 use session::resolve_session_id;
-use ui::KittyPromptBackend;
+use ui::{AuthUiBackend, KittyPromptBackend, NeuzotUiAuthBackend};
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    if args.first().map(String::as_str) == Some("prompt") {
+    if let Some(sub @ ("prompt" | "gui-prompt")) = args.first().map(String::as_str) {
         match prompt::parse_prompt_args(&args[1..]) {
-            Ok(cli) => match prompt::run_prompt(cli) {
-                Ok(true) => return ExitCode::SUCCESS,
-                Ok(false) => return ExitCode::from(1),
-                Err(e) => {
-                    eprintln!("[neuzot-polkit] prompt failed: {e}");
-                    return ExitCode::from(2);
+            Ok(cli) => {
+                let res = if sub == "gui-prompt" {
+                    gui_prompt::run_gui_prompt(cli)
+                } else {
+                    prompt::run_prompt(cli).map_err(|e| e.to_string())
+                };
+                match res {
+                    Ok(true) => return ExitCode::SUCCESS,
+                    Ok(false) => return ExitCode::from(1),
+                    Err(e) => {
+                        eprintln!("[neuzot-polkit] {sub} failed: {e}");
+                        return ExitCode::from(2);
+                    }
                 }
-            },
+            }
             Err(e) => {
                 eprintln!("[neuzot-polkit] {e}");
                 return ExitCode::from(2);
@@ -41,7 +49,12 @@ async fn main() -> ExitCode {
 }
 
 async fn serve_agent() -> Result<(), String> {
-    let ui = Arc::new(KittyPromptBackend::new());
+    let ui: Arc<dyn AuthUiBackend> =
+        if std::env::var("NEUZOT_POLKIT_UI").as_deref() == Ok("tui") {
+            Arc::new(KittyPromptBackend::new())
+        } else {
+            Arc::new(NeuzotUiAuthBackend::new())
+        };
     let agent = NeuzotPolkitAgent::new(ui);
 
     let conn = zbus::connection::Builder::system()
