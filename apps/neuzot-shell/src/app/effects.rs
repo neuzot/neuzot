@@ -170,6 +170,9 @@ impl AppState {
                     self.maybe_autoload_primary_translate();
                 }
                 SideEffect::SaveDrawerPersistence => self.persist_drawer_state(),
+                SideEffect::SaveAiSessions => {
+                    crate::services::ai_history::save_ai_sessions(&self.domain.ai.sessions);
+                }
                 SideEffect::SaveAppConfig => {
                     let mut cfg = crate::config::load_app_config();
                     cfg.apps.view_mode = self.domain.apps.view_mode.into();

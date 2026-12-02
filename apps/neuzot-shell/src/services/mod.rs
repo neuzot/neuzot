@@ -1,4 +1,5 @@
 pub mod ai_backend;
+pub mod ai_history;
 pub mod control_backend;
 pub mod cursor_ocr;
 pub mod drawer_persistence;

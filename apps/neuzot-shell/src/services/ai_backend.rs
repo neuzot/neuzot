@@ -135,7 +135,7 @@ pub fn resolve_agy_model_id(model: AiModel, effort: AiEffort) -> String {
     format!("{}-{}", model.base_id(), effective_effort.suffix())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ChatMessage {
     pub is_user: bool,
     pub content: String,

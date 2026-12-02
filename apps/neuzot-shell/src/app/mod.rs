@@ -98,6 +98,7 @@ pub enum SideEffect {
     Redraw,
     MaybeAutoloadPrimaryTranslate,
     SaveDrawerPersistence,
+    SaveAiSessions,
     SaveUiConfig,
     SaveAppConfig,
     ResetZoomToSystem,

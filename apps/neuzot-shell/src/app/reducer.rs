@@ -557,9 +557,31 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         }
         ClickAction::AiClear => {
             effects.push(SideEffect::KillAiProcess);
+            if state.ai.archive_current_session() {
+                effects.push(SideEffect::SaveAiSessions);
+            }
             state.ai.clear_conversation();
             state.drawer.clear_output_selection();
             state.drawer.anim_hero_scramble_epoch = std::time::Instant::now();
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::AiToggleHistory => {
+            state.ai.close_popups();
+            state.ai.history_open = !state.ai.history_open;
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::AiLoadSession(idx) => {
+            effects.push(SideEffect::KillAiProcess);
+            if state.ai.load_session(idx) {
+                state.drawer.clear_output_selection();
+                effects.push(SideEffect::SaveAiSessions);
+            }
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::AiDeleteSession(idx) => {
+            if state.ai.delete_session(idx) {
+                effects.push(SideEffect::SaveAiSessions);
+            }
             effects.push(SideEffect::Redraw);
         }
         ClickAction::AiSendOrStop => {

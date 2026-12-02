@@ -195,10 +195,190 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         .with_hover_t(domain.drawer.anim_hover_t);
 
     let ui_cfg = &domain.theme.ui_config;
+    let is_light_top = domain.theme.theme.is_light > 0.5;
+    let top_hairline = if is_light_top {
+        [0.0, 0.0, 0.0, 0.08]
+    } else {
+        [1.0, 1.0, 1.0, 0.08]
+    };
+
+    // Raycast-style minimal top strip: History (N) ▾  |  + New  (zero box clutter)
+    let top_bar_h = 28.0 * s * ui;
+    let hist_lbl = if domain.ai.history_open {
+        format!("← Back ({})", domain.ai.sessions.len())
+    } else {
+        format!("History ({}) ▾", domain.ai.sessions.len())
+    };
+    let hist_w = ((hist_lbl.chars().count() as f32 * 6.8) + 18.0).clamp(84.0, 140.0) * s * ui;
+    ui_frame.button_styled(
+        ButtonStyle::Ghost,
+        body_x,
+        body_y,
+        hist_w,
+        top_bar_h,
+        6.0 * s,
+        &hist_lbl,
+        11.0 * s * ui,
+        if domain.ai.history_open {
+            domain.theme.theme.text_accent
+        } else {
+            domain.theme.theme.text_secondary
+        },
+        domain.ai.history_open,
+        false,
+        domain.ai.history_open,
+        ClickAction::AiToggleHistory,
+    );
+
+    let new_w = 58.0 * s * ui;
+    ui_frame.button_styled(
+        ButtonStyle::Ghost,
+        body_x + avail_w - new_w,
+        body_y,
+        new_w,
+        top_bar_h,
+        6.0 * s,
+        "+ New",
+        11.0 * s * ui,
+        domain.theme.theme.text_secondary,
+        false,
+        false,
+        false,
+        ClickAction::AiClear,
+    );
+
+    let top_div_y = body_y + top_bar_h + 3.0 * s;
+    ui_frame.surface(
+        body_x,
+        top_div_y,
+        avail_w,
+        1.0 * s,
+        0.0,
+        0.0,
+        top_hairline,
+        [0.0; 4],
+        0.0,
+        0.0,
+    );
+
+    let body_y = top_div_y + 6.0 * s;
+    let body_h = (body_h - (top_bar_h + 10.0 * s)).max(120.0 * s);
+
+    // Raycast-style AI Chat Session History panel
+    if domain.ai.history_open {
+        domain.drawer.active_input_box = None;
+        let row_h = 44.0 * s * ui;
+        let max_rows = ((body_h - 12.0 * s) / row_h).floor().max(1.0) as usize;
+        if domain.ai.sessions.is_empty() {
+            ui_frame.texts.push(TextItem {
+                spans: Vec::new(),
+                text: "저장된 채팅 세션이 없습니다. 대화를 완료하거나 + New를 누르면 자동 저장됩니다."
+                    .to_string(),
+                left: body_x + 12.0 * s,
+                top: body_y + 28.0 * s,
+                width: (avail_w - 24.0 * s).max(80.0 * s),
+                height: 40.0 * s,
+                font_size: 12.0 * s * ui,
+                color: domain.theme.theme.text_secondary,
+                bold: false,
+                align: TextAlign::Center,
+                clip_y: None,
+            });
+        } else {
+            for (idx, sess) in domain.ai.sessions.iter().take(max_rows).enumerate() {
+                let ry = body_y + (idx as f32) * row_h;
+                let del_w = 28.0 * s * ui;
+                let load_w = (avail_w - del_w - 6.0 * s).max(100.0 * s);
+                let is_active_sess =
+                    domain.ai.active_session_id.as_deref() == Some(sess.id.as_str());
+                let is_hov =
+                    domain.drawer.hovered_action == Some(ClickAction::AiLoadSession(idx));
+                if is_active_sess || is_hov {
+                    ui_frame.surface(
+                        body_x,
+                        ry + 1.0 * s,
+                        load_w,
+                        row_h - 2.0 * s,
+                        8.0 * s,
+                        0.0,
+                        if is_light_top {
+                            [0.0, 0.0, 0.0, if is_active_sess { 0.06 } else { 0.035 }]
+                        } else {
+                            [1.0, 1.0, 1.0, if is_active_sess { 0.085 } else { 0.045 }]
+                        },
+                        [0.0; 4],
+                        0.0,
+                        0.0,
+                    );
+                }
+                let title_disp: String = if sess.title.chars().count() > 38 {
+                    let mut t: String = sess.title.chars().take(37).collect();
+                    t.push('…');
+                    t
+                } else {
+                    sess.title.clone()
+                };
+                ui_frame.texts.push(TextItem {
+                    spans: Vec::new(),
+                    text: title_disp,
+                    left: body_x + 10.0 * s,
+                    top: ry + 7.0 * s,
+                    width: (load_w - 20.0 * s).max(60.0 * s),
+                    height: 18.0 * s * ui,
+                    font_size: 12.5 * s * ui,
+                    color: if is_active_sess {
+                        domain.theme.theme.text_accent
+                    } else {
+                        domain.theme.theme.text_primary
+                    },
+                    bold: is_active_sess,
+                    align: TextAlign::Left,
+                    clip_y: None,
+                });
+                let meta = format!("{} · {} msgs", sess.model, sess.messages.len());
+                ui_frame.texts.push(TextItem {
+                    spans: Vec::new(),
+                    text: meta,
+                    left: body_x + 10.0 * s,
+                    top: ry + 24.0 * s,
+                    width: (load_w - 20.0 * s).max(60.0 * s),
+                    height: 16.0 * s * ui,
+                    font_size: 10.5 * s * ui,
+                    color: domain.theme.theme.text_secondary,
+                    bold: false,
+                    align: TextAlign::Left,
+                    clip_y: None,
+                });
+                ui_frame.hitbox_px(body_x, ry, load_w, row_h, ClickAction::AiLoadSession(idx));
+
+                ui_frame.button_styled(
+                    ButtonStyle::Ghost,
+                    body_x + load_w + 4.0 * s,
+                    ry + (row_h - 24.0 * s) * 0.5,
+                    del_w,
+                    24.0 * s,
+                    6.0 * s,
+                    "×",
+                    12.5 * s * ui,
+                    domain.theme.theme.text_secondary,
+                    false,
+                    false,
+                    false,
+                    ClickAction::AiDeleteSession(idx),
+                );
+            }
+        }
+        capsules.extend(ui_frame.capsules);
+        icons.extend(ui_frame.icons);
+        texts.extend(ui_frame.texts);
+        hitboxes.extend(ui_frame.hitboxes);
+        return;
+    }
+
     let chat_my = ui_cfg.chat_margin_y.clamp(0.0, 48.0) * s;
     let in_pad = ui_cfg.input_padding.clamp(14.0, 24.0) * s;
     let out_pad = ui_cfg.output_padding.clamp(4.0, 48.0) * s;
-    let in_rad = 16.0 * s;
+    let in_rad = 12.0 * s;
 
     let has_messages = !domain.ai.messages.is_empty()
         || !domain.ai.streaming.trim().is_empty()
@@ -295,28 +475,29 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         (body_x, body_y + body_h - base_input_h, avail_w, base_input_h)
     };
 
-    let mut input_bg = domain.theme.theme.bg_chat_olive;
-    if domain.theme.theme.is_light < 0.5 || ui_cfg.colors.use_custom_colors {
-        input_bg[3] = ui_cfg.input_bg_alpha.clamp(0.55, 0.92);
-    }
+    // Raycast-faithful whisper-soft translucent input surface (no heavy opaque box)
     let is_light = domain.theme.theme.is_light > 0.5;
-    let card_border = if is_light {
-        [0.0, 0.0, 0.0, 0.12]
+    let input_bg = if is_light {
+        [0.0, 0.0, 0.0, 0.03]
     } else {
-        [1.0, 1.0, 1.0, 0.12]
+        [1.0, 1.0, 1.0, 0.038]
+    };
+    let card_border = if is_light {
+        [0.0, 0.0, 0.0, 0.10]
+    } else {
+        [1.0, 1.0, 1.0, 0.11]
     };
 
-    // 플로팅 유리 프롬프트 카드 (border_w = 1.5 -> liquid_glass.wgsl 소프트 앰비언트 섀도우 활성화)
     ui_frame.surface(
         input_x,
         input_y,
         input_w,
         input_h,
         in_rad,
-        1.5 * s,
+        1.0 * s,
         input_bg,
         card_border,
-        domain.drawer.anim_focus_t * 0.45,
+        0.0,
         0.0,
     );
 
@@ -1555,28 +1736,13 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         let clip_top = feed_y + out_pad * 0.5;
         let clip_bottom = feed_y + feed_h - out_pad * 0.5;
 
+        // Whisper-soft Raycast translucent user bubble (zero border box clutter)
         let user_bg = if is_light {
-            let b = [0.82_f32, 0.84, 0.87];
-            [
-                b[0] * 0.86 + accent[0] * 0.14,
-                b[1] * 0.86 + accent[1] * 0.14,
-                b[2] * 0.86 + accent[2] * 0.14,
-                0.90,
-            ]
+            [0.0, 0.0, 0.0, 0.055]
         } else {
-            let b = domain.theme.theme.bg_surface_high;
-            [
-                (b[0] * 0.88 + accent[0] * 0.12).clamp(0.032, 0.11),
-                (b[1] * 0.88 + accent[1] * 0.12).clamp(0.034, 0.11),
-                (b[2] * 0.88 + accent[2] * 0.12).clamp(0.040, 0.13),
-                0.88,
-            ]
+            [1.0, 1.0, 1.0, 0.068]
         };
-        let user_border = if is_light {
-            [0.0, 0.0, 0.0, 0.13]
-        } else {
-            [1.0, 1.0, 1.0, 0.20]
-        };
+        let user_border = [0.0, 0.0, 0.0, 0.0];
         let turn_div_col = if is_light {
             [0.0, 0.0, 0.0, 0.06]
         } else {

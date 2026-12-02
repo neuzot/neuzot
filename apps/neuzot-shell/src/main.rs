@@ -635,7 +635,8 @@ fn run_daemon() {
             )
         },
         mango: MangoState::default(),
-        ai: AiState::new(load_cli_backend()),
+        ai: AiState::new(load_cli_backend())
+            .with_sessions(crate::services::ai_history::load_ai_sessions()),
         translate: TranslateState::new(
             load_translate_history(),
             load_glossary(),
@@ -804,11 +805,17 @@ fn run_daemon() {
                         if gen_id == state.domain.ai.gen_id {
                             state.runtime.ai_stdin_tx = None;
                         }
-                        if state.domain.ai.finish_stream(gen_id, ok, err)
-                            && state.domain.drawer.surface_mode == SurfaceMode::Drawer
-                            && state.domain.drawer.active_tab == TabId::Ai
-                        {
-                            state.domain.drawer.dirty = true;
+                        if state.domain.ai.finish_stream(gen_id, ok, err) {
+                            if state.domain.ai.archive_current_session() {
+                                crate::services::ai_history::save_ai_sessions(
+                                    &state.domain.ai.sessions,
+                                );
+                            }
+                            if state.domain.drawer.surface_mode == SurfaceMode::Drawer
+                                && state.domain.drawer.active_tab == TabId::Ai
+                            {
+                                state.domain.drawer.dirty = true;
+                            }
                         }
                     }
                     AiEvent::FilePicked { path } => {

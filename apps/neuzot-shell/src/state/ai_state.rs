@@ -2,6 +2,7 @@ use std::sync::{Arc, atomic::AtomicU32};
 use std::time::Instant;
 
 use crate::services::ai_backend::{AiEffort, AiModel, ChatMessage, resolve_agy_model_id};
+use crate::services::ai_history::{AiSessionRecord, upsert_session};
 use crate::ui::markdown::{MdBlock, parse_markdown};
 
 /// diffs.com/words 스타일 토큰 페이드인 지속 시간 (ms)
@@ -157,6 +158,9 @@ pub struct AiState {
     pub cmd_palette_open: bool,
     pub cmd_palette_selected: usize,
     pub attachments: Vec<AiAttachment>,
+    pub sessions: Vec<AiSessionRecord>,
+    pub active_session_id: Option<String>,
+    pub history_open: bool,
 }
 
 impl AiState {
@@ -183,7 +187,54 @@ impl AiState {
             cmd_palette_open: false,
             cmd_palette_selected: 0,
             attachments: Vec::new(),
+            sessions: Vec::new(),
+            active_session_id: None,
+            history_open: false,
         }
+    }
+
+    pub fn with_sessions(mut self, sessions: Vec<AiSessionRecord>) -> Self {
+        self.sessions = sessions;
+        self
+    }
+
+    pub fn archive_current_session(&mut self) -> bool {
+        let model_name = self.model.display_name().to_string();
+        upsert_session(
+            &mut self.sessions,
+            &mut self.active_session_id,
+            &model_name,
+            &self.messages,
+        )
+    }
+
+    pub fn load_session(&mut self, idx: usize) -> bool {
+        let Some(rec) = self.sessions.get(idx).cloned() else {
+            return false;
+        };
+        if !self.messages.is_empty() && self.active_session_id.as_deref() != Some(rec.id.as_str()) {
+            self.archive_current_session();
+        }
+        self.messages = rec.messages;
+        self.active_session_id = Some(rec.id);
+        self.md_cache.clear();
+        self.sync_md_cache();
+        self.streaming.clear();
+        self.error.clear();
+        self.scroll = 0;
+        self.history_open = false;
+        true
+    }
+
+    pub fn delete_session(&mut self, idx: usize) -> bool {
+        if idx >= self.sessions.len() {
+            return false;
+        }
+        let removed = self.sessions.remove(idx);
+        if self.active_session_id.as_deref() == Some(removed.id.as_str()) {
+            self.active_session_id = None;
+        }
+        true
     }
 
     pub fn resolved_model_id(&self) -> String {
@@ -362,6 +413,8 @@ impl AiState {
         self.error.clear();
         self.auth_prompt = None;
         self.scroll = 0;
+        self.active_session_id = None;
+        self.history_open = false;
         self.attachments.clear();
         self.close_popups();
     }
