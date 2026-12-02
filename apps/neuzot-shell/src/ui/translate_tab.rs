@@ -145,18 +145,19 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
         } else if is_accent && domain.translate.running {
             let hov_f = ui_frame.hover_factor(act, false);
             let pulse = 0.5 + 0.5 * (domain.drawer.anim_clock * 5.0).sin();
-            let mut danger_bg = domain.theme.theme.danger;
-            danger_bg[3] = 0.78 + 0.20 * pulse;
+            let d = domain.theme.theme.danger;
+            let danger_bg = [d[0], d[1], d[2], 0.12 + 0.06 * pulse];
+            let danger_bd = [d[0], d[1], d[2], 0.36 + 0.14 * pulse];
             ui_frame.surface(
                 cur_bx,
                 r2_y,
                 bw,
                 ctrl_h,
                 7.0 * s,
-                0.0,
+                1.0 * s,
                 danger_bg,
-                domain.theme.theme.danger,
-                0.6 + 0.4 * pulse,
+                danger_bd,
+                0.2 + 0.15 * pulse,
                 hov_f,
             );
             ui_frame.texts.push(TextItem {
@@ -167,7 +168,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                 width: bw,
                 height: (r2_fs * 1.35).min(ctrl_h),
                 font_size: r2_fs,
-                color: glyphon::Color::rgb(0xFF, 0xFF, 0xFF),
+                color: glyphon::Color::rgb(0xFF, 0xA8, 0xB0),
                 bold: true,
                 align: TextAlign::Center,
                 clip_y: None,
@@ -918,7 +919,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                 let bx = body_x + cfg_pad + (col as f32) * (col_w + col_gap);
                 let by = grid_top + (row as f32) * (cfg_row_h + cfg_row_gap);
                 cfg_ui.button_styled(
-                    ButtonStyle::Secondary,
+                    ButtonStyle::Ghost,
                     bx,
                     by,
                     col_w,
@@ -929,7 +930,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                     domain.theme.theme.text_primary,
                     false,
                     false,
-                    true,
+                    false,
                     act,
                 );
             }

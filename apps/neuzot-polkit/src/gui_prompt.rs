@@ -288,8 +288,8 @@ fn build_prompt_scene(
         [ux, uy, uw, uh],
         7.0 * s,
         1.0 * s,
+        [accent[0], accent[1], accent[2], 0.06],
         [accent[0], accent[1], accent[2], 0.16],
-        [accent[0], accent[1], accent[2], 0.36],
         accent,
     );
     push_text(
@@ -401,7 +401,7 @@ fn build_prompt_scene(
         8.0 * s,
         1.0 * s,
         input_bg,
-        accent,
+        [accent[0], accent[1], accent[2], 0.24],
         accent,
     );
 

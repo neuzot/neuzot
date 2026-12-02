@@ -267,7 +267,7 @@ pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScen
                 let inner_w = content_w - 28.0 * s;
                 push_text(
                     &mut texts,
-                    "MASTER OUTPUT",
+                    "Master Output",
                     inner_x,
                     y + 10.0 * s,
                     140.0 * s,
@@ -457,7 +457,7 @@ pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScen
             let mut global_idx = 0usize;
             push_text(
                 &mut texts,
-                "OUTPUT DEVICES (SINKS)",
+                "Output Devices",
                 content_x + 4.0 * s,
                 y,
                 content_w,
@@ -479,18 +479,9 @@ pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScen
                         &mut capsules,
                         [content_x, y, content_w, row_h - 2.0 * s],
                         8.0 * s,
-                        1.0 * s,
+                        0.0,
                         row_sel_bg,
                         row_sel_border,
-                        accent,
-                    );
-                    push_rect(
-                        &mut capsules,
-                        [content_x + 3.0 * s, y + 9.0 * s, 2.5 * s, row_h - 20.0 * s],
-                        1.5 * s,
-                        0.0,
-                        accent,
-                        [0.0; 4],
                         accent,
                     );
                 }
@@ -580,7 +571,7 @@ pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScen
                 y += 10.0 * s;
                 push_text(
                     &mut texts,
-                    "INPUT DEVICES (MICROPHONES)",
+                    "Input Devices",
                     content_x + 4.0 * s,
                     y,
                     content_w,
@@ -602,18 +593,9 @@ pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScen
                             &mut capsules,
                             [content_x, y, content_w, row_h - 2.0 * s],
                             8.0 * s,
-                            1.0 * s,
+                            0.0,
                             row_sel_bg,
                             row_sel_border,
-                            accent,
-                        );
-                        push_rect(
-                            &mut capsules,
-                            [content_x + 3.0 * s, y + 9.0 * s, 2.5 * s, row_h - 20.0 * s],
-                            1.5 * s,
-                            0.0,
-                            accent,
-                            [0.0; 4],
                             accent,
                         );
                     }
@@ -1026,18 +1008,9 @@ pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScen
                             &mut capsules,
                             [content_x, y, content_w, row_h - 2.0 * s],
                             8.0 * s,
-                            1.0 * s,
+                            0.0,
                             row_sel_bg,
                             row_sel_border,
-                            accent,
-                        );
-                        push_rect(
-                            &mut capsules,
-                            [content_x + 3.0 * s, y + 8.0 * s, 2.5 * s, row_h - 18.0 * s],
-                            1.5 * s,
-                            0.0,
-                            accent,
-                            [0.0; 4],
                             accent,
                         );
                     }

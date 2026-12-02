@@ -990,18 +990,9 @@ fn build_picker_scene(
                     &mut capsules,
                     [rx, y + 1.0 * s, rw, row_h - 2.0 * s],
                     8.0 * s,
-                    1.0 * s,
+                    0.0,
                     row_sel_bg,
                     row_sel_border,
-                    accent,
-                );
-                push_rect(
-                    &mut capsules,
-                    [rx + 3.0 * s, y + 10.0 * s, 2.5 * s, row_h - 20.0 * s],
-                    1.5 * s,
-                    0.0,
-                    accent,
-                    [0.0; 4],
                     accent,
                 );
             } else if is_hov {
@@ -1063,30 +1054,23 @@ fn build_picker_scene(
                         } else {
                             truncate_chars(first_sp, 12)
                         };
-                        let bw =
-                            ((sp_txt.chars().count() as f32 * 6.4) + 14.0).clamp(42.0, 114.0) * s;
-                        let bh = 20.0 * s;
-                        let by = y + (row_h - bh) * 0.5;
-                        push_rect(
-                            &mut capsules,
-                            [acc_right - bw, by, bw, bh],
-                            6.0 * s,
-                            1.0 * s,
-                            pill_bg,
-                            divider_col,
-                            accent,
-                        );
+                        let meta_fs = 11.5 * s;
+                        let measured_meta = measurer
+                            .measure_cursor_offset(&sp_txt, sp_txt.len(), 160.0 * s, row_h, meta_fs)
+                            .0
+                            .max(24.0 * s);
+                        let bw = measured_meta + 6.0 * s;
                         push_text(
                             &mut texts,
                             sp_txt,
-                            acc_right - bw,
-                            by + (bh - 10.5 * s * 1.25) * 0.5,
+                            acc_right - measured_meta,
+                            y + (row_h - meta_fs * 1.25) * 0.5,
                             bw,
-                            bh,
-                            10.5 * s,
+                            row_h,
+                            meta_fs,
                             text_sec,
                             false,
-                            TextAlign::Center,
+                            TextAlign::Left,
                             clip,
                         );
                         acc_right -= bw + 8.0 * s;
