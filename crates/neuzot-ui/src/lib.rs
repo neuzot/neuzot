@@ -1,6 +1,7 @@
 //! Shared Liquid Glass UI layout, theme tokens, draw commands and hit testing.
 
 pub mod layout;
+pub mod motion;
 pub mod node;
 pub mod theme;
 
@@ -10,6 +11,7 @@ pub mod glass;
 pub mod lucide;
 
 pub use layout::{DrawCommand, LayoutOutput, Rect, compute_layout};
+pub use motion::{Spring, SpringConfig, ease_out_cubic, ease_out_expo, exp_decay};
 pub use node::{Align, Direction, Justify, NodeKind, UiNode};
 pub use theme::{Color, GlassPalette, ThemeTokens, linear_from_srgb_alpha};
 
