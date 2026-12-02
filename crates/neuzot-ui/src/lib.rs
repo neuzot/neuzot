@@ -11,7 +11,7 @@ pub mod lucide;
 
 pub use layout::{DrawCommand, LayoutOutput, Rect, compute_layout};
 pub use node::{Align, Direction, Justify, NodeKind, UiNode};
-pub use theme::{Color, ThemeTokens};
+pub use theme::{Color, GlassPalette, ThemeTokens, linear_from_srgb_alpha};
 
 #[cfg(test)]
 mod tests {
@@ -145,5 +145,33 @@ mod tests {
 
         assert_eq!(output.hit_test(20.0, 20.0), Some("card"));
         assert_eq!(output.hit_test(20.0, 60.0), Some("label"));
+    }
+
+    #[test]
+    fn raycast_dark_glass_palette_prevents_srgb_alpha_blowout() {
+        let p = GlassPalette::raycast_dark();
+        let dark_overlays = [
+            p.border_outer[3],
+            p.divider[3],
+            p.card_bg[3],
+            p.card_border[3],
+            p.row_selected[3],
+            p.row_hover[3],
+            p.pill_bg[3],
+            p.chip_bg[3],
+            p.chip_border[3],
+            p.keycap_bg[3],
+            p.keycap_border[3],
+            p.input_bg[3],
+        ];
+        for a in dark_overlays {
+            assert!(
+                a > 0.0 && a <= 0.04,
+                "dark sRGB linear overlay alpha {a} exceeds calibrated 0.04 ceiling"
+            );
+        }
+        assert!(p.surface_main[3] <= 0.82, "surface must remain frosted translucent");
+        assert_eq!(p.footer_bg[3], 0.0, "dark footer must be seamless");
+        assert!((linear_from_srgb_alpha(0.15) - 0.0154).abs() < 0.002);
     }
 }
