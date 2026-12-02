@@ -15,7 +15,6 @@ use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -482,7 +481,7 @@ impl TranslatePopup {
                     }
                 }
                 if clicked {
-                    if let Ok(out) = Command::new("mmsg").args(["get", "cursorpos"]).output()
+                    if let Ok(out) = crate::mango_ipc::mmsg_command().args(["get", "cursorpos"]).output()
                         && out.status.success()
                         && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
                         && let (Some(cx), Some(cy)) = (

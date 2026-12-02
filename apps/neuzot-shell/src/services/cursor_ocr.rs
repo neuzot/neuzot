@@ -125,7 +125,7 @@ fn get_ocr_engine() -> Result<&'static Mutex<RustO>, String> {
 }
 
 fn query_cursor_and_monitor() -> Result<(f32, f32, Option<MonitorRect>), String> {
-    let out = Command::new("mmsg")
+    let out = crate::mango_ipc::mmsg_command()
         .args(["get", "cursorpos"])
         .output()
         .map_err(|e| format!("mmsg cursorpos 실행 실패: {e}"))?;
@@ -143,7 +143,10 @@ fn query_cursor_and_monitor() -> Result<(f32, f32, Option<MonitorRect>), String>
 }
 
 fn query_monitor_rect(mon_name: &str) -> Option<MonitorRect> {
-    let out = Command::new("mmsg").args(["get", "all-monitors"]).output().ok()?;
+    let out = crate::mango_ipc::mmsg_command()
+        .args(["get", "all-monitors"])
+        .output()
+        .ok()?;
     let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
     let mons = val.get("monitors")?.as_array()?;
     let target = mons
