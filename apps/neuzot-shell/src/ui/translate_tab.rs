@@ -34,22 +34,39 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
         .is_some_and(|u| std::time::Instant::now() < u)
         && domain.drawer.copied_msg_idx.is_none();
     let btn_gap = 6.0 * s;
-    let ctrl_fs = 11.0 * s * ui;
+    let ctrl_fs = 11.2 * s * ui;
+    let is_light = domain.theme.theme.is_light > 0.5;
+    let hairline = if is_light {
+        [0.0, 0.0, 0.0, 0.08]
+    } else {
+        [1.0, 1.0, 1.0, 0.08]
+    };
+    let raycast_card_bg = if is_light {
+        [0.0, 0.0, 0.0, 0.03]
+    } else {
+        [1.0, 1.0, 1.0, 0.035]
+    };
+    let raycast_card_bd = if is_light {
+        [0.0, 0.0, 0.0, 0.10]
+    } else {
+        [1.0, 1.0, 1.0, 0.11]
+    };
 
-    let mode_label = domain.translate.force_mode.drawer_label();
-    let lang_label = domain.translate.force_target.drawer_label();
-    let tone_label = domain.translate.tone.drawer_label();
+    // Row 1: Raycast-style quiet borderless language/mode/tone selectors (zero box clutter)
+    let mode_label = format!("{} ▾", domain.translate.force_mode.drawer_label());
+    let lang_label = format!("{} ▾", domain.translate.force_target.drawer_label());
+    let tone_label = format!("{} ▾", domain.translate.tone.drawer_label());
     let alt_label = if domain.translate.alt_mode { "3안" } else { "1안" };
-    let dict_label = format!("사전({})", domain.translate.glossary.len());
+    let dict_label = format!("사전 {}", domain.translate.glossary.len());
     let r1_gap = 4.0 * s;
-    let r1_weights = [1.30_f32, 1.02, 1.15, 0.65, 1.00];
+    let r1_weights = [1.30_f32, 1.06, 1.15, 0.62, 0.96];
     let w_sum: f32 = r1_weights.iter().sum();
     let r1_avail = (avail_w - r1_gap * 4.0).max(160.0 * s);
     let mut r1_x = body_x;
     for (idx, (lbl, act, active_btn)) in [
-        (mode_label, ClickAction::TranslateToggleMode, false),
-        (lang_label, ClickAction::TranslateCycleTarget, false),
-        (tone_label, ClickAction::TranslateCycleTone, false),
+        (mode_label.as_str(), ClickAction::TranslateToggleMode, false),
+        (lang_label.as_str(), ClickAction::TranslateCycleTarget, false),
+        (tone_label.as_str(), ClickAction::TranslateCycleTone, false),
         (
             alt_label,
             ClickAction::TranslateToggleAlt,
@@ -66,45 +83,61 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
     {
         let bw = r1_avail * (r1_weights[idx] / w_sum);
         ui_frame.button_styled(
-            ButtonStyle::Subtle,
+            ButtonStyle::Ghost,
             r1_x,
             body_y,
             bw,
             ctrl_h,
-            ctrl_h * 0.5,
+            6.0 * s,
             lbl,
-            (ctrl_fs * 0.84).max(8.5 * s),
+            (ctrl_fs * 0.88).max(9.0 * s),
             if active_btn {
-                domain.theme.theme.text_success
+                domain.theme.theme.text_accent
             } else {
-                domain.theme.theme.text_primary
+                domain.theme.theme.text_secondary
             },
             active_btn,
             false,
-            true,
+            active_btn,
             act,
         );
         r1_x += bw + r1_gap;
     }
 
-    let r2_y = body_y + ctrl_h + row_gap;
-    let run_label = if domain.translate.running { "Stop" } else { "Trans" };
+    // Subtle 1px hairline separating selector bar from action bar
+    let div_y = body_y + ctrl_h + 3.0 * s;
+    ui_frame.surface(
+        body_x,
+        div_y,
+        avail_w,
+        1.0 * s,
+        0.0,
+        0.0,
+        hairline,
+        [0.0; 4],
+        0.0,
+        0.0,
+    );
+
+    // Row 2: Ghost utilities on left + single crisp Primary CTA & Copy icon on right
+    let r2_y = div_y + 5.0 * s;
+    let run_label = if domain.translate.running { "Stop" } else { "Translate" };
     let raw_widths = [
+        44.0 * s * ui,
         46.0 * s * ui,
-        50.0 * s * ui,
-        58.0 * s * ui,
+        56.0 * s * ui,
+        66.0 * s * ui,
         74.0 * s * ui,
-        62.0 * s * ui,
         ctrl_h,
     ];
     let raw_sum: f32 = raw_widths.iter().sum();
     let fit = ((avail_w - btn_gap * 5.0).max(180.0 * s) / raw_sum).min(1.0);
-    let r2_fs = (10.8 * s * ui * fit).max(8.8 * s);
+    let r2_fs = (10.8 * s * ui * fit).max(9.0 * s);
     let mut cur_bx = body_x;
     for (i, (label, act, is_accent, is_copy_icon)) in [
         ("Clear", ClickAction::TranslateClear, false, false),
         ("Paste", ClickAction::TranslatePaste, false, false),
-        ("Swap ⇅", ClickAction::TranslateSwap, false, false),
+        ("⇄ Swap", ClickAction::TranslateSwap, false, false),
         ("Deep ↻", ClickAction::TranslateRetryDeep, false, false),
         (run_label, ClickAction::TranslateRun, true, false),
         ("", ClickAction::TranslateCopy, false, true),
@@ -121,7 +154,6 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
             };
             ui_frame.animated_copy_button(cur_bx, r2_y, ctrl_h, cp_t, act);
         } else if is_accent && domain.translate.running {
-            // 21st.dev Progress Button DNA: 실행 중 부드러운 펄스 + 위험/중지 컬러 필
             let hov_f = ui_frame.hover_factor(act, false);
             let pulse = 0.5 + 0.5 * (domain.drawer.anim_clock * 5.0).sin();
             let mut danger_bg = domain.theme.theme.danger;
@@ -131,7 +163,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                 r2_y,
                 bw,
                 ctrl_h,
-                ctrl_h * 0.5,
+                7.0 * s,
                 0.0,
                 danger_bg,
                 domain.theme.theme.danger,
@@ -156,12 +188,12 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
             let btn_color = if is_accent {
                 domain.theme.theme.text_accent
             } else {
-                domain.theme.theme.text_primary
+                domain.theme.theme.text_secondary
             };
             let style = if is_accent {
                 ButtonStyle::Primary
             } else {
-                ButtonStyle::Secondary
+                ButtonStyle::Ghost
             };
             ui_frame.button_styled(
                 style,
@@ -169,7 +201,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                 r2_y,
                 bw,
                 ctrl_h,
-                if is_accent { ctrl_h * 0.5 } else { ui_frame.radius_sm },
+                7.0 * s,
                 label,
                 r2_fs,
                 btn_color,
@@ -181,6 +213,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
         }
         cur_bx += bw + btn_gap;
     }
+    let _ = (row_gap, glass_card_bg);
 
     let src_y = r2_y + ctrl_h + (8.0 * s);
     if domain.translate.glossary_open {
@@ -306,17 +339,17 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
         } else {
             120.0 * s * ui.min(1.2)
         };
-        let src_fs = 12.5 * s * ui;
+        let src_fs = 13.5 * s * ui;
         ui_frame.surface(
             body_x,
             src_y,
             avail_w,
             src_h,
-            ui_frame.radius_md,
-            ui_frame.border_w,
-            glass_card_bg,
-            domain.theme.theme.hairline_border,
-            domain.drawer.anim_focus_t,
+            10.0 * s,
+            1.0 * s,
+            raycast_card_bg,
+            raycast_card_bd,
+            0.0,
             0.0,
         );
         capsules.extend(ui_frame.capsules.drain(..));
@@ -336,10 +369,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
             src_fs,
         ));
         let (src_disp, src_cursor_byte) = if src_is_empty {
-            (
-                "번역할 텍스트 입력... (Enter 줄바꿈, Enter 2회 번역)".to_string(),
-                0,
-            )
+            ("Type or paste text to translate...".to_string(), 0)
         } else {
             rice_input::format_input_text(
                 &domain.translate.input.text,

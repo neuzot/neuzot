@@ -752,15 +752,19 @@ impl TranslatePopup {
         let is_wiki = self.is_wiki();
         self.hitboxes.clear();
 
-        let mut panel_bg = theme.bg_base;
-        panel_bg[3] = panel_bg[3].max(0.92);
+        // Raycast-faithful translucent frosted glass (MangoWC blur_layer=1)
+        let panel_bg = if theme.is_light > 0.5 {
+            [0.92, 0.92, 0.94, 0.80]
+        } else {
+            [0.011, 0.012, 0.016, 0.78]
+        };
         let gold_hl = [0.96, 0.77, 0.33, 0.85];
         let rim_border = if self.saved_in_mydic && is_wiki {
             gold_hl
         } else if theme.is_light > 0.5 {
             [0.0, 0.0, 0.0, 0.14]
         } else {
-            [1.0, 1.0, 1.0, 0.16]
+            [1.0, 1.0, 1.0, 0.14]
         };
         let footer_fs = (self.font_size * 0.48).clamp(12.0, 15.0) * s;
         let footer_h = (footer_fs * 1.65).max(26.0 * s);
