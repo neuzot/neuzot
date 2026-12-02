@@ -1,0 +1,508 @@
+use std::collections::HashMap;
+use std::env;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicU32, Ordering},
+    mpsc,
+};
+use std::thread;
+
+use crate::paths;
+
+/// Declarative subprocess invocation built by service providers (`AiBackend`, `TranslateProvider`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+    pub env: Vec<(String, String)>,
+}
+
+/// Environment & config paths injected into service providers (mockable in unit tests).
+#[derive(Debug, Clone)]
+pub struct ProviderEnv {
+    pub secrets_path: Option<PathBuf>,
+    pub agy_home: PathBuf,
+    pub agy_model: String,
+    pub papago_dir: PathBuf,
+    pub node_bin: Option<PathBuf>,
+    pub has_trans: bool,
+}
+
+impl ProviderEnv {
+    pub fn from_system() -> Self {
+        let agy_home = paths::data_home().join("rice-shell/agy-home");
+        let _ = fs::create_dir_all(&agy_home);
+        Self {
+            secrets_path: resolve_config_file("secrets.env"),
+            agy_home,
+            agy_model: load_agy_model(),
+            papago_dir: paths::data_home().join("rice-shell/papago"),
+            node_bin: find_node_binary(),
+            has_trans: command_exists("trans"),
+        }
+    }
+}
+
+/// Resolves a rice-shell config file from `$HOME/.config/rice-shell`.
+pub fn resolve_config_file(filename: &str) -> Option<PathBuf> {
+    let primary = paths::rice_config_file(filename);
+    if primary.is_file() {
+        return Some(primary);
+    }
+    let fallback = paths::home_dir().join(".config/rice-shell").join(filename);
+    if fallback != primary && fallback.is_file() {
+        return Some(fallback);
+    }
+    None
+}
+
+pub fn load_cli_backend() -> String {
+    crate::config::load_app_config().ai.backend
+}
+
+pub fn load_agy_model() -> String {
+    crate::config::load_app_config().ai.agy_model
+}
+
+pub fn command_exists(bin: &str) -> bool {
+    let Ok(path_var) = env::var("PATH") else {
+        return false;
+    };
+    env::split_paths(&path_var).any(|dir| dir.join(bin).is_file())
+}
+
+pub fn find_node_binary() -> Option<PathBuf> {
+    if let Ok(path_var) = env::var("PATH") {
+        for dir in env::split_paths(&path_var) {
+            let p = dir.join("node");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    let fnm_dir = paths::data_home().join("fnm");
+    if let Ok(entries) = fs::read_dir(&fnm_dir) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join("installation/bin/node");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let legacy_fnm = paths::home_dir().join(".local/share/fnm/node-versions");
+    if let Ok(entries) = fs::read_dir(legacy_fnm) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join("installation/bin/node");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_secrets_env(raw: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let body = trimmed.strip_prefix("export ").unwrap_or(trimmed).trim();
+        if let Some((k, v)) = body.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            let unquoted = val
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .unwrap_or(val);
+            if !key.is_empty() {
+                pairs.push((key.to_string(), unquoted.to_string()));
+            }
+        }
+    }
+    pairs
+}
+
+fn apply_secrets_env(cmd: &mut Command, secrets_path: Option<&Path>) {
+    let Some(path) = secrets_path else {
+        return;
+    };
+    let Ok(raw) = fs::read_to_string(path) else {
+        return;
+    };
+    for (k, v) in parse_secrets_env(&raw) {
+        cmd.env(k, v);
+    }
+}
+
+/// Parses the `starttime` field (22nd, index 19 after `)`) from `/proc/<pid>/stat`.
+/// `comm` may contain spaces and parentheses, so split after its final `)`.
+fn start_time_from_stat(stat: &str) -> Option<u64> {
+    let fields = stat.rsplit_once(')')?.1.trim_start();
+    fields.split_whitespace().nth(19)?.parse().ok()
+}
+
+fn process_start_time(pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    start_time_from_stat(&stat)
+}
+
+/// Identity of children spawned by this process, keyed by PID. A PID alone is
+/// not enough: it can be recycled after the child exits.
+fn process_registry() -> &'static Mutex<HashMap<u32, u64>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<u32, u64>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_child(pid: u32) {
+    if let Some(start_time) = process_start_time(pid)
+        && let Ok(mut registry) = process_registry().lock()
+    {
+        registry.insert(pid, start_time);
+    }
+}
+
+fn unregister_child(pid: u32) {
+    if let Ok(mut registry) = process_registry().lock() {
+        registry.remove(&pid);
+    }
+}
+
+fn child_identity_matches(pid: u32) -> bool {
+    let Some(start_time) = process_start_time(pid) else {
+        return false;
+    };
+    process_registry()
+        .lock()
+        .is_ok_and(|registry| registry.get(&pid) == Some(&start_time))
+}
+
+/// Terminates only a process this shell spawned and whose PID still denotes
+/// that same process. Never spawns an external `kill` helper.
+pub fn kill_pid(pid_slot: &Arc<AtomicU32>) {
+    let pid = pid_slot.swap(0, Ordering::SeqCst);
+    if pid == 0 {
+        return;
+    }
+    if child_identity_matches(pid) {
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+    }
+    unregister_child(pid);
+}
+
+pub fn read_clipboard(primary: bool) -> String {
+    let args: &[&str] = if primary {
+        &["--primary", "--no-newline"]
+    } else {
+        &["--no-newline"]
+    };
+    let Ok(out) = Command::new("wl-paste").args(args).output() else {
+        return String::new();
+    };
+    if out.status.success() {
+        String::from_utf8_lossy(&out.stdout).to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Copies text via `wl-copy` on a detached worker. `wl-copy` can outlive the
+/// call while it owns the selection, so never block the Wayland event loop on
+/// it. Errors are intentionally ignored (best effort, same as before).
+pub fn copy_to_clipboard(text: &str) {
+    let text = text.to_string();
+    thread::spawn(move || {
+        if let Ok(mut child) = Command::new("wl-copy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+        }
+    });
+}
+
+fn read_stream_utf8_chunks<R, F>(mut reader: R, mut on_chunk: F) -> String
+where
+    R: Read,
+    F: FnMut(String),
+{
+    let mut all = String::new();
+    let mut buf = [0u8; 4096];
+    let mut pending = Vec::new();
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                pending.extend_from_slice(&buf[..n]);
+                let valid_len = match std::str::from_utf8(&pending) {
+                    Ok(s) => s.len(),
+                    Err(e) => {
+                        if e.error_len().is_none() {
+                            e.valid_up_to()
+                        } else {
+                            let lossy = String::from_utf8_lossy(&pending).into_owned();
+                            pending.clear();
+                            if !lossy.is_empty() {
+                                all.push_str(&lossy);
+                                on_chunk(lossy);
+                            }
+                            continue;
+                        }
+                    }
+                };
+                if valid_len > 0 {
+                    let chunk = String::from_utf8_lossy(&pending[..valid_len]).into_owned();
+                    pending.drain(..valid_len);
+                    all.push_str(&chunk);
+                    on_chunk(chunk);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    if !pending.is_empty() {
+        let tail = String::from_utf8_lossy(&pending).into_owned();
+        all.push_str(&tail);
+        on_chunk(tail);
+    }
+    all
+}
+
+/// Shared background streaming subprocess runner with optional live `stdin` channel and `stderr` streaming.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_streaming_command_with_io<FOut, FErr, FDone>(
+    spec: CommandSpec,
+    secrets_path: Option<PathBuf>,
+    label: &'static str,
+    pid_slot: Arc<AtomicU32>,
+    stdin_rx: Option<mpsc::Receiver<String>>,
+    mut on_stdout: FOut,
+    mut on_stderr: Option<FErr>,
+    on_done: FDone,
+) where
+    FOut: FnMut(String) + Send + 'static,
+    FErr: FnMut(String) + Send + 'static,
+    FDone: FnOnce(bool, Option<String>) + Send + 'static,
+{
+    thread::spawn(move || {
+        let mut cmd = Command::new(&spec.program);
+        cmd.args(&spec.args);
+        if let Some(ref cwd) = spec.cwd {
+            cmd.current_dir(cwd);
+        }
+        for (k, v) in &spec.env {
+            cmd.env(k, v);
+        }
+        apply_secrets_env(&mut cmd, secrets_path.as_deref());
+        cmd.env("NO_COLOR", "1")
+            .env("TERM", "dumb")
+            .stdin(if stdin_rx.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let Ok(mut child) = cmd.spawn() else {
+            on_done(false, Some(format!("Failed to spawn {label} process")));
+            return;
+        };
+
+        let child_pid = child.id();
+        register_child(child_pid);
+        pid_slot.store(child_pid, Ordering::SeqCst);
+
+        if let (Some(rx), Some(mut stdin)) = (stdin_rx, child.stdin.take()) {
+            thread::spawn(move || {
+                for line in rx {
+                    if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        let stderr_handle = child.stderr.take().map(|stderr| {
+            thread::spawn(move || {
+                read_stream_utf8_chunks(stderr, |chunk| {
+                    if let Some(ref mut cb) = on_stderr {
+                        cb(chunk);
+                    }
+                })
+            })
+        });
+
+        if let Some(stdout) = child.stdout.take() {
+            read_stream_utf8_chunks(stdout, |chunk| {
+                on_stdout(chunk);
+            });
+        }
+
+        let status = child.wait();
+        let _ = pid_slot.compare_exchange(child_pid, 0, Ordering::SeqCst, Ordering::SeqCst);
+        unregister_child(child_pid);
+
+        let stderr_text = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+
+        let mut err_msg = None;
+        let ok = match status {
+            Ok(s) if s.success() => true,
+            Ok(s) => {
+                if !stderr_text.trim().is_empty() {
+                    err_msg = Some(stderr_text.trim().to_string());
+                } else {
+                    err_msg = Some(format!("{label} exited with status {s}"));
+                }
+                false
+            }
+            Err(e) => {
+                err_msg = Some(e.to_string());
+                false
+            }
+        };
+
+        on_done(ok, err_msg);
+    });
+}
+
+/// Shared background streaming subprocess runner used by translation and non-interactive services.
+pub fn spawn_streaming_command<FChunk, FDone>(
+    spec: CommandSpec,
+    secrets_path: Option<PathBuf>,
+    label: &'static str,
+    pid_slot: Arc<AtomicU32>,
+    on_chunk: FChunk,
+    on_done: FDone,
+) where
+    FChunk: FnMut(String) + Send + 'static,
+    FDone: FnOnce(bool, Option<String>) + Send + 'static,
+{
+    spawn_streaming_command_with_io(
+        spec,
+        secrets_path,
+        label,
+        pid_slot,
+        None,
+        on_chunk,
+        None::<fn(String)>,
+        on_done,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proc_stat_start_time_survives_comm_with_spaces() {
+        // Typical /proc/<pid>/stat: pid (comm) state ppid ... itrealvalue starttime ...
+        let stat = "123 (my weird (comm)) S 1 2 3 4 -1 4194304 10 0 2 0 5 3 0 0 20 0 1 0 987654 0 0";
+        assert_eq!(start_time_from_stat(stat), Some(987654));
+        assert_eq!(start_time_from_stat("123 (comm) S 1 2"), None);
+    }
+
+    #[test]
+    fn parse_secrets_env_handles_export_quotes_and_comments() {
+        let raw = r#"
+            # comment
+            export API_KEY="secret-123"
+            OTHER='val=with=eq'
+            PLAIN=42
+            INVALID_LINE
+        "#;
+        let pairs = parse_secrets_env(raw);
+        assert_eq!(
+            pairs,
+            vec![
+                ("API_KEY".into(), "secret-123".into()),
+                ("OTHER".into(), "val=with=eq".into()),
+                ("PLAIN".into(), "42".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn streaming_command_with_io_injects_stdin_and_streams_stderr() {
+        let (stdin_tx, stdin_rx) = mpsc::channel();
+        let (ev_tx, ev_rx) = mpsc::channel::<(&'static str, String)>();
+        let pid_slot = Arc::new(AtomicU32::new(0));
+
+        let spec = CommandSpec {
+            program: PathBuf::from("sh"),
+            args: vec![
+                "-c".into(),
+                "printf 'Please visit https://accounts.google.com/o/oauth2/auth\\nEnter authorization code: ' >&2; read code; printf 'AUTH_OK:%s\\n' \"$code\"".into(),
+            ],
+            cwd: None,
+            env: Vec::new(),
+        };
+
+        let tx_out = ev_tx.clone();
+        let tx_err = ev_tx.clone();
+        spawn_streaming_command_with_io(
+            spec,
+            None,
+            "TestCLI",
+            Arc::clone(&pid_slot),
+            Some(stdin_rx),
+            move |chunk| {
+                let _ = tx_out.send(("stdout", chunk));
+            },
+            Some(move |chunk| {
+                let _ = tx_err.send(("stderr", chunk));
+            }),
+            move |ok, err| {
+                let _ = ev_tx.send(("done", format!("{ok}:{err:?}")));
+            },
+        );
+
+        let mut stderr_seen = String::new();
+        let mut stdout_seen = String::new();
+        let mut injected = false;
+        let mut done_status = None;
+
+        for _ in 0..20 {
+            let Ok((kind, data)) = ev_rx.recv_timeout(std::time::Duration::from_secs(3)) else {
+                break;
+            };
+            match kind {
+                "stderr" => {
+                    stderr_seen.push_str(&data);
+                    if !injected && stderr_seen.contains("Enter authorization code:") {
+                        stdin_tx.send("4/0A-test-oauth-code\n".to_string()).unwrap();
+                        injected = true;
+                    }
+                }
+                "stdout" => stdout_seen.push_str(&data),
+                "done" => {
+                    done_status = Some(data);
+                    break;
+                }
+                _ => {}
+            }
+        }
+
+        assert!(injected, "stderr prompt was not received before EOF: {stderr_seen:?}");
+        assert!(stdout_seen.contains("AUTH_OK:4/0A-test-oauth-code"), "stdout={stdout_seen:?}");
+        assert_eq!(done_status.as_deref(), Some("true:None"));
+        assert_eq!(pid_slot.load(Ordering::SeqCst), 0);
+    }
+}

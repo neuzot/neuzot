@@ -1,0 +1,37 @@
+//! Non-domain runtime state: Wayland/wgpu handles, overlay surfaces and channels.
+//!
+//! Keeping this separate from `DomainState` makes the reducer boundary
+//! explicit: `reduce` only ever receives `&mut DomainState`. `AppState`
+//! dereferences to `ShellRuntime` so existing call sites keep using
+//! `state.wl` / `state.osd` without leaking runtime handles into the domain
+//! model. Declaration order is significant: GPU surfaces must be dropped
+//! before the Wayland handles they were created from.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc;
+
+use smithay_client_toolkit::reexports::calloop::channel;
+
+use crate::app::ClipboardRequestKind;
+use crate::ipc::IpcCommand;
+use crate::osd::VolumeOsd;
+use crate::renderer::GlassRenderer;
+use crate::services::ai_backend::AiEvent;
+use crate::tr_popup::TranslatePopup;
+use crate::wayland::WaylandHandles;
+
+pub(crate) struct ShellRuntime {
+    pub(crate) renderer: Option<GlassRenderer>,
+    pub(crate) osd: VolumeOsd,
+    pub(crate) tr_popup: TranslatePopup,
+    pub(crate) wl: WaylandHandles,
+    pub(crate) pending_drawer_close: bool,
+    pub(crate) drawer_watch_active: Arc<AtomicBool>,
+    pub(crate) ai_tx: channel::Sender<AiEvent>,
+    pub(crate) ai_stdin_tx: Option<mpsc::Sender<String>>,
+    pub(crate) ipc_tx: channel::Sender<IpcCommand>,
+    pub(crate) clipboard_requests: HashMap<u64, ClipboardRequestKind>,
+    pub(crate) clipboard_next_id: u64,
+}

@@ -1,0 +1,418 @@
+use std::time::{Duration, Instant};
+
+use crate::state::TabId;
+use crate::ui::{ClickAction, HitBox};
+
+pub const DRAWER_WIDTH: u32 = 440;
+pub const CHEATSHEET_WIDTH: u32 = 1360;
+pub const CHEATSHEET_HEIGHT: u32 = 780;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceMode {
+    None,
+    Drawer,
+    Cheatsheet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DrawerSide {
+    Left,
+    #[default]
+    Right,
+}
+
+impl DrawerSide {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "left" => Self::Left,
+            _ => Self::Right,
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct OutputTextBox {
+    pub card_idx: usize,
+    pub text: String,
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub bottom: f32,
+    pub font_size: f32,
+    pub clip_top: f32,
+    pub clip_bottom: f32,
+}
+
+pub struct DrawerWindowState {
+    pub width: u32,
+    pub height: u32,
+    pub scale: i32,
+    pub font_size: f32,
+    pub drawer_width: u32,
+    pub width_preset: u8,
+    pub side: DrawerSide,
+    pub configured: bool,
+    pub surface_mode: SurfaceMode,
+    pub drawer_focused: bool,
+    pub active_tab: TabId,
+    pub should_quit: bool,
+    pub dirty: bool,
+
+    // Transient UI feedback
+    pub copied_feedback_until: Option<Instant>,
+    pub copied_msg_idx: Option<usize>,
+    pub copied_code_block: Option<(usize, usize)>,
+
+    // Animations & cursor blink
+    pub hovered_action: Option<ClickAction>,
+    pub anim_tab_pos: f32,
+    pub anim_tab_vel: f32,
+    pub anim_hover_t: f32,
+    pub anim_focus_t: f32,
+    pub anim_ai_scroll_px: f32,
+    pub anim_hist_page: f32,
+    pub anim_app_sel_vis: f32,
+    pub anim_menu_t: f32,
+    pub anim_cmd_palette_t: f32,
+    pub anim_copy_t: f32,
+    pub anim_apps_view_t: f32,
+    pub anim_clock: f32,
+    pub anim_ai_gen_started: Option<Instant>,
+    pub anim_hero_scramble_epoch: Instant,
+    pub anim_last_tick: Instant,
+    pub cursor_blink_epoch: Instant,
+    pub cursor_visible: bool,
+
+    // Selection & layout interaction state
+    pub mouse_selecting: bool,
+    pub active_input_box: Option<(f32, f32, f32, f32, f32)>,
+    pub output_text_boxes: Vec<OutputTextBox>,
+    pub output_sel: Option<(usize, usize, usize)>,
+    pub output_selecting: bool,
+    pub submit_armed: bool,
+    pub hitboxes: Vec<HitBox>,
+
+    // Menus & modals
+    pub menu_open: bool,
+    pub info_modal_open: bool,
+    pub settings_modal_open: bool,
+    pub settings_word_input: String,
+    pub settings_word_editing: Option<usize>,
+    pub settings_word_focused: bool,
+}
+
+impl DrawerWindowState {
+    pub fn new(font_size: f32, drawer_width: u32, width_preset: u8) -> Self {
+        let now = Instant::now();
+        Self {
+            width: DRAWER_WIDTH,
+            height: 1080,
+            scale: 1,
+            font_size,
+            drawer_width,
+            width_preset,
+            side: DrawerSide::Right,
+            configured: false,
+            surface_mode: SurfaceMode::None,
+            drawer_focused: true,
+            active_tab: TabId::Ai,
+            should_quit: false,
+            dirty: false,
+            copied_feedback_until: None,
+            copied_msg_idx: None,
+            copied_code_block: None,
+            hovered_action: None,
+            anim_tab_pos: 0.0,
+            anim_tab_vel: 0.0,
+            anim_hover_t: 0.0,
+            anim_focus_t: 1.0,
+            anim_ai_scroll_px: 0.0,
+            anim_hist_page: 0.0,
+            anim_app_sel_vis: 0.0,
+            anim_menu_t: 0.0,
+            anim_cmd_palette_t: 0.0,
+            anim_copy_t: 0.0,
+            anim_apps_view_t: 0.0,
+            anim_clock: 0.0,
+            anim_ai_gen_started: None,
+            anim_hero_scramble_epoch: now,
+            anim_last_tick: now,
+            cursor_blink_epoch: now,
+            cursor_visible: true,
+            mouse_selecting: false,
+            active_input_box: None,
+            output_text_boxes: Vec::new(),
+            output_sel: None,
+            output_selecting: false,
+            submit_armed: false,
+            hitboxes: Vec::new(),
+            menu_open: false,
+            info_modal_open: false,
+            settings_modal_open: false,
+            settings_word_input: String::new(),
+            settings_word_editing: None,
+            settings_word_focused: false,
+        }
+    }
+
+    pub fn effective_width(&self) -> u32 {
+        match self.width_preset {
+            1 => 900,
+            2 => 1400,
+            _ => self.drawer_width,
+        }
+    }
+
+    pub fn ipc_state_str(&self) -> &'static str {
+        if self.surface_mode != SurfaceMode::Drawer {
+            "closed"
+        } else if self.drawer_focused {
+            "focused"
+        } else {
+            "open"
+        }
+    }
+
+    pub fn with_side(mut self, side: DrawerSide) -> Self {
+        self.side = side;
+        self
+    }
+
+    pub fn disarm_submit(&mut self) {
+        if self.submit_armed {
+            self.submit_armed = false;
+            self.dirty = true;
+        }
+    }
+
+    pub fn clear_output_selection(&mut self) {
+        self.output_sel = None;
+        self.output_selecting = false;
+    }
+
+    pub fn reset_cursor_blink(&mut self) {
+        self.cursor_blink_epoch = Instant::now();
+        self.cursor_visible = true;
+    }
+
+    pub fn set_copied_feedback(&mut self, msg_idx: Option<usize>) {
+        self.copied_feedback_until = Some(Instant::now() + Duration::from_millis(1200));
+        self.copied_msg_idx = msg_idx;
+        self.copied_code_block = None;
+        self.anim_copy_t = 0.0;
+        self.anim_last_tick = Instant::now();
+        self.dirty = true;
+    }
+
+    pub fn set_copied_code_feedback(&mut self, msg_idx: usize, block_idx: usize) {
+        self.copied_feedback_until = Some(Instant::now() + Duration::from_millis(1200));
+        self.copied_msg_idx = None;
+        self.copied_code_block = Some((msg_idx, block_idx));
+        self.anim_copy_t = 0.0;
+        self.anim_last_tick = Instant::now();
+        self.dirty = true;
+    }
+
+    pub fn step_animations(
+        &mut self,
+        ai_scroll: usize,
+        output_font_size: f32,
+        hist_page: usize,
+        app_sel_vis: usize,
+        ai_generating: bool,
+        ai_stream_fading: bool,
+        ai_empty_hero: bool,
+        ai_hero_loop: bool,
+        translate_running: bool,
+        ai_cmd_palette_open: bool,
+        apps_is_grid: bool,
+    ) -> bool {
+        let now = Instant::now();
+        let dt = (now - self.anim_last_tick).as_secs_f32().clamp(0.001, 0.05);
+        self.anim_last_tick = now;
+
+        let target_tab = self.active_tab.index() as f32;
+        let target_hover = if self.hovered_action.is_some() { 1.0 } else { 0.0 };
+        let target_focus = if self.drawer_focused { 1.0 } else { 0.0 };
+        let target_hist = hist_page as f32;
+        let target_app_sel = app_sel_vis as f32;
+
+        let hover_alpha = 1.0 - (-24.0 * dt).exp();
+        let focus_alpha = 1.0 - (-18.0 * dt).exp();
+        let scroll_alpha = 1.0 - (-22.0 * dt).exp();
+        let morph_alpha = 1.0 - (-20.0 * dt).exp();
+        let sel_alpha = 1.0 - (-26.0 * dt).exp();
+
+        let mut animating = false;
+
+        // 1. Critically-damped spring for Fade Slide Tabs (stiffness ~380, damping ~38)
+        let tab_diff = target_tab - self.anim_tab_pos;
+        if tab_diff.abs() > 0.0015 || self.anim_tab_vel.abs() > 0.005 {
+            let accel = tab_diff * 380.0 - self.anim_tab_vel * 38.0;
+            self.anim_tab_vel += accel * dt;
+            self.anim_tab_pos += self.anim_tab_vel * dt;
+            animating = true;
+        } else {
+            self.anim_tab_pos = target_tab;
+            self.anim_tab_vel = 0.0;
+        }
+
+        // 2. Morphing Page Dots smooth interpolation
+        let hist_diff = target_hist - self.anim_hist_page;
+        if hist_diff.abs() > 0.002 {
+            self.anim_hist_page += hist_diff * morph_alpha;
+            animating = true;
+        } else {
+            self.anim_hist_page = target_hist;
+        }
+
+        // 3. Apps Tab shared-layout selection pill glide
+        let sel_diff = target_app_sel - self.anim_app_sel_vis;
+        if sel_diff.abs() > 0.002 {
+            self.anim_app_sel_vis += sel_diff * sel_alpha;
+            animating = true;
+        } else {
+            self.anim_app_sel_vis = target_app_sel;
+        }
+
+        // 3.5. Animated Dropdown smooth expand / collapse (Emerald UI / 21st.dev)
+        let target_menu = if self.menu_open { 1.0 } else { 0.0 };
+        let menu_alpha = 1.0 - (-22.0 * dt).exp();
+        let menu_diff = target_menu - self.anim_menu_t;
+        if menu_diff.abs() > 0.003 {
+            self.anim_menu_t += menu_diff * menu_alpha;
+            animating = true;
+        } else {
+            self.anim_menu_t = target_menu;
+        }
+
+        // 3.6. Animated AI Chat command palette smooth expand / collapse
+        let target_cmd = if ai_cmd_palette_open { 1.0 } else { 0.0 };
+        let cmd_diff = target_cmd - self.anim_cmd_palette_t;
+        if cmd_diff.abs() > 0.003 {
+            self.anim_cmd_palette_t += cmd_diff * menu_alpha;
+            animating = true;
+        } else {
+            self.anim_cmd_palette_t = target_cmd;
+        }
+
+        // 3.7. Animated Copy Icon spring morph (copy icon <-> green check circle)
+        let target_copy = if self.copied_feedback_until.is_some_and(|u| now < u) {
+            1.0
+        } else {
+            0.0
+        };
+        let copy_alpha = 1.0 - (-24.0 * dt).exp();
+        let copy_diff = target_copy - self.anim_copy_t;
+        if copy_diff.abs() > 0.003 {
+            self.anim_copy_t += copy_diff * copy_alpha;
+            animating = true;
+        } else {
+            self.anim_copy_t = target_copy;
+        }
+
+        // 3.8. Intent UI Toggle Group (Grid / List) smooth sliding highlight
+        let target_view = if apps_is_grid { 1.0 } else { 0.0 };
+        let view_diff = target_view - self.anim_apps_view_t;
+        if view_diff.abs() > 0.003 {
+            self.anim_apps_view_t += view_diff * copy_alpha;
+            animating = true;
+        } else {
+            self.anim_apps_view_t = target_view;
+        }
+
+        // 4. Live Agent Progress / Progress Button clock (only runs while active!)
+        if ai_generating {
+            if self.anim_ai_gen_started.is_none() {
+                self.anim_ai_gen_started = Some(now);
+            }
+        } else {
+            self.anim_ai_gen_started = None;
+        }
+        let hero_elapsed = now.duration_since(self.anim_hero_scramble_epoch).as_secs_f32();
+        let hero_scrambling = self.active_tab == TabId::Ai
+            && ai_empty_hero
+            && hero_elapsed >= 1.5
+            && {
+                let active_t = hero_elapsed - 1.5;
+                if ai_hero_loop {
+                    (active_t % 5.0) < 1.05
+                } else {
+                    active_t < 1.05
+                }
+            };
+        let tab_active_clock = (self.active_tab == TabId::Ai && (ai_generating || ai_stream_fading))
+            || (self.active_tab == TabId::Translate && translate_running)
+            || hero_scrambling;
+        if tab_active_clock {
+            self.anim_clock = (self.anim_clock + dt) % 3600.0;
+            animating = true;
+        }
+
+        let hover_diff = target_hover - self.anim_hover_t;
+        if hover_diff.abs() > 0.002 {
+            self.anim_hover_t += hover_diff * hover_alpha;
+            animating = true;
+        } else {
+            self.anim_hover_t = target_hover;
+        }
+
+        let focus_diff = target_focus - self.anim_focus_t;
+        if focus_diff.abs() > 0.002 {
+            self.anim_focus_t += focus_diff * focus_alpha;
+            animating = true;
+        } else {
+            self.anim_focus_t = target_focus;
+        }
+
+        let s = self.scale.max(1) as f32;
+        let ui = (self.font_size / 13.0).clamp(0.8, 1.8);
+        let line_h = output_font_size * s * ui * 1.25;
+        let target_ai_scroll_px = (ai_scroll as f32) * line_h;
+        let scroll_diff = target_ai_scroll_px - self.anim_ai_scroll_px;
+        if scroll_diff.abs() > 0.5 {
+            self.anim_ai_scroll_px += scroll_diff * scroll_alpha;
+            animating = true;
+        } else {
+            self.anim_ai_scroll_px = target_ai_scroll_px;
+        }
+
+        animating
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn width_presets_and_ipc_state_contract() {
+        let mut d = DrawerWindowState::new(20.0, 520, 0);
+        assert_eq!(d.effective_width(), 520);
+        d.width_preset = 1;
+        assert_eq!(d.effective_width(), 900);
+        d.width_preset = 2;
+        assert_eq!(d.effective_width(), 1400);
+
+        assert_eq!(d.ipc_state_str(), "closed");
+        d.surface_mode = SurfaceMode::Drawer;
+        d.drawer_focused = true;
+        assert_eq!(d.ipc_state_str(), "focused");
+        d.drawer_focused = false;
+        assert_eq!(d.ipc_state_str(), "open");
+    }
+}

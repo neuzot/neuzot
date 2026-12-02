@@ -1,0 +1,22 @@
+[package]
+name = "neuzot-shell"
+version = "0.1.0"
+edition = "2024"
+description = "Lightweight Rust + sctk + wgpu Wayland desktop shell with Liquid Glass theme"
+
+[dependencies]
+bytemuck = { version = "1.21", features = ["derive"] }
+glyphon = "0.12"
+libc = "0.2"
+png = "0.17"
+rusto-rs = "0.4"
+resvg = "0.45"
+pollster = "0.4"
+raw-window-handle = "0.6"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client"] }
+wgpu = "30.0"
+rice-input = { package = "neuzot-input", path = "../../crates/neuzot-input" }

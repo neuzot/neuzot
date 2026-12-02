@@ -1,0 +1,121 @@
+use serde::{Deserialize, Serialize};
+
+pub const APP_CONFIG_SCHEMA: u32 = 2;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiConfig {
+    pub backend: String,
+    pub agy_model: String,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            backend: crate::services::ai_backend::DEFAULT_BACKEND_ID.to_string(),
+            agy_model: "gemini-4-neon-medium".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppsViewModeConfig {
+    List,
+    Grid,
+}
+
+impl Default for AppsViewModeConfig {
+    fn default() -> Self {
+        Self::List
+    }
+}
+
+impl AppsViewModeConfig {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Grid => "grid",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppsConfig {
+    pub view_mode: AppsViewModeConfig,
+}
+
+impl Default for AppsConfig {
+    fn default() -> Self {
+        Self {
+            view_mode: AppsViewModeConfig::List,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TranslateConfig {
+    // Reserved for future config.json integration; popup config stays separate for now.
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub schema_version: u32,
+    #[serde(alias = "cliBackend")]
+    pub ai_backend_legacy: Option<String>,
+    #[serde(alias = "agyModel")]
+    pub agy_model_legacy: Option<String>,
+    pub ai: AiConfig,
+    pub apps: AppsConfig,
+    pub translate: TranslateConfig,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            schema_version: APP_CONFIG_SCHEMA,
+            ai_backend_legacy: None,
+            agy_model_legacy: None,
+            ai: AiConfig::default(),
+            apps: AppsConfig::default(),
+            translate: TranslateConfig::default(),
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn normalize(mut self) -> Self {
+        if self.schema_version == 0 {
+            self.schema_version = APP_CONFIG_SCHEMA;
+        }
+        if let Some(legacy) = self.ai_backend_legacy.take() {
+            let legacy = legacy.trim();
+            if !legacy.is_empty() && !crate::services::ai_backend::is_supported_backend(&self.ai.backend) {
+                self.ai.backend = legacy.to_string();
+            } else if self.ai.backend == crate::services::ai_backend::DEFAULT_BACKEND_ID
+                && crate::services::ai_backend::is_supported_backend(legacy)
+            {
+                self.ai.backend = legacy.to_string();
+            }
+        }
+        if let Some(legacy) = self.agy_model_legacy.take() {
+            let legacy = legacy.trim();
+            if !legacy.is_empty() && self.ai.agy_model.trim().is_empty() {
+                self.ai.agy_model = legacy.to_string();
+            } else if self.ai.agy_model == "gemini-4-neon-medium" && !legacy.is_empty() {
+                // Prefer explicit legacy key when present in old configs.
+                self.ai.agy_model = legacy.to_string();
+            }
+        }
+        if !crate::services::ai_backend::is_supported_backend(&self.ai.backend) {
+            self.ai.backend = crate::services::ai_backend::DEFAULT_BACKEND_ID.to_string();
+        }
+        if self.ai.agy_model.trim().is_empty() {
+            self.ai.agy_model = "gemini-4-neon-medium".to_string();
+        }
+        self
+    }
+}

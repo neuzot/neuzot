@@ -1,0 +1,131 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Returns `$HOME` or falls back to `/tmp`.
+pub(crate) fn home_dir() -> PathBuf {
+    if let Ok(home) = env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return PathBuf::from(home);
+    }
+    PathBuf::from("/tmp")
+}
+
+/// Uses an XDG override only when it is absolute and non-empty, per spec.
+fn xdg_override(value: Option<std::ffi::OsString>, fallback: PathBuf) -> PathBuf {
+    value
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or(fallback)
+}
+
+/// Returns `$XDG_CONFIG_HOME` or `$HOME/.config`.
+pub(crate) fn config_home() -> PathBuf {
+    xdg_override(env::var_os("XDG_CONFIG_HOME"), home_dir().join(".config"))
+}
+
+/// Returns `$XDG_DATA_HOME` or `$HOME/.local/share`.
+pub(crate) fn data_home() -> PathBuf {
+    xdg_override(
+        env::var_os("XDG_DATA_HOME"),
+        home_dir().join(".local/share"),
+    )
+}
+
+/// Returns `$XDG_STATE_HOME` or `$HOME/.local/state`.
+pub(crate) fn state_home() -> PathBuf {
+    xdg_override(
+        env::var_os("XDG_STATE_HOME"),
+        home_dir().join(".local/state"),
+    )
+}
+
+/// Returns `$XDG_RUNTIME_DIR`, then `/run/user/<uid>`, then `/tmp`.
+pub(crate) fn runtime_dir() -> PathBuf {
+    if let Some(dir) = env::var_os("XDG_RUNTIME_DIR")
+        && !dir.is_empty()
+    {
+        let dir = PathBuf::from(dir);
+        if dir.is_absolute() && dir.is_dir() {
+            return dir;
+        }
+    }
+    use std::os::unix::fs::MetadataExt;
+    if let Ok(meta) = fs::metadata("/proc/self") {
+        let dir = PathBuf::from(format!("/run/user/{}", meta.uid()));
+        if dir.is_dir() {
+            return dir;
+        }
+    }
+    PathBuf::from("/tmp")
+}
+
+/// Returns `$HOME/.config/rice-shell/<name>`.
+pub(crate) fn rice_config_file(name: &str) -> PathBuf {
+    config_home().join("rice-shell").join(name)
+}
+
+/// Returns `$HOME/.local/share/rice-shell/<name>`.
+pub(crate) fn rice_data_file(name: &str) -> PathBuf {
+    data_home().join("rice-shell").join(name)
+}
+
+/// Returns `$HOME/.local/state/rice-shell/<name>`.
+pub(crate) fn rice_state_file(name: &str) -> PathBuf {
+    state_home().join("rice-shell").join(name)
+}
+
+/// Returns `$HOME/.config/mango`.
+pub(crate) fn mango_config_dir() -> PathBuf {
+    config_home().join("mango")
+}
+
+/// Returns `$HOME/.config/mango/scripts/<name>`.
+pub(crate) fn mango_script(name: &str) -> PathBuf {
+    mango_config_dir().join("scripts").join(name)
+}
+
+/// Returns `$HOME/.config/KBD`.
+pub(crate) fn kbd_config_dir() -> PathBuf {
+    config_home().join("KBD")
+}
+
+/// Returns `$HOME/.local/bin/<name>`.
+pub(crate) fn bin_tool(name: &str) -> PathBuf {
+    home_dir().join(".local/bin").join(name)
+}
+
+/// Atomically serializes `value` as pretty JSON via a `.json.tmp` sibling file.
+pub(crate) fn atomic_write_json<T: serde::Serialize + ?Sized>(path: &Path, value: &T) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(value) {
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, json).is_ok() {
+            let _ = fs::rename(&tmp, path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn xdg_override_only_accepts_absolute_paths() {
+        let fallback = PathBuf::from("/home/han/.config");
+        assert_eq!(
+            xdg_override(Some(OsString::from("/srv/xdg-config")), fallback.clone()),
+            PathBuf::from("/srv/xdg-config")
+        );
+        assert_eq!(
+            xdg_override(Some(OsString::from("relative")), fallback.clone()),
+            fallback
+        );
+        assert_eq!(xdg_override(None, fallback.clone()), fallback);
+    }
+}

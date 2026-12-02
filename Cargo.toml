@@ -4,6 +4,7 @@ members = [
     "crates/neuzot-proto",
     "crates/neuzot-ui",
     "crates/neuzot-input",
+    "apps/neuzot-shell",
     "apps/neuzot-store",
     "apps/neuzot-portal",
     "apps/neuzot-polkit",

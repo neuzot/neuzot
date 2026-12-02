@@ -1,0 +1,1250 @@
+use crate::ipc::IpcCommand;
+use crate::renderer::{CapsuleInstance, GlassRenderer, TextAlign, TextItem};
+use crate::theme::Theme;
+use serde::{Deserialize, Serialize};
+use smithay_client_toolkit::compositor::CompositorState;
+use smithay_client_toolkit::reexports::calloop::channel::Sender as CalloopSender;
+use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
+use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle};
+use smithay_client_toolkit::shell::WaylandSurface;
+use smithay_client_toolkit::shell::wlr_layer::{
+    Anchor, KeyboardInteractivity, Layer, LayerShell, LayerSurface, LayerSurfaceConfigure,
+};
+use std::ffi::c_void;
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+pub const POPUP_WIDTH: u32 = 640;
+pub const POPUP_HEIGHT: u32 = 320;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PopupTranslateConfig {
+    pub mode: String,         // "auto" | "fast" | "deep"
+    pub target: String,       // "auto" | "en" | "ko" | "ja"
+    pub tone: String,         // "default" | "formal" | "tech" | "casual"
+    pub alt_mode: bool,
+    pub font_size: f32,
+    pub width: u32,
+    pub height: u32,
+    pub use_glossary: bool,
+}
+
+impl Default for PopupTranslateConfig {
+    fn default() -> Self {
+        Self {
+            mode: "auto".to_string(),
+            target: "auto".to_string(),
+            tone: "default".to_string(),
+            alt_mode: false,
+            font_size: 26.0,
+            width: POPUP_WIDTH,
+            height: POPUP_HEIGHT,
+            use_glossary: true,
+        }
+    }
+}
+
+impl PopupTranslateConfig {
+    pub fn path() -> PathBuf {
+        crate::paths::rice_config_file("translate_popup.json")
+    }
+
+    pub fn load() -> Self {
+        let path = Self::path();
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            return match serde_json::from_str::<Self>(&raw) {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    eprintln!("[config] invalid {}: {e}; using defaults", path.display());
+                    Self::default()
+                }
+            };
+        }
+        if !path.exists() {
+            let def = Self::default();
+            def.save();
+            return def;
+        }
+        Self::default()
+    }
+
+    pub fn save(&self) {
+        crate::paths::atomic_write_json(&Self::path(), self);
+    }
+}
+
+pub const WIKI_PRESET_TAGS: [&str; 6] = ["OS/Linux", "Rust", "Wayland", "AI/ML", "Net/Sec", "경제"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupHitAction {
+    ToggleTag(usize),
+    FocusContextInput,
+    SaveMyDic,
+    OpenWikiLink(usize),
+}
+
+pub fn mydic_dir() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(home).join("Documents").join("MyDic")
+}
+
+pub fn sanitize_dic_filename(term: &str) -> String {
+    let cleaned: String = term
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || (c as u32) >= 0xAC00 {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "untitled".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn mydic_entry_path(term: &str) -> PathBuf {
+    mydic_dir().join(format!("{}.md", sanitize_dic_filename(term)))
+}
+
+/// Formats a highlighted term as a Zettelkasten wikilink (`[[name]]` or `[[file|label]]`).
+pub fn format_wikilink(term: &str) -> String {
+    let label = term.trim();
+    let target = sanitize_dic_filename(label);
+    if target == label {
+        format!("[[{target}]]")
+    } else {
+        format!("[[{target}|{label}]]")
+    }
+}
+
+fn parse_highlight_label(raw: &str) -> String {
+    let s = raw.trim().trim_matches('=').trim();
+    if let Some(inner) = s.strip_prefix("[[").and_then(|v| v.strip_suffix("]]")) {
+        if let Some((_, label)) = inner.split_once('|') {
+            return label.trim().to_string();
+        }
+        return inner.trim().to_string();
+    }
+    s.to_string()
+}
+
+pub fn load_mydic_entry(term: &str) -> Option<(String, Vec<String>)> {
+    let path = mydic_entry_path(term);
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let mut highlights = Vec::new();
+    let mut summary_lines = Vec::new();
+    let mut section = "";
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(hdr) = t.strip_prefix("## ") {
+            section = hdr.trim();
+            continue;
+        }
+        match section {
+            "Summary" => summary_lines.push(line),
+            "Highlights" | "Links & Highlights" => {
+                if let Some(rest) = t.strip_prefix("- ") {
+                    let label = parse_highlight_label(rest);
+                    if !label.is_empty() && !highlights.contains(&label) {
+                        highlights.push(label);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // Strip ==[[target|label]]== / ==[[label]]== back to readable plain text for popup display
+    let mut summary = summary_lines.join("\n").trim().to_string();
+    for hl in &highlights {
+        let wl = format!("=={}==", format_wikilink(hl));
+        summary = summary.replace(&wl, hl);
+        summary = summary.replace(&format!("=={hl}=="), hl);
+    }
+    Some((summary, highlights))
+}
+
+pub fn load_mydic_meta(term: &str) -> (bool, Vec<String>) {
+    match load_mydic_entry(term) {
+        Some((_, hl)) => (true, hl),
+        None => (false, Vec::new()),
+    }
+}
+
+fn append_backlink_if_exists(target_term: &str, from_term: &str) {
+    let target_path = mydic_entry_path(target_term);
+    let from_path = mydic_entry_path(from_term);
+    if target_path == from_path || !target_path.exists() {
+        return;
+    }
+    let Ok(mut content) = std::fs::read_to_string(&target_path) else {
+        return;
+    };
+    let link_line = format!("- {}", format_wikilink(from_term));
+    if content.contains(&link_line) {
+        return;
+    }
+    if content.contains("\n## Backlinks\n") || content.ends_with("\n## Backlinks") {
+        if !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str(&format!("{link_line}\n"));
+    } else {
+        if !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str(&format!("\n## Backlinks\n{link_line}\n"));
+    }
+    let _ = std::fs::write(&target_path, content);
+}
+
+pub struct TranslatePopup {
+    // Drop GPU renderer/surface before wl_surface (layer_surface)
+    pub renderer: Option<GlassRenderer>,
+    pub layer_surface: Option<LayerSurface>,
+    pub configured: bool,
+    pub pending_close: bool,
+    pub width: u32,
+    pub height: u32,
+    pub min_width: u32,
+    pub min_height: u32,
+    pub dirty: bool,
+    pub source: String,
+    pub result: String,
+    pub error: String,
+    pub mode: String,
+    pub target_lang: String,
+    pub running: bool,
+    pub gen_id: u64,
+    pub pid: Arc<std::sync::atomic::AtomicU32>,
+    pub tone: String,
+    pub alt_mode: bool,
+    pub font_size: f32,
+    pub watch_active: Arc<AtomicBool>,
+    // LLM Wiki interactive state (selection, context tags/input, MyDic highlight)
+    pub res_box: [f32; 4],
+    pub hitboxes: Vec<(f32, f32, f32, f32, PopupHitAction)>,
+    pub sel: Option<(usize, usize)>,
+    pub selecting: bool,
+    pub wiki_tags: Vec<usize>,
+    pub context_input: String,
+    pub context_editing: bool,
+    pub saved_in_mydic: bool,
+    pub highlights: Vec<String>,
+}
+
+impl TranslatePopup {
+    pub fn new() -> Self {
+        Self {
+            renderer: None,
+            layer_surface: None,
+            configured: false,
+            pending_close: false,
+            width: POPUP_WIDTH,
+            height: POPUP_HEIGHT,
+            min_width: POPUP_WIDTH,
+            min_height: POPUP_HEIGHT,
+            dirty: false,
+            source: String::new(),
+            result: String::new(),
+            error: String::new(),
+            mode: "fast".to_string(),
+            target_lang: "ko".to_string(),
+            running: false,
+            gen_id: 1_000_000,
+            pid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            tone: "default".to_string(),
+            alt_mode: false,
+            font_size: 26.0,
+            watch_active: Arc::new(AtomicBool::new(false)),
+            res_box: [0.0; 4],
+            hitboxes: Vec::new(),
+            sel: None,
+            selecting: false,
+            wiki_tags: Vec::new(),
+            context_input: String::new(),
+            context_editing: false,
+            saved_in_mydic: false,
+            highlights: Vec::new(),
+        }
+    }
+
+    pub fn is_wiki(&self) -> bool {
+        self.mode != "papago" && self.mode != "fast"
+    }
+
+    pub fn composed_wiki_context(&self) -> String {
+        let mut parts: Vec<String> = self
+            .wiki_tags
+            .iter()
+            .filter_map(|&idx| WIKI_PRESET_TAGS.get(idx).map(|s| (*s).to_string()))
+            .collect();
+        let custom = self.context_input.trim();
+        if !custom.is_empty() {
+            parts.push(custom.to_string());
+        }
+        parts.join(", ")
+    }
+
+    pub fn toggle_wiki_tag(&mut self, idx: usize) {
+        if let Some(pos) = self.wiki_tags.iter().position(|&x| x == idx) {
+            self.wiki_tags.remove(pos);
+        } else if idx < WIKI_PRESET_TAGS.len() {
+            self.wiki_tags.push(idx);
+        }
+        self.dirty = true;
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        let (a, b) = self.sel?;
+        if a == b {
+            return None;
+        }
+        let body = self.result.trim();
+        let s = rice_input::clamp_cursor(body, a.min(b));
+        let e = rice_input::clamp_cursor(body, a.max(b));
+        if s < e {
+            Some(body[s..e].to_string())
+        } else {
+            None
+        }
+    }
+
+    pub fn add_selection_highlight(&mut self) -> bool {
+        if let Some(sel) = self.selected_text() {
+            let trimmed = sel.trim().to_string();
+            if !trimmed.is_empty() && !self.highlights.contains(&trimmed) {
+                self.highlights.push(trimmed);
+                self.dirty = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn save_to_mydic(&mut self) -> Result<PathBuf, String> {
+        let _ = self.add_selection_highlight();
+        let dir = mydic_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| format!("MyDic dir error: {e}"))?;
+        let path = mydic_entry_path(&self.source);
+        let ctx = self.composed_wiki_context();
+        let mut body = self.result.trim().to_string();
+        for hl in &self.highlights {
+            let linked = format!("=={}==", format_wikilink(hl));
+            if !body.contains(&linked) && body.contains(hl.as_str()) {
+                body = body.replacen(hl.as_str(), &linked, 1);
+            }
+        }
+        let mut md = format!("# {}\n\n", self.source.trim());
+        if !ctx.is_empty() {
+            md.push_str(&format!("- Tags: {ctx}\n"));
+        }
+        md.push_str(&format!("- Mode: LLM Wiki ({})\n\n## Summary\n\n{body}\n", self.tone));
+        if !self.highlights.is_empty() {
+            md.push_str("\n## Links & Highlights\n");
+            for hl in &self.highlights {
+                md.push_str(&format!("- =={}==\n", format_wikilink(hl)));
+            }
+        }
+        std::fs::write(&path, md).map_err(|e| format!("MyDic write error: {e}"))?;
+        // 기존 MyDic 파일과 상호 백링크 자동 연결 (Zettelkasten)
+        for hl in &self.highlights {
+            append_backlink_if_exists(hl, &self.source);
+        }
+        self.saved_in_mydic = true;
+        self.dirty = true;
+        Ok(path)
+    }
+
+    pub fn load_saved_note_into_popup(&mut self, term: &str, conn: &Connection) -> bool {
+        let Some((summary, highlights)) = load_mydic_entry(term) else {
+            return false;
+        };
+        if summary.is_empty() {
+            return false;
+        }
+        crate::services::process::kill_pid(&self.pid);
+        self.running = false;
+        self.source = term.trim().to_string();
+        self.result = summary;
+        self.error.clear();
+        self.sel = None;
+        self.selecting = false;
+        self.context_editing = false;
+        self.saved_in_mydic = true;
+        self.highlights = highlights;
+        self.fit_to_content(conn);
+        self.dirty = true;
+        true
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.layer_surface.is_some() && !self.pending_close
+    }
+
+    /// Schedules teardown after the current Wayland event dispatch finishes,
+    /// avoiding wl_surface destruction mid-callback inside libwayland-client.
+    pub fn request_close(&mut self) {
+        self.watch_active.store(false, Ordering::SeqCst);
+        self.running = false;
+        self.dirty = false;
+        if self.layer_surface.is_some() {
+            self.pending_close = true;
+        }
+    }
+
+    pub fn matches_surface(&self, wl_surface: &WlSurface) -> bool {
+        self.layer_surface
+            .as_ref()
+            .is_some_and(|l| l.wl_surface().id() == wl_surface.id())
+    }
+
+    /// Returns `(margin_left, margin_top, global_left, global_top)`
+    fn query_cursor_placement(w: u32, h: u32) -> Option<(i32, i32, i32, i32)> {
+        let p = crate::mango_ipc::query_cursor_placement(w, h, 20, 16)?;
+        Some((p.margin_left, p.margin_top, p.global_left, p.global_top))
+    }
+
+    fn spawn_outside_click_watcher(
+        &mut self,
+        global_rect: [i32; 4],
+        ipc_tx: CalloopSender<IpcCommand>,
+    ) {
+        self.watch_active.store(false, Ordering::SeqCst);
+        let flag = Arc::new(AtomicBool::new(true));
+        self.watch_active = Arc::clone(&flag);
+
+        std::thread::spawn(move || {
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            struct InputEvent {
+                tv_sec: isize,
+                tv_usec: isize,
+                type_: u16,
+                code: u16,
+                value: i32,
+            }
+
+            let mut files = Vec::new();
+            if let Ok(entries) = std::fs::read_dir("/dev/input") {
+                for ent in entries.flatten() {
+                    let name = ent.file_name();
+                    let s = name.to_string_lossy();
+                    if s.starts_with("event")
+                        && let Ok(f) = OpenOptions::new()
+                            .read(true)
+                            .custom_flags(0o4000) // O_NONBLOCK
+                            .open(ent.path())
+                    {
+                        files.push(f);
+                    }
+                }
+            }
+            if files.is_empty() {
+                return;
+            }
+            // Drain any stale buffered events before watching
+            let mut drain_buf = [0u8; 24 * 16];
+            for f in &mut files {
+                while let Ok(n) = f.read(&mut drain_buf) {
+                    if n == 0 {
+                        break;
+                    }
+                }
+            }
+
+            let mut buf = [0u8; 24];
+            while flag.load(Ordering::SeqCst) {
+                let mut clicked = false;
+                for f in &mut files {
+                    while let Ok(n) = f.read(&mut buf) {
+                        if n < 24 {
+                            break;
+                        }
+                        let ev: InputEvent = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const InputEvent) };
+                        // EV_KEY (1), value == 1 (press), BTN_LEFT/RIGHT/MIDDLE (0x110..=0x112)
+                        if ev.type_ == 1 && ev.value == 1 && (0x110..=0x112).contains(&ev.code) {
+                            clicked = true;
+                        }
+                    }
+                }
+                if clicked {
+                    if let Ok(out) = Command::new("mmsg").args(["get", "cursorpos"]).output()
+                        && out.status.success()
+                        && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+                        && let (Some(cx), Some(cy)) = (
+                            v.get("x").and_then(|x| x.as_f64()).map(|n| n.round() as i32),
+                            v.get("y").and_then(|y| y.as_f64()).map(|n| n.round() as i32),
+                        )
+                    {
+                        let inside = cx >= global_rect[0]
+                            && cx <= global_rect[2]
+                            && cy >= global_rect[1]
+                            && cy <= global_rect[3];
+                        if !inside {
+                            flag.store(false, Ordering::SeqCst);
+                            let _ = ipc_tx.send(IpcCommand::TranslatePopupClose);
+                            return;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        });
+    }
+
+    fn estimate_line_width(line: &str, font_size: f32) -> f32 {
+        line.chars()
+            .map(|ch| {
+                if (ch as u32) > 0x7F {
+                    font_size * 1.02
+                } else {
+                    font_size * 0.58
+                }
+            })
+            .sum()
+    }
+
+    /// Computes `(width, height)` fitted to current content:
+    /// - Width fits content tightly up to user-configured `max_width` (`self.min_width` field holds max_width).
+    /// - Height expands freely to fit all wrapped lines so translations are never clipped.
+    pub fn compute_content_size(&self) -> (u32, u32) {
+        let max_w = self.min_width.clamp(420, 1400);
+        let min_w = 340_u32.min(max_w);
+        let pad = 18.0_f32;
+
+        let active_text = if !self.error.trim().is_empty() {
+            format!("[Error] {}", self.error.trim())
+        } else if !self.result.trim().is_empty() {
+            self.result.trim().to_string()
+        } else {
+            self.source.trim().to_string()
+        };
+
+        let res_max_line_w = active_text
+            .lines()
+            .map(|l| Self::estimate_line_width(l, self.font_size))
+            .fold(0.0_f32, f32::max);
+        let src_preview: String = self.source.replace('\n', " ").chars().take(64).collect();
+        let src_w = Self::estimate_line_width(&src_preview, 15.0) + pad * 2.0 + 16.0;
+        let res_w = res_max_line_w + pad * 2.0 + 24.0;
+        let footer_min_w = 420.0_f32.min(max_w as f32);
+        let pop_w = (res_w.max(src_w).max(footer_min_w).ceil() as u32).clamp(min_w, max_w);
+
+        let inner_w = (pop_w as f32 - pad * 2.0).max(120.0);
+        let mut wrapped_lines: u32 = 0;
+        for line in active_text.lines() {
+            let lw = Self::estimate_line_width(line, self.font_size);
+            let n = (lw / inner_w).ceil().max(1.0) as u32;
+            wrapped_lines += n;
+        }
+        wrapped_lines = wrapped_lines.max(1);
+
+        let alt_extra = if self.alt_mode && self.result.trim().is_empty() {
+            96
+        } else {
+            0
+        };
+        let line_h = (self.font_size * 1.42).ceil() as u32;
+        let links_row_h = if self.is_wiki() && !self.highlights.is_empty() {
+            32_u32
+        } else {
+            0_u32
+        };
+        let wiki_bar_h = if self.is_wiki() { 76_u32 + links_row_h } else { 0_u32 };
+        let chrome_h = 156_u32 + wiki_bar_h;
+        // 최대 높이 제한 없이 번역 결과 전체가 짤리지 않도록 확장 (모니터 안전 상한만 1800px)
+        let pop_h = (chrome_h + wrapped_lines * line_h + alt_extra).clamp(168 + wiki_bar_h, 1800);
+        (pop_w, pop_h)
+    }
+
+    pub fn fit_to_content(&mut self, conn: &Connection) {
+        if !self.is_open() {
+            return;
+        }
+        let (new_w, new_h) = self.compute_content_size();
+        if new_w != self.width || new_h != self.height {
+            self.width = new_w;
+            self.height = new_h;
+            if let Some(ref layer) = self.layer_surface {
+                layer.set_size(new_w, new_h);
+                layer.commit();
+                let _ = conn.flush();
+            }
+            self.dirty = true;
+        }
+    }
+
+    pub fn open(
+        &mut self,
+        compositor: &CompositorState,
+        layer_shell: &LayerShell,
+        qh: &QueueHandle<crate::AppState>,
+        conn: &Connection,
+        ipc_tx: CalloopSender<IpcCommand>,
+        source: String,
+        mode: String,
+        target_lang: String,
+        cfg: &PopupTranslateConfig,
+        gen_id: u64,
+    ) {
+        let same_source = self.source.trim() == source.trim();
+        self.source = source;
+        self.result.clear();
+        self.error.clear();
+        self.sel = None;
+        self.selecting = false;
+        self.context_editing = false;
+        if !same_source {
+            self.wiki_tags.clear();
+            self.context_input.clear();
+        }
+        let (saved, loaded_hl) = load_mydic_meta(&self.source);
+        self.saved_in_mydic = saved;
+        self.highlights = loaded_hl;
+        self.mode = mode;
+        self.target_lang = target_lang;
+        self.tone = cfg.tone.clone();
+        self.alt_mode = cfg.alt_mode;
+        self.font_size = cfg.font_size.clamp(12.0, 48.0);
+        self.min_width = cfg.width.clamp(360, 1200);
+        self.min_height = cfg.height.clamp(160, 800);
+        let (pop_w, pop_h) = self.compute_content_size();
+        self.pending_close = false;
+        self.running = true;
+        self.gen_id = gen_id;
+
+        let placement = Self::query_cursor_placement(pop_w, pop_h);
+        let (left, top, gx, gy) = placement.unwrap_or((120, 120, 120, 120));
+        self.spawn_outside_click_watcher([gx, gy, gx + pop_w as i32, gy + pop_h as i32], ipc_tx);
+
+        if let Some(ref layer) = self.layer_surface {
+            layer.set_margin(top, 0, 0, left);
+            layer.set_size(pop_w, pop_h);
+            layer.commit();
+            let _ = conn.flush();
+            self.width = pop_w;
+            self.height = pop_h;
+            self.dirty = true;
+            return;
+        }
+
+        let surface = compositor.create_surface(qh);
+        let layer_surface = layer_shell.create_layer_surface(
+            qh,
+            surface,
+            Layer::Overlay,
+            Some("rice-shell-tr-popup"),
+            None,
+        );
+        layer_surface.set_anchor(Anchor::TOP | Anchor::LEFT);
+        layer_surface.set_margin(top, 0, 0, left);
+        layer_surface.set_size(pop_w, pop_h);
+        layer_surface.set_exclusive_zone(-1);
+        layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        layer_surface.commit();
+
+        self.layer_surface = Some(layer_surface);
+        self.configured = false;
+        self.width = pop_w;
+        self.height = pop_h;
+        self.dirty = true;
+        let _ = conn.flush();
+    }
+
+    pub fn handle_configure(
+        &mut self,
+        layer: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        conn: &Connection,
+        scale: i32,
+        theme: &Theme,
+    ) {
+        let w = if configure.new_size.0 == 0 {
+            POPUP_WIDTH
+        } else {
+            configure.new_size.0
+        };
+        let h = if configure.new_size.1 == 0 {
+            POPUP_HEIGHT
+        } else {
+            configure.new_size.1
+        };
+        self.width = w;
+        self.height = h;
+        self.configured = true;
+
+        let s = scale.max(1) as u32;
+        let phys_w = w * s;
+        let phys_h = h * s;
+
+        if self.renderer.is_none() {
+            let display_ptr = conn.backend().display_ptr() as *mut c_void;
+            let surface_ptr = layer.wl_surface().id().as_ptr() as *mut c_void;
+            match GlassRenderer::new(display_ptr, surface_ptr, phys_w, phys_h) {
+                Ok(r) => self.renderer = Some(r),
+                Err(e) => {
+                    eprintln!("Failed to initialize TranslatePopup GlassRenderer: {e}");
+                    self.request_close();
+                    return;
+                }
+            }
+        } else if let Some(ref mut r) = self.renderer {
+            r.resize(phys_w, phys_h);
+        }
+
+        layer.wl_surface().set_buffer_scale(scale.max(1));
+        self.dirty = true;
+        self.draw(theme, scale, "");
+    }
+
+    pub fn resize_scale(&mut self, scale: i32) {
+        if let Some(ref mut r) = self.renderer {
+            let s = scale.max(1) as u32;
+            r.resize(self.width * s, self.height * s);
+            self.dirty = true;
+        }
+    }
+
+    pub fn close(&mut self, conn: &Connection) {
+        self.watch_active.store(false, Ordering::SeqCst);
+        self.pending_close = false;
+        crate::services::process::kill_pid(&self.pid);
+        if self.layer_surface.is_none() {
+            return;
+        }
+        self.configured = false;
+        self.dirty = false;
+        self.running = false;
+        // Drop wgpu Surface & Device first (GlassRenderer::drop waits for GPU idle)
+        self.renderer = None;
+        let _ = conn.flush();
+        // Then destroy wl_surface / zwlr_layer_surface_v1
+        self.layer_surface = None;
+        let _ = conn.flush();
+    }
+
+    pub fn draw(&mut self, theme: &Theme, scale: i32, ime_preedit: &str) {
+        if !self.configured || self.layer_surface.is_none() {
+            return;
+        }
+        let Some(mut renderer) = self.renderer.take() else {
+            return;
+        };
+
+        let s = scale.max(1) as f32;
+        let w = (self.width as f32) * s;
+        let h = (self.height as f32) * s;
+        let pad = 18.0 * s;
+        let is_wiki = self.is_wiki();
+        self.hitboxes.clear();
+
+        let mut panel_bg = theme.bg_base;
+        panel_bg[3] = panel_bg[3].max(0.92);
+        let gold_hl = [0.96, 0.77, 0.33, 0.85];
+        let rim_border = if self.saved_in_mydic && is_wiki {
+            gold_hl
+        } else if theme.is_light > 0.5 {
+            [0.0, 0.0, 0.0, 0.14]
+        } else {
+            [1.0, 1.0, 1.0, 0.16]
+        };
+        let footer_fs = (self.font_size * 0.48).clamp(12.0, 15.0) * s;
+        let footer_h = (footer_fs * 1.65).max(26.0 * s);
+        let has_links_row = is_wiki && !self.highlights.is_empty();
+        let links_row_h = if has_links_row { 30.0 * s } else { 0.0 };
+        let wiki_bar_h = if is_wiki { 72.0 * s + links_row_h } else { 0.0 };
+        let div1_y = pad + 56.0 * s;
+        let footer_y = h - pad * 0.65 - footer_h;
+        let wiki_bar_y = footer_y - 6.0 * s - wiki_bar_h;
+
+        let mut capsules = vec![
+            CapsuleInstance {
+                rect: [0.0, 0.0, w, h],
+                params: [14.0 * s, if self.saved_in_mydic && is_wiki { 1.8 * s } else { 1.2 * s }, 0.20, 0.0],
+                bg_color: panel_bg,
+                border_color: rim_border,
+                accent_color: if self.saved_in_mydic && is_wiki { gold_hl } else { theme.accent },
+            },
+            // 원문과 결과 사이 헤어라인 구분선
+            CapsuleInstance {
+                rect: [pad, div1_y, w - pad * 2.0, 1.0 * s],
+                params: [0.0, 0.0, 0.0, 0.0],
+                bg_color: theme.hairline_border,
+                border_color: [0.0; 4],
+                accent_color: theme.accent,
+            },
+            // 하단 단축키 풋터 구분선
+            CapsuleInstance {
+                rect: [pad, footer_y - 4.0 * s, w - pad * 2.0, 1.0 * s],
+                params: [0.0, 0.0, 0.0, 0.0],
+                bg_color: theme.hairline_border,
+                border_color: [0.0; 4],
+                accent_color: theme.accent,
+            },
+        ];
+
+        let alt_tag = if self.alt_mode {
+            if is_wiki { " · 연관" } else { " · 3안" }
+        } else {
+            ""
+        };
+        let eng_disp = match self.mode.as_str() {
+            "papago" => "Papago",
+            "fast" => "Google",
+            _ => "LLM Wiki",
+        };
+        let hdr_text = if is_wiki {
+            if self.running {
+                format!("● Looking up · {eng_disp} · {}{}", self.tone, alt_tag)
+            } else {
+                format!("{eng_disp} · {}{}", self.tone, alt_tag)
+            }
+        } else if self.running {
+            format!("● Translating · {eng_disp} → {} · {}{}", self.target_lang, self.tone, alt_tag)
+        } else {
+            format!("{eng_disp} → {} · {}{}", self.target_lang, self.tone, alt_tag)
+        };
+        let src_preview: String = self.source.replace('\n', " ").chars().take(64).collect();
+        let src_disp = if self.source.chars().count() > 64 {
+            format!("{src_preview}…")
+        } else {
+            src_preview
+        };
+        let res_disp = if self.running && self.result.trim().is_empty() {
+            if is_wiki {
+                "용어·개념 정리 중...".to_string()
+            } else {
+                "번역 중...".to_string()
+            }
+        } else if !self.error.is_empty() {
+            format!("[Error] {}", self.error)
+        } else {
+            self.result.trim().to_string()
+        };
+
+        let res_top = div1_y + 10.0 * s;
+        let res_bottom = ((if is_wiki { wiki_bar_y - 8.0 * s } else { footer_y - 10.0 * s }))
+            .max(res_top + 28.0 * s);
+        let res_w = (w - pad * 2.0).max(60.0 * s);
+        self.res_box = [pad, res_top, res_w, res_bottom];
+
+        // 1. MyDic 저장 하이라이트 형광펜 배경
+        if is_wiki && !self.highlights.is_empty() && !self.result.trim().is_empty() {
+            let hl_col = [0.98, 0.80, 0.22, 0.30];
+            for hl in &self.highlights {
+                if let Some(pos) = res_disp.find(hl.as_str()) {
+                    let rects = renderer.measure_selection_range_rects(
+                        &res_disp,
+                        res_w,
+                        100_000.0,
+                        self.font_size * s,
+                        pos,
+                        pos + hl.len(),
+                    );
+                    for [rx, ry, rw, rh] in rects {
+                        let r_top = (res_top + ry).max(res_top);
+                        let r_bot = (res_top + ry + rh).min(res_bottom);
+                        if r_bot > r_top {
+                            capsules.push(CapsuleInstance {
+                                rect: [pad + rx - 2.0 * s, r_top, rw + 4.0 * s, r_bot - r_top],
+                                params: [3.0 * s, 0.0, 0.0, 0.0],
+                                bg_color: hl_col,
+                                border_color: [0.0; 4],
+                                accent_color: [0.0; 4],
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. 마우스 드래그 선택 영역 하이라이트
+        if is_wiki
+            && let Some((a, b)) = self.sel
+            && a != b
+            && !res_disp.is_empty()
+        {
+            let sel_s = rice_input::clamp_cursor(&res_disp, a.min(b));
+            let sel_e = rice_input::clamp_cursor(&res_disp, a.max(b));
+            if sel_s < sel_e {
+                let sel_col = [theme.accent[0], theme.accent[1], theme.accent[2], 0.38];
+                let rects = renderer.measure_selection_range_rects(
+                    &res_disp,
+                    res_w,
+                    100_000.0,
+                    self.font_size * s,
+                    sel_s,
+                    sel_e,
+                );
+                for [rx, ry, rw, rh] in rects {
+                    let r_top = (res_top + ry).max(res_top);
+                    let r_bot = (res_top + ry + rh).min(res_bottom);
+                    if r_bot > r_top {
+                        capsules.push(CapsuleInstance {
+                            rect: [pad + rx - 2.0 * s, r_top, rw + 4.0 * s, r_bot - r_top],
+                            params: [3.0 * s, 0.0, 0.0, 0.0],
+                            bg_color: sel_col,
+                            border_color: [0.0; 4],
+                            accent_color: [0.0; 4],
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut texts = vec![
+            TextItem {
+                spans: Vec::new(),
+                text: hdr_text,
+                left: pad,
+                top: pad,
+                width: w - pad * 2.0 - if self.saved_in_mydic && is_wiki { 96.0 * s } else { 0.0 },
+                height: 22.0 * s,
+                font_size: 13.0 * s,
+                color: theme.text_accent,
+                bold: true,
+                align: TextAlign::Left,
+                clip_y: None,
+            },
+            TextItem {
+                spans: Vec::new(),
+                text: src_disp,
+                left: pad,
+                top: pad + 26.0 * s,
+                width: w - pad * 2.0,
+                height: 24.0 * s,
+                font_size: 15.0 * s,
+                color: theme.text_secondary,
+                bold: false,
+                align: TextAlign::Left,
+                clip_y: Some([pad + 26.0 * s, div1_y - 2.0 * s]),
+            },
+            TextItem {
+                spans: Vec::new(),
+                text: res_disp,
+                left: pad,
+                top: res_top,
+                width: res_w,
+                height: res_bottom - res_top,
+                font_size: self.font_size * s,
+                color: theme.text_primary,
+                bold: false,
+                align: TextAlign::Left,
+                clip_y: Some([res_top, res_bottom]),
+            },
+        ];
+
+        // 3. MyDic 저장 배지 (우상단 골드 하이라이트)
+        if is_wiki && self.saved_in_mydic {
+            let bw = 82.0 * s;
+            let bh = 22.0 * s;
+            let bx = w - pad - bw;
+            let by = pad - 1.0 * s;
+            capsules.push(CapsuleInstance {
+                rect: [bx, by, bw, bh],
+                params: [bh * 0.5, 1.0 * s, 0.35, 0.0],
+                bg_color: [0.96, 0.77, 0.33, 0.22],
+                border_color: gold_hl,
+                accent_color: gold_hl,
+            });
+            texts.push(TextItem {
+                spans: Vec::new(),
+                text: "★ MyDic".to_string(),
+                left: bx,
+                top: by + (bh - 11.0 * s * 1.25) * 0.5,
+                width: bw,
+                height: bh,
+                font_size: 11.0 * s,
+                color: glyphon::Color::rgb(0xFB, 0xD3, 0x6B),
+                bold: true,
+                align: TextAlign::Center,
+                clip_y: None,
+            });
+        }
+
+        // 4. LLM Wiki 보강 태그 칩 + MyDic 저장 버튼 + 제텔카스텐 [[링크]] 칩 + 문맥 키워드 입력바
+        if is_wiki {
+            let mut row1_y = wiki_bar_y;
+            let chip_h = 26.0 * s;
+            let chip_fs = 11.2 * s;
+            let gap = 6.0 * s;
+
+            // 4-0. 제텔카스텐 하이라이트 [[링크]] 칩 행 (클릭 시 연결 노트로 즉시 점프)
+            if has_links_row {
+                let mut lx = pad;
+                let max_x = w - pad;
+                let lk_h = 24.0 * s;
+                let lk_fs = 11.0 * s;
+                for (lidx, hl) in self.highlights.iter().enumerate() {
+                    let exists = mydic_entry_path(hl).exists();
+                    let prefix = if exists { "★" } else { "↗" };
+                    let short: String = hl.chars().take(18).collect();
+                    let lbl = format!("{prefix} [[{short}]]");
+                    let lw = (lbl.chars().count() as f32 * lk_fs * 0.72 + 16.0 * s).min(200.0 * s);
+                    if lx + lw > max_x {
+                        break;
+                    }
+                    capsules.push(CapsuleInstance {
+                        rect: [lx, row1_y, lw, lk_h],
+                        params: [lk_h * 0.5, 1.0 * s, if exists { 0.3 } else { 0.0 }, 0.0],
+                        bg_color: if exists {
+                            [0.96, 0.77, 0.33, 0.22]
+                        } else {
+                            [theme.accent[0], theme.accent[1], theme.accent[2], 0.16]
+                        },
+                        border_color: if exists { gold_hl } else { theme.accent },
+                        accent_color: if exists { gold_hl } else { theme.accent },
+                    });
+                    texts.push(TextItem {
+                        spans: Vec::new(),
+                        text: lbl,
+                        left: lx,
+                        top: row1_y + (lk_h - lk_fs * 1.25) * 0.5,
+                        width: lw,
+                        height: lk_h,
+                        font_size: lk_fs,
+                        color: if exists {
+                            glyphon::Color::rgb(0xFB, 0xD3, 0x6B)
+                        } else {
+                            theme.text_accent
+                        },
+                        bold: exists,
+                        align: TextAlign::Center,
+                        clip_y: None,
+                    });
+                    self.hitboxes.push((lx / s, row1_y / s, lw / s, lk_h / s, PopupHitAction::OpenWikiLink(lidx)));
+                    lx += lw + gap;
+                }
+                row1_y += links_row_h;
+            }
+
+            let has_sel = self.selected_text().is_some();
+            let save_lbl = if has_sel {
+                "★ 하이라이트 저장"
+            } else if self.saved_in_mydic {
+                "★ MyDic 저장됨"
+            } else {
+                "☆ MyDic 저장"
+            };
+            let save_w = if has_sel { 126.0 * s } else { 108.0 * s };
+            let save_x = w - pad - save_w;
+            let save_bg = if self.saved_in_mydic || has_sel {
+                [0.96, 0.77, 0.33, 0.22]
+            } else {
+                theme.bg_elevated
+            };
+            let save_border = if self.saved_in_mydic || has_sel {
+                gold_hl
+            } else {
+                theme.hairline_border
+            };
+            let save_fg = if self.saved_in_mydic || has_sel {
+                glyphon::Color::rgb(0xFB, 0xD3, 0x6B)
+            } else {
+                theme.text_primary
+            };
+            capsules.push(CapsuleInstance {
+                rect: [save_x, row1_y, save_w, chip_h],
+                params: [chip_h * 0.5, 1.0 * s, 0.0, 0.0],
+                bg_color: save_bg,
+                border_color: save_border,
+                accent_color: gold_hl,
+            });
+            texts.push(TextItem {
+                spans: Vec::new(),
+                text: save_lbl.to_string(),
+                left: save_x,
+                top: row1_y + (chip_h - chip_fs * 1.25) * 0.5,
+                width: save_w,
+                height: chip_h,
+                font_size: chip_fs,
+                color: save_fg,
+                bold: true,
+                align: TextAlign::Center,
+                clip_y: None,
+            });
+            self.hitboxes.push((save_x / s, row1_y / s, save_w / s, chip_h / s, PopupHitAction::SaveMyDic));
+
+            let mut cx = pad;
+            let tags_limit = save_x - 8.0 * s;
+            for (idx, tag) in WIKI_PRESET_TAGS.iter().enumerate() {
+                let tw = (tag.chars().count() as f32 * chip_fs * 0.72 + 18.0 * s).max(48.0 * s);
+                if cx + tw > tags_limit {
+                    break;
+                }
+                let active = self.wiki_tags.contains(&idx);
+                capsules.push(CapsuleInstance {
+                    rect: [cx, row1_y, tw, chip_h],
+                    params: [chip_h * 0.5, 1.0 * s, if active { 0.4 } else { 0.0 }, 0.0],
+                    bg_color: if active {
+                        [theme.accent[0], theme.accent[1], theme.accent[2], 0.24]
+                    } else {
+                        theme.bg_elevated
+                    },
+                    border_color: if active { theme.accent } else { theme.hairline_border },
+                    accent_color: theme.accent,
+                });
+                texts.push(TextItem {
+                    spans: Vec::new(),
+                    text: (*tag).to_string(),
+                    left: cx,
+                    top: row1_y + (chip_h - chip_fs * 1.25) * 0.5,
+                    width: tw,
+                    height: chip_h,
+                    font_size: chip_fs,
+                    color: if active { theme.text_accent } else { theme.text_secondary },
+                    bold: active,
+                    align: TextAlign::Center,
+                    clip_y: None,
+                });
+                self.hitboxes.push((cx / s, row1_y / s, tw / s, chip_h / s, PopupHitAction::ToggleTag(idx)));
+                cx += tw + gap;
+            }
+
+            // 2행: 커스텀 문맥/키워드 입력바
+            let row2_y = row1_y + chip_h + 8.0 * s;
+            let inp_h = 30.0 * s;
+            let inp_w = w - pad * 2.0;
+            capsules.push(CapsuleInstance {
+                rect: [pad, row2_y, inp_w, inp_h],
+                params: [8.0 * s, 1.0 * s, if self.context_editing { 0.45 } else { 0.0 }, 0.0],
+                bg_color: theme.bg_elevated,
+                border_color: if self.context_editing { theme.accent } else { theme.hairline_border },
+                accent_color: theme.accent,
+            });
+            let (inp_text, inp_col) = if self.context_input.is_empty() && ime_preedit.is_empty() {
+                (
+                    if self.context_editing {
+                        "| 문맥·분야 키워드 입력 후 Enter로 재질문...".to_string()
+                    } else {
+                        "+ 문맥·분야 키워드 추가 (/ 또는 클릭) 후 Enter로 재질문".to_string()
+                    },
+                    theme.text_secondary,
+                )
+            } else {
+                let mut disp = self.context_input.clone();
+                if self.context_editing {
+                    disp.push_str(ime_preedit);
+                    disp.push('|');
+                }
+                (disp, theme.text_primary)
+            };
+            let inp_fs = 12.2 * s;
+            texts.push(TextItem {
+                spans: Vec::new(),
+                text: inp_text,
+                left: pad + 10.0 * s,
+                top: row2_y + (inp_h - inp_fs * 1.25) * 0.5,
+                width: inp_w - 20.0 * s,
+                height: inp_h,
+                font_size: inp_fs,
+                color: inp_col,
+                bold: false,
+                align: TextAlign::Left,
+                clip_y: Some([row2_y, row2_y + inp_h]),
+            });
+            self.hitboxes.push((pad / s, row2_y / s, inp_w / s, inp_h / s, PopupHitAction::FocusContextInput));
+        }
+
+        let footer_text = if is_wiki {
+            "드래그 선택 · Ctrl+C 복사 · / 문맥 · H 하이라이트 · S MyDic저장 · M 모드 · Esc 닫기"
+        } else {
+            "클릭/Enter 복사 · M 모드 · L 언어 · T 톤 · A 3안 · Esc 닫기"
+        };
+        texts.push(TextItem {
+            spans: Vec::new(),
+            text: footer_text.to_string(),
+            left: pad,
+            top: footer_y + (footer_h - footer_fs * 1.25) * 0.5,
+            width: w - pad * 2.0,
+            height: footer_h,
+            font_size: footer_fs,
+            color: theme.text_secondary,
+            bold: false,
+            align: TextAlign::Left,
+            clip_y: None,
+        });
+
+        if let Err(e) = renderer.render(theme, &capsules, &[], &texts) {
+            eprintln!("TranslatePopup render error: {e}");
+        }
+        self.renderer = Some(renderer);
+        self.dirty = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_size_fits_up_to_max_width_and_expands_height_unclipped() {
+        let mut p = TranslatePopup::new();
+        p.min_width = 800; // max_width setting
+        p.font_size = 24.0;
+
+        // 1. 짧은 텍스트는 800보다 콤팩트하게 맞춤
+        p.source = "hello".into();
+        p.result = "안녕".into();
+        let (sw, sh) = p.compute_content_size();
+        assert!(sw < 600);
+        assert!(sh < 240);
+
+        // 2. 매우 긴 한 줄은 설정한 max_width(800)에서 멈추고 세로로 줄바꿈 확장
+        p.result = "이 문장은 매우 길어서 설정된 최대 넓이를 넘어가므로 가로 폭은 최대 넓이로 고정되고 세로 높이가 자동으로 늘어나야 합니다. ".repeat(3);
+        let (lw, lh) = p.compute_content_size();
+        assert_eq!(lw, 800);
+        assert!(lh > 300);
+
+        // 3. 매우 긴 다중 줄 번역도 820px 같은 인위적 상한에 잘리지 않고 끝까지 확장
+        p.result = (0..25)
+            .map(|i| format!("라인 {i}: 번역 결과가 짤리지 않고 전체 표시되어야 합니다."))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (_, tall_h) = p.compute_content_size();
+        assert!(tall_h > 900);
+    }
+
+    #[test]
+    fn wiki_tags_context_and_selection_highlight_work() {
+        let mut p = TranslatePopup::new();
+        p.mode = "deep".into();
+        assert!(p.is_wiki());
+        p.toggle_wiki_tag(0); // OS/Linux
+        p.toggle_wiki_tag(2); // Wayland
+        p.context_input = "커널 메모리".into();
+        assert_eq!(p.composed_wiki_context(), "OS/Linux, Wayland, 커널 메모리");
+
+        p.result = "DMA-BUF는 제로카피 버퍼 공유 메커니즘입니다.".into();
+        let start = p.result.find("제로카피").unwrap();
+        let end = start + "제로카피".len();
+        p.sel = Some((start, end));
+        assert_eq!(p.selected_text().as_deref(), Some("제로카피"));
+        assert!(p.add_selection_highlight());
+        assert_eq!(p.highlights, vec!["제로카피".to_string()]);
+        assert_eq!(sanitize_dic_filename("DMA-BUF / Wayland"), "DMA-BUF___Wayland");
+        assert_eq!(format_wikilink("DMA-BUF"), "[[DMA-BUF]]");
+        assert_eq!(
+            format_wikilink("DMA-BUF / Wayland"),
+            "[[DMA-BUF___Wayland|DMA-BUF / Wayland]]"
+        );
+        assert_eq!(
+            parse_highlight_label("==[[DMA-BUF___Wayland|DMA-BUF / Wayland]]=="),
+            "DMA-BUF / Wayland"
+        );
+    }
+}
