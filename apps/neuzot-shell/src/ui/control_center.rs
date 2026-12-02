@@ -125,46 +125,15 @@ pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScen
     let text_sec = domain.theme.theme.text_secondary;
     let text_acc = domain.theme.theme.text_accent;
 
-    let bg_main = if is_light {
-        [0.90, 0.90, 0.92, 0.96]
-    } else {
-        [0.014, 0.015, 0.020, 0.95]
-    };
-    let border_outer = if is_light {
-        [0.0, 0.0, 0.0, 0.14]
-    } else {
-        [1.0, 1.0, 1.0, 0.11]
-    };
-    let divider_col = if is_light {
-        [0.0, 0.0, 0.0, 0.08]
-    } else {
-        [1.0, 1.0, 1.0, 0.07]
-    };
-    let card_bg = if is_light {
-        [0.0, 0.0, 0.0, 0.04]
-    } else {
-        [1.0, 1.0, 1.0, 0.036]
-    };
-    let row_sel_bg = if is_light {
-        [0.0, 0.0, 0.0, 0.065]
-    } else {
-        [1.0, 1.0, 1.0, 0.068]
-    };
-    let row_sel_border = if is_light {
-        [0.0, 0.0, 0.0, 0.09]
-    } else {
-        [1.0, 1.0, 1.0, 0.095]
-    };
-    let pill_bg = if is_light {
-        [0.0, 0.0, 0.0, 0.05]
-    } else {
-        [1.0, 1.0, 1.0, 0.048]
-    };
-    let footer_bg = if is_light {
-        [0.85, 0.86, 0.88, 0.97]
-    } else {
-        [0.008, 0.009, 0.013, 0.96]
-    };
+    let pal = neuzot_ui::GlassPalette::for_mode(is_light);
+    let bg_main = pal.surface_main;
+    let border_outer = pal.border_outer;
+    let divider_col = pal.divider;
+    let card_bg = pal.card_bg;
+    let row_sel_bg = pal.row_selected;
+    let row_sel_border = [0.0, 0.0, 0.0, 0.0];
+    let pill_bg = pal.pill_bg;
+    let footer_bg = pal.footer_bg;
 
     let mut capsules = Vec::new();
     let mut icons: Vec<IconItem> = Vec::new();
