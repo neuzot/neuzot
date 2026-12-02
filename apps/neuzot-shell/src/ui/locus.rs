@@ -124,12 +124,12 @@ fn draw_keycap(
     let bg = if is_light {
         [0.0, 0.0, 0.0, 0.03]
     } else {
-        [1.0, 1.0, 1.0, 0.035]
+        [1.0, 1.0, 1.0, 0.010]
     };
     let bd = if is_light {
         [0.0, 0.0, 0.0, 0.14]
     } else {
-        [1.0, 1.0, 1.0, 0.15]
+        [1.0, 1.0, 1.0, 0.035]
     };
     push_rect(capsules, [kx, ky, kw, kh], 5.0 * s, 1.0 * s, bg, bd, accent);
     push_text(
@@ -141,7 +141,7 @@ fn draw_keycap(
         kh,
         fs,
         text_col,
-        true,
+        false,
         TextAlign::Center,
         None,
     );
@@ -180,28 +180,28 @@ pub(crate) fn build_locus_scene(
     let border_outer = if is_light {
         [0.0, 0.0, 0.0, 0.14]
     } else {
-        [1.0, 1.0, 1.0, 0.14]
+        [1.0, 1.0, 1.0, 0.035]
     };
     let divider_col = if is_light {
         [0.0, 0.0, 0.0, 0.08]
     } else {
-        [1.0, 1.0, 1.0, 0.08]
+        [1.0, 1.0, 1.0, 0.018]
     };
     let row_sel_bg = if is_light {
         [0.0, 0.0, 0.0, 0.06]
     } else {
-        [1.0, 1.0, 1.0, 0.085]
+        [1.0, 1.0, 1.0, 0.016]
     };
     let row_sel_border = [0.0, 0.0, 0.0, 0.0];
     let row_hov_bg = if is_light {
         [0.0, 0.0, 0.0, 0.03]
     } else {
-        [1.0, 1.0, 1.0, 0.04]
+        [1.0, 1.0, 1.0, 0.008]
     };
     let pill_bg = if is_light {
         [0.0, 0.0, 0.0, 0.04]
     } else {
-        [1.0, 1.0, 1.0, 0.045]
+        [1.0, 1.0, 1.0, 0.010]
     };
     let footer_bg = [0.0, 0.0, 0.0, 0.0];
 
@@ -821,18 +821,22 @@ pub(crate) fn build_locus_scene(
                                     (false, Some(t)) => t,
                                     (false, None) => "Space".to_string(),
                                 };
-                                let acc_w = if is_active { 74.0 * s } else { 42.0 * s };
+                                let acc_fs = 11.5 * s;
+                                let acc_w = measurer
+                                    .measure_cursor_offset(&acc_label, acc_label.len(), 120.0 * s, rh, acc_fs)
+                                    .0
+                                    .clamp(18.0 * s, 110.0 * s);
                                 push_text(
                                     &mut texts,
                                     acc_label,
                                     right_pad - acc_w,
-                                    y + (rh - 11.5 * s * 1.25) * 0.5,
-                                    acc_w,
+                                    y + (rh - acc_fs * 1.25) * 0.5,
+                                    acc_w + 4.0 * s,
                                     rh,
-                                    11.5 * s,
+                                    acc_fs,
                                     if is_active { text_acc } else { text_sec },
                                     false,
-                                    TextAlign::Center,
+                                    TextAlign::Left,
                                     clip,
                                 );
 
@@ -902,22 +906,25 @@ pub(crate) fn build_locus_scene(
                                     } else {
                                         truncate_chars(first_sp, 12)
                                     };
-                                    let bw = ((sp_txt.chars().count() as f32 * 6.4 + 10.0) * s)
-                                        .clamp(40.0 * s, 110.0 * s);
+                                    let acc_fs = 11.5 * s;
+                                    let bw = measurer
+                                        .measure_cursor_offset(&sp_txt, sp_txt.len(), 120.0 * s, rh, acc_fs)
+                                        .0
+                                        .clamp(24.0 * s, 115.0 * s);
                                     push_text(
                                         &mut texts,
                                         sp_txt,
                                         acc_right - bw,
-                                        y + (rh - 11.5 * s * 1.25) * 0.5,
-                                        bw,
+                                        y + (rh - acc_fs * 1.25) * 0.5,
+                                        bw + 4.0 * s,
                                         rh,
-                                        11.5 * s,
+                                        acc_fs,
                                         text_sec,
                                         false,
-                                        TextAlign::Center,
+                                        TextAlign::Left,
                                         clip,
                                     );
-                                    acc_right -= bw + 8.0 * s;
+                                    acc_right -= bw + 10.0 * s;
                                 }
 
                                 let avail_text_w = (acc_right - title_x).max(60.0 * s);
@@ -1005,18 +1012,22 @@ pub(crate) fn build_locus_scene(
                                     ));
                                 }
 
-                                let acc_w = 70.0 * s;
+                                let acc_fs = 11.5 * s;
+                                let acc_w = measurer
+                                    .measure_cursor_offset("Application", 11, 100.0 * s, rh, acc_fs)
+                                    .0
+                                    .clamp(56.0 * s, 90.0 * s);
                                 push_text(
                                     &mut texts,
                                     "Application",
                                     right_pad - acc_w,
-                                    y + (rh - 11.0 * s * 1.25) * 0.5,
-                                    acc_w,
+                                    y + (rh - acc_fs * 1.25) * 0.5,
+                                    acc_w + 4.0 * s,
                                     rh,
-                                    11.0 * s,
+                                    acc_fs,
                                     text_sec,
                                     false,
-                                    TextAlign::Center,
+                                    TextAlign::Left,
                                     clip,
                                 );
 
@@ -1074,18 +1085,22 @@ pub(crate) fn build_locus_scene(
                                     18.0 * s,
                                 ));
 
-                                let acc_w = 62.0 * s;
+                                let acc_fs = 11.5 * s;
+                                let acc_w = measurer
+                                    .measure_cursor_offset("Command", 7, 100.0 * s, rh, acc_fs)
+                                    .0
+                                    .clamp(48.0 * s, 84.0 * s);
                                 push_text(
                                     &mut texts,
                                     "Command",
                                     right_pad - acc_w,
-                                    y + (rh - 11.0 * s * 1.25) * 0.5,
-                                    acc_w,
+                                    y + (rh - acc_fs * 1.25) * 0.5,
+                                    acc_w + 4.0 * s,
                                     rh,
-                                    11.0 * s,
+                                    acc_fs,
                                     text_sec,
                                     false,
-                                    TextAlign::Center,
+                                    TextAlign::Left,
                                     clip,
                                 );
 

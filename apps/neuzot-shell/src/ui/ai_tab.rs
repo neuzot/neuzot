@@ -391,7 +391,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
 
     // Empty State: Animated AI Chat처럼 화면 중앙에 히어로 + 유리 입력 카드 + 4개 퀵 커맨드 배치
     let is_wide_chips = avail_w >= 430.0 * s;
-    let qc_h = 28.0 * s * ui;
+    let qc_h = 30.0 * s * ui;
     let qc_gap = 8.0 * s;
     let qc_total_h = if is_wide_chips {
         qc_h
@@ -401,7 +401,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
 
     let (input_x, input_y, input_w, input_h) = if !has_messages {
         let card_w = (avail_w * 0.85).max(620.0 * s).min(avail_w);
-        let card_h = ((base_input_h - att_row_h) * 2.0).clamp(210.0 * s, 380.0 * s) + att_row_h;
+        let card_h = (base_input_h - att_row_h).clamp(132.0 * s, 168.0 * s) + att_row_h;
         let card_x = body_x + (avail_w - card_w) * 0.5;
 
         let elapsed_s = domain.drawer.anim_hero_scramble_epoch.elapsed().as_secs_f32();
@@ -420,7 +420,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         };
         let hero_chars = hero_target.chars().count().max(1) as f32;
         let fit_fs = (card_w * 0.92) / (hero_chars * 0.62);
-        let hero_title_fs = (33.0 * s * ui).min(fit_fs).clamp(16.0 * s, 48.0 * s);
+        let hero_title_fs = (26.0 * s * ui).min(fit_fs).clamp(16.0 * s, 36.0 * s);
         let hero_block_h = hero_title_fs * 1.35 + 24.0 * s;
         let stack_h = hero_block_h + card_h + 16.0 * s + qc_total_h;
         let stack_top = body_y + ((body_h - stack_h) * 0.44).max(18.0 * s);
@@ -438,7 +438,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 text: hero_disp.clone(),
                 bold: false,
                 italic: false,
-                mono: true,
+                mono: false,
                 color: Some(domain.theme.theme.text_primary),
             }],
             text: hero_disp,
@@ -480,12 +480,12 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     let input_bg = if is_light {
         [0.0, 0.0, 0.0, 0.03]
     } else {
-        [1.0, 1.0, 1.0, 0.038]
+        [1.0, 1.0, 1.0, 0.008]
     };
     let card_border = if is_light {
         [0.0, 0.0, 0.0, 0.10]
     } else {
-        [1.0, 1.0, 1.0, 0.11]
+        [1.0, 1.0, 1.0, 0.024]
     };
 
     ui_frame.surface(
@@ -1056,7 +1056,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         let idle_bg = if is_light {
             [0.0, 0.0, 0.0, 0.07]
         } else {
-            [1.0, 1.0, 1.0, 0.08]
+            [1.0, 1.0, 1.0, 0.015]
         };
         ui_frame.surface(
             send_x,
@@ -1081,18 +1081,28 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     }
     ui_frame.hitbox_px(send_x, send_y, send_w, send_h, ClickAction::AiSendOrStop);
 
-    // Empty State 하단 4개 퀵 커맨드 버튼 행 (컴팩트한 버튼 크기 + 크고 또렷한 내부 아이콘/텍스트)
+    // Empty State 하단 4개 퀵 커맨드 버튼 행 (Raycast 극세 반투명 글래스 칩)
     if !has_messages {
         let qc_y = input_y + input_h + 14.0 * s;
-        let qc_fs = (14.0 * s * ui).clamp(12.5 * s, 18.5 * s);
+        let qc_fs = (12.5 * s * ui).clamp(11.0 * s, 16.0 * s);
+        let chip_bg = if is_light {
+            [0.0, 0.0, 0.0, 0.03]
+        } else {
+            [1.0, 1.0, 1.0, 0.007]
+        };
+        let chip_bd = if is_light {
+            [0.0, 0.0, 0.0, 0.10]
+        } else {
+            [1.0, 1.0, 1.0, 0.022]
+        };
         if is_wide_chips {
             let max_chip_w = ((input_w - qc_gap * 3.0) / 4.0).max(60.0 * s);
             let chip_widths: Vec<f32> = AI_SLASH_COMMANDS
                 .iter()
                 .map(|(icon, label, _, _)| {
-                    let lbl = format!("{icon} {label}");
-                    (lbl.chars().count() as f32 * qc_fs * 0.62 + 22.0 * s)
-                        .clamp(76.0 * s, max_chip_w)
+                    let lbl = format!("{icon}   {label}");
+                    (lbl.chars().count() as f32 * qc_fs * 0.62 + 24.0 * s)
+                        .clamp(82.0 * s, max_chip_w)
                 })
                 .collect();
             let total_w: f32 =
@@ -1107,6 +1117,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 } else {
                     domain.theme.theme.text_secondary
                 };
+                ui_frame.surface(qx, qc_y, cw, qc_h, 8.0 * s, 1.0 * s, chip_bg, chip_bd, 0.0, if is_hovered { 0.5 } else { 0.0 });
                 ui_frame.button_styled(
                     ButtonStyle::Ghost,
                     qx,
@@ -1114,10 +1125,10 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                     cw,
                     qc_h,
                     8.0 * s,
-                    &format!("{icon} {label}"),
+                    &format!("{icon}   {label}"),
                     qc_fs,
                     fg,
-                    true,
+                    false,
                     false,
                     false,
                     action,
@@ -1125,7 +1136,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 qx += cw + qc_gap;
             }
         } else {
-            let col_w = ((input_w - qc_gap) * 0.5).min(150.0 * s);
+            let col_w = ((input_w - qc_gap) * 0.5).min(156.0 * s);
             let row_w = col_w * 2.0 + qc_gap;
             let base_x = input_x + ((input_w - row_w) * 0.5).max(0.0);
             for (idx, (icon, label, _, _)) in AI_SLASH_COMMANDS.iter().enumerate() {
@@ -1140,6 +1151,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 } else {
                     domain.theme.theme.text_secondary
                 };
+                ui_frame.surface(qx, qy, col_w, qc_h, 8.0 * s, 1.0 * s, chip_bg, chip_bd, 0.0, if is_hovered { 0.5 } else { 0.0 });
                 ui_frame.button_styled(
                     ButtonStyle::Ghost,
                     qx,
@@ -1147,10 +1159,10 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                     col_w,
                     qc_h,
                     8.0 * s,
-                    &format!("{icon} {label}"),
+                    &format!("{icon}   {label}"),
                     qc_fs,
                     fg,
-                    true,
+                    false,
                     false,
                     false,
                     action,
