@@ -2,8 +2,29 @@
 name = "neuzot-ui"
 version = "0.1.0"
 edition = "2024"
-description = "Neuzot 0S shared Liquid Glass UI layout (taffy Flexbox/Grid), theme tokens, draw commands, and hit testing"
+description = "Neuzot 0S shared Liquid Glass UI layout (taffy Flexbox/Grid), theme tokens, draw commands, hit testing, and optional wgpu/glyphon GlassRenderer"
+
+[features]
+default = []
+glass-renderer = [
+    "dep:bytemuck",
+    "dep:glyphon",
+    "dep:png",
+    "dep:pollster",
+    "dep:raw-window-handle",
+    "dep:resvg",
+    "dep:wgpu",
+]
 
 [dependencies]
 taffy = "0.7"
 serde = { version = "1", features = ["derive"] }
+
+# Optional Liquid Glass GPU renderer dependencies (enabled via `glass-renderer`)
+bytemuck = { version = "1.21", features = ["derive"], optional = true }
+glyphon = { version = "0.12", optional = true }
+png = { version = "0.17", optional = true }
+pollster = { version = "0.4", optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+resvg = { version = "0.45", optional = true }
+wgpu = { version = "30.0", optional = true }

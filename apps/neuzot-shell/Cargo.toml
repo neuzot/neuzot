@@ -20,4 +20,5 @@ wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client"] }
 wgpu = "30.0"
 zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }
+neuzot-ui = { path = "../../crates/neuzot-ui", features = ["glass-renderer"] }
 rice-input = { package = "neuzot-input", path = "../../crates/neuzot-input" }

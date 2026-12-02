@@ -4,6 +4,11 @@ pub mod layout;
 pub mod node;
 pub mod theme;
 
+#[cfg(feature = "glass-renderer")]
+pub mod glass;
+#[cfg(feature = "glass-renderer")]
+pub mod lucide;
+
 pub use layout::{DrawCommand, LayoutOutput, Rect, compute_layout};
 pub use node::{Align, Direction, Justify, NodeKind, UiNode};
 pub use theme::{Color, ThemeTokens};

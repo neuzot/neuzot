@@ -4,7 +4,6 @@ pub mod cheatsheet;
 pub mod control_center;
 pub mod layout;
 pub mod locus;
-pub mod lucide;
 pub mod markdown;
 pub mod modals;
 pub mod popover;
@@ -12,43 +11,10 @@ pub mod tabs;
 pub mod term;
 pub mod translate_tab;
 
-use crate::renderer::{CapsuleInstance, IconItem, TextAlign, TextItem, TextSpan};
+pub use neuzot_ui::glass::TextMeasurer;
+
+use crate::renderer::{CapsuleInstance, IconItem, TextAlign, TextItem};
 use crate::theme::Theme;
-
-/// Abstraction over GPU/font text measurement so UI layout can be built and tested
-/// without an initialized Wayland surface or wgpu `GlassRenderer`.
-pub trait TextMeasurer {
-    fn measure_cursor_offset(
-        &mut self,
-        text: &str,
-        byte_pos: usize,
-        max_w: f32,
-        max_h: f32,
-        font_size: f32,
-    ) -> (f32, f32);
-
-    fn measure_selection_range_rects(
-        &mut self,
-        text: &str,
-        max_w: f32,
-        max_h: f32,
-        font_size: f32,
-        start: usize,
-        end: usize,
-    ) -> Vec<[f32; 4]>;
-
-    fn measure_wrapped_line_count(&mut self, text: &str, max_w: f32, font_size: f32) -> usize;
-
-    fn measure_rich_text_height(
-        &mut self,
-        spans: &[TextSpan],
-        max_w: f32,
-        font_size: f32,
-        line_mult: f32,
-    ) -> f32;
-
-    fn clear_icon_cache(&mut self);
-}
 
 /// Computes the display byte range of an active selection accounting for IME preedit insertion.
 pub fn selection_range_for_display(

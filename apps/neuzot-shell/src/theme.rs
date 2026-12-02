@@ -121,6 +121,16 @@ pub struct Theme {
     pub icon_size: f32,
 }
 
+impl neuzot_ui::glass::GlassSurfaceTheme for Theme {
+    fn specular_strength(&self) -> f32 {
+        self.specular_strength
+    }
+
+    fn is_light(&self) -> f32 {
+        self.is_light
+    }
+}
+
 impl Theme {
     pub fn from_mode_with_accent(mode: ThemeMode, accent: Option<&str>) -> Self {
         let mut t = Self::from_mode(mode);

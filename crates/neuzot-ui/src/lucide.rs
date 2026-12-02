@@ -9,27 +9,27 @@ use glyphon::Color;
 
 pub fn svg_source(name: &str) -> Option<&'static str> {
     match name {
-        "arrow-up" => Some(include_str!("../../assets/icons/lucide/arrow-up.svg")),
-        "check" => Some(include_str!("../../assets/icons/lucide/check.svg")),
-        "chevron-down" => Some(include_str!("../../assets/icons/lucide/chevron-down.svg")),
-        "clipboard-paste" => Some(include_str!("../../assets/icons/lucide/clipboard-paste.svg")),
-        "clipboard" => Some(include_str!("../../assets/icons/lucide/clipboard.svg")),
-        "command" => Some(include_str!("../../assets/icons/lucide/command.svg")),
-        "copy" => Some(include_str!("../../assets/icons/lucide/copy.svg")),
-        "globe" => Some(include_str!("../../assets/icons/lucide/globe.svg")),
-        "menu" => Some(include_str!("../../assets/icons/lucide/menu.svg")),
-        "panel-left" => Some(include_str!("../../assets/icons/lucide/panel-left.svg")),
-        "panel-right" => Some(include_str!("../../assets/icons/lucide/panel-right.svg")),
-        "paperclip" => Some(include_str!("../../assets/icons/lucide/paperclip.svg")),
-        "search" => Some(include_str!("../../assets/icons/lucide/search.svg")),
+        "arrow-up" => Some(include_str!("../assets/icons/lucide/arrow-up.svg")),
+        "check" => Some(include_str!("../assets/icons/lucide/check.svg")),
+        "chevron-down" => Some(include_str!("../assets/icons/lucide/chevron-down.svg")),
+        "clipboard-paste" => Some(include_str!("../assets/icons/lucide/clipboard-paste.svg")),
+        "clipboard" => Some(include_str!("../assets/icons/lucide/clipboard.svg")),
+        "command" => Some(include_str!("../assets/icons/lucide/command.svg")),
+        "copy" => Some(include_str!("../assets/icons/lucide/copy.svg")),
+        "globe" => Some(include_str!("../assets/icons/lucide/globe.svg")),
+        "menu" => Some(include_str!("../assets/icons/lucide/menu.svg")),
+        "panel-left" => Some(include_str!("../assets/icons/lucide/panel-left.svg")),
+        "panel-right" => Some(include_str!("../assets/icons/lucide/panel-right.svg")),
+        "paperclip" => Some(include_str!("../assets/icons/lucide/paperclip.svg")),
+        "search" => Some(include_str!("../assets/icons/lucide/search.svg")),
         "sliders-horizontal" => Some(include_str!(
-            "../../assets/icons/lucide/sliders-horizontal.svg"
+            "../assets/icons/lucide/sliders-horizontal.svg"
         )),
-        "sparkles" => Some(include_str!("../../assets/icons/lucide/sparkles.svg")),
-        "square" => Some(include_str!("../../assets/icons/lucide/square.svg")),
-        "terminal" => Some(include_str!("../../assets/icons/lucide/terminal.svg")),
-        "trash" => Some(include_str!("../../assets/icons/lucide/trash.svg")),
-        "x" => Some(include_str!("../../assets/icons/lucide/x.svg")),
+        "sparkles" => Some(include_str!("../assets/icons/lucide/sparkles.svg")),
+        "square" => Some(include_str!("../assets/icons/lucide/square.svg")),
+        "terminal" => Some(include_str!("../assets/icons/lucide/terminal.svg")),
+        "trash" => Some(include_str!("../assets/icons/lucide/trash.svg")),
+        "x" => Some(include_str!("../assets/icons/lucide/x.svg")),
         _ => None,
     }
 }

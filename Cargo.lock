@@ -1239,6 +1239,7 @@ dependencies = [
  "glyphon",
  "libc",
  "neuzot-input",
+ "neuzot-ui",
  "png 0.17.16",
  "pollster",
  "raw-window-handle",
@@ -1278,8 +1279,15 @@ dependencies = [
 name = "neuzot-ui"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
+ "glyphon",
+ "png 0.17.16",
+ "pollster",
+ "raw-window-handle",
+ "resvg",
  "serde",
  "taffy",
+ "wgpu",
 ]
 
 [[package]]
