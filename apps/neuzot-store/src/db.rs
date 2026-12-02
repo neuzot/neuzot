@@ -7,6 +7,25 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{Space, StoreObject};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreStats {
+    pub space_count: usize,
+    pub object_count: usize,
+    pub mirror_link_count: usize,
+    pub tag_count: usize,
+    pub missing_backing_count: usize,
+    pub active_space: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoctorReport {
+    pub total_objects: usize,
+    pub missing_paths: Vec<(i64, String)>,
+    pub fts_desynced: bool,
+    pub repaired_fts: bool,
+    pub removed_missing: usize,
+}
+
 pub struct StoreDb {
     conn: Connection,
 }
@@ -559,6 +578,126 @@ impl StoreDb {
         }
         Ok(())
     }
+
+    pub fn stats(&self) -> Result<StoreStats, String> {
+        let count_query = |sql: &str| -> Result<usize, String> {
+            self.conn
+                .query_row(sql, [], |r| r.get::<_, i64>(0))
+                .map(|v| v.max(0) as usize)
+                .map_err(|e| e.to_string())
+        };
+        let space_count = count_query("SELECT COUNT(*) FROM spaces")?;
+        let object_count = count_query("SELECT COUNT(*) FROM objects")?;
+        let mirror_link_count = count_query("SELECT COUNT(*) FROM space_objects")?;
+        let tag_count = count_query("SELECT COUNT(*) FROM object_tags")?;
+        let active_space = self.get_active_space()?;
+
+        let mut stmt = self
+            .conn
+            .prepare("SELECT backing_path FROM objects")
+            .map_err(|e| e.to_string())?;
+        let paths = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let missing_backing_count = paths.iter().filter(|p| !Path::new(p).exists()).count();
+
+        Ok(StoreStats {
+            space_count,
+            object_count,
+            mirror_link_count,
+            tag_count,
+            missing_backing_count,
+            active_space,
+        })
+    }
+
+    /// Inspects store integrity (missing backing files & FTS5 index drift).
+    /// When `repair` is true, prunes phantom objects and rebuilds `objects_fts`.
+    pub fn doctor(&self, repair: bool) -> Result<DoctorReport, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, backing_path FROM objects ORDER BY id ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let total_objects = rows.len();
+        let missing_paths: Vec<(i64, String)> = rows
+            .into_iter()
+            .filter(|(_, p)| !Path::new(p).exists())
+            .collect();
+
+        let fts_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM objects_fts", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        let fts_desynced = fts_count as usize != total_objects;
+
+        let mut removed_missing = 0;
+        let mut repaired_fts = false;
+        if repair {
+            if !missing_paths.is_empty() {
+                removed_missing = self.gc_missing_objects()?;
+            }
+            if fts_desynced || removed_missing > 0 {
+                self.rebuild_fts()?;
+                repaired_fts = true;
+            }
+        }
+
+        Ok(DoctorReport {
+            total_objects,
+            missing_paths,
+            fts_desynced,
+            repaired_fts,
+            removed_missing,
+        })
+    }
+
+    fn rebuild_fts(&self) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM objects_fts", [])
+            .map_err(|e| e.to_string())?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, title, backing_path FROM objects")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        for (id, title, path) in rows {
+            let mut tstmt = self
+                .conn
+                .prepare("SELECT tag FROM object_tags WHERE object_id = ?1 ORDER BY tag ASC")
+                .map_err(|e| e.to_string())?;
+            let tags: Vec<String> = tstmt
+                .query_map(params![id], |r| r.get(0))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            self.conn
+                .execute(
+                    "INSERT INTO objects_fts (rowid, title, backing_path, tags) VALUES (?1, ?2, ?3, ?4)",
+                    params![id, title, path, tags.join(" ")],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -648,6 +787,49 @@ mod tests {
             .upsert_object("paper.pdf", "/tmp/paper.pdf", "application/pdf", &[], "")
             .unwrap();
         assert_eq!(obj.spaces, vec!["Research"]);
+    }
+
+    #[test]
+    fn stats_and_doctor_detect_and_repair_fts_drift_and_phantoms() {
+        let db = StoreDb::open_in_memory().unwrap();
+        let live_path = std::env::temp_dir().join("neuzot-store-doctor-live.tmp");
+        std::fs::write(&live_path, "ok").unwrap();
+        let live_str = live_path.to_string_lossy().to_string();
+
+        let obj1 = db
+            .upsert_object("live.txt", &live_str, "text/plain", &["live".into()], "Inbox")
+            .unwrap();
+        let _obj2 = db
+            .upsert_object(
+                "phantom.txt",
+                "/tmp/neuzot-definitely-missing-999999.txt",
+                "text/plain",
+                &[],
+                "Inbox",
+            )
+            .unwrap();
+
+        let st = db.stats().unwrap();
+        assert_eq!(st.object_count, 2);
+        assert_eq!(st.missing_backing_count, 1);
+
+        // Simulate FTS5 desync
+        db.conn.execute("DELETE FROM objects_fts", []).unwrap();
+        let rep = db.doctor(false).unwrap();
+        assert_eq!(rep.missing_paths.len(), 1);
+        assert!(rep.fts_desynced);
+        assert!(!rep.repaired_fts);
+
+        let fixed = db.doctor(true).unwrap();
+        assert_eq!(fixed.removed_missing, 1);
+        assert!(fixed.repaired_fts);
+        assert_eq!(db.search("live", 10).unwrap()[0].id, obj1.id);
+
+        let clean = db.doctor(false).unwrap();
+        assert!(clean.missing_paths.is_empty());
+        assert!(!clean.fts_desynced);
+
+        let _ = std::fs::remove_file(&live_path);
     }
 
     #[test]

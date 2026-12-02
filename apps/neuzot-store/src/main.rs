@@ -135,6 +135,28 @@ fn run_cli(args: &[String]) -> Result<(), String> {
             let removed = db.gc_missing_objects()?;
             println!("removed {removed} phantom objects");
         }
+        "stats" => {
+            let st = db.stats()?;
+            println!("active_space: {}", st.active_space);
+            println!("spaces:       {}", st.space_count);
+            println!("objects:      {}", st.object_count);
+            println!("mirrors:      {}", st.mirror_link_count);
+            println!("tags:         {}", st.tag_count);
+            println!("missing:      {}", st.missing_backing_count);
+        }
+        "doctor" => {
+            let repair = args.iter().any(|a| a == "--repair");
+            let rep = db.doctor(repair)?;
+            println!("objects:       {}", rep.total_objects);
+            println!("missing_files: {}", rep.missing_paths.len());
+            println!("fts_desynced:  {}", rep.fts_desynced);
+            if repair {
+                println!("removed:       {}", rep.removed_missing);
+                println!("fts_rebuilt:   {}", rep.repaired_fts);
+            } else if !rep.missing_paths.is_empty() || rep.fts_desynced {
+                println!("hint: run `neuzot-store doctor --repair` to fix");
+            }
+        }
         "backup" => {
             let json = db.export_snapshot_json()?;
             if let Some(out) = args.get(1) {
@@ -146,7 +168,7 @@ fn run_cli(args: &[String]) -> Result<(), String> {
         }
         other => {
             return Err(format!(
-                "unknown command: {other}\nusage: neuzot-store [serve | space | ingest | mirror | search | list | gc | backup]"
+                "unknown command: {other}\nusage: neuzot-store [serve | space | ingest | mirror | search | list | gc | stats | doctor [--repair] | backup]"
             ));
         }
     }
