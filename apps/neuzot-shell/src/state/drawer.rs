@@ -256,36 +256,34 @@ impl DrawerWindowState {
         let hover_alpha = 1.0 - (-24.0 * dt).exp();
         let focus_alpha = 1.0 - (-18.0 * dt).exp();
         let scroll_alpha = 1.0 - (-22.0 * dt).exp();
-        let morph_alpha = 1.0 - (-20.0 * dt).exp();
-        let sel_alpha = 1.0 - (-26.0 * dt).exp();
 
         let mut animating = false;
 
-        // 1. Critically-damped spring for Fade Slide Tabs (stiffness ~380, damping ~38)
-        let tab_diff = target_tab - self.anim_tab_pos;
-        if tab_diff.abs() > 0.0015 || self.anim_tab_vel.abs() > 0.005 {
-            let accel = tab_diff * 380.0 - self.anim_tab_vel * 38.0;
-            self.anim_tab_vel += accel * dt;
-            self.anim_tab_pos += self.anim_tab_vel * dt;
+        // 1. Critically-damped Raycast spring for Fade Slide Tabs (neuzot-ui SSOT)
+        let mut tab_spring = neuzot_ui::Spring {
+            value: self.anim_tab_pos,
+            velocity: self.anim_tab_vel,
+            target: target_tab,
+            config: neuzot_ui::SpringConfig::RAYCAST_SNAPPY,
+        };
+        if tab_spring.step(dt) {
             animating = true;
-        } else {
-            self.anim_tab_pos = target_tab;
-            self.anim_tab_vel = 0.0;
         }
+        self.anim_tab_pos = tab_spring.value;
+        self.anim_tab_vel = tab_spring.velocity;
 
         // 2. Morphing Page Dots smooth interpolation
-        let hist_diff = target_hist - self.anim_hist_page;
-        if hist_diff.abs() > 0.002 {
-            self.anim_hist_page += hist_diff * morph_alpha;
+        if (target_hist - self.anim_hist_page).abs() > 0.002 {
+            self.anim_hist_page = neuzot_ui::exp_decay(self.anim_hist_page, target_hist, 0.035, dt);
             animating = true;
         } else {
             self.anim_hist_page = target_hist;
         }
 
         // 3. Apps Tab shared-layout selection pill glide
-        let sel_diff = target_app_sel - self.anim_app_sel_vis;
-        if sel_diff.abs() > 0.002 {
-            self.anim_app_sel_vis += sel_diff * sel_alpha;
+        if (target_app_sel - self.anim_app_sel_vis).abs() > 0.002 {
+            self.anim_app_sel_vis =
+                neuzot_ui::exp_decay(self.anim_app_sel_vis, target_app_sel, 0.026, dt);
             animating = true;
         } else {
             self.anim_app_sel_vis = target_app_sel;
@@ -416,5 +414,29 @@ mod tests {
         assert_eq!(d.ipc_state_str(), "focused");
         d.drawer_focused = false;
         assert_eq!(d.ipc_state_str(), "open");
+    }
+
+    #[test]
+    fn tab_switch_spring_converges_and_goes_idle_for_zero_cpu() {
+        let mut d = DrawerWindowState::new(20.0, 520, 0);
+        d.active_tab = TabId::Translate;
+        d.anim_tab_pos = 0.0;
+        d.anim_tab_vel = 0.0;
+
+        let mut active_frames = 0;
+        for _ in 0..80 {
+            d.anim_last_tick = Instant::now() - std::time::Duration::from_millis(16);
+            let still_anim = d.step_animations(
+                0, 14.0, 0, 0, false, false, false, false, false, false, false,
+            );
+            if still_anim {
+                active_frames += 1;
+            } else {
+                break;
+            }
+        }
+        assert!(active_frames > 0 && active_frames < 40, "expected crisp spring settle, got {active_frames} frames");
+        assert!((d.anim_tab_pos - TabId::Translate.index() as f32).abs() < 0.005);
+        assert_eq!(d.anim_tab_vel, 0.0);
     }
 }
