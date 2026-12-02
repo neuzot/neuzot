@@ -195,7 +195,6 @@ impl AppState {
         use std::fs::OpenOptions;
         use std::io::Read;
         use std::os::unix::fs::OpenOptionsExt;
-        use std::process::Command;
         use std::sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -269,7 +268,7 @@ impl AppState {
                 }
                 poll_delay = if saw_event { 15 } else { (poll_delay * 2).min(100) };
                 if saw_click
-                    && let Ok(out) = Command::new("mmsg").args(["get", "cursorpos"]).output()
+                    && let Ok(out) = mango_ipc::mmsg_command().args(["get", "cursorpos"]).output()
                     && out.status.success()
                     && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
                     && let Some(cx) = v
@@ -280,7 +279,7 @@ impl AppState {
                     let mon_name = v.get("monitor").and_then(|m| m.as_str()).unwrap_or("");
                     let (mut mx, mut mw) = (0i32, 5120i32);
                     if !mon_name.is_empty()
-                        && let Ok(mout) = Command::new("mmsg")
+                        && let Ok(mout) = mango_ipc::mmsg_command()
                             .args(["get", "monitor", mon_name])
                             .output()
                         && mout.status.success()

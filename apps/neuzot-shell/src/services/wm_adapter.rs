@@ -1,5 +1,5 @@
 use serde_json::Value;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::state::drawer::{DrawerSide, SurfaceMode};
 
@@ -97,7 +97,7 @@ pub struct MangoWmAdapter;
 
 impl MangoWmAdapter {
     fn query_json(args: &[&str]) -> Option<Value> {
-        let out = Command::new("mmsg")
+        let out = crate::mango_ipc::mmsg_command()
             .args(args)
             .stderr(Stdio::null())
             .output()
@@ -109,7 +109,7 @@ impl MangoWmAdapter {
     }
 
     fn dispatch(args: &[&str]) {
-        let _ = Command::new("mmsg")
+        let _ = crate::mango_ipc::mmsg_command()
             .arg("dispatch")
             .args(args)
             .stdout(Stdio::null())

@@ -525,7 +525,7 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
         }
-        let _ = Command::new("mmsg")
+        let _ = crate::mango_ipc::mmsg_command()
             .args(["dispatch", "killclient"])
             .spawn();
         return Ok(());

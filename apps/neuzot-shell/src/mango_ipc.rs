@@ -1,9 +1,43 @@
 use serde_json::Value;
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
+
+/// Discovers the newest `mango-*.sock` in `runtime_dir` when `MANGO_INSTANCE_SIGNATURE`
+/// is missing from a `systemd --user` service environment.
+pub fn discover_mango_socket_in(runtime_dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(runtime_dir).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for ent in entries.flatten() {
+        let name = ent.file_name();
+        let s = name.to_string_lossy();
+        if s.starts_with("mango-") && s.ends_with(".sock") {
+            let mtime = ent
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            if best.as_ref().is_none_or(|(t, _)| mtime >= *t) {
+                best = Some((mtime, ent.path()));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Builds an `mmsg` command with automatic `MANGO_INSTANCE_SIGNATURE` fallback discovery.
+pub fn mmsg_command() -> Command {
+    let mut cmd = Command::new("mmsg");
+    if std::env::var_os("MANGO_INSTANCE_SIGNATURE").is_none()
+        && let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+        && let Some(sock) = discover_mango_socket_in(&runtime_dir)
+    {
+        cmd.env("MANGO_INSTANCE_SIGNATURE", sock);
+    }
+    cmd
+}
 
 #[derive(Debug, Clone)]
 pub struct MangoState {
@@ -50,7 +84,7 @@ pub fn spawn_watchers(tx: Sender<MangoEvent>) {
 }
 
 fn watch_all_tags(tx: &Sender<MangoEvent>) {
-    let Ok(mut child) = Command::new("mmsg")
+    let Ok(mut child) = mmsg_command()
         .args(["watch", "all-tags"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -105,7 +139,7 @@ fn watch_all_tags(tx: &Sender<MangoEvent>) {
 }
 
 fn watch_focus(tx: &Sender<MangoEvent>) {
-    let Ok(mut child) = Command::new("mmsg")
+    let Ok(mut child) = mmsg_command()
         .args(["watch", "focusing-client"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -137,7 +171,7 @@ fn watch_focus(tx: &Sender<MangoEvent>) {
 
 pub fn switch_tag(tag_1_based: usize) {
     let arg = format!("view,{tag_1_based}");
-    let _ = Command::new("mmsg")
+    let _ = mmsg_command()
         .args(["dispatch", &arg])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -159,7 +193,7 @@ pub fn query_cursor_placement(
     offset: i32,
     edge_margin: i32,
 ) -> Option<CursorPlacement> {
-    let out = Command::new("mmsg").args(["get", "cursorpos"]).output().ok()?;
+    let out = mmsg_command().args(["get", "cursorpos"]).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -170,7 +204,7 @@ pub fn query_cursor_placement(
 
     let (mut mx, mut my, mut mw, mut mh) = (0i32, 0i32, 5120i32, 2160i32);
     if !mon_name.is_empty()
-        && let Ok(mout) = Command::new("mmsg")
+        && let Ok(mout) = mmsg_command()
             .args(["get", "monitor", mon_name])
             .output()
         && mout.status.success()
@@ -195,9 +229,28 @@ pub fn query_cursor_placement(
 }
 
 pub fn cycle_layout() {
-    let _ = Command::new("mmsg")
+    let _ = mmsg_command()
         .args(["dispatch", "switch_layout"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discover_mango_socket_picks_mango_sock_ignoring_unrelated_files() {
+        let dir = std::env::temp_dir().join(format!("neuzot-mango-sock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("wayland-0"), b"").unwrap();
+        std::fs::write(dir.join("mango-9999.sock"), b"").unwrap();
+
+        let found = discover_mango_socket_in(&dir);
+        assert_eq!(found, Some(dir.join("mango-9999.sock")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
