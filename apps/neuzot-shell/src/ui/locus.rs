@@ -122,14 +122,14 @@ fn draw_keycap(
     let kx = right_x - kw;
     let ky = center_y - kh * 0.5;
     let bg = if is_light {
-        [0.0, 0.0, 0.0, 0.06]
+        [0.0, 0.0, 0.0, 0.03]
     } else {
-        [1.0, 1.0, 1.0, 0.08]
+        [1.0, 1.0, 1.0, 0.035]
     };
     let bd = if is_light {
-        [0.0, 0.0, 0.0, 0.12]
+        [0.0, 0.0, 0.0, 0.14]
     } else {
-        [1.0, 1.0, 1.0, 0.14]
+        [1.0, 1.0, 1.0, 0.15]
     };
     push_rect(capsules, [kx, ky, kw, kh], 5.0 * s, 1.0 * s, bg, bd, accent);
     push_text(
@@ -171,47 +171,39 @@ pub(crate) fn build_locus_scene(
     let mut hitboxes = Vec::new();
     let mut desired_ime_rect: Option<[f32; 4]> = None;
 
-    // 1. Main Raycast-style Liquid Glass palette surface (linear RGBA for sRGB swapchain)
+    // 1. Main Raycast-faithful translucent Liquid Glass palette (MangoWC blur_layer=1)
     let bg_main = if is_light {
-        [0.90, 0.90, 0.92, 0.96]
+        [0.92, 0.92, 0.94, 0.78]
     } else {
-        [0.014, 0.015, 0.020, 0.94]
+        [0.011, 0.012, 0.016, 0.76]
     };
     let border_outer = if is_light {
         [0.0, 0.0, 0.0, 0.14]
     } else {
-        [1.0, 1.0, 1.0, 0.11]
+        [1.0, 1.0, 1.0, 0.14]
     };
     let divider_col = if is_light {
         [0.0, 0.0, 0.0, 0.08]
     } else {
-        [1.0, 1.0, 1.0, 0.07]
+        [1.0, 1.0, 1.0, 0.08]
     };
     let row_sel_bg = if is_light {
-        [0.0, 0.0, 0.0, 0.065]
+        [0.0, 0.0, 0.0, 0.06]
     } else {
-        [1.0, 1.0, 1.0, 0.068]
+        [1.0, 1.0, 1.0, 0.085]
     };
-    let row_sel_border = if is_light {
-        [0.0, 0.0, 0.0, 0.08]
-    } else {
-        [1.0, 1.0, 1.0, 0.09]
-    };
+    let row_sel_border = [0.0, 0.0, 0.0, 0.0];
     let row_hov_bg = if is_light {
-        [0.0, 0.0, 0.0, 0.035]
+        [0.0, 0.0, 0.0, 0.03]
     } else {
-        [1.0, 1.0, 1.0, 0.032]
+        [1.0, 1.0, 1.0, 0.04]
     };
     let pill_bg = if is_light {
-        [0.0, 0.0, 0.0, 0.05]
+        [0.0, 0.0, 0.0, 0.04]
     } else {
-        [1.0, 1.0, 1.0, 0.048]
+        [1.0, 1.0, 1.0, 0.045]
     };
-    let footer_bg = if is_light {
-        [0.85, 0.86, 0.88, 0.97]
-    } else {
-        [0.008, 0.009, 0.013, 0.96]
-    };
+    let footer_bg = [0.0, 0.0, 0.0, 0.0];
 
     push_rect(
         &mut capsules,
@@ -239,111 +231,68 @@ pub(crate) fn build_locus_scene(
         accent,
     );
 
-    // Left: Active Space Context Pill
-    let space_label = format!("◆ {}", truncate_chars(&domain.locus.active_space, 14));
-    let pill_fs = 11.5 * s;
-    let pill_w = ((space_label.chars().count() as f32 * 6.8 + 20.0) * s).clamp(64.0 * s, 150.0 * s);
-    let pill_h = 26.0 * s;
-    let pill_x = pad_x;
-    let pill_y = (header_h - pill_h) * 0.5;
+    // Left: Minimal Raycast-style brand/space mark (no heavy pill box)
+    let mark_sz = 18.0 * s;
+    let mark_x = pad_x + 2.0 * s;
+    let mark_y = (header_h - mark_sz) * 0.5;
     let scope_active = !matches!(domain.locus.scope, LocusScope::All);
-    let space_pill_bg = if scope_active {
-        [accent[0], accent[1], accent[2], if is_light { 0.18 } else { 0.22 }]
-    } else {
-        pill_bg
+    icons.push(IconItem::lucide(
+        "sparkles",
+        if scope_active { text_acc } else { text_sec },
+        mark_x,
+        mark_y,
+        mark_sz,
+    ));
+
+    // Right: Raycast-style quiet scope hint + thin [Tab] keycap (e.g. "Inbox  [Tab]")
+    let (prefix, _) = domain.locus.parse_query(&domain.locus.input.text);
+    let scope_hint = match prefix {
+        QueryPrefix::Spaces => "Spaces".to_string(),
+        QueryPrefix::Commands => "Commands".to_string(),
+        QueryPrefix::Tag => "Tags".to_string(),
+        QueryPrefix::None => match &domain.locus.scope {
+            LocusScope::All => truncate_chars(&domain.locus.active_space, 14),
+            LocusScope::ActiveSpace => format!("In {}", truncate_chars(&domain.locus.active_space, 12)),
+            LocusScope::Space(name) => format!("In {}", truncate_chars(name, 12)),
+        },
     };
-    let space_pill_bd = if scope_active {
-        [accent[0], accent[1], accent[2], 0.45]
-    } else {
-        divider_col
-    };
-    push_rect(
+    let tab_kx = draw_keycap(
         &mut capsules,
-        [pill_x, pill_y, pill_w, pill_h],
-        7.0 * s,
-        1.0 * s,
-        space_pill_bg,
-        space_pill_bd,
+        &mut texts,
+        "Tab",
+        w - pad_x,
+        header_h * 0.5,
+        s,
+        is_light,
+        text_sec,
         accent,
     );
+    let hint_w = ((scope_hint.chars().count() as f32 * 6.6) + 8.0).clamp(36.0, 120.0) * s;
+    let hint_x = tab_kx - hint_w - 6.0 * s;
     push_text(
         &mut texts,
-        space_label,
-        pill_x + 8.0 * s,
-        pill_y + (pill_h - pill_fs * 1.25) * 0.5,
-        pill_w - 16.0 * s,
-        pill_h,
-        pill_fs,
-        if scope_active { text_acc } else { text_pri },
-        true,
+        scope_hint,
+        hint_x,
+        (header_h - 12.0 * s * 1.25) * 0.5,
+        hint_w,
+        20.0 * s,
+        12.0 * s,
+        if scope_active { text_acc } else { text_sec },
+        false,
         TextAlign::Center,
         None,
     );
     hitboxes.push(HitBox {
-        x: pill_x,
-        y: pill_y,
-        w: pill_w,
-        h: pill_h,
+        x: hint_x,
+        y: 10.0 * s,
+        w: (w - pad_x) - hint_x,
+        h: header_h - 20.0 * s,
         action: ClickAction::LocusToggleScope,
     });
 
-    // Right: Scope / Prefix Badge
-    let (prefix, _) = domain.locus.parse_query(&domain.locus.input.text);
-    let scope_badge = match prefix {
-        QueryPrefix::Spaces => Some("Spaces"),
-        QueryPrefix::Commands => Some("Commands"),
-        QueryPrefix::Tag => Some("Tag"),
-        QueryPrefix::None => match &domain.locus.scope {
-            LocusScope::All => Some("All"),
-            LocusScope::ActiveSpace => Some("In Space"),
-            LocusScope::Space(name) => Some(name.as_str()),
-        },
-    };
-    let badge_w = scope_badge
-        .map(|b| ((b.chars().count() as f32 * 6.5 + 16.0) * s).clamp(40.0 * s, 96.0 * s))
-        .unwrap_or(0.0);
-    if let Some(b_text) = scope_badge {
-        let bx = w - pad_x - badge_w;
-        let bh = 22.0 * s;
-        let by = (header_h - bh) * 0.5;
-        push_rect(
-            &mut capsules,
-            [bx, by, badge_w, bh],
-            6.0 * s,
-            1.0 * s,
-            pill_bg,
-            divider_col,
-            accent,
-        );
-        push_text(
-            &mut texts,
-            b_text,
-            bx,
-            by + (bh - 10.5 * s * 1.25) * 0.5,
-            badge_w,
-            bh,
-            10.5 * s,
-            text_sec,
-            false,
-            TextAlign::Center,
-            None,
-        );
-    }
-
-    // Center: Search icon + Borderless 16.5px input
-    let search_icon_sz = 15.0 * s;
-    let search_icon_x = pill_x + pill_w + 12.0 * s;
-    let search_icon_y = (header_h - search_icon_sz) * 0.5;
-    icons.push(IconItem::lucide(
-        "search",
-        text_sec,
-        search_icon_x,
-        search_icon_y,
-        search_icon_sz,
-    ));
-
-    let input_x = search_icon_x + search_icon_sz + 10.0 * s;
-    let input_w = (w - pad_x - badge_w - 10.0 * s - input_x).max(80.0 * s);
+    // Center: Clean borderless 16.5px input immediately after left mark
+    let input_x = mark_x + mark_sz + 12.0 * s;
+    let input_w = (hint_x - 12.0 * s - input_x).max(100.0 * s);
     let input_fs = 16.5 * s;
     let input_y = (header_h - input_fs * 1.32) * 0.5;
 
@@ -793,12 +742,12 @@ pub(crate) fn build_locus_scene(
                             &mut texts,
                             title,
                             16.0 * s,
-                            y + (rh - 10.5 * s * 1.2) * 0.5 + 2.0 * s,
+                            y + (rh - 11.5 * s * 1.2) * 0.5 + 2.0 * s,
                             list_w - 32.0 * s,
                             rh,
-                            10.5 * s,
+                            11.5 * s,
                             text_sec,
-                            true,
+                            false,
                             TextAlign::Left,
                             clip,
                         );
@@ -813,23 +762,14 @@ pub(crate) fn build_locus_scene(
                         let rw = list_w - 16.0 * s;
 
                         if is_selected {
+                            // Raycast understated selection: single soft translucent fill, no border, no left bar
                             push_rect(
                                 &mut capsules,
                                 [rx, y + 1.0 * s, rw, rh - 2.0 * s],
                                 8.0 * s,
-                                1.0 * s,
+                                0.0,
                                 row_sel_bg,
                                 row_sel_border,
-                                accent,
-                            );
-                            // Crisp left vertical focus bar
-                            push_rect(
-                                &mut capsules,
-                                [rx + 3.0 * s, y + 10.0 * s, 2.5 * s, rh - 20.0 * s],
-                                1.5 * s,
-                                0.0,
-                                accent,
-                                [0.0; 4],
                                 accent,
                             );
                         } else if is_hovered {
@@ -857,29 +797,16 @@ pub(crate) fn build_locus_scene(
                             LocusItem::Space(sp) => {
                                 let is_active =
                                     sp.name.eq_ignore_ascii_case(&domain.locus.active_space);
-                                push_rect(
-                                    &mut capsules,
-                                    [tile_x, tile_y, tile_sz, tile_sz],
-                                    6.0 * s,
-                                    0.0,
-                                    if is_active {
-                                        [accent[0], accent[1], accent[2], 0.22]
-                                    } else {
-                                        pill_bg
-                                    },
-                                    [0.0; 4],
-                                    accent,
-                                );
                                 push_text(
                                     &mut texts,
                                     if is_active { "◆" } else { "○" },
                                     tile_x,
-                                    tile_y + (tile_sz - 12.0 * s * 1.2) * 0.5,
+                                    tile_y + (tile_sz - 14.0 * s * 1.2) * 0.5,
                                     tile_sz,
                                     tile_sz,
-                                    12.0 * s,
+                                    14.0 * s,
                                     if is_active { text_acc } else { text_sec },
-                                    true,
+                                    is_active,
                                     TextAlign::Center,
                                     clip,
                                 );
@@ -894,47 +821,20 @@ pub(crate) fn build_locus_scene(
                                     (false, Some(t)) => t,
                                     (false, None) => "Space".to_string(),
                                 };
-                                let acc_w = if is_active { 78.0 * s } else { 44.0 * s };
-                                if is_active {
-                                    let ab_h = 20.0 * s;
-                                    let ab_y = y + (rh - ab_h) * 0.5;
-                                    push_rect(
-                                        &mut capsules,
-                                        [right_pad - acc_w, ab_y, acc_w, ab_h],
-                                        6.0 * s,
-                                        0.0,
-                                        [accent[0], accent[1], accent[2], 0.20],
-                                        [0.0; 4],
-                                        accent,
-                                    );
-                                    push_text(
-                                        &mut texts,
-                                        acc_label,
-                                        right_pad - acc_w,
-                                        ab_y + (ab_h - 10.5 * s * 1.25) * 0.5,
-                                        acc_w,
-                                        ab_h,
-                                        10.5 * s,
-                                        text_acc,
-                                        true,
-                                        TextAlign::Center,
-                                        clip,
-                                    );
-                                } else {
-                                    push_text(
-                                        &mut texts,
-                                        acc_label,
-                                        right_pad - acc_w,
-                                        y + (rh - 11.0 * s * 1.25) * 0.5,
-                                        acc_w,
-                                        rh,
-                                        11.0 * s,
-                                        text_sec,
-                                        false,
-                                        TextAlign::Center,
-                                        clip,
-                                    );
-                                }
+                                let acc_w = if is_active { 74.0 * s } else { 42.0 * s };
+                                push_text(
+                                    &mut texts,
+                                    acc_label,
+                                    right_pad - acc_w,
+                                    y + (rh - 11.5 * s * 1.25) * 0.5,
+                                    acc_w,
+                                    rh,
+                                    11.5 * s,
+                                    if is_active { text_acc } else { text_sec },
+                                    false,
+                                    TextAlign::Center,
+                                    clip,
+                                );
 
                                 let avail_text_w = (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
                                 let title_str = truncate_chars(&sp.name, 24);
@@ -981,25 +881,16 @@ pub(crate) fn build_locus_scene(
                                 }
                             }
                             LocusItem::Object(obj) => {
-                                push_rect(
-                                    &mut capsules,
-                                    [tile_x, tile_y, tile_sz, tile_sz],
-                                    6.0 * s,
-                                    0.0,
-                                    pill_bg,
-                                    [0.0; 4],
-                                    accent,
-                                );
                                 let ic = mime_lucide_icon(&obj.mime_type, &obj.backing_path);
                                 icons.push(IconItem::lucide(
                                     ic,
                                     if is_selected { text_acc } else { text_sec },
-                                    tile_x + 4.5 * s,
-                                    tile_y + 4.5 * s,
-                                    15.0 * s,
+                                    tile_x + 3.0 * s,
+                                    tile_y + 3.0 * s,
+                                    18.0 * s,
                                 ));
 
-                                // Right Space badge(s)
+                                // Right Space label (clean muted text, no pill box)
                                 let mut acc_right = right_pad;
                                 if let Some(first_sp) = obj.spaces.first() {
                                     let sp_txt = if obj.spaces.len() > 1 {
@@ -1011,27 +902,16 @@ pub(crate) fn build_locus_scene(
                                     } else {
                                         truncate_chars(first_sp, 12)
                                     };
-                                    let bw = ((sp_txt.chars().count() as f32 * 6.4 + 14.0) * s)
+                                    let bw = ((sp_txt.chars().count() as f32 * 6.4 + 10.0) * s)
                                         .clamp(40.0 * s, 110.0 * s);
-                                    let bh = 20.0 * s;
-                                    let by = y + (rh - bh) * 0.5;
-                                    push_rect(
-                                        &mut capsules,
-                                        [acc_right - bw, by, bw, bh],
-                                        6.0 * s,
-                                        1.0 * s,
-                                        pill_bg,
-                                        divider_col,
-                                        accent,
-                                    );
                                     push_text(
                                         &mut texts,
                                         sp_txt,
                                         acc_right - bw,
-                                        by + (bh - 10.5 * s * 1.25) * 0.5,
+                                        y + (rh - 11.5 * s * 1.25) * 0.5,
                                         bw,
-                                        bh,
-                                        10.5 * s,
+                                        rh,
+                                        11.5 * s,
                                         text_sec,
                                         false,
                                         TextAlign::Center,
@@ -1186,21 +1066,12 @@ pub(crate) fn build_locus_scene(
                             }
                             LocusItem::Command(cmd_id) => {
                                 let def = command_def(*cmd_id);
-                                push_rect(
-                                    &mut capsules,
-                                    [tile_x, tile_y, tile_sz, tile_sz],
-                                    6.0 * s,
-                                    0.0,
-                                    [accent[0], accent[1], accent[2], 0.14],
-                                    [0.0; 4],
-                                    accent,
-                                );
                                 icons.push(IconItem::lucide(
                                     cmd_lucide_icon(*cmd_id),
                                     text_acc,
-                                    tile_x + 4.5 * s,
-                                    tile_y + 4.5 * s,
-                                    15.0 * s,
+                                    tile_x + 3.0 * s,
+                                    tile_y + 3.0 * s,
+                                    18.0 * s,
                                 ));
 
                                 let acc_w = 62.0 * s;

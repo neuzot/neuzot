@@ -264,7 +264,7 @@ impl LocusState {
             matched_spaces.sort_by_key(|sp| !sp.name.eq_ignore_ascii_case(&self.active_space));
             let cap = if prefix == QueryPrefix::Spaces { 12 } else { 3 };
             if !matched_spaces.is_empty() {
-                rows.push(LocusRow::Section("SPACES".to_string()));
+                rows.push(LocusRow::Section("Spaces".to_string()));
                 for sp in matched_spaces.into_iter().take(cap) {
                     rows.push(LocusRow::Item(LocusItem::Space(sp.clone())));
                 }
@@ -310,18 +310,13 @@ impl LocusState {
             if !filtered_objs.is_empty() {
                 let header = if term_lower.is_empty() && prefix == QueryPrefix::None {
                     match &self.scope {
-                        LocusScope::All => {
-                            format!("ACTIVE SPACE · {}", self.active_space.to_uppercase())
-                        }
-                        LocusScope::ActiveSpace => {
-                            format!("ACTIVE SPACE · {}", self.active_space.to_uppercase())
-                        }
-                        LocusScope::Space(name) => format!("SPACE · {}", name.to_uppercase()),
+                        LocusScope::All | LocusScope::ActiveSpace => self.active_space.clone(),
+                        LocusScope::Space(name) => name.clone(),
                     }
                 } else if prefix == QueryPrefix::Tag {
-                    "TAGGED OBJECTS".to_string()
+                    "Tagged Objects".to_string()
                 } else {
-                    "OBJECTS".to_string()
+                    "Objects".to_string()
                 };
                 rows.push(LocusRow::Section(header));
                 let cap = if term_lower.is_empty() { 6 } else { 12 };
@@ -354,9 +349,9 @@ impl LocusState {
             let cap = if term_lower.is_empty() { 4 } else { 8 };
             if !apps.is_empty() {
                 rows.push(LocusRow::Section(if term_lower.is_empty() {
-                    "FREQUENT APPS".to_string()
+                    "Suggestions".to_string()
                 } else {
-                    "APPLICATIONS".to_string()
+                    "Applications".to_string()
                 }));
                 for (app_idx, app, _) in apps.into_iter().take(cap) {
                     let subtitle = if !app.comment.is_empty() {
@@ -395,7 +390,7 @@ impl LocusState {
                 })
                 .collect();
             if !cmds.is_empty() {
-                rows.push(LocusRow::Section("COMMANDS".to_string()));
+                rows.push(LocusRow::Section("Commands".to_string()));
                 for c in cmds {
                     rows.push(LocusRow::Item(LocusItem::Command(c.id)));
                 }
