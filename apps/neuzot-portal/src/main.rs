@@ -1,4 +1,5 @@
 mod backend;
+mod gui_picker;
 mod picker;
 mod portal;
 mod store_client;
@@ -7,7 +8,7 @@ mod uri;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use backend::KittyBuiltinBackend;
+use backend::{KittyBuiltinBackend, NeuzotGlassGuiBackend, PickerBackend};
 use portal::file_chooser::FileChooserPortal;
 use portal::settings::SettingsPortal;
 
@@ -17,16 +18,23 @@ const OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    if args.first().map(String::as_str) == Some("picker") {
+    if let Some(sub @ ("picker" | "gui-picker")) = args.first().map(String::as_str) {
         match picker::parse_picker_args(&args[1..]) {
-            Ok(cli) => match picker::run_picker(cli) {
-                Ok(true) => return ExitCode::SUCCESS,
-                Ok(false) => return ExitCode::from(1),
-                Err(e) => {
-                    eprintln!("[neuzot-portal] picker failed: {e}");
-                    return ExitCode::from(2);
+            Ok(cli) => {
+                let res = if sub == "gui-picker" {
+                    gui_picker::run_gui_picker(cli)
+                } else {
+                    picker::run_picker(cli).map_err(|e| e.to_string())
+                };
+                match res {
+                    Ok(true) => return ExitCode::SUCCESS,
+                    Ok(false) => return ExitCode::from(1),
+                    Err(e) => {
+                        eprintln!("[neuzot-portal] {sub} failed: {e}");
+                        return ExitCode::from(2);
+                    }
                 }
-            },
+            }
             Err(e) => {
                 eprintln!("[neuzot-portal] {e}");
                 return ExitCode::from(2);
@@ -49,7 +57,12 @@ fn main() -> ExitCode {
 }
 
 async fn serve_portal() -> zbus::Result<()> {
-    let backend = Arc::new(KittyBuiltinBackend::new());
+    let backend: Arc<dyn PickerBackend> =
+        if std::env::var("NEUZOT_PORTAL_UI").as_deref() == Ok("tui") {
+            Arc::new(KittyBuiltinBackend::new())
+        } else {
+            Arc::new(NeuzotGlassGuiBackend::new())
+        };
     let file_chooser = FileChooserPortal::new(backend);
     let settings = SettingsPortal::default();
 

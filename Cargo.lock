@@ -1218,9 +1218,13 @@ name = "neuzot-portal"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "glyphon",
+ "neuzot-ui",
  "serde",
  "serde_json",
+ "smithay-client-toolkit",
  "tokio",
+ "wayland-client",
  "zbus",
 ]
 

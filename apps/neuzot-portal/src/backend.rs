@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::process::Command;
@@ -48,15 +48,112 @@ pub enum PickerOutcome {
 
 /// Strategy trait for FileChooser UI backends.
 ///
-/// Phase 1: `KittyBuiltinBackend` (spawns `kitty` running `neuzot-portal picker`).
-/// Phase 3 (M3): swap in `NeuzotStoreUiBackend` (Liquid Glass GUI + No-FS Object Picker)
-/// without changing a single line of the D-Bus portal layer.
+/// Supports both `NeuzotGlassGuiBackend` (native Wayland Liquid Glass GUI via
+/// `neuzot-ui`) and `KittyBuiltinBackend` (TUI fallback via `NEUZOT_PORTAL_UI=tui`)
+/// without changing the D-Bus portal layer.
 pub trait PickerBackend: Send + Sync {
     fn pick(
         &self,
         req: PickerRequest,
         cancel: Arc<Notify>,
     ) -> Pin<Box<dyn Future<Output = Result<PickerOutcome, String>> + Send + '_>>;
+}
+
+fn new_temp_out_file() -> PathBuf {
+    let pid = std::process::id();
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!("neuzot-picker-{pid}-{nonce}.out"))
+}
+
+fn append_picker_cli_args(cmd: &mut Command, subcommand: &str, req: &PickerRequest, out_file: &Path) {
+    cmd.arg(subcommand)
+        .arg("--mode")
+        .arg(req.mode.as_str())
+        .arg("--start-dir")
+        .arg(&req.start_dir)
+        .arg("--out")
+        .arg(out_file);
+
+    if req.multiple {
+        cmd.arg("--multiple");
+    }
+    if !req.title.is_empty() {
+        cmd.arg("--title").arg(&req.title);
+    }
+    if let Some(ref name) = req.default_name
+        && !name.is_empty()
+    {
+        cmd.arg("--default-name").arg(name);
+    }
+}
+
+async fn wait_and_read_outcome(
+    mut child: tokio::process::Child,
+    out_file: &Path,
+    cancel: Arc<Notify>,
+) -> Result<PickerOutcome, String> {
+    let status = tokio::select! {
+        res = child.wait() => res.map_err(|e| format!("picker wait failed: {e}"))?,
+        _ = cancel.notified() => {
+            let _ = child.kill().await;
+            let _ = std::fs::remove_file(out_file);
+            return Ok(PickerOutcome::Cancelled);
+        }
+    };
+
+    let raw = std::fs::read_to_string(out_file).ok();
+    let _ = std::fs::remove_file(out_file);
+
+    if !status.success() {
+        return Ok(PickerOutcome::Cancelled);
+    }
+
+    let paths: Vec<PathBuf> = raw
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .collect();
+
+    if paths.is_empty() {
+        Ok(PickerOutcome::Cancelled)
+    } else {
+        Ok(PickerOutcome::Selected(paths))
+    }
+}
+
+pub struct NeuzotGlassGuiBackend {
+    self_exe: PathBuf,
+}
+
+impl NeuzotGlassGuiBackend {
+    pub fn new() -> Self {
+        let self_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("neuzot-portal"));
+        Self { self_exe }
+    }
+}
+
+impl PickerBackend for NeuzotGlassGuiBackend {
+    fn pick(
+        &self,
+        req: PickerRequest,
+        cancel: Arc<Notify>,
+    ) -> Pin<Box<dyn Future<Output = Result<PickerOutcome, String>> + Send + '_>> {
+        Box::pin(async move {
+            let out_file = new_temp_out_file();
+            let mut cmd = Command::new(&self.self_exe);
+            append_picker_cli_args(&mut cmd, "gui-picker", &req, &out_file);
+
+            let child = cmd
+                .spawn()
+                .map_err(|e| format!("failed to spawn gui-picker: {e}"))?;
+            wait_and_read_outcome(child, &out_file, cancel).await
+        })
+    }
 }
 
 pub struct KittyBuiltinBackend {
@@ -83,12 +180,7 @@ impl PickerBackend for KittyBuiltinBackend {
         cancel: Arc<Notify>,
     ) -> Pin<Box<dyn Future<Output = Result<PickerOutcome, String>> + Send + '_>> {
         Box::pin(async move {
-            let pid = std::process::id();
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let out_file = std::env::temp_dir().join(format!("neuzot-picker-{pid}-{nonce}.out"));
+            let out_file = new_temp_out_file();
 
             let mut cmd = Command::new(&self.terminal_bin);
             cmd.arg("--class")
@@ -100,60 +192,13 @@ impl PickerBackend for KittyBuiltinBackend {
                     &req.title
                 })
                 .arg("-e")
-                .arg(&self.self_exe)
-                .arg("picker")
-                .arg("--mode")
-                .arg(req.mode.as_str())
-                .arg("--start-dir")
-                .arg(&req.start_dir)
-                .arg("--out")
-                .arg(&out_file);
+                .arg(&self.self_exe);
+            append_picker_cli_args(&mut cmd, "picker", &req, &out_file);
 
-            if req.multiple {
-                cmd.arg("--multiple");
-            }
-            if !req.title.is_empty() {
-                cmd.arg("--title").arg(&req.title);
-            }
-            if let Some(ref name) = req.default_name
-                && !name.is_empty()
-            {
-                cmd.arg("--default-name").arg(name);
-            }
-
-            let mut child = cmd
+            let child = cmd
                 .spawn()
                 .map_err(|e| format!("failed to spawn {}: {e}", self.terminal_bin))?;
-
-            let status = tokio::select! {
-                res = child.wait() => res.map_err(|e| format!("picker wait failed: {e}"))?,
-                _ = cancel.notified() => {
-                    let _ = child.kill().await;
-                    let _ = std::fs::remove_file(&out_file);
-                    return Ok(PickerOutcome::Cancelled);
-                }
-            };
-
-            let raw = std::fs::read_to_string(&out_file).ok();
-            let _ = std::fs::remove_file(&out_file);
-
-            if !status.success() {
-                return Ok(PickerOutcome::Cancelled);
-            }
-
-            let paths: Vec<PathBuf> = raw
-                .unwrap_or_default()
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(PathBuf::from)
-                .collect();
-
-            if paths.is_empty() {
-                Ok(PickerOutcome::Cancelled)
-            } else {
-                Ok(PickerOutcome::Selected(paths))
-            }
+            wait_and_read_outcome(child, &out_file, cancel).await
         })
     }
 }

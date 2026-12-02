@@ -15,6 +15,10 @@ pub struct StoreObjectInfo {
     pub title: String,
     pub backing_path: String,
     #[serde(default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
     pub spaces: Vec<String>,
 }
 
@@ -42,6 +46,11 @@ impl StoreClient {
             return Vec::new();
         };
         serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn get_active_space(&self) -> Option<String> {
+        let p = self.proxy()?;
+        p.call::<_, _, String>("GetActiveSpace", &()).ok()
     }
 
     pub fn list_objects(&self, space: &str, limit: u32) -> Vec<StoreObjectInfo> {

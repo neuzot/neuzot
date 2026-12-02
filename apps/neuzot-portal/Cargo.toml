@@ -2,11 +2,15 @@
 name = "neuzot-portal"
 version = "0.1.0"
 edition = "2024"
-description = "Neuzot 0S native XDG Desktop Portal backend (FileChooser & Settings) with built-in TUI picker"
+description = "Neuzot 0S native XDG Desktop Portal backend (FileChooser & Settings) with Liquid Glass Wayland GUI & TUI fallback picker"
 
 [dependencies]
 crossterm = "0.28"
+glyphon = "0.12"
+neuzot-ui = { path = "../../crates/neuzot-ui", features = ["glass-renderer"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["xkbcommon"] }
 tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "signal", "sync"] }
+wayland-client = { version = "0.31", features = ["system"] }
 zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }
