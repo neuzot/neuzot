@@ -57,6 +57,9 @@ pub enum AppCommand {
     LocusToggle,
     LocusOpen,
     LocusClose,
+    ControlToggle(Option<usize>),
+    ControlOpen(Option<usize>),
+    ControlClose,
     ZoomDelta(f32),
     ZoomReset,
     SetWidthPreset(u8),
@@ -87,6 +90,8 @@ pub enum SideEffect {
     OpenCheatsheet,
     OpenLocus,
     LocusClick(ClickAction),
+    OpenControlCenter(Option<usize>),
+    ControlClick(ClickAction),
     ResetImeInput,
     /// Marks the drawer as needing a new frame. Invariant: the pure reducer never
     /// touches `drawer.dirty` directly; it emits this effect instead.

@@ -38,6 +38,9 @@ pub enum IpcCommand {
     LocusToggle,
     LocusOpen,
     LocusClose,
+    ControlToggle(Option<usize>),
+    ControlOpen(Option<usize>),
+    ControlClose,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -79,6 +82,9 @@ pub enum ParsedIpcLine {
     LocusToggle,
     LocusOpen,
     LocusClose,
+    ControlToggle(Option<usize>),
+    ControlOpen(Option<usize>),
+    ControlClose,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -146,6 +152,13 @@ pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
         "locus toggle" | "locus" => Some(ParsedIpcLine::LocusToggle),
         "locus open" => Some(ParsedIpcLine::LocusOpen),
         "locus close" => Some(ParsedIpcLine::LocusClose),
+        "control toggle" | "control" => Some(ParsedIpcLine::ControlToggle(None)),
+        "control open" => Some(ParsedIpcLine::ControlOpen(None)),
+        "control close" => Some(ParsedIpcLine::ControlClose),
+        "control audio" => Some(ParsedIpcLine::ControlOpen(Some(0))),
+        "control network" => Some(ParsedIpcLine::ControlOpen(Some(1))),
+        "control bluetooth" | "control bt" => Some(ParsedIpcLine::ControlOpen(Some(2))),
+        "control display" => Some(ParsedIpcLine::ControlOpen(Some(3))),
         "zoom in" | "zoomin" => Some(ParsedIpcLine::ZoomIn),
         "zoom out" | "zoomout" => Some(ParsedIpcLine::ZoomOut),
         "zoom reset" | "zoomreset" => Some(ParsedIpcLine::ZoomReset),
@@ -386,6 +399,15 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
                     }
                     ParsedIpcLine::LocusClose => {
                         let _ = tx.send(IpcCommand::LocusClose);
+                    }
+                    ParsedIpcLine::ControlToggle(sec) => {
+                        let _ = tx.send(IpcCommand::ControlToggle(sec));
+                    }
+                    ParsedIpcLine::ControlOpen(sec) => {
+                        let _ = tx.send(IpcCommand::ControlOpen(sec));
+                    }
+                    ParsedIpcLine::ControlClose => {
+                        let _ = tx.send(IpcCommand::ControlClose);
                     }
                     ParsedIpcLine::ZoomIn => {
                         let _ = tx.send(IpcCommand::ZoomIn);

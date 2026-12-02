@@ -274,6 +274,9 @@ impl AppState {
                     self.domain.locus.open_create_space_form("");
                     self.domain.drawer.dirty = true;
                 }
+                LocusCommandId::OpenControlCenter => {
+                    self.open_control_center(None);
+                }
                 LocusCommandId::GarbageCollect => {
                     self.runtime.store_client.send(StoreRequest::GarbageCollect);
                     self.domain.drawer.dirty = true;

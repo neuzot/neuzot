@@ -1,5 +1,6 @@
 pub mod ai_state;
 pub mod apps_state;
+pub mod control_state;
 pub mod drawer;
 pub mod kbd_state;
 pub mod locus_state;
@@ -9,6 +10,7 @@ pub mod translate_state;
 use crate::mango_ipc::MangoState;
 use ai_state::AiState;
 use apps_state::AppsState;
+use control_state::ControlState;
 use drawer::DrawerWindowState;
 use kbd_state::KbdState;
 use locus_state::LocusState;
@@ -67,6 +69,7 @@ pub struct DomainState {
     pub apps: AppsState,
     pub kbd: KbdState,
     pub locus: LocusState,
+    pub control: ControlState,
 }
 
 impl DomainState {

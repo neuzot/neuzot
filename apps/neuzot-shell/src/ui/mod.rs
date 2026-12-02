@@ -1,6 +1,7 @@
 pub mod ai_tab;
 pub mod apps_tab;
 pub mod cheatsheet;
+pub mod control_center;
 pub mod layout;
 pub mod locus;
 pub mod lucide;
@@ -166,6 +167,12 @@ pub enum ClickAction {
     LocusCreateSpaceFocus(bool),
     LocusCreateSpaceSubmit,
     LocusCreateSpaceCancel,
+    ControlSelectSection(usize),
+    ControlActivateItem(usize),
+    ControlAudioVol(u32, i32),
+    ControlAudioMute(u32),
+    ControlToggleWifi,
+    ControlToggleBtPower,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

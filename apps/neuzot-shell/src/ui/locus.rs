@@ -96,6 +96,7 @@ fn mime_lucide_icon(mime: &str, path: &str) -> &'static str {
 fn cmd_lucide_icon(id: LocusCommandId) -> &'static str {
     match id {
         LocusCommandId::CreateSpace => "sparkles",
+        LocusCommandId::OpenControlCenter => "sliders-horizontal",
         LocusCommandId::GarbageCollect => "trash",
         LocusCommandId::ToggleTheme => "sliders-horizontal",
         LocusCommandId::OpenDrawer => "panel-right",

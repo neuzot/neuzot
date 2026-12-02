@@ -2,6 +2,7 @@ pub mod config;
 mod app;
 mod apps;
 mod cheatsheet;
+mod control_controller;
 mod input_edit;
 mod ipc;
 mod locus_controller;
@@ -46,6 +47,7 @@ use crate::mango_ipc::{MangoEvent, MangoState};
 use crate::runtime::ShellRuntime;
 use crate::services::{
     ai_backend::AiEvent,
+    control_backend::{ControlClientHandle, ControlEvent},
     drawer_persistence::load_persisted_drawer_state,
     process::{kill_pid, load_cli_backend},
     qmk_service::load_kbd_keymap,
@@ -59,6 +61,7 @@ use crate::state::{
     DomainState, TabId,
     ai_state::AiState,
     apps_state::AppsState,
+    control_state::ControlState,
     drawer::DrawerWindowState,
     kbd_state::KbdState,
     locus_state::LocusState,
@@ -143,7 +146,7 @@ impl AppState {
 
         if matches!(
             self.domain.drawer.surface_mode,
-            SurfaceMode::Cheatsheet | SurfaceMode::Locus
+            SurfaceMode::Cheatsheet | SurfaceMode::Locus | SurfaceMode::ControlCenter
         ) {
             self.close_drawer();
         }
@@ -480,6 +483,22 @@ impl AppState {
             self.domain.drawer.dirty = false;
             return;
         }
+        if self.domain.drawer.surface_mode == SurfaceMode::ControlCenter {
+            let scene = ui::control_center::build_control_center_scene(&mut self.domain);
+            self.domain.drawer.hitboxes = scene.hitboxes;
+            if let Some(ref mut renderer) = self.runtime.renderer
+                && let Err(e) = renderer.render(
+                    &self.domain.theme.theme,
+                    &scene.capsules,
+                    &scene.icons,
+                    &scene.texts,
+                )
+            {
+                eprintln!("Render error: {e}");
+            }
+            self.domain.drawer.dirty = false;
+            return;
+        }
 
         if self.domain.drawer.active_tab == TabId::Term {
             if self.domain.kbd.keymap.layers.is_empty() {
@@ -580,6 +599,8 @@ fn run_daemon() {
     let (ipc_tx, ipc_rx) = channel::channel::<IpcCommand>();
     let (store_tx, store_rx) = channel::channel::<StoreEvent>();
     let store_client = StoreClientHandle::spawn(store_tx);
+    let (control_tx, control_rx) = channel::channel::<ControlEvent>();
+    let control_client = ControlClientHandle::spawn(control_tx);
     let persisted = load_persisted_drawer_state();
 
     let domain = DomainState {
@@ -627,6 +648,7 @@ fn run_daemon() {
         },
         kbd: KbdState::new(load_kbd_keymap(), init_im),
         locus: LocusState::new(),
+        control: ControlState::new(),
     };
 
     let wl = WaylandHandles {
@@ -668,6 +690,7 @@ fn run_daemon() {
             ai_stdin_tx: None,
             ipc_tx,
             store_client,
+            control_client,
             clipboard_requests: std::collections::HashMap::new(),
             clipboard_next_id: 0,
         },
@@ -730,6 +753,14 @@ fn run_daemon() {
             }
         })
         .expect("Failed to insert store_rx");
+
+    loop_handle
+        .insert_source(control_rx, |event, _, state| {
+            if let channel::Event::Msg(ev) = event {
+                state.handle_control_event(ev);
+            }
+        })
+        .expect("Failed to insert control_rx");
 
     loop_handle
         .insert_source(ai_rx, |event, _, state| {

@@ -38,6 +38,7 @@ pub enum QueryPrefix {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocusCommandId {
     CreateSpace,
+    OpenControlCenter,
     GarbageCollect,
     ToggleTheme,
     OpenDrawer,
@@ -52,12 +53,18 @@ pub struct LocusCommandDef {
     pub keywords: &'static str,
 }
 
-pub const LOCUS_COMMANDS: [LocusCommandDef; 5] = [
+pub const LOCUS_COMMANDS: [LocusCommandDef; 6] = [
     LocusCommandDef {
         id: LocusCommandId::CreateSpace,
         title: "Create New Space...",
         subtitle: "Add an intent-based workspace in neuzot-store",
         keywords: "new space create workspace",
+    },
+    LocusCommandDef {
+        id: LocusCommandId::OpenControlCenter,
+        title: "Open Control Center",
+        subtitle: "Audio (PipeWire) · Network · Bluetooth · Display",
+        keywords: "control center audio sound volume pipewire network wifi bluetooth display monitor",
     },
     LocusCommandDef {
         id: LocusCommandId::GarbageCollect,

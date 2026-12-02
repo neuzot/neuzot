@@ -251,11 +251,13 @@ impl LayerShellHandler for AppState {
         let default_w = match self.domain.drawer.surface_mode {
             SurfaceMode::Cheatsheet => CHEATSHEET_WIDTH,
             SurfaceMode::Locus => crate::state::locus_state::LOCUS_WIDTH,
+            SurfaceMode::ControlCenter => crate::state::control_state::CONTROL_WIDTH,
             _ => DRAWER_WIDTH,
         };
         let default_h = match self.domain.drawer.surface_mode {
             SurfaceMode::Cheatsheet => CHEATSHEET_HEIGHT,
             SurfaceMode::Locus => crate::state::locus_state::LOCUS_HEIGHT,
+            SurfaceMode::ControlCenter => crate::state::control_state::CONTROL_HEIGHT,
             _ => 1080,
         };
         let w = if configure.new_size.0 == 0 {
@@ -614,6 +616,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                 }
                 if state.domain.drawer.surface_mode == SurfaceMode::Locus {
                     state.handle_locus_key(key, evdev_to_ascii(key, state.runtime.wl.shift_down));
+                    return;
+                }
+                if state.domain.drawer.surface_mode == SurfaceMode::ControlCenter {
+                    state.handle_control_key(key);
                     return;
                 }
                 if state.domain.drawer.surface_mode == SurfaceMode::Cheatsheet {

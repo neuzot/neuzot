@@ -136,6 +136,21 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                 effects.push(SideEffect::CloseDrawer);
             }
         }
+        AppCommand::ControlToggle(sec) => {
+            if state.drawer.surface_mode == SurfaceMode::ControlCenter {
+                effects.push(SideEffect::CloseDrawer);
+            } else {
+                effects.push(SideEffect::OpenControlCenter(sec));
+            }
+        }
+        AppCommand::ControlOpen(sec) => {
+            effects.push(SideEffect::OpenControlCenter(sec));
+        }
+        AppCommand::ControlClose => {
+            if state.drawer.surface_mode == SurfaceMode::ControlCenter {
+                effects.push(SideEffect::CloseDrawer);
+            }
+        }
         AppCommand::ZoomDelta(delta) => {
             state.drawer.font_size = (state.drawer.font_size + delta).clamp(16.0, 32.0);
             effects.push(SideEffect::Redraw);
@@ -815,6 +830,14 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         | ClickAction::LocusCreateSpaceCancel) => {
             effects.push(SideEffect::LocusClick(act));
         }
+        act @ (ClickAction::ControlSelectSection(_)
+        | ClickAction::ControlActivateItem(_)
+        | ClickAction::ControlAudioVol(_, _)
+        | ClickAction::ControlAudioMute(_)
+        | ClickAction::ControlToggleWifi
+        | ClickAction::ControlToggleBtPower) => {
+            effects.push(SideEffect::ControlClick(act));
+        }
         ClickAction::ToggleMenu => {
             state.drawer.menu_open = !state.drawer.menu_open;
             effects.push(SideEffect::Redraw);
@@ -1013,6 +1036,7 @@ mod tests {
             translate: TranslateState::new(vec![], vec![], PopupTranslateConfig::default()),
             apps: AppsState::new(vec![]),
             locus: crate::state::locus_state::LocusState::new(),
+            control: crate::state::control_state::ControlState::new(),
             kbd: KbdState::new(
                 KbdKeymapData {
                     source: "mock".into(),

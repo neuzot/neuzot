@@ -161,6 +161,10 @@ impl AppState {
                 SideEffect::OpenCheatsheet => self.open_cheatsheet(),
                 SideEffect::OpenLocus => self.open_locus(),
                 SideEffect::LocusClick(act) => self.handle_locus_click(act),
+                SideEffect::OpenControlCenter(sec) => {
+                    self.open_control_center(sec.map(crate::state::control_state::ControlSection::from_index));
+                }
+                SideEffect::ControlClick(act) => self.handle_control_click(act),
                 SideEffect::ResetImeInput => self.reset_ime_input(),
                 SideEffect::MaybeAutoloadPrimaryTranslate => {
                     self.maybe_autoload_primary_translate();
