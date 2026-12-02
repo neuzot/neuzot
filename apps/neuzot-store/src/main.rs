@@ -157,6 +157,26 @@ fn run_cli(args: &[String]) -> Result<(), String> {
                 println!("hint: run `neuzot-store doctor --repair` to fix");
             }
         }
+        "export" => {
+            let space = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or("usage: neuzot-store export <space|*> [--json|--markdown] [--out <file>]")?;
+            let as_json = args.iter().any(|a| a == "--json");
+            let content = if as_json {
+                db.export_space_json(space)?
+            } else {
+                db.export_space_markdown(space)?
+            };
+            if let Some(pos) = args.iter().position(|a| a == "--out")
+                && let Some(out) = args.get(pos + 1)
+            {
+                std::fs::write(out, &content).map_err(|e| e.to_string())?;
+                println!("exported space '{space}' to {out} ({} bytes)", content.len());
+            } else {
+                print!("{content}");
+            }
+        }
         "backup" => {
             let json = db.export_snapshot_json()?;
             if let Some(out) = args.get(1) {
@@ -168,7 +188,7 @@ fn run_cli(args: &[String]) -> Result<(), String> {
         }
         other => {
             return Err(format!(
-                "unknown command: {other}\nusage: neuzot-store [serve | space | ingest | mirror | search | list | gc | stats | doctor [--repair] | backup]"
+                "unknown command: {other}\nusage: neuzot-store [serve | space | ingest | mirror | search | list | gc | stats | doctor [--repair] | export <space|*> [--json|--markdown] [--out <file>] | backup]"
             ));
         }
     }
