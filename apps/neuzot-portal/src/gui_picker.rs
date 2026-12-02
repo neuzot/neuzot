@@ -562,15 +562,16 @@ fn build_picker_scene(
     let w = (width as f32) * s;
     let h = (height as f32) * s;
 
-    // Calibrated linear-RGBA Raycast obsidian Liquid Glass palette
-    let bg_main = [0.014, 0.015, 0.020, 0.95];
-    let border_outer = [1.0, 1.0, 1.0, 0.11];
-    let divider_col = [1.0, 1.0, 1.0, 0.07];
-    let row_sel_bg = [1.0, 1.0, 1.0, 0.068];
-    let row_sel_border = [1.0, 1.0, 1.0, 0.095];
-    let row_hov_bg = [1.0, 1.0, 1.0, 0.032];
-    let pill_bg = [1.0, 1.0, 1.0, 0.048];
-    let footer_bg = [0.008, 0.009, 0.013, 0.96];
+    // Calibrated linear-RGBA Raycast obsidian Liquid Glass palette (neuzot-ui SSOT)
+    let pal = neuzot_ui::GlassPalette::raycast_dark();
+    let bg_main = pal.surface_main;
+    let border_outer = pal.border_outer;
+    let divider_col = pal.divider;
+    let row_sel_bg = pal.row_selected;
+    let row_sel_border = [0.0, 0.0, 0.0, 0.0];
+    let row_hov_bg = pal.row_hover;
+    let pill_bg = pal.pill_bg;
+    let footer_bg = pal.footer_bg;
     let accent = [0.83, 0.71, 0.45, 1.0];
     let text_pri = TextColor::rgba(0xEA, 0xE8, 0xE3, 0xFF);
     let text_sec = TextColor::rgba(0x8E, 0x8E, 0x93, 0xFF);
