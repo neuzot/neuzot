@@ -202,12 +202,13 @@ fn build_prompt_scene(
     let w = (width as f32) * s;
     let h = (height as f32) * s;
 
-    let bg_main = [0.014, 0.015, 0.020, 0.96];
-    let border_outer = [1.0, 1.0, 1.0, 0.12];
-    let divider_col = [1.0, 1.0, 1.0, 0.07];
-    let input_bg = [1.0, 1.0, 1.0, 0.055];
-    let pill_bg = [1.0, 1.0, 1.0, 0.055];
-    let footer_bg = [0.008, 0.009, 0.013, 0.96];
+    let pal = neuzot_ui::GlassPalette::raycast_dark();
+    let bg_main = pal.surface_main;
+    let border_outer = pal.border_outer;
+    let divider_col = pal.divider;
+    let input_bg = pal.input_bg;
+    let pill_bg = pal.pill_bg;
+    let footer_bg = pal.footer_bg;
     let accent = [0.83, 0.71, 0.45, 1.0];
     let danger_bg = [0.75, 0.14, 0.18, 0.22];
     let danger_bd = [0.85, 0.22, 0.28, 0.45];
