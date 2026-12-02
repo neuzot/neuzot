@@ -698,6 +698,54 @@ impl StoreDb {
         }
         Ok(())
     }
+
+    /// Exports all objects in `space` (or all spaces if `space == "*"`) as a Markdown index.
+    pub fn export_space_markdown(&self, space: &str) -> Result<String, String> {
+        let filter = if space == "*" || space.eq_ignore_ascii_case("all") {
+            None
+        } else {
+            Some(space)
+        };
+        let objects = self.list_objects(filter, 500)?;
+        let title = filter.unwrap_or("All Spaces");
+        let mut out = String::new();
+        out.push_str(&format!(
+            "---\ntype: neuzot-space-snapshot\nspace: \"{title}\"\nobject_count: {}\n---\n\n# Space: {title}\n\n",
+            objects.len()
+        ));
+        if objects.is_empty() {
+            out.push_str("_(No objects in this space.)_\n");
+            return Ok(out);
+        }
+        out.push_str("| ID | Title | Spaces | Tags | Path |\n|---:|---|---|---|---|\n");
+        for obj in &objects {
+            let spaces_str = obj.spaces.join(", ");
+            let tags_str = obj
+                .tags
+                .iter()
+                .map(|t| format!("#{t}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let safe_title = obj.title.replace('|', "\\|");
+            let safe_path = obj.backing_path.replace('|', "\\|");
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | `{}` |\n",
+                obj.id, safe_title, spaces_str, tags_str, safe_path
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Exports all objects in `space` (or all spaces if `space == "*"`) as pretty JSON.
+    pub fn export_space_json(&self, space: &str) -> Result<String, String> {
+        let filter = if space == "*" || space.eq_ignore_ascii_case("all") {
+            None
+        } else {
+            Some(space)
+        };
+        let objects = self.list_objects(filter, 500)?;
+        serde_json::to_string_pretty(&objects).map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -830,6 +878,32 @@ mod tests {
         assert!(!clean.fts_desynced);
 
         let _ = std::fs::remove_file(&live_path);
+    }
+
+    #[test]
+    fn export_space_markdown_and_json_render_mirrored_objects() {
+        let db = StoreDb::open_in_memory().unwrap();
+        db.create_space("Research", "Papers and notes").unwrap();
+        let obj = db
+            .upsert_object(
+                "mercury_notes.md",
+                "/tmp/mercury_notes.md",
+                "text/markdown",
+                &["os".into(), "ui".into()],
+                "Research",
+            )
+            .unwrap();
+        db.mirror_object(obj.id, "Inbox").unwrap();
+
+        let md = db.export_space_markdown("Research").unwrap();
+        assert!(md.contains("# Space: Research"));
+        assert!(md.contains("mercury_notes.md"));
+        assert!(md.contains("#os"));
+        assert!(md.contains("Inbox"));
+
+        let json = db.export_space_json("Research").unwrap();
+        assert!(json.contains("\"mercury_notes.md\""));
+        assert!(json.contains("\"Research\""));
     }
 
     #[test]
