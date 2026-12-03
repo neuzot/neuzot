@@ -116,6 +116,7 @@ impl ClipboardStoreData {
         false
     }
 
+    #[allow(dead_code)]
     pub fn clear_unpinned(&mut self) {
         self.entries.retain(|e| e.pinned);
     }
