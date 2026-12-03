@@ -39,6 +39,20 @@ pub struct LocusObject {
     pub last_used_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct LocusFlow {
+    #[serde(default)]
+    pub id: i64,
+    pub space_name: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub commands: Vec<String>,
+    #[serde(default)]
+    pub position: i64,
+}
+
 #[derive(Debug, Clone)]
 pub enum StoreRequest {
     RefreshAll {
@@ -68,6 +82,7 @@ pub enum StoreEvent {
         online: bool,
         active_space: String,
         spaces: Vec<LocusSpace>,
+        flows: Vec<LocusFlow>,
         objects: Vec<LocusObject>,
     },
     QueryResults {
@@ -113,6 +128,7 @@ fn worker_loop(req_rx: mpsc::Receiver<StoreRequest>, event_tx: channel::Sender<S
                     online: false,
                     active_space: "Inbox".to_string(),
                     spaces: Vec::new(),
+                    flows: Vec::new(),
                     objects: Vec::new(),
                 });
             }
@@ -135,6 +151,7 @@ fn worker_loop(req_rx: mpsc::Receiver<StoreRequest>, event_tx: channel::Sender<S
                         online: false,
                         active_space: "Inbox".to_string(),
                         spaces: Vec::new(),
+                        flows: Vec::new(),
                         objects: Vec::new(),
                     });
                     continue;
@@ -142,6 +159,12 @@ fn worker_loop(req_rx: mpsc::Receiver<StoreRequest>, event_tx: channel::Sender<S
 
                 let spaces: Vec<LocusSpace> = proxy
                     .call::<_, _, String>("ListSpaces", &())
+                    .ok()
+                    .and_then(|raw| serde_json::from_str(&raw).ok())
+                    .unwrap_or_default();
+
+                let flows: Vec<LocusFlow> = proxy
+                    .call::<_, _, String>("ListFlows", &("",))
                     .ok()
                     .and_then(|raw| serde_json::from_str(&raw).ok())
                     .unwrap_or_default();
@@ -157,6 +180,7 @@ fn worker_loop(req_rx: mpsc::Receiver<StoreRequest>, event_tx: channel::Sender<S
                     online: true,
                     active_space,
                     spaces,
+                    flows,
                     objects,
                 });
             }

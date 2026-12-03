@@ -229,6 +229,7 @@ pub(crate) fn build_locus_scene(
     let (prefix, _) = domain.locus.parse_query(&domain.locus.input.text);
     let scope_hint = match prefix {
         QueryPrefix::Spaces => "Spaces".to_string(),
+        QueryPrefix::Flows => "Flows".to_string(),
         QueryPrefix::Commands => "Commands".to_string(),
         QueryPrefix::Tag => "Tags".to_string(),
         QueryPrefix::None => match &domain.locus.scope {
@@ -775,6 +776,81 @@ pub(crate) fn build_locus_scene(
                         let right_pad = rx + rw - 10.0 * s;
 
                         match item {
+                            LocusItem::Flow(flow) => {
+                                push_text(
+                                    &mut texts,
+                                    "⚡",
+                                    tile_x,
+                                    tile_y + (tile_sz - 14.0 * s * 1.2) * 0.5,
+                                    tile_sz,
+                                    tile_sz,
+                                    14.0 * s,
+                                    text_acc,
+                                    false,
+                                    TextAlign::Center,
+                                    clip,
+                                );
+                                let acc_label = format!("Flow · {}", truncate_chars(&flow.space_name, 12));
+                                let acc_fs = 11.5 * s;
+                                let acc_w = measurer
+                                    .measure_cursor_offset(&acc_label, acc_label.len(), 150.0 * s, rh, acc_fs)
+                                    .0
+                                    .clamp(36.0 * s, 140.0 * s);
+                                push_text(
+                                    &mut texts,
+                                    acc_label,
+                                    right_pad - acc_w,
+                                    y + (rh - acc_fs * 1.25) * 0.5,
+                                    acc_w + 4.0 * s,
+                                    rh,
+                                    acc_fs,
+                                    text_sec,
+                                    false,
+                                    TextAlign::Left,
+                                    clip,
+                                );
+                                let avail_text_w = (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
+                                let title_str = truncate_chars(&flow.name, 26);
+                                let title_est = measurer
+                                    .measure_cursor_offset(&title_str, title_str.len(), avail_text_w, rh, title_fs)
+                                    .0
+                                    .min(avail_text_w * 0.55);
+                                push_text(
+                                    &mut texts,
+                                    title_str,
+                                    title_x,
+                                    y + (rh - title_fs * 1.25) * 0.5,
+                                    title_est + 6.0 * s,
+                                    rh,
+                                    title_fs,
+                                    text_pri,
+                                    false,
+                                    TextAlign::Left,
+                                    clip,
+                                );
+                                let sub_str = if flow.description.is_empty() {
+                                    format!("{} command(s)", flow.commands.len())
+                                } else {
+                                    truncate_chars(&flow.description, 38)
+                                };
+                                let sub_x = title_x + title_est + 10.0 * s;
+                                let sub_w = (right_pad - acc_w - 10.0 * s - sub_x).max(0.0);
+                                if sub_w > 24.0 * s {
+                                    push_text(
+                                        &mut texts,
+                                        sub_str,
+                                        sub_x,
+                                        y + (rh - 12.0 * s * 1.25) * 0.5,
+                                        sub_w,
+                                        rh,
+                                        12.0 * s,
+                                        text_sec,
+                                        false,
+                                        TextAlign::Left,
+                                        clip,
+                                    );
+                                }
+                            }
                             LocusItem::Space(sp) => {
                                 let is_active =
                                     sp.name.eq_ignore_ascii_case(&domain.locus.active_space);
@@ -1309,6 +1385,53 @@ pub(crate) fn build_locus_scene(
                             content_w,
                             44.0 * s,
                             11.0 * s,
+                            text_sec,
+                            false,
+                            TextAlign::Left,
+                            None,
+                        );
+                    }
+                    LocusItem::Flow(flow) => {
+                        push_text(
+                            &mut texts,
+                            format!("⚡ {}", flow.name),
+                            content_x,
+                            cy,
+                            content_w,
+                            24.0 * s,
+                            15.5 * s,
+                            text_pri,
+                            true,
+                            TextAlign::Left,
+                            None,
+                        );
+                        cy += 28.0 * s;
+                        push_text(
+                            &mut texts,
+                            format!("Space: {}  ·  {} command(s)", flow.space_name, flow.commands.len()),
+                            content_x,
+                            cy,
+                            content_w,
+                            18.0 * s,
+                            11.5 * s,
+                            text_acc,
+                            false,
+                            TextAlign::Left,
+                            None,
+                        );
+                        cy += 24.0 * s;
+                        push_text(
+                            &mut texts,
+                            if flow.description.is_empty() {
+                                "No description."
+                            } else {
+                                flow.description.as_str()
+                            },
+                            content_x,
+                            cy,
+                            content_w,
+                            44.0 * s,
+                            12.0 * s,
                             text_sec,
                             false,
                             TextAlign::Left,
