@@ -779,19 +779,13 @@ pub(crate) fn build_locus_scene(
 
                         match item {
                             LocusItem::ClipEntry(clip_item) => {
-                                push_text(
-                                    &mut texts,
-                                    if clip_item.pinned { "★" } else { "⎘" },
-                                    tile_x,
-                                    tile_y + (tile_sz - 14.0 * s * 1.2) * 0.5,
-                                    tile_sz,
-                                    tile_sz,
-                                    14.0 * s,
+                                icons.push(IconItem::lucide(
+                                    if clip_item.pinned { "star" } else { "clipboard" },
                                     if clip_item.pinned { text_acc } else { text_sec },
-                                    false,
-                                    TextAlign::Center,
-                                    clip,
-                                );
+                                    tile_x + 4.5 * s,
+                                    tile_y + 4.5 * s,
+                                    15.0 * s,
+                                ));
                                 let acc_label = if clip_item.pinned { "Pinned · Clip" } else { "Clipboard" };
                                 let acc_fs = 11.5 * s;
                                 let acc_w = measurer
@@ -827,19 +821,13 @@ pub(crate) fn build_locus_scene(
                                 );
                             }
                             LocusItem::Snippet(snip) => {
-                                push_text(
-                                    &mut texts,
-                                    "✂",
-                                    tile_x,
-                                    tile_y + (tile_sz - 14.0 * s * 1.2) * 0.5,
-                                    tile_sz,
-                                    tile_sz,
-                                    14.0 * s,
+                                icons.push(IconItem::lucide(
+                                    "scissors",
                                     text_acc,
-                                    false,
-                                    TextAlign::Center,
-                                    clip,
-                                );
+                                    tile_x + 4.5 * s,
+                                    tile_y + 4.5 * s,
+                                    15.0 * s,
+                                ));
                                 let acc_label = format!("Snippet · {}", snip.keyword);
                                 let acc_fs = 11.5 * s;
                                 let acc_w = measurer
@@ -875,19 +863,13 @@ pub(crate) fn build_locus_scene(
                                 );
                             }
                             LocusItem::Flow(flow) => {
-                                push_text(
-                                    &mut texts,
-                                    "⚡",
-                                    tile_x,
-                                    tile_y + (tile_sz - 14.0 * s * 1.2) * 0.5,
-                                    tile_sz,
-                                    tile_sz,
-                                    14.0 * s,
+                                icons.push(IconItem::lucide(
+                                    "zap",
                                     text_acc,
-                                    false,
-                                    TextAlign::Center,
-                                    clip,
-                                );
+                                    tile_x + 4.5 * s,
+                                    tile_y + 4.5 * s,
+                                    15.0 * s,
+                                ));
                                 let acc_label = format!("Flow · {}", truncate_chars(&flow.space_name, 12));
                                 let acc_fs = 11.5 * s;
                                 let acc_w = measurer
