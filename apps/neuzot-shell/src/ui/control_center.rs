@@ -116,9 +116,11 @@ fn draw_keycap(
 pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScene {
     domain.control.clamp_selection();
 
-    let s = domain.drawer.scale.max(1) as f32;
-    let w = (domain.drawer.width as f32) * s;
-    let h = (domain.drawer.height as f32) * s;
+    let phys_s = domain.drawer.scale.max(1) as f32;
+    let ui = (domain.drawer.font_size / 13.0).clamp(1.0, 1.65);
+    let s = phys_s * ui;
+    let w = (domain.drawer.width as f32) * phys_s;
+    let h = (domain.drawer.height as f32) * phys_s;
     let is_light = domain.theme.theme.is_light > 0.5;
     let accent = domain.theme.theme.accent;
     let text_pri = domain.theme.theme.text_primary;
