@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Executed by `mango -s /usr/local/bin/neuzot-autostart` AFTER WAYLAND_DISPLAY
+# and MANGO_INSTANCE_SIGNATURE are created by the compositor.
+ENV_VARS=(
+    PATH WAYLAND_DISPLAY MANGO_INSTANCE_SIGNATURE
+    XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+    MOZ_ENABLE_WAYLAND GTK_USE_PORTAL QT_QPA_PLATFORM
+)
+
+dbus-update-activation-environment --systemd "${ENV_VARS[@]}" 2>/dev/null || true
+systemctl --user import-environment "${ENV_VARS[@]}" 2>/dev/null || true
+
+# Clean obsidian backdrop for frosted Liquid Glass contrast
+if command -v swaybg &>/dev/null; then
+    swaybg -c '#10131a' &
+fi
+
+# Start all Neuzot 0S user daemons (shell, store, portal, polkit, notify, tray)
+systemctl --user start --no-block neuzot-session.target
+
+# Seed starter Spaces & Flows on first boot and open Locus for immediate demo
+(
+    sleep 1.5
+    if command -v neuzot-store &>/dev/null; then
+        neuzot-store space create "Neuzot-Dev" "Neuzot 0S architecture & development" 2>/dev/null || true
+        neuzot-store space create "Docs" "Notes, specs, and design documents" 2>/dev/null || true
+        neuzot-store flow create "Neuzot-Dev" "Dev Terminal" --desc "Switch to Neuzot-Dev & launch foot" --cmd "foot" 2>/dev/null || true
+    fi
+    if command -v neuzot-shell &>/dev/null; then
+        neuzot-shell ipc locus open 2>/dev/null || true
+    fi
+) &
