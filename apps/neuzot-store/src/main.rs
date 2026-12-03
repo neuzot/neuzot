@@ -1,10 +1,13 @@
 mod db;
 mod model;
 mod service;
+mod watcher;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Mutex;
@@ -42,18 +45,27 @@ async fn serve_daemon() -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .name(BUS_NAME)
         .map_err(|e| e.to_string())?
-        .serve_at(OBJECT_PATH, NeuzotStoreService::new(db))
+        .serve_at(OBJECT_PATH, NeuzotStoreService::new(Arc::clone(&db)))
         .map_err(|e| e.to_string())?
         .build()
         .await
         .map_err(|e| e.to_string())?;
 
-    eprintln!("[neuzot-store] serving {BUS_NAME} at {OBJECT_PATH}");
+    let stop_watcher = Arc::new(AtomicBool::new(false));
+    let watcher_handle = watcher::spawn_background_indexer(
+        Arc::clone(&db),
+        Arc::clone(&stop_watcher),
+        Duration::from_secs(5),
+    );
+
+    eprintln!("[neuzot-store] serving {BUS_NAME} at {OBJECT_PATH} (auto-indexer active)");
     let mut sigterm = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = sigterm.recv() => {}
     }
+    stop_watcher.store(true, Ordering::Relaxed);
+    let _ = watcher_handle.join();
     Ok(())
 }
 
@@ -176,6 +188,11 @@ fn run_cli(args: &[String]) -> Result<(), String> {
             } else {
                 print!("{content}");
             }
+        }
+        "watch" => {
+            let mut indexer = watcher::AutoIndexer::new(watcher::WatchRule::default_user_rules());
+            let count = indexer.scan_once(&db);
+            println!("auto-indexed {count} object(s)");
         }
         "backup" => {
             let json = db.export_snapshot_json()?;
