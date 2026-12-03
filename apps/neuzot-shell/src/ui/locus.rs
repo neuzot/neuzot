@@ -101,6 +101,7 @@ fn cmd_lucide_icon(id: LocusCommandId) -> &'static str {
         LocusCommandId::ToggleTheme => "sliders-horizontal",
         LocusCommandId::OpenDrawer => "panel-right",
         LocusCommandId::OpenCheatsheet => "command",
+        LocusCommandId::OpenClipboard => "copy",
     }
 }
 
@@ -230,6 +231,7 @@ pub(crate) fn build_locus_scene(
     let scope_hint = match prefix {
         QueryPrefix::Spaces => "Spaces".to_string(),
         QueryPrefix::Flows => "Flows".to_string(),
+        QueryPrefix::Clipboard => "Clipboard".to_string(),
         QueryPrefix::Commands => "Commands".to_string(),
         QueryPrefix::Tag => "Tags".to_string(),
         QueryPrefix::None => match &domain.locus.scope {
@@ -776,6 +778,102 @@ pub(crate) fn build_locus_scene(
                         let right_pad = rx + rw - 10.0 * s;
 
                         match item {
+                            LocusItem::ClipEntry(clip_item) => {
+                                push_text(
+                                    &mut texts,
+                                    if clip_item.pinned { "★" } else { "⎘" },
+                                    tile_x,
+                                    tile_y + (tile_sz - 14.0 * s * 1.2) * 0.5,
+                                    tile_sz,
+                                    tile_sz,
+                                    14.0 * s,
+                                    if clip_item.pinned { text_acc } else { text_sec },
+                                    false,
+                                    TextAlign::Center,
+                                    clip,
+                                );
+                                let acc_label = if clip_item.pinned { "Pinned · Clip" } else { "Clipboard" };
+                                let acc_fs = 11.5 * s;
+                                let acc_w = measurer
+                                    .measure_cursor_offset(acc_label, acc_label.len(), 120.0 * s, rh, acc_fs)
+                                    .0
+                                    .clamp(36.0 * s, 110.0 * s);
+                                push_text(
+                                    &mut texts,
+                                    acc_label,
+                                    right_pad - acc_w,
+                                    y + (rh - acc_fs * 1.25) * 0.5,
+                                    acc_w + 4.0 * s,
+                                    rh,
+                                    acc_fs,
+                                    text_sec,
+                                    false,
+                                    TextAlign::Left,
+                                    clip,
+                                );
+                                let avail_text_w = (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
+                                push_text(
+                                    &mut texts,
+                                    truncate_chars(&clip_item.preview, 54),
+                                    title_x,
+                                    y + (rh - title_fs * 1.25) * 0.5,
+                                    avail_text_w,
+                                    rh,
+                                    title_fs,
+                                    text_pri,
+                                    false,
+                                    TextAlign::Left,
+                                    clip,
+                                );
+                            }
+                            LocusItem::Snippet(snip) => {
+                                push_text(
+                                    &mut texts,
+                                    "✂",
+                                    tile_x,
+                                    tile_y + (tile_sz - 14.0 * s * 1.2) * 0.5,
+                                    tile_sz,
+                                    tile_sz,
+                                    14.0 * s,
+                                    text_acc,
+                                    false,
+                                    TextAlign::Center,
+                                    clip,
+                                );
+                                let acc_label = format!("Snippet · {}", snip.keyword);
+                                let acc_fs = 11.5 * s;
+                                let acc_w = measurer
+                                    .measure_cursor_offset(&acc_label, acc_label.len(), 140.0 * s, rh, acc_fs)
+                                    .0
+                                    .clamp(44.0 * s, 130.0 * s);
+                                push_text(
+                                    &mut texts,
+                                    acc_label,
+                                    right_pad - acc_w,
+                                    y + (rh - acc_fs * 1.25) * 0.5,
+                                    acc_w + 4.0 * s,
+                                    rh,
+                                    acc_fs,
+                                    text_acc,
+                                    false,
+                                    TextAlign::Left,
+                                    clip,
+                                );
+                                let avail_text_w = (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
+                                push_text(
+                                    &mut texts,
+                                    truncate_chars(&snip.name, 42),
+                                    title_x,
+                                    y + (rh - title_fs * 1.25) * 0.5,
+                                    avail_text_w,
+                                    rh,
+                                    title_fs,
+                                    text_pri,
+                                    false,
+                                    TextAlign::Left,
+                                    clip,
+                                );
+                            }
                             LocusItem::Flow(flow) => {
                                 push_text(
                                     &mut texts,
@@ -1385,6 +1483,64 @@ pub(crate) fn build_locus_scene(
                             content_w,
                             44.0 * s,
                             11.0 * s,
+                            text_sec,
+                            false,
+                            TextAlign::Left,
+                            None,
+                        );
+                    }
+                    LocusItem::ClipEntry(clip_item) => {
+                        push_text(
+                            &mut texts,
+                            if clip_item.pinned { "★ Pinned Clip" } else { "⎘ Clipboard Item" },
+                            content_x,
+                            cy,
+                            content_w,
+                            24.0 * s,
+                            14.5 * s,
+                            text_pri,
+                            true,
+                            TextAlign::Left,
+                            None,
+                        );
+                        cy += 28.0 * s;
+                        push_text(
+                            &mut texts,
+                            truncate_chars(&clip_item.content, 240),
+                            content_x,
+                            cy,
+                            content_w,
+                            140.0 * s,
+                            12.0 * s,
+                            text_sec,
+                            false,
+                            TextAlign::Left,
+                            None,
+                        );
+                    }
+                    LocusItem::Snippet(snip) => {
+                        push_text(
+                            &mut texts,
+                            format!("✂ {}  ({})", snip.name, snip.keyword),
+                            content_x,
+                            cy,
+                            content_w,
+                            24.0 * s,
+                            14.5 * s,
+                            text_pri,
+                            true,
+                            TextAlign::Left,
+                            None,
+                        );
+                        cy += 28.0 * s;
+                        push_text(
+                            &mut texts,
+                            truncate_chars(&snip.content, 240),
+                            content_x,
+                            cy,
+                            content_w,
+                            140.0 * s,
+                            12.0 * s,
                             text_sec,
                             false,
                             TextAlign::Left,

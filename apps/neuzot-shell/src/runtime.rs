@@ -19,6 +19,7 @@ use crate::ipc::IpcCommand;
 use crate::osd::VolumeOsd;
 use crate::renderer::GlassRenderer;
 use crate::services::ai_backend::AiEvent;
+use crate::services::clipboard_store::ClipboardHistoryHandle;
 use crate::services::control_backend::ControlClientHandle;
 use crate::services::store_client::StoreClientHandle;
 use crate::tr_popup::TranslatePopup;
@@ -36,6 +37,7 @@ pub(crate) struct ShellRuntime {
     pub(crate) ipc_tx: channel::Sender<IpcCommand>,
     pub(crate) store_client: StoreClientHandle,
     pub(crate) control_client: ControlClientHandle,
+    pub(crate) clipboard_history: ClipboardHistoryHandle,
     pub(crate) clipboard_requests: HashMap<u64, ClipboardRequestKind>,
     pub(crate) clipboard_next_id: u64,
 }
