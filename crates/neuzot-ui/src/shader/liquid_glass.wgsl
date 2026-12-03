@@ -114,21 +114,23 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let nx = clamp(in.local_pos.x / max(in.half_size.x, 1.0), -1.0, 1.0);
     let ny = clamp(in.local_pos.y / max(in.half_size.y, 1.0), -1.0, 1.0);
 
-    // 3. 리니어 색공간에 맞춘 미세 상단 광택 (커서 주변 글로우 제거)
+    // 3. Liquid Glass v2: 리니어 색공간 미세 상단 광택 + 마이크로 그레인(밴딩 제거)
     let top_rim = pow(clamp(1.0 - (ny + 1.0) * 0.85, 0.0, 1.0), 3.0);
-    var glass_sheen = top_rim * globals.specular_strength * 0.06;
+    let top_catchlight = pow(clamp(1.0 - (ny + 1.0) * 1.45, 0.0, 1.0), 2.4) * (1.0 - abs(nx) * 0.35);
+    let depth_lift = (1.0 - (ny + 1.0) * 0.5) * 0.0045;
+    var glass_sheen = top_rim * globals.specular_strength * 0.022 + depth_lift + glass_grain(in.clip_pos.xy) * 0.08;
     if (is_recessed) {
-        glass_sheen = glass_grain(in.clip_pos.xy) * 0.12;
+        glass_sheen = glass_grain(in.clip_pos.xy) * 0.10;
     }
 
     var base_rgb = in.bg_color.rgb;
-    let state_tint = clamp(is_active * 0.035 + hover * 0.045, 0.0, 0.09);
+    let state_tint = clamp(is_active * 0.030 + hover * 0.040, 0.0, 0.08);
     let zed_hover_rgb = vec3<f32>(0.076, 0.076, 0.076); // #4E4E4E in linear sRGB
     let tint_target = select(zed_hover_rgb, in.accent_color.rgb, globals.is_light > 0.5);
     base_rgb = mix(base_rgb, tint_target, state_tint);
     base_rgb = clamp(base_rgb + vec3<f32>(glass_sheen), vec3<f32>(0.0), vec3<f32>(1.0));
 
-    // 4. 절제된 헤어라인 보더 (border_w == 0 이면 완전한 Borderless)
+    // 4. 절제된 헤어라인 보더 + 상단 스펙큘러 캐치라이트 (border_w == 0 이면 완전한 Borderless)
     let eff_border_w = select(border_w, 1.0, is_recessed);
     let inner_dist = dist + eff_border_w;
     var border_mask = select(
@@ -141,7 +143,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         border_mask = 1.0 - smoothstep(0.0, 1.0, left_edge_dist);
     }
 
-    let rim_highlight = mix(0.85, 1.15, top_rim);
+    let rim_highlight = mix(0.76, 1.95, top_catchlight);
     let normal_border = vec4<f32>(in.border_color.rgb, clamp(in.border_color.a * rim_highlight, 0.0, 0.65));
     let active_border = vec4<f32>(in.accent_color.rgb, 0.52);
     let border_col = mix(
