@@ -189,45 +189,51 @@ pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScen
         None,
     );
 
-    // Header Center/Right: 4 Segmented Category Pills
-    let seg_h = 28.0 * s;
-    let seg_y = (header_h - seg_h) * 0.5;
-    let seg_w = 88.0 * s;
-    let seg_gap = 6.0 * s;
-    let total_seg_w = seg_w * 4.0 + seg_gap * 3.0;
-    let seg_start_x = w - pad_x - total_seg_w;
+    // Header Right: Unified Recessed Glass Segmented Control (auto-sized for all sections)
+    let seg_count = ControlSection::ALL.len() as f32;
+    let seg_pad = 3.0 * s;
+    let seg_h = 26.0 * s;
+    let track_h = seg_h + seg_pad * 2.0;
+    let track_y = (header_h - track_h) * 0.5;
+    let seg_y = track_y + seg_pad;
+    let seg_w = 78.0 * s;
+    let seg_gap = 2.0 * s;
+    let total_seg_w = seg_w * seg_count + seg_gap * (seg_count - 1.0) + seg_pad * 2.0;
+    let track_x = w - pad_x - total_seg_w;
+
+    push_rect(
+        &mut capsules,
+        [track_x, track_y, total_seg_w, track_h],
+        9.0 * s,
+        1.0 * s,
+        pal.segmented_track,
+        divider_col,
+        accent,
+    );
 
     for (idx, sec) in ControlSection::ALL.iter().enumerate() {
-        let sx = seg_start_x + (idx as f32) * (seg_w + seg_gap);
+        let sx = track_x + seg_pad + (idx as f32) * (seg_w + seg_gap);
         let active = domain.control.section == *sec;
-        let bg = if active {
-            [accent[0], accent[1], accent[2], if is_light { 0.18 } else { 0.20 }]
-        } else {
-            pill_bg
-        };
-        let bd = if active {
-            [accent[0], accent[1], accent[2], 0.42]
-        } else {
-            divider_col
-        };
-        push_rect(
-            &mut capsules,
-            [sx, seg_y, seg_w, seg_h],
-            7.0 * s,
-            1.0 * s,
-            bg,
-            bd,
-            accent,
-        );
+        if active {
+            push_rect(
+                &mut capsules,
+                [sx, seg_y, seg_w, seg_h],
+                6.5 * s,
+                1.0 * s,
+                pal.segmented_thumb,
+                pal.segmented_thumb_border,
+                accent,
+            );
+        }
         push_text(
             &mut texts,
             sec.label(),
             sx,
-            seg_y + (seg_h - 12.0 * s * 1.25) * 0.5,
+            seg_y + (seg_h - 11.5 * s * 1.25) * 0.5,
             seg_w,
             seg_h,
-            12.0 * s,
-            if active { text_acc } else { text_sec },
+            11.5 * s,
+            if active { text_pri } else { text_sec },
             active,
             TextAlign::Center,
             None,
@@ -536,9 +542,9 @@ pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScen
                         &mut capsules,
                         [content_x + content_w - bw - 10.0 * s, y + (row_h - bh) * 0.5, bw, bh],
                         6.0 * s,
-                        0.0,
-                        [accent[0], accent[1], accent[2], 0.20],
-                        [0.0; 4],
+                        1.0 * s,
+                        [accent[0], accent[1], accent[2], 0.024],
+                        [accent[0], accent[1], accent[2], 0.07],
                         accent,
                     );
                     push_text(
@@ -550,7 +556,7 @@ pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScen
                         row_h,
                         10.5 * s,
                         text_acc,
-                        true,
+                        false,
                         TextAlign::Center,
                         None,
                     );
@@ -1147,10 +1153,10 @@ pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScen
             let btn_h = 28.0 * s;
             let btn_y = y + (media_h - btn_h) * 0.5;
             let mut bx = content_x + content_w - 14.0 * s - (btn_w * 3.0 + 12.0 * s);
-            for (lbl, act) in [
-                ("⏮", ClickAction::ControlMediaPrev),
-                (if is_playing { "⏸" } else { "▶" }, ClickAction::ControlMediaPlayPause),
-                ("⏭", ClickAction::ControlMediaNext),
+            for (icon_name, act) in [
+                ("skip-back", ClickAction::ControlMediaPrev),
+                (if is_playing { "pause" } else { "play" }, ClickAction::ControlMediaPlayPause),
+                ("skip-forward", ClickAction::ControlMediaNext),
             ] {
                 push_rect(
                     &mut capsules,
@@ -1161,19 +1167,14 @@ pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScen
                     divider_col,
                     accent,
                 );
-                push_text(
-                    &mut texts,
-                    lbl,
-                    bx,
-                    btn_y + (btn_h - 12.0 * s * 1.25) * 0.5,
-                    btn_w,
-                    btn_h,
-                    12.0 * s,
+                let ic = 13.0 * s;
+                icons.push(IconItem::lucide(
+                    icon_name,
                     text_pri,
-                    false,
-                    TextAlign::Center,
-                    None,
-                );
+                    bx + (btn_w - ic) * 0.5,
+                    btn_y + (btn_h - ic) * 0.5,
+                    ic,
+                ));
                 hitboxes.push(HitBox { x: bx, y: btn_y, w: btn_w, h: btn_h, action: act });
                 bx += btn_w + 6.0 * s;
             }
