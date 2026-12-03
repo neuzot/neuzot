@@ -40,8 +40,12 @@ impl AppState {
             Some("neuzot-control-center"),
             None,
         );
+        let ui = (self.domain.drawer.font_size / 13.0).clamp(1.0, 1.65);
         layer_surface.set_anchor(Anchor::empty());
-        layer_surface.set_size(CONTROL_WIDTH, CONTROL_HEIGHT);
+        layer_surface.set_size(
+            (CONTROL_WIDTH as f32 * ui).round() as u32,
+            (CONTROL_HEIGHT as f32 * ui).round() as u32,
+        );
         layer_surface.set_exclusive_zone(-1);
         layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer_surface.commit();
