@@ -109,6 +109,9 @@ pub struct GlassPalette {
     pub keycap_border: [f32; 4],
     pub input_bg: [f32; 4],
     pub footer_bg: [f32; 4],
+    pub segmented_track: [f32; 4],
+    pub segmented_thumb: [f32; 4],
+    pub segmented_thumb_border: [f32; 4],
 }
 
 impl GlassPalette {
@@ -129,6 +132,9 @@ impl GlassPalette {
             keycap_border: [1.0, 1.0, 1.0, 0.035],
             input_bg: [1.0, 1.0, 1.0, 0.008],
             footer_bg: [0.0, 0.0, 0.0, 0.0],
+            segmented_track: [0.0, 0.0, 0.0, 0.22],
+            segmented_thumb: [1.0, 1.0, 1.0, 0.022],
+            segmented_thumb_border: [1.0, 1.0, 1.0, 0.042],
         }
     }
 
@@ -149,6 +155,9 @@ impl GlassPalette {
             keycap_border: [0.0, 0.0, 0.0, 0.12],
             input_bg: [0.0, 0.0, 0.0, 0.03],
             footer_bg: [0.85, 0.86, 0.88, 0.86],
+            segmented_track: [0.0, 0.0, 0.0, 0.06],
+            segmented_thumb: [1.0, 1.0, 1.0, 0.72],
+            segmented_thumb_border: [0.0, 0.0, 0.0, 0.10],
         }
     }
 
