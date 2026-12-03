@@ -92,4 +92,37 @@ impl NeuzotStoreService {
             .map(|n| n as u32)
             .map_err(fdo::Error::Failed)
     }
+
+    async fn list_flows(&self, space: &str) -> String {
+        let db = self.db.lock().await;
+        let filter = if space.trim().is_empty() {
+            None
+        } else {
+            Some(space)
+        };
+        match db.list_flows(filter) {
+            Ok(list) => serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string()),
+            Err(_) => "[]".to_string(),
+        }
+    }
+
+    async fn create_flow(
+        &self,
+        space: &str,
+        name: &str,
+        description: &str,
+        commands_json: &str,
+    ) -> fdo::Result<String> {
+        let cmds: Vec<String> = serde_json::from_str(commands_json).unwrap_or_default();
+        let db = self.db.lock().await;
+        let flow = db
+            .create_flow(space, name, description, &cmds)
+            .map_err(fdo::Error::Failed)?;
+        serde_json::to_string(&flow).map_err(|e| fdo::Error::Failed(e.to_string()))
+    }
+
+    async fn delete_flow(&self, flow_id: i64) -> fdo::Result<bool> {
+        let db = self.db.lock().await;
+        db.delete_flow(flow_id).map_err(fdo::Error::Failed)
+    }
 }

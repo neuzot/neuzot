@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::apps::{AppEntry, AppId, FrecencyEntry};
-use crate::services::store_client::{LocusObject, LocusSpace};
+use crate::services::store_client::{LocusFlow, LocusObject, LocusSpace};
 
 pub const LOCUS_WIDTH: u32 = 780;
 pub const LOCUS_HEIGHT: u32 = 520;
@@ -31,6 +31,7 @@ impl LocusScope {
 pub enum QueryPrefix {
     None,
     Spaces,   // @
+    Flows,    // ~
     Commands, // >
     Tag,      // #
 }
@@ -95,6 +96,7 @@ pub const LOCUS_COMMANDS: [LocusCommandDef; 6] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocusItem {
     Space(LocusSpace),
+    Flow(LocusFlow),
     Object(LocusObject),
     App {
         app_idx: usize,
@@ -108,6 +110,7 @@ impl LocusItem {
     pub fn primary_action_label(&self) -> &'static str {
         match self {
             Self::Space(_) => "Switch Space",
+            Self::Flow(_) => "Activate Flow",
             Self::Object(_) => "Open",
             Self::App { .. } => "Launch",
             Self::Command(_) => "Run",
@@ -162,6 +165,7 @@ pub struct LocusState {
     pub store_online: bool,
     pub active_space: String,
     pub spaces: Vec<LocusSpace>,
+    pub flows: Vec<LocusFlow>,
     pub objects: Vec<LocusObject>,
     pub selected: usize,
     pub scroll: usize,
@@ -185,6 +189,7 @@ impl LocusState {
             store_online: false,
             active_space: "Inbox".to_string(),
             spaces: Vec::new(),
+            flows: Vec::new(),
             objects: Vec::new(),
             selected: 0,
             scroll: 0,
@@ -222,6 +227,8 @@ impl LocusState {
         let trimmed = raw.trim_start();
         if let Some(rest) = trimmed.strip_prefix('@') {
             (QueryPrefix::Spaces, rest.trim())
+        } else if let Some(rest) = trimmed.strip_prefix('~') {
+            (QueryPrefix::Flows, rest.trim())
         } else if let Some(rest) = trimmed.strip_prefix('>') {
             (QueryPrefix::Commands, rest.trim())
         } else if let Some(rest) = trimmed.strip_prefix('#') {
@@ -267,6 +274,30 @@ impl LocusState {
                 rows.push(LocusRow::Section("Spaces".to_string()));
                 for sp in matched_spaces.into_iter().take(cap) {
                     rows.push(LocusRow::Item(LocusItem::Space(sp.clone())));
+                }
+            }
+        }
+
+        // 1.5. FLOWS section (Mercury OS reusable workflow contexts)
+        if matches!(prefix, QueryPrefix::None | QueryPrefix::Flows) {
+            let matched_flows: Vec<&LocusFlow> = self
+                .flows
+                .iter()
+                .filter(|f| {
+                    if term_lower.is_empty() {
+                        true
+                    } else {
+                        f.name.to_ascii_lowercase().contains(&term_lower)
+                            || f.space_name.to_ascii_lowercase().contains(&term_lower)
+                            || f.description.to_ascii_lowercase().contains(&term_lower)
+                    }
+                })
+                .collect();
+            let cap = if prefix == QueryPrefix::Flows { 12 } else { 3 };
+            if !matched_flows.is_empty() {
+                rows.push(LocusRow::Section("Flows".to_string()));
+                for f in matched_flows.into_iter().take(cap) {
+                    rows.push(LocusRow::Item(LocusItem::Flow(f.clone())));
                 }
             }
         }
@@ -467,6 +498,13 @@ impl LocusState {
                     id: LocusActionId::CreateSpace,
                     label: "Create New Space...",
                     shortcut: "^N",
+                },
+            ],
+            LocusItem::Flow(_) => vec![
+                LocusActionEntry {
+                    id: LocusActionId::Primary,
+                    label: "Activate Flow (Space + Commands)",
+                    shortcut: "↵",
                 },
             ],
             LocusItem::App { .. } => vec![

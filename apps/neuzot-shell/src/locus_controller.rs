@@ -76,11 +76,13 @@ impl AppState {
                 online,
                 active_space,
                 spaces,
+                flows,
                 objects,
             } => {
                 self.domain.locus.store_online = online;
                 self.domain.locus.active_space = active_space;
                 self.domain.locus.spaces = spaces;
+                self.domain.locus.flows = flows;
                 self.domain.locus.objects = objects;
                 if self.domain.drawer.surface_mode == SurfaceMode::Locus {
                     self.domain.drawer.dirty = true;
@@ -125,7 +127,7 @@ impl AppState {
         let (prefix, term) = self.domain.locus.parse_query(&self.domain.locus.input.text);
         let query_str = match prefix {
             QueryPrefix::None | QueryPrefix::Tag => term.to_string(),
-            QueryPrefix::Spaces | QueryPrefix::Commands => return,
+            QueryPrefix::Spaces | QueryPrefix::Flows | QueryPrefix::Commands => return,
         };
         if query_str == self.domain.locus.last_queried {
             return;
@@ -255,6 +257,36 @@ impl AppState {
                 self.domain.locus.active_space = sp.name;
                 self.domain.locus.action_panel = ActionPanelMode::Closed;
                 self.close_drawer();
+            }
+            LocusItem::Flow(flow) => {
+                if let Some(tag) = self.domain.locus.tag_for_space(&flow.space_name) {
+                    crate::mango_ipc::switch_tag(tag);
+                }
+                self.runtime
+                    .store_client
+                    .send(StoreRequest::SetActiveSpace(flow.space_name.clone()));
+                self.domain.locus.active_space = flow.space_name.clone();
+                for cmd in &flow.commands {
+                    let trimmed = cmd.trim();
+                    if !trimmed.is_empty() {
+                        let _ = Command::new("sh")
+                            .args(["-c", trimmed])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn();
+                    }
+                }
+                self.domain.locus.action_panel = ActionPanelMode::Closed;
+                self.close_drawer();
+                let toast = format!("⚡ Flow '{}' 활성화 · Space '{}'", flow.name, flow.space_name);
+                self.runtime.osd.trigger_toast(
+                    &toast,
+                    &self.runtime.wl.compositor_state,
+                    &self.runtime.wl.layer_shell,
+                    &self.runtime.wl.qh,
+                    &self.runtime.wl.conn,
+                );
             }
             LocusItem::Object(obj) => {
                 self.runtime
@@ -580,7 +612,37 @@ impl AppState {
                 let items = self.current_locus_items();
                 if let Some(item) = items.get(self.domain.locus.selected) {
                     match item {
-                        LocusItem::Object(obj) => {
+                        LocusItem::Flow(flow) => {
+                if let Some(tag) = self.domain.locus.tag_for_space(&flow.space_name) {
+                    crate::mango_ipc::switch_tag(tag);
+                }
+                self.runtime
+                    .store_client
+                    .send(StoreRequest::SetActiveSpace(flow.space_name.clone()));
+                self.domain.locus.active_space = flow.space_name.clone();
+                for cmd in &flow.commands {
+                    let trimmed = cmd.trim();
+                    if !trimmed.is_empty() {
+                        let _ = Command::new("sh")
+                            .args(["-c", trimmed])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn();
+                    }
+                }
+                self.domain.locus.action_panel = ActionPanelMode::Closed;
+                self.close_drawer();
+                let toast = format!("⚡ Flow '{}' 활성화 · Space '{}'", flow.name, flow.space_name);
+                self.runtime.osd.trigger_toast(
+                    &toast,
+                    &self.runtime.wl.compositor_state,
+                    &self.runtime.wl.layer_shell,
+                    &self.runtime.wl.qh,
+                    &self.runtime.wl.conn,
+                );
+            }
+            LocusItem::Object(obj) => {
                             copy_to_clipboard(&obj.backing_path);
                             self.domain.locus.set_flash("Copied backing path");
                             self.domain.drawer.dirty = true;

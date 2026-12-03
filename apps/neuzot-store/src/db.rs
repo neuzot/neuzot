@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::model::{Space, StoreObject};
+use crate::model::{Flow, Space, StoreObject};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreStats {
@@ -144,6 +144,13 @@ impl StoreDb {
                 [],
             )
             .map_err(|e| e.to_string())?;
+        // Idempotent schema migration for Mercury OS Flows metadata
+        let _ = self
+            .conn
+            .execute("ALTER TABLE flows ADD COLUMN description TEXT NOT NULL DEFAULT ''", []);
+        let _ = self
+            .conn
+            .execute("ALTER TABLE flows ADD COLUMN commands_json TEXT NOT NULL DEFAULT '[]'", []);
         Ok(())
     }
 
@@ -746,6 +753,129 @@ impl StoreDb {
         let objects = self.list_objects(filter, 500)?;
         serde_json::to_string_pretty(&objects).map_err(|e| e.to_string())
     }
+
+    /// Creates (or updates by space+name) a Mercury OS Flow.
+    pub fn create_flow(
+        &self,
+        space_name: &str,
+        name: &str,
+        description: &str,
+        commands: &[String],
+    ) -> Result<Flow, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("flow name cannot be empty".into());
+        }
+        let space_name = space_name.trim();
+        let space_id = self.ensure_space(space_name, "")?;
+        let cmds_json = serde_json::to_string(commands).map_err(|e| e.to_string())?;
+
+        let existing: Option<(i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT id, position FROM flows WHERE space_id = ?1 AND name = ?2",
+                params![space_id, name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let (id, position) = if let Some((id, pos)) = existing {
+            self.conn
+                .execute(
+                    "UPDATE flows SET description = ?1, commands_json = ?2 WHERE id = ?3",
+                    params![description.trim(), cmds_json, id],
+                )
+                .map_err(|e| e.to_string())?;
+            (id, pos)
+        } else {
+            let next_pos: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(MAX(position) + 1, 0) FROM flows WHERE space_id = ?1",
+                    params![space_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            self.conn
+                .execute(
+                    "INSERT INTO flows (space_id, name, position, description, commands_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![space_id, name, next_pos, description.trim(), cmds_json],
+                )
+                .map_err(|e| e.to_string())?;
+            (self.conn.last_insert_rowid(), next_pos)
+        };
+
+        Ok(Flow {
+            id,
+            space_name: space_name.to_string(),
+            name: name.to_string(),
+            description: description.trim().to_string(),
+            commands: commands.to_vec(),
+            position,
+        })
+    }
+
+    pub fn list_flows(&self, space_filter: Option<&str>) -> Result<Vec<Flow>, String> {
+        let mut flows = Vec::new();
+        if let Some(sp) = space_filter.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT f.id, s.name, f.name, f.description, f.commands_json, f.position
+                     FROM flows f
+                     JOIN spaces s ON s.id = f.space_id
+                     WHERE s.name = ?1
+                     ORDER BY f.position ASC, f.id ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![sp], Self::map_flow_row)
+                .map_err(|e| e.to_string())?;
+            for r in rows {
+                flows.push(r.map_err(|e| e.to_string())?);
+            }
+        } else {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT f.id, s.name, f.name, f.description, f.commands_json, f.position
+                     FROM flows f
+                     JOIN spaces s ON s.id = f.space_id
+                     ORDER BY s.id ASC, f.position ASC, f.id ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], Self::map_flow_row)
+                .map_err(|e| e.to_string())?;
+            for r in rows {
+                flows.push(r.map_err(|e| e.to_string())?);
+            }
+        }
+        Ok(flows)
+    }
+
+    fn map_flow_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Flow> {
+        let cmds_raw: String = r.get(4)?;
+        let commands: Vec<String> = serde_json::from_str(&cmds_raw).unwrap_or_default();
+        Ok(Flow {
+            id: r.get(0)?,
+            space_name: r.get(1)?,
+            name: r.get(2)?,
+            description: r.get(3)?,
+            commands,
+            position: r.get(5)?,
+        })
+    }
+
+    pub fn delete_flow(&self, id: i64) -> Result<bool, String> {
+        let n = self
+            .conn
+            .execute("DELETE FROM flows WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(n > 0)
+    }
 }
 
 #[cfg(test)]
@@ -904,6 +1034,36 @@ mod tests {
         let json = db.export_space_json("Research").unwrap();
         assert!(json.contains("\"mercury_notes.md\""));
         assert!(json.contains("\"Research\""));
+    }
+
+    #[test]
+    fn flows_crud_and_space_filtering() {
+        let db = StoreDb::open_in_memory().unwrap();
+        let f1 = db
+            .create_flow(
+                "Neuzot-Dev",
+                "Core Shell Dev",
+                "Terminal + Editor for neuzot-shell",
+                &["kitty".into(), "zed".into()],
+            )
+            .unwrap();
+        let f2 = db
+            .create_flow(
+                "Docs",
+                "Devlog Writing",
+                "Obsidian vault",
+                &["obsidian".into()],
+            )
+            .unwrap();
+
+        assert_eq!(db.list_flows(None).unwrap().len(), 2);
+        let dev_flows = db.list_flows(Some("Neuzot-Dev")).unwrap();
+        assert_eq!(dev_flows.len(), 1);
+        assert_eq!(dev_flows[0].commands, vec!["kitty", "zed"]);
+
+        assert!(db.delete_flow(f1.id).unwrap());
+        assert_eq!(db.list_flows(None).unwrap().len(), 1);
+        assert_eq!(db.list_flows(None).unwrap()[0].id, f2.id);
     }
 
     #[test]

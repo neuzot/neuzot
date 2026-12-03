@@ -189,6 +189,66 @@ fn run_cli(args: &[String]) -> Result<(), String> {
                 print!("{content}");
             }
         }
+        "flow" => match args.get(1).map(String::as_str) {
+            Some("create") => {
+                let space = args
+                    .get(2)
+                    .ok_or("usage: neuzot-store flow create <space> <name> [--desc <text>] [--cmd <cmd>]...")?;
+                let name = args
+                    .get(3)
+                    .ok_or("usage: neuzot-store flow create <space> <name> [--desc <text>] [--cmd <cmd>]...")?;
+                let mut desc = String::new();
+                let mut cmds = Vec::new();
+                let mut i = 4;
+                while i < args.len() {
+                    match args[i].as_str() {
+                        "--desc" if i + 1 < args.len() => {
+                            desc = args[i + 1].clone();
+                            i += 2;
+                        }
+                        "--cmd" if i + 1 < args.len() => {
+                            cmds.push(args[i + 1].clone());
+                            i += 2;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                let f = db.create_flow(space, name, &desc, &cmds)?;
+                println!(
+                    "flow #{}: {} [{}] ({} cmd(s))",
+                    f.id,
+                    f.name,
+                    f.space_name,
+                    f.commands.len()
+                );
+            }
+            Some("delete") => {
+                let id: i64 = args
+                    .get(2)
+                    .ok_or("usage: neuzot-store flow delete <id>")?
+                    .parse()
+                    .map_err(|_| "invalid flow id")?;
+                if db.delete_flow(id)? {
+                    println!("deleted flow #{id}");
+                } else {
+                    println!("flow #{id} not found");
+                }
+            }
+            Some("list") | None => {
+                let space = args.get(2).map(String::as_str);
+                for f in db.list_flows(space)? {
+                    println!(
+                        "#{}  {}  [{}]  — {}  ({} cmd)",
+                        f.id,
+                        f.name,
+                        f.space_name,
+                        f.description,
+                        f.commands.len()
+                    );
+                }
+            }
+            Some(other) => return Err(format!("unknown flow subcommand: {other}")),
+        },
         "watch" => {
             let mut indexer = watcher::AutoIndexer::new(watcher::WatchRule::default_user_rules());
             let count = indexer.scan_once(&db);
