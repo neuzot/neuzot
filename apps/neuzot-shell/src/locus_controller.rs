@@ -35,6 +35,9 @@ impl AppState {
         }
 
         self.domain.locus.reset_on_open();
+        let (clips, snippets) = self.runtime.clipboard_history.snapshot();
+        self.domain.locus.clips = clips;
+        self.domain.locus.snippets = snippets;
         let scope_space = self
             .domain
             .locus
@@ -127,7 +130,7 @@ impl AppState {
         let (prefix, term) = self.domain.locus.parse_query(&self.domain.locus.input.text);
         let query_str = match prefix {
             QueryPrefix::None | QueryPrefix::Tag => term.to_string(),
-            QueryPrefix::Spaces | QueryPrefix::Flows | QueryPrefix::Commands => return,
+            QueryPrefix::Spaces | QueryPrefix::Flows | QueryPrefix::Clipboard | QueryPrefix::Commands => return,
         };
         if query_str == self.domain.locus.last_queried {
             return;
@@ -288,6 +291,31 @@ impl AppState {
                     &self.runtime.wl.conn,
                 );
             }
+            LocusItem::ClipEntry(clip) => {
+                crate::services::process::copy_to_clipboard(&clip.content);
+                self.runtime.clipboard_history.record_copy(&clip.content);
+                self.close_drawer();
+                self.runtime.osd.trigger_toast(
+                    "📋 클립보드에 복사됨",
+                    &self.runtime.wl.compositor_state,
+                    &self.runtime.wl.layer_shell,
+                    &self.runtime.wl.qh,
+                    &self.runtime.wl.conn,
+                );
+            }
+            LocusItem::Snippet(snip) => {
+                crate::services::process::copy_to_clipboard(&snip.content);
+                self.runtime.clipboard_history.record_copy(&snip.content);
+                self.close_drawer();
+                let toast = format!("✂ 스니펫 '{}' 복사됨", snip.name);
+                self.runtime.osd.trigger_toast(
+                    &toast,
+                    &self.runtime.wl.compositor_state,
+                    &self.runtime.wl.layer_shell,
+                    &self.runtime.wl.qh,
+                    &self.runtime.wl.conn,
+                );
+            }
             LocusItem::Object(obj) => {
                 self.runtime
                     .store_client
@@ -311,6 +339,16 @@ impl AppState {
                 }
                 LocusCommandId::OpenControlCenter => {
                     self.open_control_center(None);
+                }
+                LocusCommandId::OpenClipboard => {
+                    let (clips, snippets) = self.runtime.clipboard_history.snapshot();
+                    self.domain.locus.clips = clips;
+                    self.domain.locus.snippets = snippets;
+                    self.domain.locus.input.text = "!".to_string();
+                    self.domain.locus.input.cursor = 1;
+                    self.domain.locus.selected = 0;
+                    self.domain.locus.scroll = 0;
+                    self.domain.drawer.dirty = true;
                 }
                 LocusCommandId::GarbageCollect => {
                     self.runtime.store_client.send(StoreRequest::GarbageCollect);

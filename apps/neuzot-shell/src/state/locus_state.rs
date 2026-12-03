@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::apps::{AppEntry, AppId, FrecencyEntry};
+use crate::services::clipboard_store::{ClipEntry, SnippetEntry};
 use crate::services::store_client::{LocusFlow, LocusObject, LocusSpace};
 
 pub const LOCUS_WIDTH: u32 = 780;
@@ -30,16 +31,18 @@ impl LocusScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryPrefix {
     None,
-    Spaces,   // @
-    Flows,    // ~
-    Commands, // >
-    Tag,      // #
+    Spaces,    // @
+    Flows,     // ~
+    Clipboard, // !
+    Commands,  // >
+    Tag,       // #
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocusCommandId {
     CreateSpace,
     OpenControlCenter,
+    OpenClipboard,
     GarbageCollect,
     ToggleTheme,
     OpenDrawer,
@@ -54,7 +57,7 @@ pub struct LocusCommandDef {
     pub keywords: &'static str,
 }
 
-pub const LOCUS_COMMANDS: [LocusCommandDef; 6] = [
+pub const LOCUS_COMMANDS: [LocusCommandDef; 7] = [
     LocusCommandDef {
         id: LocusCommandId::CreateSpace,
         title: "Create New Space...",
@@ -66,6 +69,12 @@ pub const LOCUS_COMMANDS: [LocusCommandDef; 6] = [
         title: "Open Control Center",
         subtitle: "Audio (PipeWire) · Network · Bluetooth · Display",
         keywords: "control center audio sound volume pipewire network wifi bluetooth display monitor",
+    },
+    LocusCommandDef {
+        id: LocusCommandId::OpenClipboard,
+        title: "Clipboard History & Snippets",
+        subtitle: "Search recent clipboard items and quick snippets (!)",
+        keywords: "clipboard history paste copy snippet template",
     },
     LocusCommandDef {
         id: LocusCommandId::GarbageCollect,
@@ -97,6 +106,8 @@ pub const LOCUS_COMMANDS: [LocusCommandDef; 6] = [
 pub enum LocusItem {
     Space(LocusSpace),
     Flow(LocusFlow),
+    ClipEntry(ClipEntry),
+    Snippet(SnippetEntry),
     Object(LocusObject),
     App {
         app_idx: usize,
@@ -111,6 +122,8 @@ impl LocusItem {
         match self {
             Self::Space(_) => "Switch Space",
             Self::Flow(_) => "Activate Flow",
+            Self::ClipEntry(_) => "Copy",
+            Self::Snippet(_) => "Copy Snippet",
             Self::Object(_) => "Open",
             Self::App { .. } => "Launch",
             Self::Command(_) => "Run",
@@ -166,6 +179,8 @@ pub struct LocusState {
     pub active_space: String,
     pub spaces: Vec<LocusSpace>,
     pub flows: Vec<LocusFlow>,
+    pub clips: Vec<ClipEntry>,
+    pub snippets: Vec<SnippetEntry>,
     pub objects: Vec<LocusObject>,
     pub selected: usize,
     pub scroll: usize,
@@ -190,6 +205,8 @@ impl LocusState {
             active_space: "Inbox".to_string(),
             spaces: Vec::new(),
             flows: Vec::new(),
+            clips: Vec::new(),
+            snippets: Vec::new(),
             objects: Vec::new(),
             selected: 0,
             scroll: 0,
@@ -229,6 +246,8 @@ impl LocusState {
             (QueryPrefix::Spaces, rest.trim())
         } else if let Some(rest) = trimmed.strip_prefix('~') {
             (QueryPrefix::Flows, rest.trim())
+        } else if let Some(rest) = trimmed.strip_prefix('!') {
+            (QueryPrefix::Clipboard, rest.trim())
         } else if let Some(rest) = trimmed.strip_prefix('>') {
             (QueryPrefix::Commands, rest.trim())
         } else if let Some(rest) = trimmed.strip_prefix('#') {
@@ -298,6 +317,42 @@ impl LocusState {
                 rows.push(LocusRow::Section("Flows".to_string()));
                 for f in matched_flows.into_iter().take(cap) {
                     rows.push(LocusRow::Item(LocusItem::Flow(f.clone())));
+                }
+            }
+        }
+
+        // 1.7. CLIPBOARD HISTORY & SNIPPETS section (`!` prefix or `;` snippet keyword)
+        if prefix == QueryPrefix::Clipboard || term_lower.starts_with(';') {
+            let matched_clips: Vec<&ClipEntry> = self
+                .clips
+                .iter()
+                .filter(|c| {
+                    term_lower.is_empty()
+                        || c.content.to_ascii_lowercase().contains(&term_lower)
+                        || c.preview.to_ascii_lowercase().contains(&term_lower)
+                })
+                .collect();
+            if prefix == QueryPrefix::Clipboard && !matched_clips.is_empty() {
+                rows.push(LocusRow::Section("Clipboard History".to_string()));
+                for c in matched_clips.into_iter().take(12) {
+                    rows.push(LocusRow::Item(LocusItem::ClipEntry(c.clone())));
+                }
+            }
+
+            let matched_snips: Vec<&SnippetEntry> = self
+                .snippets
+                .iter()
+                .filter(|sn| {
+                    term_lower.is_empty()
+                        || sn.keyword.to_ascii_lowercase().contains(&term_lower)
+                        || sn.name.to_ascii_lowercase().contains(&term_lower)
+                        || sn.content.to_ascii_lowercase().contains(&term_lower)
+                })
+                .collect();
+            if !matched_snips.is_empty() {
+                rows.push(LocusRow::Section("Snippets".to_string()));
+                for sn in matched_snips.into_iter().take(8) {
+                    rows.push(LocusRow::Item(LocusItem::Snippet(sn.clone())));
                 }
             }
         }
@@ -504,6 +559,20 @@ impl LocusState {
                 LocusActionEntry {
                     id: LocusActionId::Primary,
                     label: "Activate Flow (Space + Commands)",
+                    shortcut: "↵",
+                },
+            ],
+            LocusItem::ClipEntry(_) => vec![
+                LocusActionEntry {
+                    id: LocusActionId::Primary,
+                    label: "Copy to Clipboard",
+                    shortcut: "↵",
+                },
+            ],
+            LocusItem::Snippet(_) => vec![
+                LocusActionEntry {
+                    id: LocusActionId::Primary,
+                    label: "Copy Snippet to Clipboard",
                     shortcut: "↵",
                 },
             ],

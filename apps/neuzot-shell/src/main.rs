@@ -694,6 +694,7 @@ fn run_daemon() {
             ipc_tx,
             store_client,
             control_client,
+            clipboard_history: services::clipboard_store::ClipboardHistoryHandle::start_watching(),
             clipboard_requests: std::collections::HashMap::new(),
             clipboard_next_id: 0,
         },
