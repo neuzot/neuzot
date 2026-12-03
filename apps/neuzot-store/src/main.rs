@@ -1,4 +1,5 @@
 mod db;
+mod fuse_fs;
 mod model;
 mod service;
 mod watcher;
@@ -249,6 +250,15 @@ fn run_cli(args: &[String]) -> Result<(), String> {
             }
             Some(other) => return Err(format!("unknown flow subcommand: {other}")),
         },
+        "mount" => {
+            let mountpoint = args.get(1).map(PathBuf::from).unwrap_or_else(|| {
+                std::env::var_os("XDG_RUNTIME_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(std::env::temp_dir)
+                    .join("neuzot-spaces")
+            });
+            fuse_fs::mount_spaces(db, &mountpoint)?;
+        }
         "watch" => {
             let mut indexer = watcher::AutoIndexer::new(watcher::WatchRule::default_user_rules());
             let count = indexer.scan_once(&db);
