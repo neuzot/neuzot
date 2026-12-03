@@ -76,6 +76,26 @@ pub struct DisplayOutput {
     pub modes: Vec<DisplayMode>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct NotificationItem {
+    #[serde(default)]
+    pub id: u32,
+    #[serde(default)]
+    pub app_name: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaSnapshot {
+    pub status: String,
+    pub player: String,
+    pub title: String,
+    pub artist: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ControlSnapshot {
     pub sinks: Vec<AudioNode>,
@@ -84,6 +104,9 @@ pub struct ControlSnapshot {
     pub wifi_enabled: Option<bool>,
     pub bluetooth: BluetoothSnapshot,
     pub displays: Vec<DisplayOutput>,
+    pub notifications: Vec<NotificationItem>,
+    pub dnd_enabled: bool,
+    pub media: Option<MediaSnapshot>,
 }
 
 impl Default for BluetoothSnapshot {
@@ -106,6 +129,9 @@ pub enum ControlRequest {
     ToggleBtPower(bool),
     ToggleBtDevice { mac: String, connect: bool },
     SetDisplayMode { output: String, mode_arg: String },
+    ToggleDnd(bool),
+    ClearNotifications,
+    MediaCommand(String),
 }
 
 #[derive(Debug, Clone)]
@@ -245,8 +271,127 @@ fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender
                     refresh: true,
                 });
             }
+            ControlRequest::ToggleDnd(enabled) => {
+                let ok = set_notify_dnd(enabled);
+                let _ = event_tx.send(ControlEvent::Feedback {
+                    message: if ok {
+                        if enabled {
+                            "Do Not Disturb enabled".to_string()
+                        } else {
+                            "Do Not Disturb disabled".to_string()
+                        }
+                    } else {
+                        "neuzot-notify offline".to_string()
+                    },
+                    refresh: true,
+                });
+            }
+            ControlRequest::ClearNotifications => {
+                let ok = clear_notify_history();
+                let _ = event_tx.send(ControlEvent::Feedback {
+                    message: if ok {
+                        "Cleared notification history".to_string()
+                    } else {
+                        "neuzot-notify offline".to_string()
+                    },
+                    refresh: true,
+                });
+            }
+            ControlRequest::MediaCommand(action) => {
+                let ok = Command::new("playerctl")
+                    .arg(&action)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+                let _ = event_tx.send(ControlEvent::Feedback {
+                    message: if ok {
+                        format!("Media: {action}")
+                    } else {
+                        "No active media player".to_string()
+                    },
+                    refresh: true,
+                });
+            }
         }
     }
+}
+
+fn probe_notifications() -> (Vec<NotificationItem>, bool) {
+    let Ok(conn) = zbus::blocking::Connection::session() else {
+        return (Vec::new(), false);
+    };
+    let Ok(proxy) = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.Notifications",
+        "/org/freedesktop/Notifications",
+        "org.neuzot.Notifications",
+    ) else {
+        return (Vec::new(), false);
+    };
+    let items: Vec<NotificationItem> = proxy
+        .call::<_, _, String>("ListHistory", &(20u32,))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let dnd: bool = proxy.call("GetDnd", &()).unwrap_or(false);
+    (items, dnd)
+}
+
+fn set_notify_dnd(enabled: bool) -> bool {
+    let Ok(conn) = zbus::blocking::Connection::session() else {
+        return false;
+    };
+    let Ok(proxy) = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.Notifications",
+        "/org/freedesktop/Notifications",
+        "org.neuzot.Notifications",
+    ) else {
+        return false;
+    };
+    proxy.call::<_, _, ()>("SetDnd", &(enabled,)).is_ok()
+}
+
+fn clear_notify_history() -> bool {
+    let Ok(conn) = zbus::blocking::Connection::session() else {
+        return false;
+    };
+    let Ok(proxy) = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.Notifications",
+        "/org/freedesktop/Notifications",
+        "org.neuzot.Notifications",
+    ) else {
+        return false;
+    };
+    proxy.call::<_, _, ()>("ClearHistory", &()).is_ok()
+}
+
+fn probe_media() -> Option<MediaSnapshot> {
+    let raw = run_capture(
+        "playerctl",
+        &[
+            "metadata",
+            "--format",
+            "{{status}}\t{{playerName}}\t{{title}}\t{{artist}}",
+        ],
+    )?;
+    let line = raw.lines().next()?.trim();
+    if line.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = line.split('\t').collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    Some(MediaSnapshot {
+        status: parts[0].trim().to_string(),
+        player: parts[1].trim().to_string(),
+        title: parts[2].trim().to_string(),
+        artist: parts.get(3).map(|s| s.trim()).unwrap_or("").to_string(),
+    })
 }
 
 fn collect_snapshot() -> ControlSnapshot {
@@ -274,6 +419,9 @@ fn collect_snapshot() -> ControlSnapshot {
         .map(|raw| parse_wlr_randr(&raw))
         .unwrap_or_default();
 
+    let (notifications, dnd_enabled) = probe_notifications();
+    let media = probe_media();
+
     ControlSnapshot {
         sinks,
         sources,
@@ -281,6 +429,9 @@ fn collect_snapshot() -> ControlSnapshot {
         wifi_enabled,
         bluetooth,
         displays,
+        notifications,
+        dnd_enabled,
+        media,
     }
 }
 

@@ -222,6 +222,7 @@ impl ClipboardHistoryHandle {
         }
     }
 
+    #[allow(dead_code)]
     pub fn toggle_pin(&self, id: u64) -> bool {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let pinned = guard.toggle_pin(id);
