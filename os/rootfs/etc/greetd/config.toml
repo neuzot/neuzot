@@ -1,5 +1,9 @@
 vt = 1
 
+[initial_session]
+command = "/usr/local/bin/neuzot-session"
+user = "neuzot"
+
 [default_session]
 command = "tuigreet --time --remember --remember-user-session --sessions /usr/share/wayland-sessions --cmd /usr/local/bin/neuzot-session"
 user = "greetd"

@@ -81,6 +81,7 @@ RUN dnf install -y \
       slurp \
       wl-clipboard \
       swaybg \
+      foot \
       brightnessctl \
       playerctl \
       pam \
