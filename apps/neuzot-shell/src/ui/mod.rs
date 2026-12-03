@@ -142,6 +142,11 @@ pub enum ClickAction {
     ControlAudioMute(u32),
     ControlToggleWifi,
     ControlToggleBtPower,
+    ControlToggleDnd,
+    ControlClearNotifications,
+    ControlMediaPrev,
+    ControlMediaPlayPause,
+    ControlMediaNext,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

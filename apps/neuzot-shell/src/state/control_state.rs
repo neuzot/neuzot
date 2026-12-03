@@ -13,22 +13,25 @@ pub enum ControlSection {
     Network = 1,
     Bluetooth = 2,
     Display = 3,
+    Notifications = 4,
 }
 
 impl ControlSection {
-    pub const ALL: [ControlSection; 4] = [
+    pub const ALL: [ControlSection; 5] = [
         ControlSection::Audio,
         ControlSection::Network,
         ControlSection::Bluetooth,
         ControlSection::Display,
+        ControlSection::Notifications,
     ];
 
     pub fn from_index(idx: usize) -> Self {
-        match idx % 4 {
+        match idx % 5 {
             0 => Self::Audio,
             1 => Self::Network,
             2 => Self::Bluetooth,
-            _ => Self::Display,
+            3 => Self::Display,
+            _ => Self::Notifications,
         }
     }
 
@@ -38,6 +41,7 @@ impl ControlSection {
             Self::Network => "Network",
             Self::Bluetooth => "Bluetooth",
             Self::Display => "Display",
+            Self::Notifications => "Alerts",
         }
     }
 
@@ -46,7 +50,7 @@ impl ControlSection {
     }
 
     pub fn prev(self) -> Self {
-        Self::from_index(self as usize + 3)
+        Self::from_index(self as usize + 4)
     }
 }
 
@@ -112,6 +116,7 @@ impl ControlState {
                 .first()
                 .map(|d| d.modes.len().min(8))
                 .unwrap_or(0),
+            ControlSection::Notifications => self.snapshot.notifications.len().min(12),
         }
     }
 

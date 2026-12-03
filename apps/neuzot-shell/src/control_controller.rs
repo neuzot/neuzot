@@ -110,6 +110,32 @@ impl AppState {
                     .control_client
                     .send(ControlRequest::ToggleBtPower(!powered));
             }
+            ClickAction::ControlToggleDnd => {
+                let dnd = self.domain.control.snapshot.dnd_enabled;
+                self.runtime
+                    .control_client
+                    .send(ControlRequest::ToggleDnd(!dnd));
+            }
+            ClickAction::ControlClearNotifications => {
+                self.runtime
+                    .control_client
+                    .send(ControlRequest::ClearNotifications);
+            }
+            ClickAction::ControlMediaPrev => {
+                self.runtime
+                    .control_client
+                    .send(ControlRequest::MediaCommand("previous".into()));
+            }
+            ClickAction::ControlMediaPlayPause => {
+                self.runtime
+                    .control_client
+                    .send(ControlRequest::MediaCommand("play-pause".into()));
+            }
+            ClickAction::ControlMediaNext => {
+                self.runtime
+                    .control_client
+                    .send(ControlRequest::MediaCommand("next".into()));
+            }
             _ => {}
         }
     }
@@ -154,6 +180,12 @@ impl AppState {
                 }
             }
             ControlSection::Network => {}
+            ControlSection::Notifications => {
+                let dnd = self.domain.control.snapshot.dnd_enabled;
+                self.runtime
+                    .control_client
+                    .send(ControlRequest::ToggleDnd(!dnd));
+            }
         }
     }
 
@@ -175,6 +207,10 @@ impl AppState {
             }
             5 => {
                 self.domain.control.set_section(ControlSection::Display);
+                self.domain.drawer.dirty = true;
+            }
+            6 => {
+                self.domain.control.set_section(ControlSection::Notifications);
                 self.domain.drawer.dirty = true;
             }
             15 => {

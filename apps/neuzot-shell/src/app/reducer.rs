@@ -1017,6 +1017,11 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.drawer.menu_open = false;
             state.drawer.should_quit = true;
         }
+        ClickAction::ControlToggleDnd
+        | ClickAction::ControlClearNotifications
+        | ClickAction::ControlMediaPrev
+        | ClickAction::ControlMediaPlayPause
+        | ClickAction::ControlMediaNext => {}
     }
 
     if closed_overlay && !effects.contains(&SideEffect::Redraw) {

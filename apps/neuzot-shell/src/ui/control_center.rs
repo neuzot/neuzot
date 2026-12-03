@@ -1088,6 +1088,256 @@ pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScen
                 );
             }
         }
+        ControlSection::Notifications => {
+            let mut y = body_top;
+            // 1. Media Now-Playing Bar
+            let media_h = 62.0 * s;
+            push_rect(
+                &mut capsules,
+                [content_x, y, content_w, media_h],
+                10.0 * s,
+                1.0 * s,
+                card_bg,
+                divider_col,
+                accent,
+            );
+            let (m_title, m_sub, is_playing) = match &domain.control.snapshot.media {
+                Some(m) => (
+                    truncate_chars(&m.title, 40),
+                    format!(
+                        "{} · {}",
+                        if m.artist.is_empty() { "Unknown Artist" } else { &m.artist },
+                        m.player
+                    ),
+                    m.status.eq_ignore_ascii_case("playing"),
+                ),
+                None => (
+                    "No Active Media".to_string(),
+                    "MPRIS · playerctl idle".to_string(),
+                    false,
+                ),
+            };
+            push_text(
+                &mut texts,
+                m_title,
+                content_x + 14.0 * s,
+                y + 12.0 * s,
+                content_w - 170.0 * s,
+                20.0 * s,
+                13.5 * s,
+                text_pri,
+                false,
+                TextAlign::Left,
+                None,
+            );
+            push_text(
+                &mut texts,
+                truncate_chars(&m_sub, 44),
+                content_x + 14.0 * s,
+                y + 34.0 * s,
+                content_w - 170.0 * s,
+                18.0 * s,
+                11.5 * s,
+                text_sec,
+                false,
+                TextAlign::Left,
+                None,
+            );
+            let btn_w = 34.0 * s;
+            let btn_h = 28.0 * s;
+            let btn_y = y + (media_h - btn_h) * 0.5;
+            let mut bx = content_x + content_w - 14.0 * s - (btn_w * 3.0 + 12.0 * s);
+            for (lbl, act) in [
+                ("⏮", ClickAction::ControlMediaPrev),
+                (if is_playing { "⏸" } else { "▶" }, ClickAction::ControlMediaPlayPause),
+                ("⏭", ClickAction::ControlMediaNext),
+            ] {
+                push_rect(
+                    &mut capsules,
+                    [bx, btn_y, btn_w, btn_h],
+                    7.0 * s,
+                    1.0 * s,
+                    pill_bg,
+                    divider_col,
+                    accent,
+                );
+                push_text(
+                    &mut texts,
+                    lbl,
+                    bx,
+                    btn_y + (btn_h - 12.0 * s * 1.25) * 0.5,
+                    btn_w,
+                    btn_h,
+                    12.0 * s,
+                    text_pri,
+                    false,
+                    TextAlign::Center,
+                    None,
+                );
+                hitboxes.push(HitBox { x: bx, y: btn_y, w: btn_w, h: btn_h, action: act });
+                bx += btn_w + 6.0 * s;
+            }
+            y += media_h + 12.0 * s;
+
+            // 2. Notifications Header + DND Toggle + Clear All
+            push_text(
+                &mut texts,
+                "Notifications",
+                content_x + 4.0 * s,
+                y + 4.0 * s,
+                200.0 * s,
+                20.0 * s,
+                11.5 * s,
+                text_sec,
+                false,
+                TextAlign::Left,
+                None,
+            );
+            let clear_w = 68.0 * s;
+            let dnd_w = 96.0 * s;
+            let ctrl_h = 24.0 * s;
+            let clear_x = content_x + content_w - clear_w;
+            let dnd_x = clear_x - dnd_w - 8.0 * s;
+            let dnd_on = domain.control.snapshot.dnd_enabled;
+            push_rect(
+                &mut capsules,
+                [dnd_x, y, dnd_w, ctrl_h],
+                6.0 * s,
+                1.0 * s,
+                if dnd_on { [accent[0], accent[1], accent[2], 0.14] } else { pill_bg },
+                if dnd_on { [accent[0], accent[1], accent[2], 0.36] } else { divider_col },
+                accent,
+            );
+            push_text(
+                &mut texts,
+                if dnd_on { "DND: On" } else { "DND: Off" },
+                dnd_x,
+                y + (ctrl_h - 11.0 * s * 1.25) * 0.5,
+                dnd_w,
+                ctrl_h,
+                11.0 * s,
+                if dnd_on { text_acc } else { text_sec },
+                false,
+                TextAlign::Center,
+                None,
+            );
+            hitboxes.push(HitBox {
+                x: dnd_x,
+                y,
+                w: dnd_w,
+                h: ctrl_h,
+                action: ClickAction::ControlToggleDnd,
+            });
+            push_rect(
+                &mut capsules,
+                [clear_x, y, clear_w, ctrl_h],
+                6.0 * s,
+                1.0 * s,
+                pill_bg,
+                divider_col,
+                accent,
+            );
+            push_text(
+                &mut texts,
+                "Clear",
+                clear_x,
+                y + (ctrl_h - 11.0 * s * 1.25) * 0.5,
+                clear_w,
+                ctrl_h,
+                11.0 * s,
+                text_sec,
+                false,
+                TextAlign::Center,
+                None,
+            );
+            hitboxes.push(HitBox {
+                x: clear_x,
+                y,
+                w: clear_w,
+                h: ctrl_h,
+                action: ClickAction::ControlClearNotifications,
+            });
+            y += ctrl_h + 10.0 * s;
+
+            // 3. Notification History List
+            let row_h = 44.0 * s;
+            if domain.control.snapshot.notifications.is_empty() {
+                push_text(
+                    &mut texts,
+                    "No recent notifications.",
+                    content_x + 8.0 * s,
+                    y + 12.0 * s,
+                    content_w,
+                    22.0 * s,
+                    13.0 * s,
+                    text_sec,
+                    false,
+                    TextAlign::Left,
+                    None,
+                );
+            } else {
+                for (i, n) in domain.control.snapshot.notifications.iter().take(12).enumerate() {
+                    if y + row_h > body_bottom {
+                        break;
+                    }
+                    let is_sel = domain.control.selected == i;
+                    if is_sel {
+                        push_rect(
+                            &mut capsules,
+                            [content_x, y, content_w, row_h - 2.0 * s],
+                            8.0 * s,
+                            0.0,
+                            row_sel_bg,
+                            row_sel_border,
+                            accent,
+                        );
+                    }
+                    push_text(
+                        &mut texts,
+                        truncate_chars(&n.summary, 48),
+                        content_x + 12.0 * s,
+                        y + 6.0 * s,
+                        content_w - 130.0 * s,
+                        18.0 * s,
+                        13.0 * s,
+                        text_pri,
+                        false,
+                        TextAlign::Left,
+                        None,
+                    );
+                    if !n.body.trim().is_empty() {
+                        push_text(
+                            &mut texts,
+                            truncate_chars(n.body.trim(), 60),
+                            content_x + 12.0 * s,
+                            y + 24.0 * s,
+                            content_w - 130.0 * s,
+                            16.0 * s,
+                            11.5 * s,
+                            text_sec,
+                            false,
+                            TextAlign::Left,
+                            None,
+                        );
+                    }
+                    let app_lbl = truncate_chars(&n.app_name, 16);
+                    push_text(
+                        &mut texts,
+                        app_lbl,
+                        content_x + content_w - 110.0 * s,
+                        y + (row_h - 11.0 * s * 1.25) * 0.5,
+                        100.0 * s,
+                        row_h,
+                        11.0 * s,
+                        text_sec,
+                        false,
+                        TextAlign::Center,
+                        None,
+                    );
+                    y += row_h;
+                }
+            }
+        }
     }
 
     // Footer Bar (40px)
@@ -1139,6 +1389,11 @@ pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScen
             ControlSection::Display => format!(
                 "wlr-randr · {} output(s)",
                 domain.control.snapshot.displays.len()
+            ),
+            ControlSection::Notifications => format!(
+                "neuzot-notify · {} alerts · DND {}",
+                domain.control.snapshot.notifications.len(),
+                if domain.control.snapshot.dnd_enabled { "On" } else { "Off" }
             ),
         };
         (summary, text_sec)
@@ -1285,6 +1540,7 @@ pub(crate) fn build_control_center_scene(domain: &mut DomainState) -> DrawerScen
         ControlSection::Display => "Apply Mode",
         ControlSection::Bluetooth => "Connect",
         ControlSection::Network => "Select",
+        ControlSection::Notifications => "Toggle DND",
     };
     let act_w = (act_lbl.chars().count() as f32 * 6.8 + 8.0) * s;
     push_text(
