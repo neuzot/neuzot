@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# neuzot-ctl — Unified control CLI for Neuzot 0S desktop & No-FS object store.
+
+SHELL_BIN="rice-shell"
+if ! command -v "$SHELL_BIN" &>/dev/null && command -v neuzot-shell &>/dev/null; then
+    SHELL_BIN="neuzot-shell"
+fi
+
+SERVICES=(
+    neuzot-shell.service
+    neuzot-store.service
+    neuzot-portal.service
+    neuzot-polkit.service
+    neuzot-notify.service
+    neuzot-tray.service
+    neuzot-idle.service
+)
+
+usage() {
+    cat <<'EOF'
+Usage: neuzot-ctl <command> [args...]
+
+Commands:
+  status                       Show Neuzot 0S services, store stats, and active MangoWC tag
+  locus [toggle|open|close]    Control Omni-Locus palette (default: toggle)
+  control [audio|network|bluetooth|display|close]
+                               Open/close Unified Control Center (default: audio)
+  store <subcmd...>            Forward to neuzot-store (stats, doctor, watch, search, export, ...)
+  idle [on|off|status]         Toggle automatic screen lock (neuzot-idle.service)
+  lock                         Lock screen immediately via neuzot-lock
+  restart [service|all]        Restart neuzot-<service>.service (or all core services)
+EOF
+}
+
+cmd_status() {
+    echo "=== Neuzot 0S Services ==="
+    for svc in "${SERVICES[@]}"; do
+        state="$(systemctl --user is-active "$svc" 2>/dev/null || true)"
+        printf "  %-24s %s\n" "$svc" "${state:-unknown}"
+    done
+    if command -v neuzot-store &>/dev/null; then
+        echo ""
+        echo "=== No-FS Object Store ==="
+        neuzot-store stats | sed 's/^/  /'
+    fi
+}
+
+cmd_idle() {
+    local sub="${1:-status}"
+    case "$sub" in
+        on)
+            systemctl --user start neuzot-idle.service
+            echo "neuzot-idle.service: $(systemctl --user is-active neuzot-idle.service)"
+            ;;
+        off)
+            systemctl --user stop neuzot-idle.service
+            echo "neuzot-idle.service: $(systemctl --user is-active neuzot-idle.service || true)"
+            ;;
+        status)
+            echo "neuzot-idle.service: $(systemctl --user is-active neuzot-idle.service || true)"
+            ;;
+        *)
+            echo "Usage: neuzot-ctl idle [on|off|status]" >&2
+            exit 2
+            ;;
+    esac
+}
+
+cmd_restart() {
+    local target="${1:-all}"
+    systemctl --user import-environment WAYLAND_DISPLAY XDG_RUNTIME_DIR MANGO_INSTANCE_SIGNATURE 2>/dev/null || true
+    if [[ "$target" == "all" ]]; then
+        systemctl --user restart neuzot-shell.service neuzot-store.service neuzot-portal.service neuzot-polkit.service neuzot-notify.service neuzot-tray.service
+    else
+        systemctl --user restart "neuzot-${target}.service"
+    fi
+    cmd_status
+}
+
+main() {
+    local cmd="${1:-help}"
+    shift || true
+    case "$cmd" in
+        status)  cmd_status ;;
+        locus)   exec "$SHELL_BIN" ipc locus "${1:-toggle}" ;;
+        control) exec "$SHELL_BIN" ipc control "${1:-audio}" ;;
+        store)   exec neuzot-store "$@" ;;
+        idle)    cmd_idle "${1:-status}" ;;
+        lock)    exec neuzot-lock ;;
+        restart) cmd_restart "${1:-all}" ;;
+        -h|--help|help) usage ;;
+        *)
+            echo "Unknown command: $cmd" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+}
+
+main "$@"
