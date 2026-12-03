@@ -4,19 +4,20 @@
 
 type Rgb = (u8, u8, u8);
 
-const BG_TOP: Rgb = (0x0b, 0x10, 0x1b);
-const BG_BOTTOM: Rgb = (0x13, 0x1d, 0x30);
+// Calibrated Raycast obsidian glass palette (matches neuzot-ui::GlassPalette dark)
+const BG_TOP: Rgb = (0x0D, 0x0E, 0x12);
+const BG_BOTTOM: Rgb = (0x14, 0x16, 0x1B);
 
 const CARD_WIDTH: u32 = 360;
 const CARD_HEIGHT: u32 = 220;
-const GLASS: Rgb = (30, 44, 66);
-const BORDER: Rgb = (150, 205, 255);
+const GLASS: Rgb = (0x20, 0x22, 0x28);
+const BORDER: Rgb = (0x38, 0x3B, 0x44);
 
 const RING_RADIUS: f32 = 46.0;
-const RING_THICKNESS: f32 = 5.0;
+const RING_THICKNESS: f32 = 4.0;
 
 const MAX_DOTS: usize = 16;
-const DOT_COLOR: Rgb = (180, 220, 255);
+const DOT_COLOR: Rgb = (0xEA, 0xE8, 0xE3);
 
 /// Visual state of the lock screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,10 +31,10 @@ pub enum LockVisualState {
 impl LockVisualState {
     fn ring_color(self) -> Rgb {
         match self {
-            LockVisualState::Idle => (120, 190, 255),
-            LockVisualState::Typing => (110, 230, 255),
-            LockVisualState::Verifying => (255, 200, 90),
-            LockVisualState::Failed => (255, 105, 115),
+            LockVisualState::Idle => (0x4C, 0x50, 0x5A),
+            LockVisualState::Typing => (0xEB, 0xDB, 0xB2),
+            LockVisualState::Verifying => (0xD4, 0xB5, 0x73),
+            LockVisualState::Failed => (0xE0, 0x6C, 0x75),
         }
     }
 }
