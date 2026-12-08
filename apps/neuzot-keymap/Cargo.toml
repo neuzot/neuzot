@@ -1,0 +1,9 @@
+[package]
+name = "neuzot-keymap"
+version = "0.1.0"
+edition = "2024"
+description = "Corne v4 (QMK) x MangoWC OS/WM keymap single-source-of-truth validator & generator"
+
+[[bin]]
+name = "neuzot-keymap"
+path = "src/main.rs"

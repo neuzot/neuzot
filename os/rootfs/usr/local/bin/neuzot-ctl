@@ -4,12 +4,12 @@ set -euo pipefail
 # neuzot-ctl — Unified control CLI for Neuzot 0S desktop & No-FS object store.
 
 SHELL_BIN="rice-shell"
-if ! command -v "$SHELL_BIN" &>/dev/null && command -v neuzot-shell &>/dev/null; then
-    SHELL_BIN="neuzot-shell"
+if ! command -v "$SHELL_BIN" &>/dev/null && command -v neuzot-drawer &>/dev/null; then
+    SHELL_BIN="neuzot-drawer"
 fi
 
 SERVICES=(
-    neuzot-shell.service
+    neuzot-drawer.service
     neuzot-store.service
     neuzot-portal.service
     neuzot-polkit.service
@@ -72,7 +72,7 @@ cmd_restart() {
     local target="${1:-all}"
     systemctl --user import-environment WAYLAND_DISPLAY XDG_RUNTIME_DIR MANGO_INSTANCE_SIGNATURE 2>/dev/null || true
     if [[ "$target" == "all" ]]; then
-        systemctl --user restart neuzot-shell.service neuzot-store.service neuzot-portal.service neuzot-polkit.service neuzot-notify.service neuzot-tray.service
+        systemctl --user restart neuzot-drawer.service neuzot-store.service neuzot-portal.service neuzot-polkit.service neuzot-notify.service neuzot-tray.service
     else
         systemctl --user restart "neuzot-${target}.service"
     fi

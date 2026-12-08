@@ -1,6 +1,6 @@
 # Neuzot 0S — Immutable `bootc` OS Image Pipeline
 
-Builds a bootable, immutable **Neuzot 0S** image (`quay.io/fedora/fedora-bootc`) embedding all 7 Rust workspace binaries (`neuzot-shell`, `neuzot-store`, `neuzot-portal`, `neuzot-polkit`, `neuzot-notify`, `neuzot-tray`, `neuzot-lock`), Zero GTK/Qt Wayland desktop runtime, `greetd`/`tuigreet`, and system-wide `systemd --user` session units (`neuzot-session.target`).
+Builds a bootable, immutable **Neuzot 0S** image (`quay.io/fedora/fedora-bootc`) embedding all 7 Rust workspace binaries (`neuzot-drawer`, `neuzot-store`, `neuzot-portal`, `neuzot-polkit`, `neuzot-notify`, `neuzot-tray`, `neuzot-lock`), Zero GTK/Qt Wayland desktop runtime, `greetd`/`tuigreet`, and system-wide `systemd --user` session units (`neuzot-session.target`).
 
 ## Quickstart
 

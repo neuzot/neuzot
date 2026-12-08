@@ -21,7 +21,7 @@ for sh in os/scripts/*.sh os/rootfs/usr/local/bin/neuzot-session; do
 done
 
 # 3. Containerfile required directives
-for token in "AS builder" "fedora-bootc" "neuzot-shell" "neuzot-store" "neuzot-portal" "neuzot-polkit" "neuzot-notify" "neuzot-tray" "neuzot-lock" "systemctl enable greetd.service"; do
+for token in "AS builder" "fedora-bootc" "neuzot-drawer" "neuzot-store" "neuzot-portal" "neuzot-polkit" "neuzot-notify" "neuzot-tray" "neuzot-lock" "systemctl enable greetd.service"; do
     if ! grep -Fq "$token" os/Containerfile; then
         echo "FAIL: os/Containerfile missing '$token'" >&2
         exit 1

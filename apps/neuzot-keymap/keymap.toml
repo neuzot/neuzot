@@ -1,0 +1,632 @@
+# ==============================================================================
+# rice-keymap — Corne v4 (QMK Colemak 41-key) × MangoWC OS/WM 단축키 정의서
+# ==============================================================================
+# 물리 Corne v4 _BASE 배치 참고:
+#   왼손: Q W F P B | UP   ESC         ENT  RIGHT | J L U Y O  :오른손
+#         A R S T G | DOWN RALT        TAB  LEFT  | M N E I :
+#         Z X C D V | LCTL                   RCTL | V K H , .
+#   엄지:      LALT  LSFT  LGUI       RGUI  RSFT/SPC  RALT
+# ==============================================================================
+
+[meta]
+name = "rice-keymap"
+keyboard = "Corne v4 (41-key Colemak QMK)"
+wm = "MangoWC"
+env_root = "$HOME/.local"
+
+# ------------------------------------------------------------------------------
+# QMK Wire Protocol (좌/우 메타 물리 구분 → Wayland 논리 키조합 매핑)
+# Wayland/MangoWC는 LGUI와 RGUI를 모두 SUPER로 인식하므로,
+# QMK에서 좌/우 메타 + 방향키를 아래 논리 조합으로 변환해 전송합니다.
+# ------------------------------------------------------------------------------
+[qmk_wire]
+rgui_lr = "SUPER + Left/Right"                  # 우메타 + 좌/우 → 타일 포커스 좌/우
+rgui_ud = "SUPER + ALT + Up/Down"               # 우메타 + 위/아래 → 워크스페이스 상/하 이동 (뷰만)
+rgui_shift_ud = "SUPER + Up/Down"               # 우메타 + Shift + 위/아래 → 타일 포커스 상/하
+lgui_arrows = "SUPER + CTRL + Arrows"           # 좌메타 + 방향키 → 타일 위치 이동
+lgui_shift_arrows = "SUPER + CTRL + SHIFT + Arrows" # 좌메타 + Shift + 방향키 → 타일/위젯 크기 조절
+lgui_alt_ud = "SUPER + SHIFT + Up/Down"         # 좌메타 + Alt + 위/아래 → 타일과 함께 워크스페이스 이동
+
+# ==============================================================================
+# 1. 포커싱 & 뷰 이동 (우메타 RGUI + 방향키 중심)
+# ==============================================================================
+[[bindings]]
+category = "focus"
+id = "focus_left"
+physical = "RGUI + Left"
+wire = "SUPER,Left"
+dispatcher = "spawn"
+arg = "neuzot-drawer ipc smart-focus left"
+desc = "왼쪽 타일/드로어로 포커스 이동"
+
+[[bindings]]
+category = "focus"
+id = "focus_right"
+physical = "RGUI + Right"
+wire = "SUPER,Right"
+dispatcher = "spawn"
+arg = "neuzot-drawer ipc smart-focus right"
+desc = "오른쪽 타일/드로어로 포커스 이동"
+
+[[bindings]]
+category = "focus"
+id = "focus_up"
+physical = "RGUI + Shift + Up"
+wire = "SUPER,Up"
+dispatcher = "focusdir"
+arg = "up"
+desc = "위쪽 타일로 포커스 이동"
+
+[[bindings]]
+category = "focus"
+id = "focus_down"
+physical = "RGUI + Shift + Down"
+wire = "SUPER,Down"
+dispatcher = "focusdir"
+arg = "down"
+desc = "아래쪽 타일로 포커스 이동"
+
+[[bindings]]
+category = "focus"
+id = "workspace_prev"
+physical = "RGUI + Up"
+wire = "SUPER+ALT,Up"
+dispatcher = "viewtoleft"
+arg = ""
+desc = "이전 워크스페이스(태그)로 이동 (뷰만, 타일 유지)"
+
+[[bindings]]
+category = "focus"
+id = "workspace_next"
+physical = "RGUI + Down"
+wire = "SUPER+ALT,Down"
+dispatcher = "viewtoright"
+arg = ""
+desc = "다음 워크스페이스(태그)로 이동 (뷰만, 타일 유지)"
+
+[[bindings]]
+category = "focus"
+id = "workspace_wheel_prev"
+kind = "axis"
+physical = "Meta + Wheel Up"
+wire = "SUPER,UP"
+dispatcher = "viewtoleft"
+arg = ""
+desc = "마우스 휠 업으로 이전 워크스페이스 이동"
+
+[[bindings]]
+category = "focus"
+id = "workspace_wheel_next"
+kind = "axis"
+physical = "Meta + Wheel Down"
+wire = "SUPER,DOWN"
+dispatcher = "viewtoright"
+arg = ""
+desc = "마우스 휠 다운으로 다음 워크스페이스 이동"
+
+[[bindings]]
+category = "focus"
+id = "alt_tab_next"
+bind_group = "alt_tab"
+physical = "Alt + Tab / Alt + Shift + Tab"
+wire = "ALT,Tab"
+dispatcher = "overcircle"
+arg = "next"
+desc = "오버서클 창 전환 (Alt를 떼면 선택 확정)"
+
+[[bindings]]
+category = "focus"
+id = "alt_tab_prev"
+bind_group = "alt_tab"
+physical = "Alt + Shift + Tab"
+wire = "ALT+SHIFT,Tab"
+dispatcher = "overcircle"
+arg = "prev"
+desc = "오버서클 역방향 전환"
+
+[[bindings]]
+category = "focus"
+id = "tab_next_client"
+bind_group = "tab_tag_cycle"
+physical = "Meta + Tab / Tab + Meta"
+wire = "SUPER,Tab"
+dispatcher = "viewtoright_have_client"
+arg = ""
+desc = "창이 열려 있는 태그만 순환 이동 (내림차순)"
+
+[[bindings]]
+category = "focus"
+id = "tab_prev_client"
+bind_group = "tab_tag_cycle"
+physical = "Meta + Shift + Tab"
+wire = "SUPER+SHIFT,Tab"
+dispatcher = "viewtoleft_have_client"
+arg = ""
+desc = "창이 열려 있는 태그만 역순 이동 (오름차순)"
+
+# ==============================================================================
+# 2. 타일 이동 · 크기 조절 · 태그 이동 (좌메타 LGUI + 방향키 중심)
+# ==============================================================================
+[[bindings]]
+category = "tile_move"
+id = "move_left"
+physical = "LGUI + Left"
+wire = "SUPER+CTRL,Left"
+dispatcher = "move_client"
+arg = "left"
+desc = "현재 타일을 왼쪽으로 이동"
+
+[[bindings]]
+category = "tile_move"
+id = "move_right"
+physical = "LGUI + Right"
+wire = "SUPER+CTRL,Right"
+dispatcher = "move_client"
+arg = "right"
+desc = "현재 타일을 오른쪽으로 이동"
+
+[[bindings]]
+category = "tile_move"
+id = "move_up"
+physical = "LGUI + Up"
+wire = "SUPER+CTRL,Up"
+dispatcher = "move_client"
+arg = "up"
+desc = "현재 타일을 위쪽으로 이동"
+
+[[bindings]]
+category = "tile_move"
+id = "move_down"
+physical = "LGUI + Down"
+wire = "SUPER+CTRL,Down"
+dispatcher = "move_client"
+arg = "down"
+desc = "현재 타일을 아래쪽으로 이동"
+
+[[bindings]]
+category = "tile_move"
+id = "resize_left"
+physical = "LGUI + Shift + Left"
+wire = "SUPER+CTRL+SHIFT,Left"
+dispatcher = "spawn"
+arg = "neuzot-drawer ipc smart-width-adjust -40"
+desc = "타일/드로어 너비 축소 (-40px)"
+
+[[bindings]]
+category = "tile_move"
+id = "resize_right"
+physical = "LGUI + Shift + Right"
+wire = "SUPER+CTRL+SHIFT,Right"
+dispatcher = "spawn"
+arg = "neuzot-drawer ipc smart-width-adjust 40"
+desc = "타일/드로어 너비 확대 (+40px)"
+
+[[bindings]]
+category = "tile_move"
+id = "resize_up"
+physical = "LGUI + Shift + Up"
+wire = "SUPER+CTRL+SHIFT,Up"
+dispatcher = "spawn_shell"
+arg = "$HOME/.config/mango/scripts/smart_window_adjust.sh up"
+desc = "타일 높이/비율 위쪽 조절"
+
+[[bindings]]
+category = "tile_move"
+id = "resize_down"
+physical = "LGUI + Shift + Down"
+wire = "SUPER+CTRL+SHIFT,Down"
+dispatcher = "spawn_shell"
+arg = "$HOME/.config/mango/scripts/smart_window_adjust.sh down"
+desc = "타일 높이/비율 아래쪽 조절"
+
+[[bindings]]
+category = "tile_move"
+id = "send_tile_prev_ws"
+physical = "LGUI + Alt + Up"
+wire = "SUPER+SHIFT,Up"
+dispatcher = "tagtoleft"
+arg = ""
+desc = "현재 타일을 이전 워크스페이스로 함께 이동"
+
+[[bindings]]
+category = "tile_move"
+id = "send_tile_next_ws"
+physical = "LGUI + Alt + Down"
+wire = "SUPER+SHIFT,Down"
+dispatcher = "tagtoright"
+arg = ""
+desc = "현재 타일을 다음 워크스페이스로 함께 이동"
+
+# ==============================================================================
+# 3. 창 상태 & 레이아웃 (Colemak 물리 위치 최적화)
+# ==============================================================================
+[[bindings]]
+category = "window_state"
+id = "smart_width_cycle"
+physical = "Meta + A (왼손 새끼 홈로우)"
+wire = "SUPER,a"
+dispatcher = "spawn"
+arg = "neuzot-drawer ipc smart-width-cycle"
+desc = "타일/드로어 너비 프리셋 순환"
+
+[[bindings]]
+category = "window_state"
+id = "smart_fullscreen_center"
+physical = "RGUI 더블탭 / F18 (XF86Launch9)"
+wire = "NONE,XF86Launch9"
+dispatcher = "spawn_shell"
+arg = "$HOME/.local/bin/smart-fullscreen-or-center"
+desc = "센터타일 승격 또는 조건부 전체화면"
+
+[[bindings]]
+category = "window_state"
+id = "toggle_floating"
+physical = "Meta + \\"
+wire = "SUPER,backslash"
+dispatcher = "spawn_shell"
+arg = "$HOME/.local/bin/toggle-floating"
+desc = "플로팅 창 토글"
+
+[[bindings]]
+category = "window_state"
+id = "toggle_maximize"
+physical = "Meta + F11"
+wire = "SUPER,f11"
+dispatcher = "togglemaximizescreen"
+arg = ""
+desc = "최대화 토글"
+
+[[bindings]]
+category = "window_state"
+id = "toggle_fake_fullscreen"
+physical = "Meta + Shift + F"
+wire = "SUPER+SHIFT,f"
+dispatcher = "togglefakefullscreen"
+arg = ""
+desc = "가짜 전체화면 토글 (타일 크기 유지)"
+
+[[bindings]]
+category = "window_state"
+id = "toggle_global"
+physical = "Meta + Shift + G"
+wire = "SUPER+SHIFT,g"
+dispatcher = "toggleglobal"
+arg = ""
+desc = "모든 워크스페이스에 창 고정(Global) 토글"
+
+[[bindings]]
+category = "window_state"
+id = "toggle_scratchpad"
+physical = "Meta + Z"
+wire = "SUPER,z"
+dispatcher = "toggle_scratchpad"
+arg = ""
+desc = "스크래치패드(임시 숨김 주머니) 토글"
+
+[[bindings]]
+category = "window_state"
+id = "toggle_overlay"
+physical = "Meta + Ctrl + O"
+wire = "SUPER+CTRL,o"
+dispatcher = "toggleoverlay"
+arg = ""
+desc = "최상단 오버레이 토글"
+
+[[bindings]]
+category = "layout"
+id = "layout_mode"
+physical = "우메타+좌메타 (F17 = XF86Launch8)"
+wire = "NONE,XF86Launch8"
+dispatcher = "setkeymode"
+arg = "layout_select"
+desc = "레이아웃 즉시 선택 키모드 진입 (LED 표시)"
+
+[[bindings]]
+category = "layout"
+id = "layout_flip_axis"
+physical = "Meta + Ctrl + N"
+wire = "SUPER+CTRL,n"
+dispatcher = "spawn_shell"
+arg = "$HOME/.local/bin/toggle-layout vertical"
+desc = "현재 레이아웃 수평 ↔ 수직 대칭 전환"
+
+# ==============================================================================
+# 4. 워크스페이스(태그) 직접 접근 (_NUM 레이어 0~8 → Tag 1~9)
+# ==============================================================================
+[workspaces]
+count = 9
+start_key = 0
+skip_view_start_key = true
+view_mod = "SUPER"
+move_mod = "SUPER+SHIFT"
+multi_view_mod = "SUPER+CTRL"
+
+# Corne V4 40% 전용: 넘패드 물리 위치를 그대로 워크스페이스 직접 접근에 매핑
+# 하단(n/m/,) = Tag 1~3 | 홈로우(h/j/k) = Tag 4~6 | 상단(y/u/i) = Tag 7~9
+[[workspace_keys]]
+key = "n"
+tag = 1
+
+[[workspace_keys]]
+key = "m"
+tag = 2
+
+[[workspace_keys]]
+key = "comma"
+tag = 3
+
+[[workspace_keys]]
+key = "h"
+tag = 4
+
+[[workspace_keys]]
+key = "j"
+tag = 5
+
+[[workspace_keys]]
+key = "k"
+tag = 6
+
+[[workspace_keys]]
+key = "y"
+tag = 7
+
+[[workspace_keys]]
+key = "u"
+tag = 8
+
+[[workspace_keys]]
+key = "i"
+tag = 9
+
+# ==============================================================================
+# 5. 앱 실행 · 셸 · OS 시스템 제어
+# ==============================================================================
+[[bindings]]
+category = "apps"
+id = "locus_toggle"
+physical = "Meta + Space"
+wire = "SUPER,space"
+dispatcher = "spawn"
+arg = "neuzot-drawer ipc locus toggle"
+desc = "Neuzot Omni-Locus · Spaces 커맨드 팔레트 토글"
+
+[[bindings]]
+category = "apps"
+id = "drawer_toggle"
+physical = "Meta + 0"
+wire = "SUPER,0"
+dispatcher = "spawn"
+arg = "neuzot-drawer ipc drawer smart-toggle"
+desc = "neuzot-drawer AI/번역/앱 드로어 토글"
+
+[[bindings]]
+category = "apps"
+id = "drawer_toggle_side"
+physical = "Alt + Meta + Tab"
+wire = "SUPER+ALT,Tab"
+dispatcher = "spawn"
+arg = "neuzot-drawer ipc drawer toggle-side"
+desc = "neuzot-drawer 드로어 좌/우 위치 전환"
+
+[[bindings]]
+category = "apps"
+id = "translate_popup"
+physical = "LGUI 더블탭 (F15 = XF86Launch6)"
+wire = "NONE,XF86Launch6"
+dispatcher = "spawn"
+arg = "neuzot-drawer ipc translate popup"
+desc = "선택 텍스트 커서 옆 미니 번역 팝업"
+
+[[bindings]]
+category = "apps"
+id = "spawn_terminal"
+physical = "Meta + T (왼손 검지 홈로우)"
+wire = "SUPER,t"
+dispatcher = "spawn_shell"
+arg = "$HOME/.config/mango/scripts/spawn_kitty_noncenter.sh"
+desc = "Kitty 터미널 실행 (비센터 배치)"
+
+[[bindings]]
+category = "apps"
+id = "spawn_browser"
+physical = "Meta + G (왼손 검지 안쪽)"
+wire = "SUPER,g"
+dispatcher = "spawn_shell"
+arg = "flatpak run org.chromium.Chromium"
+desc = "Chromium 웹 브라우저 실행"
+
+[[bindings]]
+category = "apps"
+id = "spawn_firefox"
+physical = "Meta + F19"
+wire = "SUPER,f19"
+dispatcher = "spawn"
+arg = "firefox"
+desc = "Firefox Developer Edition 실행"
+
+[[bindings]]
+category = "apps"
+id = "spawn_file_manager"
+physical = "Meta + E (오른손 홈로우 E)"
+wire = "SUPER,e"
+dispatcher = "spawn_shell"
+arg = "gio open ~"
+desc = "기본 파일 매니저 실행"
+
+[[bindings]]
+category = "system"
+id = "smart_close"
+physical = "Meta + Q"
+wire = "SUPER,q"
+dispatcher = "spawn_shell"
+arg = "$HOME/.local/bin/neuzot-drawer ipc smart-close"
+desc = "현재 드로어/팝업/타일 스마트 닫기"
+
+[[bindings]]
+category = "system"
+id = "force_kill"
+physical = "Alt + F4"
+wire = "ALT,F4"
+dispatcher = "killclient"
+arg = ""
+desc = "현재 창 강제 닫기"
+
+[[bindings]]
+category = "system"
+id = "reload_wm"
+physical = "Meta + R"
+wire = "SUPER,r"
+dispatcher = "reload_config"
+arg = ""
+desc = "MangoWC 설정 즉시 리로드"
+
+[[bindings]]
+category = "system"
+id = "quit_wm"
+physical = "Meta + Shift + Esc"
+wire = "SUPER+SHIFT,Escape"
+dispatcher = "quit"
+arg = ""
+desc = "Wayland 세션 종료"
+
+[[bindings]]
+category = "system"
+id = "nvidia_recover"
+physical = "Meta + Ctrl + Shift + R"
+wire = "SUPER+CTRL+SHIFT,r"
+dispatcher = "spawn_shell"
+arg = "$HOME/.local/bin/nvidia-recover"
+desc = "NVIDIA 디스플레이/세션 복구"
+
+[[bindings]]
+category = "system"
+id = "wallpaper_select"
+physical = "Meta + Shift + W"
+wire = "SUPER+SHIFT,w"
+dispatcher = "spawn_shell"
+arg = "$HOME/.config/mango/scripts/wallpaper.sh select"
+desc = "배경화면 선택 (Fuzzel)"
+
+[[bindings]]
+category = "system"
+id = "screen_zoom"
+physical = "Meta + ="
+wire = "SUPER,equal"
+dispatcher = "spawn_shell"
+arg = "$HOME/.local/bin/screen-zoom"
+desc = "화면 돋보기/줌"
+
+[[bindings]]
+category = "system"
+id = "voice_stt"
+physical = "Meta + Ctrl + Shift + V"
+wire = "SUPER+SHIFT+CTRL,v"
+dispatcher = "spawn_shell"
+arg = "$HOME/.local/bin/voice-stt"
+desc = "음성 받아쓰기(STT) 토글"
+
+# ==============================================================================
+# 6. 미디어 · 볼륨 · 스크린샷
+# ==============================================================================
+[[bindings]]
+category = "media"
+id = "vol_up"
+physical = "_NUM + VolUp"
+wire = "NONE,XF86AudioRaiseVolume"
+dispatcher = "spawn"
+arg = "neuzot-drawer ipc volume up"
+desc = "볼륨 증가"
+
+[[bindings]]
+category = "media"
+id = "vol_down"
+physical = "_NUM + VolDown"
+wire = "NONE,XF86AudioLowerVolume"
+dispatcher = "spawn"
+arg = "neuzot-drawer ipc volume down"
+desc = "볼륨 감소"
+
+[[bindings]]
+category = "media"
+id = "vol_mute"
+physical = "Audio Mute"
+wire = "NONE,XF86AudioMute"
+dispatcher = "spawn"
+arg = "neuzot-drawer ipc volume mute"
+desc = "출력 음소거 토글"
+
+[[bindings]]
+category = "media"
+id = "mic_mute"
+physical = "Mic Mute"
+wire = "NONE,XF86AudioMicMute"
+dispatcher = "spawn"
+arg = "neuzot-drawer ipc volume mic-mute"
+desc = "마이크 음소거 토글"
+
+[[bindings]]
+category = "media"
+id = "screenshot_region"
+physical = "_NUM + PrintScreen"
+wire = "NONE,Print"
+dispatcher = "spawn_shell"
+arg = "$HOME/.config/mango/scripts/screenshot.sh"
+desc = "영역 선택 스크린샷"
+
+[[bindings]]
+category = "media"
+id = "screenshot_full"
+physical = "Ctrl + PrintScreen"
+wire = "CTRL,Print"
+dispatcher = "spawn_shell"
+arg = "$HOME/.config/mango/scripts/screenshot.sh full"
+desc = "전체 화면 스크린샷"
+
+# ==============================================================================
+# 7. 레이아웃 선택 키모드 (Meta + N 진입 → 1키 선택 후 자동 복귀)
+# ==============================================================================
+[[layout_select]]
+key = "c"
+layout = "center_tile"
+desc = "초광폭 메인 중앙 + 양옆 대칭 (기본값)"
+
+[[layout_select]]
+key = "t"
+layout = "tile"
+desc = "좌측 메인 + 우측 세로 스택"
+
+[[layout_select]]
+key = "r"
+layout = "right_tile"
+desc = "우측 메인 + 좌측 세로 스택"
+
+[[layout_select]]
+key = "s"
+layout = "scroller"
+desc = "무한 가로 스크롤 스트립"
+
+[[layout_select]]
+key = "g"
+layout = "grid"
+desc = "균등 바둑판 격자"
+
+[[layout_select]]
+key = "m"
+layout = "monocle"
+desc = "단일 창 최대 영역(Monocle)"
+
+[[layout_select]]
+key = "k"
+layout = "deck"
+desc = "좌측 메인 + 우측 카드 덱"
+
+[[layout_select]]
+key = "d"
+layout = "dwindle"
+desc = "이진 분할(BSP)"
+
+[[layout_select]]
+key = "f"
+layout = "fair"
+desc = "균등 면적 자동 분할"

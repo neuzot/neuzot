@@ -28,7 +28,7 @@ systemctl --user start --no-block neuzot-session.target
         neuzot-store space create "Docs" "Notes, specs, and design documents" 2>/dev/null || true
         neuzot-store flow create "Neuzot-Dev" "Dev Terminal" --desc "Switch to Neuzot-Dev & launch foot" --cmd "foot" 2>/dev/null || true
     fi
-    if command -v neuzot-shell &>/dev/null; then
-        neuzot-shell ipc locus open 2>/dev/null || true
+    if command -v neuzot-drawer &>/dev/null; then
+        neuzot-drawer ipc locus open 2>/dev/null || true
     fi
 ) &

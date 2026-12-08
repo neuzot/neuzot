@@ -99,7 +99,7 @@ RUN dnf install -y mango \
 COPY os/rootfs/ /
 
 # Neuzot 0S binaries from the builder stage.
-COPY --from=builder /src/target/release/neuzot-shell  /usr/local/bin/neuzot-shell
+COPY --from=builder /src/target/release/neuzot-drawer  /usr/local/bin/neuzot-drawer
 COPY --from=builder /src/target/release/neuzot-store  /usr/local/bin/neuzot-store
 COPY --from=builder /src/target/release/neuzot-portal /usr/local/bin/neuzot-portal
 COPY --from=builder /src/target/release/neuzot-polkit /usr/local/bin/neuzot-polkit
