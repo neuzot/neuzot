@@ -67,6 +67,8 @@ struct KbdSpec {
     #[serde(default)]
     keymap: String,
     #[serde(default)]
+    via_layout: String,
+    #[serde(default)]
     split_gap: f32,
     #[serde(default)]
     #[allow(dead_code)]
@@ -237,10 +239,41 @@ fn build_keymap(specs: &[KbdSpec], active_id: &str, connected: &[String]) -> Kbd
         return fallback_keymap();
     };
     let keymap_path = paths::kbd_config_dir().join(&spec.keymap);
-    let raw = fs::read_to_string(&keymap_path).ok();
-    let mut layers = match spec.format.as_str() {
-        "vial_text" => raw.as_deref().map(parse_vial_text).unwrap_or_default(),
-        _ => raw.as_deref().map(parse_qmk_keymap).unwrap_or_default(),
+    let mut via_meta: Option<(bool, u16)> = None;
+    let mut layers = if !spec.via_layout.trim().is_empty() {
+        let layout_path = paths::kbd_config_dir().join(spec.via_layout.trim());
+        if let Some(via_res) =
+            super::via_hid::load_via_layers(&spec.id, &spec.vendor, &spec.product, &layout_path)
+        {
+            via_meta = Some((via_res.live, via_res.protocol_version));
+            via_res
+                .layers
+                .into_iter()
+                .enumerate()
+                .map(|(index, keycodes)| KbdLayer {
+                    index,
+                    name: if index == 0 {
+                        "Base".to_string()
+                    } else {
+                        format!("L{index}")
+                    },
+                    keys: keycodes
+                        .into_iter()
+                        .map(super::via_hid::decode_via_keycode)
+                        .collect(),
+                    rows: Vec::new(),
+                })
+                .collect()
+        } else {
+            let raw = fs::read_to_string(&keymap_path).ok();
+            raw.as_deref().map(parse_qmk_keymap).unwrap_or_default()
+        }
+    } else {
+        let raw = fs::read_to_string(&keymap_path).ok();
+        match spec.format.as_str() {
+            "vial_text" => raw.as_deref().map(parse_vial_text).unwrap_or_default(),
+            _ => raw.as_deref().map(parse_qmk_keymap).unwrap_or_default(),
+        }
     };
     for layer in &mut layers {
         if let Some(name) = spec.layer_names.get(layer.index) {
@@ -248,13 +281,28 @@ fn build_keymap(specs: &[KbdSpec], active_id: &str, connected: &[String]) -> Kbd
         }
         layer.rows = build_rows(&spec.rows, layer.keys.len());
     }
-    let guides = build_guides(spec, &keymap_path, raw.as_deref(), &layers);
+    let raw = if via_meta.is_none() {
+        fs::read_to_string(&keymap_path).ok()
+    } else {
+        None
+    };
+    let guides = if let Some((live, ver)) = via_meta {
+        build_via_guides(&layers, live, ver)
+    } else {
+        build_guides(spec, &keymap_path, raw.as_deref(), &layers)
+    };
+    let base_name = if spec.name.is_empty() {
+        spec.id.clone()
+    } else {
+        spec.name.clone()
+    };
+    let source = match via_meta {
+        Some((true, _)) => format!("{base_name} (VIA)"),
+        Some((false, _)) => format!("{base_name} (VIA 캐시)"),
+        None => base_name,
+    };
     KbdKeymapData {
-        source: if spec.name.is_empty() {
-            spec.id.clone()
-        } else {
-            spec.name.clone()
-        },
+        source,
         keyboard_id: spec.id.clone(),
         keymap_path,
         split_gap: spec.split_gap,
@@ -819,6 +867,58 @@ pub fn humanize_qmk_key(raw: &str) -> String {
             k.to_string()
         }
     }
+}
+
+fn build_via_guides(layers: &[KbdLayer], live: bool, protocol_version: u16) -> Vec<KbdGuideItem> {
+    let mut guides = Vec::new();
+    let mut transitions: Vec<String> = Vec::new();
+    for layer in layers {
+        for key in &layer.keys {
+            let entry = if let Some(inner) = key
+                .strip_prefix("TO(")
+                .or_else(|| key.strip_prefix("MO("))
+                .or_else(|| key.strip_prefix("DF("))
+                .or_else(|| key.strip_prefix("TG("))
+                .or_else(|| key.strip_prefix("OSL("))
+                .or_else(|| key.strip_prefix("TT("))
+                .and_then(|s| s.strip_suffix(')'))
+            {
+                let target = inner
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|idx| layers.iter().find(|l| l.index == idx))
+                    .map(|l| l.name.clone())
+                    .unwrap_or_else(|| format!("L{inner}"));
+                let kind = key.split('(').next().unwrap_or("");
+                Some(format!("{kind}({target})"))
+            } else if key == "TL↑" || key == "TL↓" {
+                Some(format!("{key} (Tri-Layer)"))
+            } else {
+                None
+            };
+            if let Some(e) = entry
+                && !transitions.contains(&e)
+            {
+                transitions.push(e);
+            }
+        }
+    }
+    if !transitions.is_empty() {
+        guides.push(KbdGuideItem {
+            trigger: "레이어 전환".to_string(),
+            desc: transitions.join(" · "),
+        });
+    }
+    guides.extend(extract_layer_summary_guides(layers));
+    guides.push(KbdGuideItem {
+        trigger: "VIA EEPROM".to_string(),
+        desc: if live {
+            format!("실시간 HID 동기화 (VIA v{protocol_version})")
+        } else {
+            format!("캐시 표시 (미연결 · VIA v{protocol_version})")
+        },
+    });
+    guides
 }
 
 fn build_guides(
@@ -1411,6 +1511,16 @@ case CMB_COMM_DOT:
         let guide = extract_qmk_combos(src).expect("combo guide");
         assert!(guide.desc.contains(",+. → ? (Sft:!)"), "got: {}", guide.desc);
         assert!(guide.desc.contains("P+Ent → Boot"), "got: {}", guide.desc);
+    }
+
+    #[test]
+    fn load_gmk70_via_live_or_cached_if_configured() {
+        let data = load_keyboard_keymap("gmk70");
+        assert!(
+            data.source.contains("VIA"),
+            "expected GMK70 to load via VIA HID or cache, got source={}",
+            data.source
+        );
     }
 
     #[test]

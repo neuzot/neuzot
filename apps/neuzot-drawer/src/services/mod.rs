@@ -10,4 +10,5 @@ pub mod store_client;
 pub mod term_pty;
 pub mod translate_provider;
 pub mod translate_store;
+pub mod via_hid;
 pub mod wm_adapter;
