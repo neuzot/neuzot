@@ -22,66 +22,6 @@ impl ClipCtx {
     }
 }
 
-const CORNE_GUIDE: [(&str, &str); 8] = [
-    (
-        "한/영 (TH_RALT)",
-        "우측 엄지 바깥키 탭 → 한/영(KC_LNG1) 전환",
-    ),
-    (
-        "_NAV (LAlt→RAlt)",
-        "좌알트 홀드 + 우알트 탭 → 좌알트 유지 동안 Nav",
-    ),
-    (
-        "_NUM (LSft→RSft)",
-        "좌쉬프트 홀드 + 우쉬프트 탭 → 숫자·F1~12 레이어",
-    ),
-    ("Ctrl (RSft→LSft)", "우쉬프트 홀드 + 좌쉬프트 → Ctrl 유지"),
-    (
-        "메타 탭댄스/조합",
-        "LGui×2:터미널 · RGui×2:드로어 · L→R:센터 · R→L:레이아웃",
-    ),
-    (
-        ", (쉼표) 조합",
-        "LGui:<  RGui:>  LSft:\\  RSft:|  (,+. → /)",
-    ),
-    (
-        ". (마침표) 조합",
-        "LGui:(  RGui:)  LSft:{  RSft:}  LCtl:[  RCtl:]",
-    ),
-    (
-        "특수 콤보/보조",
-        "-+= → ? · RAlt+LSft → Bspc · LAlt+RSft → Esc",
-    ),
-];
-
-const M0110_GUIDE: [(&str, &str); 4] = [
-    (
-        "MO(3) + HJKL",
-        "마우스 레이어: 화살표·휠·버튼 (F13~F23 → mouse 데몬)",
-    ),
-    ("GUI + 방향키", "포커스·워크스페이스 (xremap 불변 바인딩)"),
-    (
-        "GUI + Ctrl + 방향키",
-        "타일 이동 · GUI+Ctrl+Shift: 크기 조절",
-    ),
-    ("Vial", "keymap.txt 수정 → python3 m0110/m0110.py apply"),
-];
-
-const GMK70_GUIDE: [(&str, &str); 4] = [
-    ("_NUM", "F1~F12 · 넘패드 · 마우스"),
-    ("_FN", "무선/배터리/RGB · _SYS: 부트로더"),
-    ("VIA", "GMK70은 VIA에서 실시간 편집"),
-    ("공통 바인딩", "common/common_bindings.h 를 include"),
-];
-
-fn layout_switch_guide(id: &str) -> &'static [(&'static str, &'static str)] {
-    match id {
-        "m0110" => &M0110_GUIDE,
-        "gmk70" => &GMK70_GUIDE,
-        _ => &CORNE_GUIDE,
-    }
-}
-
 pub(crate) fn draw_term_tab(
     ui_frame: &mut UiFrame<'_>,
     theme: &Theme,
@@ -296,7 +236,7 @@ pub(crate) fn draw_term_tab(
             0
         };
 
-        let guide = layout_switch_guide(&kbd_keymap.keyboard_id);
+        let guide = &kbd_keymap.guides;
         let k_gap = 3.0 * s;
         let layer_btn_h = 22.0 * s * ui;
         let kb_btn_h = 20.0 * s * ui;
@@ -345,14 +285,14 @@ pub(crate) fn draw_term_tab(
         let guide_line_h = guide_fs * 1.38;
         let guide_row_heights: Vec<f32> = guide
             .iter()
-            .map(|(trigger, desc)| {
+            .map(|item| {
                 let trig_lines = crate::ui::markdown::estimate_wrapped_lines(
-                    trigger,
+                    &item.trigger,
                     (inner_w * 0.36).max(32.0 * s),
                     guide_fs,
                 );
                 let desc_lines = crate::ui::markdown::estimate_wrapped_lines(
-                    desc,
+                    &item.desc,
                     (inner_w * 0.62).max(48.0 * s),
                     guide_fs,
                 );
@@ -613,7 +553,7 @@ pub(crate) fn draw_term_tab(
                 if clip.intersects(k_top, 18.0 * s * ui) {
                     ui_frame.texts.push(TextItem {
                         spans: Vec::new(),
-                        text: "키보드 레이아웃 전환 방법".to_string(),
+                        text: "키보드 동작 · 단축키 가이드".to_string(),
                         left: body_x + inner_pad,
                         top: k_top,
                         width: inner_w,
@@ -626,12 +566,12 @@ pub(crate) fn draw_term_tab(
                     });
                 }
                 let mut ry = k_top + (20.0 * s * ui);
-                for (r_idx, (trigger, desc)) in guide.iter().enumerate() {
+                for (r_idx, item) in guide.iter().enumerate() {
                     let row_step = guide_row_heights[r_idx];
                     if clip.intersects(ry, row_step) {
                         ui_frame.texts.push(TextItem {
                             spans: Vec::new(),
-                            text: (*trigger).to_string(),
+                            text: item.trigger.clone(),
                             left: body_x + inner_pad,
                             top: ry,
                             width: inner_w * 0.36,
@@ -644,7 +584,7 @@ pub(crate) fn draw_term_tab(
                         });
                         ui_frame.texts.push(TextItem {
                             spans: Vec::new(),
-                            text: (*desc).to_string(),
+                            text: item.desc.clone(),
                             left: body_x + inner_pad + inner_w * 0.38,
                             top: ry,
                             width: inner_w * 0.62,

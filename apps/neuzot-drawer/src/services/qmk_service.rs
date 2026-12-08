@@ -29,6 +29,12 @@ pub struct KbdOption {
     pub active: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KbdGuideItem {
+    pub trigger: String,
+    pub desc: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct KbdKeymapData {
     pub source: String,
@@ -37,6 +43,7 @@ pub struct KbdKeymapData {
     pub split_gap: f32,
     pub keyboards: Vec<KbdOption>,
     pub layers: Vec<KbdLayer>,
+    pub guides: Vec<KbdGuideItem>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -241,6 +248,7 @@ fn build_keymap(specs: &[KbdSpec], active_id: &str, connected: &[String]) -> Kbd
         }
         layer.rows = build_rows(&spec.rows, layer.keys.len());
     }
+    let guides = build_guides(spec, &keymap_path, raw.as_deref(), &layers);
     KbdKeymapData {
         source: if spec.name.is_empty() {
             spec.id.clone()
@@ -264,6 +272,7 @@ fn build_keymap(specs: &[KbdSpec], active_id: &str, connected: &[String]) -> Kbd
             })
             .collect(),
         layers,
+        guides,
     }
 }
 
@@ -711,10 +720,20 @@ pub fn humanize_qmk_key(raw: &str) -> String {
         "MS_BTN4" => "MB4".to_string(),
         "MS_BTN5" => "MB5".to_string(),
         "KC_EQL" => "=".to_string(),
-        "KC_MINS" => "-".to_string(),
+        "KC_MINS" | "KC_MINUS" => "-".to_string(),
         "KC_GRV" => "`".to_string(),
         "KC_LBRC" => "[".to_string(),
         "KC_RBRC" => "]".to_string(),
+        "KC_LCBR" => "{".to_string(),
+        "KC_RCBR" => "}".to_string(),
+        "KC_LPRN" => "(".to_string(),
+        "KC_RPRN" => ")".to_string(),
+        "KC_LT" => "<".to_string(),
+        "KC_GT" => ">".to_string(),
+        "KC_EXLM" => "!".to_string(),
+        "KC_QUES" => "?".to_string(),
+        "KC_PIPE" => "|".to_string(),
+        "KC_TILD" => "~".to_string(),
         "KC_BSLS" => "\\".to_string(),
         "KC_SCLN" => ";".to_string(),
         "KC_QUOT" => "'".to_string(),
@@ -802,6 +821,536 @@ pub fn humanize_qmk_key(raw: &str) -> String {
     }
 }
 
+fn build_guides(
+    spec: &KbdSpec,
+    keymap_path: &std::path::Path,
+    raw: Option<&str>,
+    layers: &[KbdLayer],
+) -> Vec<KbdGuideItem> {
+    let mut guides = Vec::new();
+
+    if let Some(raw_src) = raw {
+        if spec.format == "vial_text" {
+            if let Some(item) = extract_layer_switch_guide(layers, raw_src, false) {
+                guides.push(item);
+            }
+            guides.extend(extract_layer_summary_guides(layers));
+        } else {
+            let combined = collect_qmk_sources(keymap_path, raw_src);
+            if let Some(item) = extract_layer_switch_guide(layers, raw_src, true) {
+                guides.push(item);
+            }
+            guides.extend(extract_layer_summary_guides(layers));
+            guides.extend(extract_qmk_overrides(&combined));
+            if let Some(item) = extract_qmk_combos(&combined) {
+                guides.push(item);
+            }
+            if let Some(item) = extract_qmk_encoders(raw_src, layers) {
+                guides.push(item);
+            }
+        }
+    }
+
+    if let Some(flash_cmd) = format_flash_guide(&spec.flash) {
+        guides.push(KbdGuideItem {
+            trigger: "적용 · 플래시".to_string(),
+            desc: flash_cmd,
+        });
+    }
+
+    guides
+}
+
+fn collect_qmk_sources(keymap_path: &std::path::Path, raw: &str) -> String {
+    let mut combined = String::from(raw);
+    let mut visited = Vec::new();
+    let kbd_root = paths::kbd_config_dir();
+    let parent = keymap_path.parent();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("#include") else {
+            continue;
+        };
+        let rest = rest.trim();
+        let Some(inc) = rest.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+            continue;
+        };
+        if visited.iter().any(|v| v == inc) {
+            continue;
+        }
+        visited.push(inc.to_string());
+
+        let candidates = [
+            parent.map(|p| p.join(inc)),
+            Some(kbd_root.join("common").join(inc)),
+            Some(kbd_root.join(inc)),
+        ];
+        for cand in candidates.into_iter().flatten() {
+            if let Ok(header) = fs::read_to_string(&cand) {
+                combined.push('\n');
+                combined.push_str(&header);
+                break;
+            }
+        }
+    }
+    combined
+}
+
+fn extract_layer_switch_guide(
+    layers: &[KbdLayer],
+    raw: &str,
+    is_qmk: bool,
+) -> Option<KbdGuideItem> {
+    let enum_map = if is_qmk {
+        parse_layer_enum(raw)
+    } else {
+        HashMap::new()
+    };
+    let resolve_layer_name = |token: &str| -> String {
+        let t = token.trim();
+        if let Some((_, name)) = enum_map.get(t) {
+            return name.clone();
+        }
+        if let Ok(idx) = t.parse::<usize>() {
+            if let Some(layer) = layers.iter().find(|l| l.index == idx) {
+                return layer.name.clone();
+            }
+            return format!("L{idx}");
+        }
+        display_layer_name(t)
+    };
+
+    let cleaned = if is_qmk {
+        strip_c_comments(raw)
+    } else {
+        raw.to_string()
+    };
+
+    let mut entries: Vec<String> = Vec::new();
+    for kind in ["MO", "TO", "TG", "TT", "OSL", "LT"] {
+        let needle = format!("{kind}(");
+        let mut cursor = 0;
+        while let Some(pos) = cleaned[cursor..].find(&needle) {
+            let abs = cursor + pos;
+            if abs > 0 {
+                let prev = cleaned.as_bytes()[abs - 1];
+                if prev.is_ascii_alphanumeric() || prev == b'_' {
+                    cursor = abs + needle.len();
+                    continue;
+                }
+            }
+            let open = abs + needle.len();
+            if let Some((inner, end)) = extract_balanced_parens(&cleaned[open..]) {
+                let parts = split_top_level_commas(inner);
+                let formatted = if kind == "LT" && parts.len() == 2 {
+                    let target = resolve_layer_name(parts[0]);
+                    let tap = humanize_qmk_key(parts[1]);
+                    format!("{tap} 홀드 → {target}")
+                } else if let Some(first) = parts.first() {
+                    let target = resolve_layer_name(first);
+                    let verb = match kind {
+                        "MO" => "홀드",
+                        "TO" => "전환",
+                        "TG" => "토글",
+                        "TT" => "탭/홀드",
+                        "OSL" => "원샷",
+                        _ => "",
+                    };
+                    format!("{kind}({target}) {verb}")
+                } else {
+                    String::new()
+                };
+                if !formatted.is_empty() && !entries.contains(&formatted) {
+                    entries.push(formatted);
+                }
+                cursor = open + end;
+            } else {
+                cursor = abs + needle.len();
+            }
+        }
+    }
+
+    if entries.is_empty() {
+        return None;
+    }
+    Some(KbdGuideItem {
+        trigger: "레이어 전환".to_string(),
+        desc: entries.join(" · "),
+    })
+}
+
+fn extract_layer_summary_guides(layers: &[KbdLayer]) -> Vec<KbdGuideItem> {
+    let mut out = Vec::new();
+    for layer in layers {
+        if layer.index == 0 {
+            continue;
+        }
+        let mut tags: Vec<&'static str> = Vec::new();
+        let has_fn = layer
+            .keys
+            .iter()
+            .any(|k| k.starts_with('F') && k[1..].parse::<u8>().is_ok());
+        let has_num = layer
+            .keys
+            .iter()
+            .filter(|k| k.len() == 1 && k.chars().all(|c| c.is_ascii_digit()))
+            .count()
+            >= 5;
+        let has_nav = layer
+            .keys
+            .iter()
+            .any(|k| matches!(k.as_str(), "↑" | "↓" | "←" | "→"));
+        let has_mouse = layer
+            .keys
+            .iter()
+            .any(|k| matches!(k.as_str(), "M↑" | "M↓" | "M←" | "M→" | "LMB" | "RMB"));
+        let has_media = layer
+            .keys
+            .iter()
+            .any(|k| matches!(k.as_str(), "Vol+" | "Vol-" | "Play" | "MUTE"));
+        let has_wireless = layer
+            .keys
+            .iter()
+            .any(|k| matches!(k.as_str(), "BT1" | "BT2" | "BT3" | "2G4" | "USB" | "BATQ" | "HS_BATQ"));
+        let has_rgb = layer
+            .keys
+            .iter()
+            .any(|k| matches!(k.as_str(), "RGB" | "H+" | "H-" | "S+" | "S-" | "V+" | "V-"));
+        let has_boot = layer.keys.iter().any(|k| k == "Boot");
+
+        if has_fn {
+            tags.push("F1~F12");
+        }
+        if has_num {
+            tags.push("숫자패드");
+        }
+        if has_nav {
+            tags.push("방향키");
+        }
+        if has_mouse {
+            tags.push("마우스");
+        }
+        if has_media {
+            tags.push("볼륨/미디어");
+        }
+        if has_wireless {
+            tags.push("무선/배터리");
+        }
+        if has_rgb {
+            tags.push("RGB");
+        }
+        if has_boot {
+            tags.push("부트로더");
+        }
+
+        if !tags.is_empty() {
+            out.push(KbdGuideItem {
+                trigger: format!("레이어 {}", layer.name),
+                desc: tags.join(" · "),
+            });
+        }
+    }
+    out
+}
+
+fn humanize_qmk_mod_expr(expr: &str) -> String {
+    let e = expr.trim();
+    match e {
+        "MOD_MASK_SHIFT" => "Shift".to_string(),
+        "MOD_MASK_CTRL" => "Ctrl".to_string(),
+        "MOD_MASK_ALT" => "Alt".to_string(),
+        "MOD_MASK_GUI" => "Gui".to_string(),
+        _ => {
+            if let Some(inner) = e.strip_prefix("MOD_BIT(").and_then(|s| s.strip_suffix(')')) {
+                return match inner.trim() {
+                    "KC_LSFT" => "LSft".to_string(),
+                    "KC_RSFT" => "RSft".to_string(),
+                    "KC_LCTL" => "LCtl".to_string(),
+                    "KC_RCTL" => "RCtl".to_string(),
+                    "KC_LALT" => "LAlt".to_string(),
+                    "KC_RALT" => "RAlt".to_string(),
+                    "KC_LGUI" => "LGui".to_string(),
+                    "KC_RGUI" => "RGui".to_string(),
+                    other => humanize_qmk_key(other),
+                };
+            }
+            e.to_string()
+        }
+    }
+}
+
+fn extract_qmk_overrides(combined_raw: &str) -> Vec<KbdGuideItem> {
+    let cleaned = strip_c_comments(combined_raw);
+
+    // Collect active override identifiers from `key_overrides[] = { &foo, ... };`
+    let mut active_names: Vec<String> = Vec::new();
+    if let Some(arr_pos) = cleaned.find("key_overrides")
+        && let Some(brace_rel) = cleaned[arr_pos..].find('{')
+        && let Some(end_rel) = cleaned[arr_pos + brace_rel..].find('}')
+    {
+        let body = &cleaned[arr_pos + brace_rel + 1..arr_pos + brace_rel + end_rel];
+        for item in body.split(',') {
+            let name = item.trim().trim_start_matches('&').trim();
+            if !name.is_empty() && name != "NULL" {
+                active_names.push(name.to_string());
+            }
+        }
+    }
+
+    // Parse `const key_override_t <name> = ko_make_basic(mods, trigger, replacement);`
+    let mut parsed: Vec<(String, String, String, String)> = Vec::new();
+    let mut cursor = 0;
+    while let Some(pos) = cleaned[cursor..].find("ko_make_basic(") {
+        let abs = cursor + pos;
+        let open = abs + "ko_make_basic(".len();
+        let Some((inner, end)) = extract_balanced_parens(&cleaned[open..]) else {
+            break;
+        };
+        let parts = split_top_level_commas(inner);
+        if parts.len() >= 3 {
+            // Find variable name right before `=`
+            let prefix = &cleaned[..abs];
+            let var_name = prefix
+                .rsplit('=')
+                .nth(1)
+                .and_then(|lhs| lhs.split_whitespace().last())
+                .unwrap_or("")
+                .trim_start_matches('*')
+                .to_string();
+            let is_active = active_names.is_empty() || active_names.iter().any(|n| n == &var_name);
+            if is_active {
+                parsed.push((
+                    var_name,
+                    humanize_qmk_mod_expr(parts[0]),
+                    humanize_qmk_key(parts[1]),
+                    humanize_qmk_key(parts[2]),
+                ));
+            }
+        }
+        cursor = open + end;
+    }
+
+    if parsed.is_empty() {
+        return Vec::new();
+    }
+
+    // Group by trigger key while preserving declaration order
+    let mut group_order: Vec<String> = Vec::new();
+    let mut groups: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for (_, mods, trigger, repl) in parsed {
+        if !groups.contains_key(&trigger) {
+            group_order.push(trigger.clone());
+        }
+        groups.entry(trigger).or_default().push((mods, repl));
+    }
+
+    let mut guides = Vec::new();
+    let mut singles = Vec::new();
+    for trigger in group_order {
+        let Some(entries) = groups.remove(&trigger) else {
+            continue;
+        };
+        if entries.len() == 1 {
+            let (mods, repl) = &entries[0];
+            singles.push(format!("{mods}+{trigger} → {repl}"));
+        } else {
+            let desc = entries
+                .iter()
+                .map(|(mods, repl)| format!("{mods}→{repl}"))
+                .collect::<Vec<_>>()
+                .join("  ");
+            guides.push(KbdGuideItem {
+                trigger: format!("{trigger} 키 조합"),
+                desc,
+            });
+        }
+    }
+
+    if !singles.is_empty() {
+        guides.insert(
+            0,
+            KbdGuideItem {
+                trigger: "키 오버라이드".to_string(),
+                desc: singles.join(" · "),
+            },
+        );
+    }
+
+    guides
+}
+
+fn resolve_custom_keycode_action(cleaned: &str, keycode: &str) -> String {
+    let case_pat = format!("case {keycode}:");
+    let Some(start) = cleaned.find(&case_pat) else {
+        return humanize_qmk_key(keycode);
+    };
+    let rest = &cleaned[start + case_pat.len()..];
+    let end = rest
+        .find("\n        case ")
+        .or_else(|| rest.find("return false;"))
+        .unwrap_or(rest.len().min(600));
+    let block = &rest[..end];
+
+    let mut taps: Vec<String> = Vec::new();
+    for func in ["tap_code16(", "tap_code("] {
+        let mut c = 0;
+        while let Some(p) = block[c..].find(func) {
+            let open = c + p + func.len();
+            if let Some((inner, e)) = extract_balanced_parens(&block[open..]) {
+                let k = humanize_qmk_key(inner);
+                if !taps.contains(&k) {
+                    taps.push(k);
+                }
+                c = open + e;
+            } else {
+                break;
+            }
+        }
+    }
+
+    if taps.len() == 2 && (block.contains("lsft_held") || block.contains("rsft_held")) {
+        format!("{} (Sft:{})", taps[1], taps[0])
+    } else if !taps.is_empty() {
+        taps.join("/")
+    } else {
+        humanize_qmk_key(keycode)
+    }
+}
+
+fn extract_qmk_combos(combined_raw: &str) -> Option<KbdGuideItem> {
+    let cleaned = strip_c_comments(combined_raw);
+
+    // Parse combo arrays: `const uint16_t PROGMEM foo_combo[] = {KC_A, KC_B, COMBO_END};`
+    let mut arrays: HashMap<String, Vec<String>> = HashMap::new();
+    for line in cleaned.lines() {
+        let l = line.trim();
+        if !l.contains("[]") || !l.contains("COMBO_END") {
+            continue;
+        }
+        let Some(eq) = l.find('=') else { continue };
+        let lhs = l[..eq].trim();
+        let Some(arr_name) = lhs
+            .strip_suffix("[]")
+            .and_then(|s| s.split_whitespace().last())
+        else {
+            continue;
+        };
+        let Some(open) = l[eq..].find('{') else {
+            continue;
+        };
+        let Some(close) = l[eq + open..].find('}') else {
+            continue;
+        };
+        let keys: Vec<String> = l[eq + open + 1..eq + open + close]
+            .split(',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && *s != "COMBO_END")
+            .map(humanize_qmk_key)
+            .collect();
+        if !keys.is_empty() {
+            arrays.insert(arr_name.to_string(), keys);
+        }
+    }
+
+    // Parse `COMBO(arr_name, target)`
+    let mut entries: Vec<String> = Vec::new();
+    let mut cursor = 0;
+    while let Some(pos) = cleaned[cursor..].find("COMBO(") {
+        let abs = cursor + pos;
+        let open = abs + "COMBO(".len();
+        let Some((inner, end)) = extract_balanced_parens(&cleaned[open..]) else {
+            break;
+        };
+        let parts = split_top_level_commas(inner);
+        if parts.len() == 2
+            && let Some(keys) = arrays.get(parts[0].trim())
+        {
+            let target_raw = parts[1].trim();
+            let target = if target_raw.starts_with("CMB_") {
+                resolve_custom_keycode_action(&cleaned, target_raw)
+            } else {
+                humanize_qmk_key(target_raw)
+            };
+            entries.push(format!("{} → {target}", keys.join("+")));
+        }
+        cursor = open + end;
+    }
+
+    if entries.is_empty() {
+        None
+    } else {
+        Some(KbdGuideItem {
+            trigger: "콤보".to_string(),
+            desc: entries.join(" · "),
+        })
+    }
+}
+
+fn extract_qmk_encoders(raw: &str, layers: &[KbdLayer]) -> Option<KbdGuideItem> {
+    let cleaned = strip_c_comments(raw);
+    let enc_pos = cleaned.find("encoder_map")?;
+    let body_start = cleaned[enc_pos..].find('{')? + enc_pos;
+    let body_end = cleaned[body_start..].find("};")? + body_start;
+    let body = &cleaned[body_start..body_end];
+    let enum_map = parse_layer_enum(raw);
+
+    let mut entries = Vec::new();
+    let mut cursor = 0;
+    while let Some(rel) = body[cursor..].find("ENCODER_CCW_CW(") {
+        let abs = cursor + rel;
+        let open = abs + "ENCODER_CCW_CW(".len();
+        let Some((inner, end)) = extract_balanced_parens(&body[open..]) else {
+            break;
+        };
+        let parts = split_top_level_commas(inner);
+        if parts.len() == 2 {
+            let ccw = humanize_qmk_key(parts[0]);
+            let cw = humanize_qmk_key(parts[1]);
+            if ccw != "▽" || cw != "▽" {
+                let layer_label = body[..abs]
+                    .rfind('[')
+                    .and_then(|lb| {
+                        let rb = body[lb..abs].find(']')?;
+                        let tok = body[lb + 1..lb + rb].trim();
+                        if let Some((_, name)) = enum_map.get(tok) {
+                            return Some(name.clone());
+                        }
+                        if let Ok(idx) = tok.parse::<usize>()
+                            && let Some(l) = layers.iter().find(|l| l.index == idx)
+                        {
+                            return Some(l.name.clone());
+                        }
+                        Some(display_layer_name(tok))
+                    })
+                    .unwrap_or_else(|| "Base".to_string());
+                entries.push(format!("{layer_label}: {ccw}/{cw}"));
+            }
+        }
+        cursor = open + end;
+    }
+
+    if entries.is_empty() {
+        None
+    } else {
+        Some(KbdGuideItem {
+            trigger: "엔코더".to_string(),
+            desc: entries.join(" · "),
+        })
+    }
+}
+
+fn format_flash_guide(flash: &str) -> Option<String> {
+    let trimmed = flash.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let compact = trimmed
+        .replace("$HOME/.local/src/KBD/", "")
+        .replace("~/.local/src/KBD/", "");
+    Some(compact)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -823,9 +1372,52 @@ mod tests {
     }
 
     #[test]
+    fn extract_qmk_overrides_ignores_commented_entries() {
+        let src = r#"
+const key_override_t sft_bspc = ko_make_basic(MOD_MASK_SHIFT, KC_BSPC, KC_DEL);
+const key_override_t lalt_dot = ko_make_basic(MOD_BIT(KC_LALT), KC_DOT, KC_LCBR);
+// const key_override_t rctl_dot = ko_make_basic(MOD_BIT(KC_RCTL), KC_DOT, KC_RBRC);
+const key_override_t ralt_dot = ko_make_basic(MOD_BIT(KC_RALT), KC_DOT, KC_RCBR);
+const key_override_t *key_overrides[] = {
+    &sft_bspc,
+    &lalt_dot,
+    // &rctl_dot,
+    &ralt_dot,
+};
+"#;
+        let guides = extract_qmk_overrides(src);
+        assert_eq!(guides.len(), 2);
+        assert_eq!(guides[0].trigger, "키 오버라이드");
+        assert!(guides[0].desc.contains("Shift+Bsp → Del"));
+        assert_eq!(guides[1].trigger, ". 키 조합");
+        assert!(guides[1].desc.contains("LAlt→{"));
+        assert!(guides[1].desc.contains("RAlt→}"));
+        assert!(!guides[1].desc.contains("RCtl"));
+    }
+
+    #[test]
+    fn extract_qmk_combos_resolves_custom_handlers() {
+        let src = r#"
+const uint16_t PROGMEM comm_dot_combo[] = {KC_COMM, KC_DOT, COMBO_END};
+const uint16_t PROGMEM boot_combo[] = {KC_P, KC_ENT, COMBO_END};
+combo_t key_combos[] = {
+    COMBO(comm_dot_combo, CMB_COMM_DOT),
+    COMBO(boot_combo, QK_BOOT),
+};
+case CMB_COMM_DOT:
+    if (lsft_held || rsft_held) { tap_code16(KC_EXLM); } else { tap_code16(KC_QUES); }
+    return false;
+"#;
+        let guide = extract_qmk_combos(src).expect("combo guide");
+        assert!(guide.desc.contains(",+. → ? (Sft:!)"), "got: {}", guide.desc);
+        assert!(guide.desc.contains("P+Ent → Boot"), "got: {}", guide.desc);
+    }
+
+    #[test]
     fn load_live_kbd_keymap_has_base_layer() {
         let data = load_kbd_keymap();
         assert!(data.layers.iter().any(|l| l.index == 0), "missing base layer");
+        assert!(!data.guides.is_empty(), "live keymap should produce dynamic guides");
     }
 
     #[test]
@@ -834,6 +1426,7 @@ mod tests {
             let data = load_keyboard_keymap(id);
             assert_eq!(data.keyboard_id, id, "unexpected keyboard_id for {id}");
             assert!(!data.layers.is_empty(), "{id} has no parsed layers");
+            assert!(!data.guides.is_empty(), "{id} has no dynamic guides");
             assert!(!data.layers[0].rows.is_empty(), "{id} has no row layout");
             let expected_keys: usize = data.layers[0].rows.iter().map(|r| r.slots.len()).sum();
             assert!(
