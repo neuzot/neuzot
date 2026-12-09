@@ -251,13 +251,13 @@ pub(crate) fn draw_term_tab(
                     glyphon::Color::rgb(r, g, b)
                 };
 
-                let case_bezel_col = parse_lin(&km_cfg.bezel_color, (0xE8, 0xC4, 0xB8, 0.98));
-                let case_bezel_border = srgb_hex_to_linear(0xF2, 0xD8, 0xCE, 0.70);
-                let plate_bg = parse_lin(&km_cfg.plate_color, (0x2F, 0x27, 0x25, 0.98));
-                let plate_border = srgb_hex_to_linear(0x1E, 0x19, 0x18, 0.90);
-
-                // Outer ivory housing frame
+                let plate_bg = parse_lin(&km_cfg.plate_color, (0x3A, 0x3A, 0x3C, 0.98));
                 let bezel_r = km_cfg.bezel_radius.clamp(0.0, 24.0) * s;
+
+                // Soft multi-layer dark shadow beneath the keyboard housing
+                ui_frame.perfect_dark_shadow(plate_left, plate_top, plate_w, plate_h, bezel_r, 0.22);
+
+                // Studio matte textured housing & plate (spotlight + subtle grid + matte grain)
                 if let Some((rcy, rch)) = clip.clamp_rect(plate_top, plate_h) {
                     ui_frame.surface(
                         plate_left,
@@ -266,28 +266,10 @@ pub(crate) fn draw_term_tab(
                         rch,
                         bezel_r,
                         1.0 * s,
-                        case_bezel_col,
-                        case_bezel_border,
-                        0.0,
-                        0.0,
-                    );
-                }
-                // Inner recessed switch plate inside ivory bezel
-                let bezel_t = (km_cfg.bezel_thickness.clamp(0.0, 16.0) * s).min(plate_pad * 0.85);
-                if let Some((rcy, rch)) =
-                    clip.clamp_rect(plate_top + bezel_t, (plate_h - bezel_t * 2.0).max(4.0 * s))
-                {
-                    ui_frame.surface(
-                        plate_left + bezel_t,
-                        rcy,
-                        (plate_w - bezel_t * 2.0).max(4.0 * s),
-                        rch,
-                        (bezel_r * 0.6).max(2.0 * s),
-                        0.8 * s,
                         plate_bg,
-                        plate_border,
-                        0.0,
-                        0.0,
+                        srgb_hex_to_linear(0xA5, 0xA5, 0xA5, 0.16),
+                        -3.0 - km_cfg.noise_strength.clamp(0.0, 3.0),
+                        28.0 * s,
                     );
                 }
 
@@ -298,16 +280,16 @@ pub(crate) fn draw_term_tab(
                 let mod_top = parse_lin(&km_cfg.mod_top, (0x32, 0x2F, 0x2F, 0.98));
                 let accent_skirt = parse_lin(&km_cfg.accent_skirt, (0xBA, 0x9D, 0x93, 0.98));
                 let accent_top = parse_lin(&km_cfg.accent_top, (0xE8, 0xC4, 0xB8, 0.98));
-                let empty_bg = srgb_hex_to_linear(0x28, 0x22, 0x20, 0.55);
-                let trns_bg = srgb_hex_to_linear(0x31, 0x2B, 0x29, 0.72);
-                let skirt_border = srgb_hex_to_linear(0x1B, 0x18, 0x18, 0.85);
-                let top_bevel = srgb_hex_to_linear(0x52, 0x4D, 0x4C, 0.45);
-                let accent_bevel = srgb_hex_to_linear(0xF6, 0xE2, 0xDA, 0.55);
+                let empty_bg = srgb_hex_to_linear(0x1E, 0x1E, 0x1E, 0.38);
+                let trns_bg = srgb_hex_to_linear(0x22, 0x22, 0x22, 0.58);
+                let skirt_border = srgb_hex_to_linear(0x0E, 0x0E, 0x0E, 0.85);
+                let top_bevel = srgb_hex_to_linear(0x4A, 0x4A, 0x4A, 0.38);
+                let accent_bevel = srgb_hex_to_linear(0x66, 0x66, 0x66, 0.45);
 
-                let legend_ivory = parse_txt(&km_cfg.legend_color, (232, 196, 184));
-                let legend_mod = parse_txt(&km_cfg.legend_mod, (218, 184, 173));
-                let legend_dark = parse_txt(&km_cfg.legend_accent, (47, 39, 37));
-                let legend_trns = glyphon::Color::rgb(156, 134, 127);
+                let legend_ivory = parse_txt(&km_cfg.legend_color, (212, 212, 212));
+                let legend_mod = parse_txt(&km_cfg.legend_mod, (212, 212, 212));
+                let legend_dark = parse_txt(&km_cfg.legend_accent, (212, 212, 212));
+                let legend_trns = glyphon::Color::rgb(122, 122, 122);
 
                 let cap_gap = (km_cfg.key_gap.clamp(0.0, 10.0) * s).min(unit_px * 0.14);
                 let base_fs = (unit_px * 0.36).clamp(7.5 * s, 12.0 * s * ui);
@@ -332,11 +314,23 @@ pub(crate) fn draw_term_tab(
                         continue;
                     }
 
-                    // GMK70 top-left rotary encoder knob (round ivory metal dial)
+                    // GMK70 top-left rotary encoder knob (metallic knurled dial + soft drop shadow)
                     if kbd_keymap.keyboard_id == "gmk70" && idx == 0 {
                         let knob_d = kw.min(kh);
                         let knob_x = kx + (kw - knob_d) * 0.5;
                         let knob_y = ky + (kh - knob_d) * 0.5;
+                        let knob_ring = srgb_hex_to_linear(0x4E, 0x4E, 0x52, 0.98);
+                        let knob_face = srgb_hex_to_linear(0x26, 0x26, 0x28, 0.98);
+                        let knob_rim = srgb_hex_to_linear(0x88, 0x88, 0x8E, 0.55);
+                        if clip.intersects(knob_y, knob_d) {
+                            ui_frame.capsules.push(crate::renderer::CapsuleInstance {
+                                rect: [knob_x - 2.4 * s, knob_y + 3.4 * s, knob_d, knob_d],
+                                params: [knob_d * 0.5, 7.0 * s, -2.0, -0.5 * s],
+                                bg_color: [0.0, 0.0, 0.0, 0.48],
+                                border_color: [0.0; 4],
+                                accent_color: [0.0; 4],
+                            });
+                        }
                         if let Some((rcy, rch)) = clip.clamp_rect(knob_y, knob_d) {
                             ui_frame.surface(
                                 knob_x,
@@ -345,13 +339,13 @@ pub(crate) fn draw_term_tab(
                                 rch,
                                 knob_d * 0.5,
                                 1.0 * s,
-                                accent_skirt,
+                                knob_ring,
                                 skirt_border,
                                 0.0,
                                 0.0,
                             );
                         }
-                        let inner_d = (knob_d - 3.6 * s).max(6.0 * s);
+                        let inner_d = (knob_d - 4.0 * s).max(6.0 * s);
                         let inner_off = (knob_d - inner_d) * 0.5;
                         if let Some((rcy, rch)) = clip.clamp_rect(knob_y + inner_off, inner_d) {
                             ui_frame.surface(
@@ -360,9 +354,9 @@ pub(crate) fn draw_term_tab(
                                 inner_d,
                                 rch,
                                 inner_d * 0.5,
-                                0.8 * s,
-                                accent_top,
-                                accent_bevel,
+                                0.9 * s,
+                                knob_face,
+                                knob_rim,
                                 0.0,
                                 0.0,
                             );
@@ -462,6 +456,24 @@ pub(crate) fn draw_term_tab(
                         (alpha_skirt, alpha_top, top_bevel, legend_ivory)
                     };
 
+                    // Layer 0: 2-layer exponential SDF drop shadow beneath each keycap (deep 3D lift)
+                    if clip.intersects(ky, kh) {
+                        ui_frame.capsules.push(crate::renderer::CapsuleInstance {
+                            rect: [kx - 3.4 * s, ky + 4.8 * s, kw, kh],
+                            params: [outer_r, 9.5 * s, -2.0, -0.8 * s],
+                            bg_color: [0.0, 0.0, 0.0, 0.38],
+                            border_color: [0.0; 4],
+                            accent_color: [0.0; 4],
+                        });
+                        ui_frame.capsules.push(crate::renderer::CapsuleInstance {
+                            rect: [kx - 1.3 * s, ky + 1.9 * s, kw, kh],
+                            params: [outer_r, 3.4 * s, -2.0, -0.2 * s],
+                            bg_color: [0.0, 0.0, 0.0, 0.56],
+                            border_color: [0.0; 4],
+                            accent_color: [0.0; 4],
+                        });
+                    }
+
                     // Layer 1: Keycap outer skirt (3D sidewall / bottom shadow)
                     if let Some((rcy, rch)) = clip.clamp_rect(ky, kh) {
                         ui_frame.surface(
@@ -479,14 +491,14 @@ pub(crate) fn draw_term_tab(
                     }
 
                     // Layer 2: Keycap sculpted top dish (asymmetric inset: thin top, thicker bottom)
-                    let inset_x = (2.1 * s).min(kw * 0.14);
-                    let inset_top = (1.2 * s).min(kh * 0.09);
-                    let inset_bot = (3.4 * s).min(kh * 0.21);
+                    let inset_x = (2.3 * s).min(kw * 0.15);
+                    let inset_top = (1.1 * s).min(kh * 0.08);
+                    let inset_bot = (3.8 * s).min(kh * 0.23);
                     let top_x = kx + inset_x;
                     let top_y = ky + inset_top;
                     let top_w = (kw - inset_x * 2.0).max(4.0 * s);
                     let top_h = (kh - inset_top - inset_bot).max(4.0 * s);
-                    let inner_r = (3.2 * s).min(top_w * 0.22).min(top_h * 0.22);
+                    let inner_r = (3.0 * s).min(top_w * 0.22).min(top_h * 0.22);
 
                     if let Some((rcy, rch)) = clip.clamp_rect(top_y, top_h) {
                         ui_frame.surface(
@@ -495,7 +507,7 @@ pub(crate) fn draw_term_tab(
                             top_w,
                             rch,
                             inner_r,
-                            0.6 * s,
+                            0.85 * s,
                             top_col,
                             bevel_col,
                             0.0,
@@ -957,7 +969,7 @@ pub(crate) fn draw_term_tab(
                         width: badge_w,
                         height: badge_h,
                         font_size: combo_fs,
-                        color: theme.text_accent,
+                        color: glyphon::Color::rgb(212, 212, 212),
                         bold: true,
                         align: TextAlign::Center,
                         clip_y: Some([clip.top, clip.bottom]),
@@ -1006,7 +1018,7 @@ pub(crate) fn draw_term_tab(
         let visible = body_h.max(1.0) as usize;
         let offset = *term_scroll as usize;
         ui_frame.scroll_indicator(
-            body_x + avail_w + (2.0 * s),
+            body_x + avail_w + (12.0 * s),
             body_y,
             body_h,
             total,

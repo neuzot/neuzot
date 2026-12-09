@@ -272,6 +272,38 @@ impl<'a> UiFrame<'a> {
 
     /// Draws a rounded button with explicit visual hierarchy (`Primary`, `Secondary`, `Ghost`).
     #[allow(clippy::too_many_arguments)]
+    /// Renders the 5-layer exponential "Perfect Dark Shadow" beneath a surface.
+    /// Matches the Figma/CSS stack:
+    /// (-9,9,9,-0.5,4%) · (-18,18,18,-1.5,8%) · (-37,37,37,-3,16%) · (-75,75,75,-6,24%) · (-150,150,150,-12,48%)
+    pub fn perfect_dark_shadow(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        intensity: f32,
+    ) {
+        let k = self.scale * intensity.clamp(0.1, 1.5);
+        // Back-to-front exponential layers
+        const LAYERS: [(f32, f32, f32, f32, f32); 5] = [
+            (-150.0, 150.0, 150.0, -12.0, 0.48),
+            (-75.0, 75.0, 75.0, -6.0, 0.24),
+            (-37.0, 37.0, 37.0, -3.0, 0.16),
+            (-18.0, 18.0, 18.0, -1.5, 0.08),
+            (-9.0, 9.0, 9.0, -0.5, 0.04),
+        ];
+        for (ox, oy, blur, spread, alpha) in LAYERS {
+            self.capsules.push(CapsuleInstance {
+                rect: [x + ox * k, y + oy * k, w, h],
+                params: [radius, (blur * k).max(1.0), -2.0, spread * k],
+                bg_color: [0.0, 0.0, 0.0, alpha],
+                border_color: [0.0; 4],
+                accent_color: [0.0; 4],
+            });
+        }
+    }
+
     pub fn button_styled(
         &mut self,
         style: ButtonStyle,

@@ -38,8 +38,13 @@ fn vs_main(
     @builtin(vertex_index) vid: u32,
     inst: CapsuleInput,
 ) -> VertexOutput {
-    let is_floating = inst.params.y >= 1.4;
-    let shadow_pad = select(0.0, 20.0, is_floating);
+    let is_drop_shadow = inst.params.z <= -1.5 && inst.params.z > -2.5;
+    let is_floating = !is_drop_shadow && inst.params.z > -2.5 && inst.params.y >= 1.4;
+    let shadow_pad = select(
+        select(0.0, 20.0, is_floating),
+        max(inst.params.y * 2.2, 4.0),
+        is_drop_shadow,
+    );
     let x0 = inst.rect.x - shadow_pad;
     let y0 = inst.rect.y - shadow_pad;
     let w = inst.rect.z + shadow_pad * 2.0;
@@ -85,6 +90,69 @@ fn glass_grain(p: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    // 0. 전용 Analytic SDF Soft Drop Shadow 패스 (params.z == -2.0)
+    // params = [corner_radius, blur_px, -2.0, spread_px]
+    if (in.params.z <= -1.5 && in.params.z > -2.5) {
+        let blur = max(in.params.y, 1.0);
+        let spread = in.params.w;
+        let eff_half = max(in.half_size + vec2<f32>(spread, spread), vec2<f32>(1.0, 1.0));
+        let r = min(in.params.x, min(eff_half.x, eff_half.y));
+        let d = sd_rounded_box(in.local_pos, eff_half, r);
+        let sigma = max(blur * 0.52, 1.0);
+        let falloff = 0.5 * (1.0 - tanh(d / sigma));
+        let a = clamp(in.bg_color.a * falloff + glass_grain(in.clip_pos.xy) * 0.03, 0.0, 1.0);
+        if (a <= 0.001) {
+            discard;
+        }
+        return vec4<f32>(in.bg_color.rgb * a, a);
+    }
+
+    // 0b. 스튜디오 매트 텍스처 패스 (params.z <= -2.5):
+    // 상단 스포트라이트 그라데이션 + 미세 28px 모눈 그리드 + 촉각적 아날로그 필름 그레인
+    if (in.params.z <= -2.5) {
+        let radius = min(in.params.x, min(in.half_size.x, in.half_size.y));
+        let border_w = in.params.y;
+        let dist = sd_rounded_box(in.local_pos, in.half_size, radius);
+        let aa = max(fwidth(dist), 0.75);
+        let body_mask = 1.0 - smoothstep(-aa, aa, dist);
+        if (body_mask <= 0.001) {
+            discard;
+        }
+
+        // 정규화 좌표 (-1..1), 상단 중앙(0, -0.85)에서 부드럽게 퍼지는 스포트라이트
+        let nx = in.local_pos.x / max(in.half_size.x, 1.0);
+        let ny = in.local_pos.y / max(in.half_size.y, 1.0);
+        let spot_dist = length(vec2<f32>(nx * 0.76, (ny + 0.85) * 0.62));
+        let spotlight = exp(-spot_dist * spot_dist * 1.35);
+        let vignette = clamp(1.0 - dot(vec2<f32>(nx * 0.58, ny * 0.48), vec2<f32>(nx * 0.58, ny * 0.48)), 0.50, 1.0);
+
+        // 미세 32px 아키텍처 모눈 그리드 (Linear 공간 기준 초미세 밝기)
+        let grid_step = max(in.params.w, 28.0);
+        let gp = abs(fract((in.local_pos + in.half_size) / grid_step) - 0.5) * grid_step;
+        let gx = 1.0 - smoothstep(0.0, 1.0, abs(gp.x - grid_step * 0.5));
+        let gy = 1.0 - smoothstep(0.0, 1.0, abs(gp.y - grid_step * 0.5));
+        let grid_line = max(gx, gy) * (0.0022 + spotlight * 0.0025);
+
+        // 실크 매트 마이크로 그레인 (params.z = -3.0 - noise_strength 로 ui.json 핫리로드 제어)
+        let noise_amt = clamp(-in.params.z - 3.0, 0.0, 3.0);
+        let grain = glass_grain(in.clip_pos.xy) * noise_amt;
+
+        // 베이스 컬러 + 부드러운 스포트라이트 + 비네트 + 미세 그리드 + 실크 그레인
+        var rgb = in.bg_color.rgb * (0.76 * vignette + 0.42 * spotlight);
+        rgb = clamp(rgb + vec3<f32>(grid_line + grain), vec3<f32>(0.0), vec3<f32>(1.0));
+
+        // 미세 1px 테두리
+        let inner_dist = dist + border_w;
+        let border_mask = select(
+            0.0,
+            body_mask * smoothstep(-aa, aa, inner_dist),
+            border_w > 0.05,
+        );
+        let final_rgb = mix(rgb, in.border_color.rgb, border_mask * in.border_color.a);
+        let a = in.bg_color.a * body_mask;
+        return vec4<f32>(final_rgb * a, a);
+    }
+
     let radius = min(in.params.x, min(in.half_size.x, in.half_size.y));
     let border_w = in.params.y;
     let is_floating = border_w >= 1.4;

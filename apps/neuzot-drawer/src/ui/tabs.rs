@@ -333,13 +333,10 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
 
         let term_y = top_div_y + 8.0 * s + if search_bar_h > 0.0 { search_bar_h + 5.0 * s } else { 0.0 };
         let term_h = (body_y + body_h - term_y).max(80.0 * s);
-        // Synced with ~/.config/kitty/kitty.conf (#000000 @ 0.88 opacity)
-        let term_bg = if domain.theme.theme.is_light > 0.5 {
-            [0.0, 0.0, 0.0, 0.90]
-        } else {
-            [0.0, 0.0, 0.0, 0.88]
-        };
-        let term_border = [0.333, 0.349, 0.314, 0.55];
+        // 5-layer exponential "Perfect Dark Shadow" + 1px subtle rim highlight
+        ui_frame.perfect_dark_shadow(body_x, term_y, avail_w, term_h, ui_frame.radius_lg, 0.35);
+        let term_bg = crate::theme::srgb_hex_to_linear(0x0B, 0x0B, 0x0C, 0.95);
+        let term_border = crate::theme::srgb_hex_to_linear(0xA5, 0xA5, 0xA5, 0.12);
         ui_frame.surface(
             body_x,
             term_y,

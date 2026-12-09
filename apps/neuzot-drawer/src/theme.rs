@@ -2,9 +2,9 @@ use glyphon::Color as TextColor;
 
 pub const ACCENT_PRESETS: [(&str, u8, u8, u8); 5] = [
     ("#9ab392", 0x9A, 0xB3, 0x92), // Olive
-    ("#adc6ff", 0xAD, 0xC6, 0xFF), // Blue
+    ("#e4e4e4", 0xE4, 0xE4, 0xE4), // Silver
     ("#d97736", 0xD9, 0x77, 0x36), // Amber
-    ("#e08d9d", 0xE0, 0x8D, 0x9D), // Rose
+    ("#d4a373", 0xD4, 0xA3, 0x73), // Sand
     ("#ebdbb2", 0xEB, 0xDB, 0xB2), // Cream
 ];
 
@@ -159,16 +159,14 @@ impl Theme {
                 mode,
                 // Codely Dark (Blur): editor.background (#0000008C)
                 bg_base: srgb_hex_to_linear(0x00, 0x00, 0x00, 0.55),
-                // Codely Dark (Blur): title_bar / surface (#25252688)
-                bg_elevated: srgb_hex_to_linear(0x25, 0x25, 0x26, 0.53),
-                // Codely Dark (Blur): element.active (#37373D @ 78%)
-                bg_surface_high: srgb_hex_to_linear(0x37, 0x37, 0x3D, 0.78),
-                // Codely Dark (Blur): panel.background (#1E1E1E @ 55%)
+                // Neutral dark elevated & active surfaces (zero purple/blue cast)
+                bg_elevated: srgb_hex_to_linear(0x22, 0x22, 0x22, 0.55),
+                bg_surface_high: srgb_hex_to_linear(0x2C, 0x2C, 0x2C, 0.80),
                 bg_chat_olive: srgb_hex_to_linear(0x1E, 0x1E, 0x1E, 0.55),
                 text_primary: TextColor::rgb(0xEB, 0xDB, 0xB2),
                 text_secondary: TextColor::rgb(0x9E, 0x98, 0x8E),
                 text_accent: TextColor::rgb(0xEB, 0xDB, 0xB2),
-                hairline_border: srgb_hex_to_linear(0x37, 0x37, 0x3D, 0.65),
+                hairline_border: srgb_hex_to_linear(0x3A, 0x3A, 0x3A, 0.65),
                 accent: srgb_hex_to_linear(0xEB, 0xDB, 0xB2, 1.0),
                 success: srgb_hex_to_linear(0x81, 0xC9, 0x95, 0.92),
                 warning: srgb_hex_to_linear(0xFD, 0xD6, 0x63, 0.92),
