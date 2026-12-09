@@ -94,7 +94,7 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
 
     match domain.kbd.system_tab {
         SystemSubTab::Appearance => {
-            draw_appearance_panel(&mut ui_frame, domain, s, ui, body_x, sub_y, avail_w, glass_card_bg);
+            draw_appearance_panel(&mut ui_frame, domain, s, ui, body_x, sub_y, avail_w);
         }
         SystemSubTab::Keyboard => {
             ui::term::draw_term_tab(
@@ -142,32 +142,24 @@ fn draw_appearance_panel(
     body_x: f32,
     body_y: f32,
     avail_w: f32,
-    glass_card_bg: [f32; 4],
 ) {
     let theme = &domain.theme.theme;
     let cfg = &domain.theme.ui_config;
-    let pad = 14.0 * s;
+    let pad = 6.0 * s;
     let inner_w = (avail_w - pad * 2.0).max(160.0 * s);
     let sec_fs = 11.5 * s * ui;
     let label_fs = 12.0 * s * ui;
     let btn_h = 26.0 * s * ui;
     let row_step = 36.0 * s * ui;
+    let hairline = if theme.is_light > 0.5 {
+        [0.0, 0.0, 0.0, 0.08]
+    } else {
+        [1.0, 1.0, 1.0, 0.08]
+    };
     let mut cur_y = body_y;
 
-    // ── 1. Theme & Color 카드 ──
-    let theme_card_h = pad * 2.0 + 22.0 * s * ui + row_step * 3.0;
-    ui_frame.surface(
-        body_x,
-        cur_y,
-        avail_w,
-        theme_card_h,
-        ui_frame.radius_lg,
-        1.0 * s,
-        glass_card_bg,
-        theme.hairline_border,
-        0.0,
-        0.0,
-    );
+    // ── 1. Theme & Color ──
+    let theme_card_h = pad + 24.0 * s * ui + row_step * 3.0;
     let mut ry = cur_y + pad;
     ui_frame.texts.push(TextItem {
         spans: Vec::new(),
@@ -300,22 +292,22 @@ fn draw_appearance_panel(
         ClickAction::SettingsBgAlphaDec,
     );
 
-    cur_y += theme_card_h + 12.0 * s;
-
-    // ── 2. Typography & Icons 카드 ──
-    let typo_card_h = pad * 2.0 + 22.0 * s * ui + row_step * 4.0;
+    cur_y += theme_card_h + 6.0 * s;
     ui_frame.surface(
-        body_x,
+        body_x + pad,
         cur_y,
-        avail_w,
-        typo_card_h,
-        ui_frame.radius_lg,
+        inner_w,
         1.0 * s,
-        glass_card_bg,
-        theme.hairline_border,
+        0.0,
+        0.0,
+        hairline,
+        [0.0; 4],
         0.0,
         0.0,
     );
+    cur_y += 10.0 * s;
+
+    // ── 2. Typography & Icons ──
     let mut ty = cur_y + pad;
     ui_frame.texts.push(TextItem {
         spans: Vec::new(),

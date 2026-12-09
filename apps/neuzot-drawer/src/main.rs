@@ -487,7 +487,7 @@ impl AppState {
             return;
         }
 
-        if self.domain.drawer.active_tab == TabId::Term {
+        if self.domain.drawer.active_tab == TabId::System {
             if self.domain.kbd.keymap.layers.is_empty() {
                 self.domain.kbd.keymap = load_kbd_keymap();
             }

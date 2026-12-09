@@ -241,21 +241,6 @@ pub(crate) fn draw_term_tab(
         let kbd_sy = body_y + cur_y - scroll;
 
         if clip.intersects(kbd_sy, kbd_card_h) {
-            if let Some((rcy, rch)) = clip.clamp_rect(kbd_sy, kbd_card_h) {
-                ui_frame.surface(
-                    body_x,
-                    rcy,
-                    avail_w,
-                    rch,
-                    ui_frame.radius_lg,
-                    0.0,
-                    glass_card_bg,
-                    theme.hairline_border,
-                    0.0,
-                    0.0,
-                );
-            }
-
             if layer_count > 0 {
                 // 연결된 키보드 선택 (하나뿐이면 숨김)
                 if kbd_keymap.keyboards.len() > 1 {
@@ -906,20 +891,6 @@ pub(crate) fn draw_term_tab(
             let inner_w = (sc_col_w - (24.0 * s)).max(60.0 * s);
 
             if clip.intersects(sy_sec, card_h_sec) {
-                if let Some((rcy, rch)) = clip.clamp_rect(sy_sec, card_h_sec) {
-                    ui_frame.surface(
-                        cx,
-                        rcy,
-                        sc_col_w,
-                        rch,
-                        ui_frame.radius_md,
-                        1.0 * s,
-                        glass_card_bg,
-                        theme.hairline_border,
-                        0.0,
-                        0.0,
-                    );
-                }
                 if clip.intersects(sy_sec + (9.0 * s), 20.0 * s * ui) {
                     ui_frame.texts.push(TextItem {
                         spans: Vec::new(),
