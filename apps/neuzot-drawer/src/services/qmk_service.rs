@@ -35,6 +35,14 @@ pub struct KbdGuideItem {
     pub desc: String,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PhysicalKey {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct KbdKeymapData {
     pub source: String,
@@ -43,6 +51,7 @@ pub struct KbdKeymapData {
     pub split_gap: f32,
     pub keyboards: Vec<KbdOption>,
     pub layers: Vec<KbdLayer>,
+    pub geometry: Vec<PhysicalKey>,
     pub guides: Vec<KbdGuideItem>,
 }
 
@@ -68,6 +77,10 @@ struct KbdSpec {
     keymap: String,
     #[serde(default)]
     via_layout: String,
+    #[serde(default)]
+    layout_json: String,
+    #[serde(default)]
+    layout_name: String,
     #[serde(default)]
     split_gap: f32,
     #[serde(default)]
@@ -301,6 +314,17 @@ fn build_keymap(specs: &[KbdSpec], active_id: &str, connected: &[String]) -> Kbd
         Some((false, _)) => format!("{base_name} (VIA 캐시)"),
         None => base_name,
     };
+    let layout_json_rel = if !spec.via_layout.trim().is_empty() {
+        spec.via_layout.trim()
+    } else {
+        spec.layout_json.trim()
+    };
+    let geometry = if !layout_json_rel.is_empty() {
+        let lp = paths::kbd_config_dir().join(layout_json_rel);
+        load_qmk_physical_geometry(&lp, spec.layout_name.trim())
+    } else {
+        Vec::new()
+    };
     KbdKeymapData {
         source,
         keyboard_id: spec.id.clone(),
@@ -320,6 +344,7 @@ fn build_keymap(specs: &[KbdSpec], active_id: &str, connected: &[String]) -> Kbd
             })
             .collect(),
         layers,
+        geometry,
         guides,
     }
 }
@@ -366,6 +391,74 @@ fn default_corne_rows() -> Vec<RowSpec> {
             indent: 4,
         },
     ]
+}
+
+#[derive(Debug, Deserialize)]
+struct QmkGeomFile {
+    #[serde(default)]
+    layouts: HashMap<String, QmkGeomLayout>,
+}
+
+#[derive(Debug, Deserialize)]
+struct QmkGeomLayout {
+    #[serde(default)]
+    layout: Vec<QmkGeomKey>,
+}
+
+#[derive(Debug, Deserialize)]
+struct QmkGeomKey {
+    x: f32,
+    y: f32,
+    #[serde(default = "unit_one")]
+    w: f32,
+    #[serde(default = "unit_one")]
+    h: f32,
+}
+
+fn unit_one() -> f32 {
+    1.0
+}
+
+fn load_qmk_physical_geometry(path: &std::path::Path, layout_name: &str) -> Vec<PhysicalKey> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<QmkGeomFile>(&raw) else {
+        return Vec::new();
+    };
+    let def = if !layout_name.is_empty() {
+        parsed.layouts.get(layout_name)
+    } else {
+        parsed
+            .layouts
+            .get("LAYOUT")
+            .or_else(|| parsed.layouts.values().next())
+    };
+    let Some(def) = def else {
+        return Vec::new();
+    };
+    if def.layout.is_empty() {
+        return Vec::new();
+    }
+    let min_x = def
+        .layout
+        .iter()
+        .map(|k| k.x)
+        .fold(f32::INFINITY, f32::min);
+    let min_y = def
+        .layout
+        .iter()
+        .map(|k| k.y)
+        .fold(f32::INFINITY, f32::min);
+    def.layout
+        .iter()
+        .map(|k| PhysicalKey {
+            x: (k.x - min_x).max(0.0),
+            y: (k.y - min_y).max(0.0),
+            w: k.w.max(0.5),
+            h: k.h.max(0.5),
+        })
+        .collect()
 }
 
 fn build_rows(specs: &[RowSpec], key_count: usize) -> Vec<KbdRow> {

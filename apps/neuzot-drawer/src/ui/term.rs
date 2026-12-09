@@ -1,7 +1,7 @@
 use crate::TERM_PRESETS;
 use crate::cheatsheet::KeybindSection;
 use crate::renderer::{TextAlign, TextItem};
-use crate::services::qmk_service::KbdKeymapData;
+use crate::services::qmk_service::{KbdKeymapData, PhysicalKey};
 use crate::theme::Theme;
 use crate::ui::{ButtonStyle, ClickAction, UiFrame};
 
@@ -237,7 +237,6 @@ pub(crate) fn draw_term_tab(
         };
 
         let guide = &kbd_keymap.guides;
-        let k_gap = 3.0 * s;
         let layer_btn_h = 22.0 * s * ui;
         let kb_btn_h = 20.0 * s * ui;
         let kb_row_h = if kbd_keymap.keyboards.len() > 1 {
@@ -250,34 +249,62 @@ pub(crate) fn draw_term_tab(
             .get(active_layer_idx)
             .map(|layer| layer.rows.as_slice())
             .unwrap_or(&[]);
-        let max_slots = active_rows
-            .iter()
-            .flat_map(|row| row.slots.iter())
-            .copied()
-            .max()
-            .map(|slot| slot + 1)
-            .unwrap_or(1)
-            .max(1);
-        let max_gap_slots = active_rows
-            .iter()
-            .map(|row| {
-                row.slots
-                    .windows(2)
-                    .map(|w| w[1].saturating_sub(w[0]).saturating_sub(1))
-                    .sum::<usize>()
-            })
-            .max()
+        let active_key_count = kbd_keymap
+            .layers
+            .get(active_layer_idx)
+            .map(|layer| layer.keys.len())
             .unwrap_or(0);
-        let gap_px = (kbd_keymap.split_gap * s).max(0.0);
-        let key_w = ((inner_w
-            - gap_px * max_gap_slots as f32
-            - k_gap * max_slots.saturating_sub(1) as f32)
-            / max_slots as f32)
-            .max(12.0 * s);
-        let key_h = (25.0 * s * ui).min(key_w * 0.92).max(18.0 * s);
-        let row_count = active_rows.len();
+
+        // Build unified physical key geometry (QMK/VIA JSON x/y/w/h or fallback from rows)
+        let resolved_geom: Vec<PhysicalKey> =
+            if !kbd_keymap.geometry.is_empty() && kbd_keymap.geometry.len() >= active_key_count {
+                kbd_keymap.geometry[..active_key_count].to_vec()
+            } else {
+                let mut out = Vec::with_capacity(active_key_count);
+                let split_u = (kbd_keymap.split_gap / 28.0).clamp(0.0, 1.2);
+                for (r_idx, row) in active_rows.iter().enumerate() {
+                    let Some(&first_slot) = row.slots.first() else {
+                        continue;
+                    };
+                    let mut x = first_slot as f32;
+                    let mut prev_slot = first_slot;
+                    for (offset, &slot) in row.slots.iter().enumerate() {
+                        if offset > 0 {
+                            let skipped = slot.saturating_sub(prev_slot).saturating_sub(1);
+                            x += skipped as f32 * split_u.max(0.5);
+                        }
+                        out.push(PhysicalKey {
+                            x,
+                            y: r_idx as f32,
+                            w: 1.0,
+                            h: 1.0,
+                        });
+                        x += 1.0;
+                        prev_slot = slot;
+                    }
+                }
+                out
+            };
+
+        let total_u_w = resolved_geom
+            .iter()
+            .map(|k| k.x + k.w)
+            .fold(1.0_f32, f32::max);
+        let total_u_h = resolved_geom
+            .iter()
+            .map(|k| k.y + k.h)
+            .fold(1.0_f32, f32::max);
+
+        let plate_pad = 8.0 * s;
+        let usable_w = (inner_w - plate_pad * 2.0).max(120.0 * s);
+        let unit_px = (usable_w / total_u_w).clamp(13.0 * s, 32.0 * s);
+        let board_w = total_u_w * unit_px;
+        let board_h = total_u_h * unit_px;
+        let plate_w = (board_w + plate_pad * 2.0).min(inner_w);
+        let plate_h = board_h + plate_pad * 2.0;
+
         let kbd_grid_h = if layer_count > 0 {
-            kb_row_h + layer_btn_h + (10.0 * s) + (row_count as f32) * (key_h + k_gap)
+            kb_row_h + layer_btn_h + (10.0 * s) + plate_h
         } else {
             28.0 * s * ui
         };
@@ -392,141 +419,276 @@ pub(crate) fn draw_term_tab(
                     }
                 }
 
-                let grid_top = lb_y + layer_btn_h + (10.0 * s);
-                let grid_left = body_x + inner_pad;
+                let plate_top = lb_y + layer_btn_h + (10.0 * s);
+                let plate_left = body_x + inner_pad + (inner_w - plate_w) * 0.5;
+                let board_left = plate_left + (plate_w - board_w) * 0.5;
+                let board_top = plate_top + plate_pad;
                 let layer = &kbd_keymap.layers[active_layer_idx];
                 let layer_keys = &layer.keys;
-                let key_fs = (8.8 * s * ui).min(key_w * 0.36);
 
-                let accent_key_bg = [theme.accent[0], theme.accent[1], theme.accent[2], 0.22];
-                let dim_key_bg = [
-                    theme.bg_elevated[0],
-                    theme.bg_elevated[1],
-                    theme.bg_elevated[2],
-                    theme.bg_elevated[3] * 0.45,
+                // Recessed keyboard case & switch plate (VIA webapp style)
+                let plate_bg = [
+                    (theme.bg_base[0] * 0.45).clamp(0.0, 1.0),
+                    (theme.bg_base[1] * 0.45).clamp(0.0, 1.0),
+                    (theme.bg_base[2] * 0.48).clamp(0.0, 1.0),
+                    0.82,
                 ];
+                let plate_border = [
+                    theme.hairline_border[0],
+                    theme.hairline_border[1],
+                    theme.hairline_border[2],
+                    (theme.hairline_border[3] * 1.35).min(0.6),
+                ];
+                if let Some((rcy, rch)) = clip.clamp_rect(plate_top, plate_h) {
+                    ui_frame.surface(
+                        plate_left,
+                        rcy,
+                        plate_w,
+                        rch,
+                        9.0 * s,
+                        1.0 * s,
+                        plate_bg,
+                        plate_border,
+                        0.0,
+                        0.0,
+                    );
+                }
 
-                let draw_key =
-                    |ui_frame: &mut UiFrame<'_>, kx: f32, row: usize, raw_label: &str| {
-                        let display_label =
-                            if kbd_keymap.keyboard_id == "corne" && active_layer_idx == 1 {
-                                to_dubeolsik_label(raw_label)
-                            } else {
-                                raw_label.to_string()
-                            };
-                        let label = display_label.as_str();
-                        let ky = grid_top + (row as f32) * (key_h + k_gap);
-                        if !clip.intersects(ky, key_h) {
-                            return;
-                        }
-                        let is_empty = label == "·";
-                        let is_trns = label == "▽";
-                        let is_layer_key = (label.starts_with('L')
+                // Sculpted 3D keycap colorway (Alpha / Modifier / Accent / Dim)
+                let is_light =
+                    (theme.bg_base[0] + theme.bg_base[1] + theme.bg_base[2]) / 3.0 > 0.5;
+                let (alpha_skirt, alpha_top, mod_skirt, mod_top) = if is_light {
+                    (
+                        [0.74, 0.76, 0.80, 0.96],
+                        [0.94, 0.95, 0.97, 0.98],
+                        [0.64, 0.67, 0.73, 0.96],
+                        [0.82, 0.85, 0.89, 0.98],
+                    )
+                } else {
+                    (
+                        [0.09, 0.10, 0.12, 0.98],
+                        [0.18, 0.195, 0.23, 0.98],
+                        [0.065, 0.075, 0.10, 0.98],
+                        [0.135, 0.15, 0.19, 0.98],
+                    )
+                };
+                let accent_skirt = [
+                    theme.accent[0] * 0.42,
+                    theme.accent[1] * 0.42,
+                    theme.accent[2] * 0.42,
+                    0.95,
+                ];
+                let accent_top = [
+                    theme.accent[0] * 0.28 + alpha_top[0] * 0.72,
+                    theme.accent[1] * 0.28 + alpha_top[1] * 0.72,
+                    theme.accent[2] * 0.28 + alpha_top[2] * 0.72,
+                    0.98,
+                ];
+                let empty_bg = [alpha_skirt[0], alpha_skirt[1], alpha_skirt[2], 0.30];
+                let trns_bg = [alpha_skirt[0], alpha_skirt[1], alpha_skirt[2], 0.52];
+                let top_bevel = if is_light {
+                    [1.0, 1.0, 1.0, 0.55]
+                } else {
+                    [1.0, 1.0, 1.0, 0.08]
+                };
+
+                let cap_gap = (2.2 * s).min(unit_px * 0.09);
+                let base_fs = (unit_px * 0.34).clamp(7.0 * s, 11.0 * s * ui);
+
+                for (idx, geom) in resolved_geom.iter().enumerate() {
+                    let Some(raw_label) = layer_keys.get(idx) else {
+                        break;
+                    };
+                    let display_label =
+                        if kbd_keymap.keyboard_id == "corne" && active_layer_idx == 1 {
+                            to_dubeolsik_label(raw_label)
+                        } else {
+                            raw_label.to_string()
+                        };
+                    let label = display_label.as_str();
+
+                    let kx = board_left + geom.x * unit_px + cap_gap * 0.5;
+                    let ky = board_top + geom.y * unit_px + cap_gap * 0.5;
+                    let kw = (geom.w * unit_px - cap_gap).max(8.0 * s);
+                    let kh = (geom.h * unit_px - cap_gap).max(8.0 * s);
+                    if !clip.intersects(ky, kh) {
+                        continue;
+                    }
+
+                    let is_empty = label == "·";
+                    let is_trns = label == "▽";
+                    let is_accent = matches!(label, "Esc" | "Ent" | "Boot" | "TL↑" | "TL↓")
+                        || label.starts_with("MO(")
+                        || label.starts_with("TO(")
+                        || label.starts_with("DF(")
+                        || label.starts_with("TG(")
+                        || label.starts_with("OSL(")
+                        || label.starts_with("TT(")
+                        || (label.starts_with('L')
                             && label.len() == 2
                             && label.as_bytes()[1].is_ascii_digit())
-                            || label.contains("/L");
+                        || label.contains("/L");
+                    let is_mod = !is_accent
+                        && (matches!(
+                            label,
+                            "Sft"
+                                | "RSft"
+                                | "Ctl"
+                                | "RCtl"
+                                | "Alt"
+                                | "RAlt"
+                                | "LGui"
+                                | "RGui"
+                                | "Tab"
+                                | "Bsp"
+                                | "Del"
+                                | "Caps"
+                                | "Spc"
+                                | "Fn"
+                                | "한영"
+                                | "한영/Alt"
+                                | "↑"
+                                | "↓"
+                                | "←"
+                                | "→"
+                                | "Hom"
+                                | "End"
+                                | "PgU"
+                                | "PgD"
+                                | "Ins"
+                                | "PrtSc"
+                                | "Mute"
+                        ) || geom.w >= 1.25);
 
-                        let bg = if is_layer_key {
-                            accent_key_bg
-                        } else if is_empty {
-                            dim_key_bg
-                        } else {
-                            theme.bg_elevated
-                        };
-                        let fg = if is_layer_key {
-                            theme.text_accent
-                        } else if is_empty || is_trns {
-                            theme.text_secondary
-                        } else {
-                            theme.text_primary
-                        };
+                    let outer_r = (4.8 * s).min(kw * 0.22).min(kh * 0.22);
 
-                        if let Some((rcy, rch)) = clip.clamp_rect(ky, key_h) {
+                    if is_empty || is_trns {
+                        if let Some((rcy, rch)) = clip.clamp_rect(ky, kh) {
                             ui_frame.surface(
                                 kx,
                                 rcy,
-                                key_w,
+                                kw,
                                 rch,
-                                4.0 * s,
-                                0.0,
-                                bg,
+                                outer_r,
+                                0.5 * s,
+                                if is_empty { empty_bg } else { trns_bg },
                                 theme.hairline_border,
                                 0.0,
                                 0.0,
                             );
                         }
-                        ui_frame.texts.push(TextItem {
-                            spans: Vec::new(),
-                            text: label.to_string(),
-                            left: kx + (1.0 * s),
-                            top: ky + (key_h - key_fs * 1.25) * 0.5,
-                            width: key_w - (2.0 * s),
-                            height: key_h,
-                            font_size: key_fs,
-                            color: fg,
-                            bold: is_layer_key,
-                            align: TextAlign::Center,
-                            clip_y: Some([clip.top, clip.bottom]),
-                        });
-                    };
-
-                let mut key_idx = 0usize;
-                for (row_idx, row) in layer.rows.iter().enumerate() {
-                    let Some(&first_slot) = row.slots.first() else {
+                        if is_trns {
+                            ui_frame.texts.push(TextItem {
+                                spans: Vec::new(),
+                                text: label.to_string(),
+                                left: kx,
+                                top: ky + (kh - base_fs * 1.2) * 0.5,
+                                width: kw,
+                                height: kh,
+                                font_size: base_fs * 0.9,
+                                color: theme.text_secondary,
+                                bold: false,
+                                align: TextAlign::Center,
+                                clip_y: Some([clip.top, clip.bottom]),
+                            });
+                        }
                         continue;
-                    };
-                    let mut kx = grid_left + first_slot as f32 * (key_w + k_gap);
-                    let mut prev_slot = first_slot;
-                    for (offset, &slot) in row.slots.iter().enumerate() {
-                        if offset > 0 {
-                            let skipped = slot.saturating_sub(prev_slot).saturating_sub(1);
-                            kx += k_gap + skipped as f32 * gap_px;
-                        }
-                        if let Some(label) = layer_keys.get(key_idx) {
-                            draw_key(ui_frame, kx, row_idx, label);
-                        }
-                        key_idx += 1;
-                        kx += key_w;
-                        prev_slot = slot;
                     }
-                }
 
-                // 스플릿 키보드 중앙 구분선 (첫 번째 빈 슬롯 기준)
-                if gap_px > 0.0
-                    && let Some(row) = layer
-                        .rows
-                        .iter()
-                        .find(|row| row.slots.windows(2).any(|w| w[1] > w[0] + 1))
-                {
-                    let mut split_x = None;
-                    let mut kx = grid_left + row.slots[0] as f32 * (key_w + k_gap);
-                    let mut prev_slot = row.slots[0];
-                    for &slot in &row.slots[1..] {
-                        if slot > prev_slot + 1 {
-                            let skipped = slot - prev_slot - 1;
-                            split_x = Some(kx + key_w + (k_gap + skipped as f32 * gap_px) * 0.5);
-                            break;
-                        }
-                        kx += key_w + k_gap;
-                        prev_slot = slot;
+                    let (skirt_col, top_col, fg_col) = if is_accent {
+                        (accent_skirt, accent_top, theme.text_accent)
+                    } else if is_mod {
+                        (mod_skirt, mod_top, theme.text_secondary)
+                    } else {
+                        (alpha_skirt, alpha_top, theme.text_primary)
+                    };
+
+                    // Layer 1: Keycap outer skirt (3D sidewall / bottom shadow)
+                    if let Some((rcy, rch)) = clip.clamp_rect(ky, kh) {
+                        ui_frame.surface(
+                            kx,
+                            rcy,
+                            kw,
+                            rch,
+                            outer_r,
+                            0.75 * s,
+                            skirt_col,
+                            theme.hairline_border,
+                            0.0,
+                            0.0,
+                        );
                     }
-                    if let Some(div_x) = split_x {
-                        let div_h = row_count as f32 * (key_h + k_gap) - k_gap;
-                        if let Some((rcy, rch)) = clip.clamp_rect(grid_top, div_h) {
+
+                    // Layer 2: Keycap sculpted top dish (asymmetric inset: thin top, thicker bottom)
+                    let inset_x = (2.1 * s).min(kw * 0.14);
+                    let inset_top = (1.2 * s).min(kh * 0.09);
+                    let inset_bot = (3.4 * s).min(kh * 0.21);
+                    let top_x = kx + inset_x;
+                    let top_y = ky + inset_top;
+                    let top_w = (kw - inset_x * 2.0).max(4.0 * s);
+                    let top_h = (kh - inset_top - inset_bot).max(4.0 * s);
+                    let inner_r = (3.2 * s).min(top_w * 0.22).min(top_h * 0.22);
+
+                    if let Some((rcy, rch)) = clip.clamp_rect(top_y, top_h) {
+                        ui_frame.surface(
+                            top_x,
+                            rcy,
+                            top_w,
+                            rch,
+                            inner_r,
+                            0.6 * s,
+                            top_col,
+                            top_bevel,
+                            0.0,
+                            0.0,
+                        );
+                    }
+
+                    // Subtle homing bar on F and J keys (base layer)
+                    if active_layer_idx == 0 && (label == "F" || label == "J") {
+                        let bar_w = (top_w * 0.34).clamp(4.0 * s, 9.0 * s);
+                        let bar_h = (1.3 * s).max(1.0);
+                        let bar_x = top_x + (top_w - bar_w) * 0.5;
+                        let bar_y = top_y + top_h - bar_h - (1.8 * s);
+                        if let Some((rcy, rch)) = clip.clamp_rect(bar_y, bar_h) {
                             ui_frame.surface(
-                                div_x - 0.5 * s,
+                                bar_x,
                                 rcy,
-                                1.0 * s,
+                                bar_w,
                                 rch,
+                                bar_h * 0.5,
                                 0.0,
-                                0.0,
-                                theme.hairline_border,
+                                [
+                                    fg_col.r() as f32 / 255.0,
+                                    fg_col.g() as f32 / 255.0,
+                                    fg_col.b() as f32 / 255.0,
+                                    0.45,
+                                ],
                                 [0.0; 4],
                                 0.0,
                                 0.0,
                             );
                         }
                     }
+
+                    // Auto-fit legend font size inside keycap top surface
+                    let char_count = label.chars().count().max(1) as f32;
+                    let max_fs_for_width = (top_w - 2.0 * s) / (char_count * 0.62);
+                    let key_fs = base_fs.min(max_fs_for_width).clamp(6.0 * s, base_fs);
+
+                    ui_frame.texts.push(TextItem {
+                        spans: Vec::new(),
+                        text: label.to_string(),
+                        left: top_x,
+                        top: top_y + (top_h - key_fs * 1.22) * 0.5,
+                        width: top_w,
+                        height: top_h,
+                        font_size: key_fs,
+                        color: fg_col,
+                        bold: is_accent || (char_count <= 2.0 && !is_mod),
+                        align: TextAlign::Center,
+                        clip_y: Some([clip.top, clip.bottom]),
+                    });
                 }
             } else if clip.intersects(kbd_sy + inner_pad, 24.0 * s * ui) {
                 ui_frame.texts.push(TextItem {
