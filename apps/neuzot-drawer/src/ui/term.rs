@@ -157,10 +157,10 @@ pub(crate) fn draw_term_tab(
                 ClickAction::RefreshKbdKeymap,
             );
         }
-        cur_y += hdr_h + (6.0 * s);
+        cur_y += hdr_h + (14.0 * s);
 
-        let inner_pad = 0.0_f32;
-        let inner_w = avail_w.max(160.0 * s);
+        let inner_pad = 30.0 * s;
+        let inner_w = (avail_w - inner_pad * 2.0).max(160.0 * s);
         let active_rows = kbd_keymap
             .layers
             .get(active_layer_idx)
@@ -232,7 +232,7 @@ pub(crate) fn draw_term_tab(
         if clip.intersects(kbd_sy, kbd_card_h) {
             if layer_count > 0 {
                 let plate_top = kbd_sy;
-                let plate_left = body_x + (inner_w - plate_w) * 0.5;
+                let plate_left = body_x + inner_pad + (inner_w - plate_w) * 0.5;
                 let board_left = plate_left + (plate_w - board_w) * 0.5;
                 let board_top = plate_top + plate_pad;
                 let layer = &kbd_keymap.layers[active_layer_idx];
@@ -590,7 +590,7 @@ pub(crate) fn draw_term_tab(
                 });
             }
         }
-        cur_y += kbd_card_h + (16.0 * s);
+        cur_y += kbd_card_h + (30.0 * s);
     }
 
     // ── 2. 설정된 단축키 안내 (MangoWC bind.conf) + 인라인 검색 ──
