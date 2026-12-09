@@ -1,6 +1,6 @@
 use crate::renderer::{CapsuleInstance, IconItem, TextAlign, TextItem, TextSpan};
 use crate::state::{DomainState, TabId};
-use crate::ui::{self, ClickAction, HitBox, TextMeasurer, UiFrame};
+use crate::ui::{self, ButtonStyle, ClickAction, HitBox, TextMeasurer, UiFrame};
 
 pub(crate) struct TabDrawCtx<'a> {
     pub s: f32,
@@ -56,12 +56,25 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     let mut ui_frame = UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action)
         .with_hover_t(domain.drawer.anim_hover_t);
 
-    // ── Term 탭 (CLI 전용): 세션 바 + [ Find ] [ Restart ] ──
+    // ── Term 탭 (CLI 전용): Raycast-style minimal top strip ──
     {
+        let is_light_top = domain.theme.theme.is_light > 0.5;
+        let top_hairline = if is_light_top {
+            [0.0, 0.0, 0.0, 0.08]
+        } else {
+            [1.0, 1.0, 1.0, 0.08]
+        };
+        let ind_col = [
+            domain.theme.theme.accent[0],
+            domain.theme.theme.accent[1],
+            domain.theme.theme.accent[2],
+            0.95,
+        ];
         let sess_bar_y = body_y;
-        let sess_bar_h = 26.0 * s * ui;
-        let restart_w = 60.0 * s * ui;
-        let find_w = 46.0 * s * ui;
+        let sess_bar_h = 28.0 * s * ui;
+        let top_div_y = sess_bar_y + sess_bar_h + 3.0 * s;
+        let restart_w = 58.0 * s * ui;
+        let find_w = 44.0 * s * ui;
         let right_reserved = restart_w + find_w + 18.0 * s;
 
         let sessions = domain.kbd.term_snapshot.sessions.clone();
@@ -69,63 +82,52 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         let mut sx = body_x;
         for (idx, (title, alive)) in sessions.iter().enumerate() {
             let is_act = idx == active_sess;
-            let pill_w = 58.0 * s * ui;
+            let pill_w = 56.0 * s * ui;
             let close_w = if sessions.len() > 1 { 18.0 * s * ui } else { 0.0 };
             let total_w = pill_w + close_w;
             if sx + total_w > body_x + avail_w - right_reserved {
                 break;
             }
-            let bg = if is_act {
-                [0.14, 0.16, 0.13, 0.92]
-            } else {
-                [0.05, 0.06, 0.05, 0.72]
-            };
-            let border = if is_act {
-                [0.53, 0.59, 0.52, 0.55]
-            } else {
-                [0.33, 0.35, 0.31, 0.28]
-            };
-            ui_frame.surface(
-                sx,
-                sess_bar_y,
-                total_w,
-                sess_bar_h,
-                6.0 * s,
-                1.0 * s,
-                bg,
-                border,
-                0.0,
-                0.0,
-            );
             let label = if *alive {
                 title.clone()
             } else {
                 format!("{title}·")
             };
-            ui_frame.texts.push(TextItem {
-                spans: Vec::new(),
-                text: label,
-                left: sx + 6.0 * s,
-                top: sess_bar_y + (sess_bar_h - 11.0 * s * ui * 1.25) * 0.5,
-                width: (pill_w - 8.0 * s).max(20.0 * s),
-                height: sess_bar_h,
-                font_size: 11.0 * s * ui,
-                color: if is_act {
-                    glyphon::Color::rgb(240, 246, 255)
-                } else {
-                    glyphon::Color::rgb(160, 178, 208)
-                },
-                bold: is_act,
-                align: TextAlign::Left,
-                clip_y: None,
-            });
-            ui_frame.hitbox_px(
+            ui_frame.button_styled(
+                ButtonStyle::Ghost,
                 sx,
                 sess_bar_y,
                 pill_w,
                 sess_bar_h,
+                6.0 * s,
+                &label,
+                11.0 * s * ui,
+                if is_act {
+                    domain.theme.theme.text_accent
+                } else {
+                    domain.theme.theme.text_secondary
+                },
+                is_act,
+                false,
+                is_act,
                 ClickAction::TermSelectSession(idx),
             );
+            if is_act {
+                let ind_inset = 8.0 * s;
+                let ind_h = (2.0 * s).max(2.0);
+                ui_frame.surface(
+                    sx + ind_inset,
+                    top_div_y - ind_h + 1.0 * s,
+                    (total_w - ind_inset * 2.0).max(14.0 * s),
+                    ind_h,
+                    ind_h * 0.5,
+                    0.0,
+                    ind_col,
+                    ind_col,
+                    0.0,
+                    0.0,
+                );
+            }
             if sessions.len() > 1 {
                 ui_frame.texts.push(TextItem {
                     spans: Vec::new(),
@@ -135,7 +137,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                     width: close_w,
                     height: sess_bar_h,
                     font_size: 11.0 * s * ui,
-                    color: glyphon::Color::rgb(170, 190, 220),
+                    color: domain.theme.theme.text_secondary,
                     bold: false,
                     align: TextAlign::Center,
                     clip_y: None,
@@ -148,19 +150,21 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                     ClickAction::TermCloseSession(idx),
                 );
             }
-            sx += total_w + 5.0 * s;
+            sx += total_w + 4.0 * s;
         }
         // '+' new session button (up to 5 sessions)
         if sessions.len() < 5 {
             let plus_w = 24.0 * s * ui;
-            ui_frame.pill_button(
+            ui_frame.button_styled(
+                ButtonStyle::Ghost,
                 sx,
                 sess_bar_y,
                 plus_w,
                 sess_bar_h,
+                6.0 * s,
                 "+",
                 12.0 * s * ui,
-                glyphon::Color::rgb(210, 228, 255),
+                domain.theme.theme.text_secondary,
                 false,
                 false,
                 false,
@@ -169,7 +173,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         }
 
         let restart_x = body_x + avail_w - restart_w;
-        let find_x = restart_x - find_w - 5.0 * s;
+        let find_x = restart_x - find_w - 4.0 * s;
         if domain.kbd.term_snapshot.scrollback > 0 {
             let sb_text = format!("↑{}", domain.kbd.term_snapshot.scrollback);
             ui_frame.texts.push(TextItem {
@@ -186,35 +190,52 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 clip_y: None,
             });
         }
-        ui_frame.pill_button(
+        ui_frame.button_styled(
+            ButtonStyle::Ghost,
             find_x,
             sess_bar_y,
             find_w,
             sess_bar_h,
+            6.0 * s,
             "Find",
-            10.5 * s * ui,
+            11.0 * s * ui,
             if domain.kbd.term_search_open {
-                glyphon::Color::rgb(255, 244, 175)
+                domain.theme.theme.text_accent
             } else {
                 domain.theme.theme.text_secondary
             },
             domain.kbd.term_search_open,
-            domain.kbd.term_search_open,
             false,
+            domain.kbd.term_search_open,
             ClickAction::TermToggleSearch,
         );
-        ui_frame.pill_button(
+        ui_frame.button_styled(
+            ButtonStyle::Ghost,
             restart_x,
             sess_bar_y,
             restart_w,
             sess_bar_h,
+            6.0 * s,
             "Restart",
-            10.5 * s * ui,
+            11.0 * s * ui,
             domain.theme.theme.text_secondary,
             false,
             false,
             false,
             ClickAction::TermRestart,
+        );
+
+        ui_frame.surface(
+            body_x,
+            top_div_y,
+            avail_w,
+            1.0 * s,
+            0.0,
+            0.0,
+            top_hairline,
+            [0.0; 4],
+            0.0,
+            0.0,
         );
 
         let search_bar_h = if domain.kbd.term_search_open {
@@ -310,7 +331,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             );
         }
 
-        let term_y = sess_bar_y + sess_bar_h + 6.0 * s + if search_bar_h > 0.0 { search_bar_h + 5.0 * s } else { 0.0 };
+        let term_y = top_div_y + 8.0 * s + if search_bar_h > 0.0 { search_bar_h + 5.0 * s } else { 0.0 };
         let term_h = (body_y + body_h - term_y).max(80.0 * s);
         // Synced with ~/.config/kitty/kitty.conf (#000000 @ 0.88 opacity)
         let term_bg = if domain.theme.theme.is_light > 0.5 {

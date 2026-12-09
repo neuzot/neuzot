@@ -3,7 +3,7 @@ use crate::state::DomainState;
 use crate::state::kbd_state::SystemSubTab;
 use crate::theme;
 use crate::ui::tabs::TabDrawCtx;
-use crate::ui::{self, ClickAction, UiFrame};
+use crate::ui::{self, ButtonStyle, ClickAction, UiFrame};
 
 pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     let s = ctx.s;
@@ -17,35 +17,80 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
     let mut ui_frame = UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action)
         .with_hover_t(domain.drawer.anim_hover_t);
 
-    // ── System 서브메뉴 카테고리 바: [ Appearance ] [ Keyboard ] ... ──
-    let bar_h = 30.0 * s * ui;
+    // ── Raycast-style minimal top strip: Appearance  Keyboard (zero box clutter) ──
+    let is_light_top = domain.theme.theme.is_light > 0.5;
+    let top_hairline = if is_light_top {
+        [0.0, 0.0, 0.0, 0.08]
+    } else {
+        [1.0, 1.0, 1.0, 0.08]
+    };
+    let bar_h = 28.0 * s * ui;
+    let top_div_y = body_y + bar_h + 3.0 * s;
+    let ind_col = [
+        domain.theme.theme.accent[0],
+        domain.theme.theme.accent[1],
+        domain.theme.theme.accent[2],
+        0.95,
+    ];
+
     let mut cx = body_x;
     for sub in SystemSubTab::ALL {
         let active = domain.kbd.system_tab == sub;
         let label = sub.label();
-        let btn_w = ((label.chars().count() as f32) * 8.2 * s * ui + 24.0 * s).max(78.0 * s * ui);
-        ui_frame.pill_button(
+        let btn_w = ((label.chars().count() as f32 * 7.2) + 20.0).clamp(72.0, 128.0) * s * ui;
+        ui_frame.button_styled(
+            ButtonStyle::Ghost,
             cx,
             body_y,
             btn_w,
             bar_h,
+            6.0 * s,
             label,
-            11.5 * s * ui,
+            11.0 * s * ui,
             if active {
                 domain.theme.theme.text_accent
             } else {
                 domain.theme.theme.text_secondary
             },
             active,
-            active,
             false,
+            active,
             ClickAction::SetSystemSubTab(sub),
         );
-        cx += btn_w + 6.0 * s;
+        if active {
+            let ind_inset = 10.0 * s;
+            let ind_h = (2.0 * s).max(2.0);
+            ui_frame.surface(
+                cx + ind_inset,
+                top_div_y - ind_h + 1.0 * s,
+                (btn_w - ind_inset * 2.0).max(16.0 * s),
+                ind_h,
+                ind_h * 0.5,
+                0.0,
+                ind_col,
+                ind_col,
+                0.0,
+                0.0,
+            );
+        }
+        cx += btn_w + 4.0 * s;
     }
 
-    let sub_y = body_y + bar_h + 10.0 * s;
-    let sub_h = (body_h - bar_h - 10.0 * s).max(60.0 * s);
+    ui_frame.surface(
+        body_x,
+        top_div_y,
+        avail_w,
+        1.0 * s,
+        0.0,
+        0.0,
+        top_hairline,
+        [0.0; 4],
+        0.0,
+        0.0,
+    );
+
+    let sub_y = top_div_y + 8.0 * s;
+    let sub_h = (body_h - (bar_h + 12.0 * s)).max(60.0 * s);
 
     match domain.kbd.system_tab {
         SystemSubTab::Appearance => {
