@@ -1,9 +1,8 @@
-use crate::TERM_PRESETS;
 use crate::cheatsheet::KeybindSection;
 use crate::renderer::{TextAlign, TextItem};
 use crate::services::qmk_service::{KbdKeymapData, PhysicalKey};
 use crate::theme::Theme;
-use crate::ui::{ButtonStyle, ClickAction, UiFrame};
+use crate::ui::{ClickAction, UiFrame};
 
 struct ClipCtx {
     top: f32,
@@ -51,107 +50,7 @@ pub(crate) fn draw_term_tab(
     let sec_fs = 11.5 * s * ui;
 
     if !is_searching {
-        // ── 1. Kitty Terminal 히어로 카드 (고배율에서도 겹치지 않는 콘텐츠 기반 동적 높이) ──
-        let title_t_fs = 14.0 * s * ui;
-        let desc_t_fs = 11.5 * s * ui;
-        let btn_h = 34.0 * s * ui;
-        let title_top_off = 14.0 * s;
-        let desc_top_off = title_top_off + title_t_fs * 1.4 + 4.0 * s;
-        let desc_h = desc_t_fs * 1.45;
-        let btn_top_off = desc_top_off + desc_h + 12.0 * s;
-        let hero_h = btn_top_off + btn_h + 14.0 * s;
-        let sy = body_y + cur_y - scroll;
-        if let Some((cy, ch)) = clip.clamp_rect(sy, hero_h) {
-            ui_frame.surface(
-                body_x,
-                cy,
-                avail_w,
-                ch,
-                ui_frame.radius_lg,
-                1.0 * s,
-                glass_card_bg,
-                theme.hairline_border,
-                0.0,
-                0.0,
-            );
-        }
-        if clip.intersects(sy + title_top_off, title_t_fs * 1.4) {
-            ui_frame.texts.push(TextItem {
-                spans: Vec::new(),
-                text: "Kitty Terminal".to_string(),
-                left: body_x + (16.0 * s),
-                top: sy + title_top_off,
-                width: avail_w - (32.0 * s),
-                height: title_t_fs * 1.4,
-                font_size: title_t_fs,
-                color: theme.text_accent,
-                bold: true,
-                align: TextAlign::Left,
-                clip_y: Some([clip.top, clip.bottom]),
-            });
-        }
-        let desc_y = sy + desc_top_off;
-        if clip.intersects(desc_y, desc_h) {
-            ui_frame.texts.push(TextItem {
-                spans: Vec::new(),
-                text: "GPU 가속 Kitty 터미널을 실행합니다. (Enter 또는 버튼 클릭)".to_string(),
-                left: body_x + (16.0 * s),
-                top: desc_y,
-                width: avail_w - (32.0 * s),
-                height: desc_h,
-                font_size: desc_t_fs,
-                color: theme.text_secondary,
-                bold: false,
-                align: TextAlign::Left,
-                clip_y: Some([clip.top, clip.bottom]),
-            });
-        }
-
-        let btn_y = sy + btn_top_off;
-        let btn_w = avail_w - (32.0 * s);
-        let btn_x = body_x + (16.0 * s);
-        if clip.intersects(btn_y, btn_h) {
-            ui_frame.button_styled(
-                ButtonStyle::Primary,
-                btn_x,
-                btn_y,
-                btn_w,
-                btn_h,
-                btn_h * 0.5,
-                "Launch Kitty",
-                12.5 * s * ui,
-                theme.text_accent,
-                false,
-                false,
-                true,
-                ClickAction::LaunchKitty,
-            );
-        }
-        cur_y += hero_h + (14.0 * s);
-
-        // ── 2. Quick Presets (2열 그리드) ──
-        let preset_items: Vec<(usize, &'static str, &'static str)> = TERM_PRESETS
-            .iter()
-            .enumerate()
-            .map(|(idx, (t, d, _))| (idx, *t, *d))
-            .collect();
-        cur_y = draw_preset_grid(
-            ui_frame,
-            theme,
-            &clip,
-            "Quick Presets",
-            &preset_items,
-            s,
-            ui,
-            body_x,
-            body_y,
-            avail_w,
-            scroll,
-            cur_y,
-            glass_card_bg,
-        );
-
-        // ── 3. 키보드 키맵 (연결된 키보드 자동 감지) ──
+        // ── 1. 키보드 키맵 (연결된 키보드 자동 감지) ──
         let kbd_hdr_sy = body_y + cur_y - scroll;
         let edit_w = 50.0 * s * ui;
         let refresh_w = 62.0 * s * ui;
@@ -763,37 +662,9 @@ pub(crate) fn draw_term_tab(
             }
         }
         cur_y += kbd_card_h + (16.0 * s);
-    } else {
-        let matching_presets: Vec<(usize, &'static str, &'static str)> = TERM_PRESETS
-            .iter()
-            .enumerate()
-            .filter(|(_, (t, d, cmd))| {
-                t.to_lowercase().contains(&query_lower)
-                    || d.to_lowercase().contains(&query_lower)
-                    || cmd.to_lowercase().contains(&query_lower)
-            })
-            .map(|(idx, (t, d, _))| (idx, *t, *d))
-            .collect();
-        if !matching_presets.is_empty() {
-            cur_y = draw_preset_grid(
-                ui_frame,
-                theme,
-                &clip,
-                "Matching Presets",
-                &matching_presets,
-                s,
-                ui,
-                body_x,
-                body_y,
-                avail_w,
-                scroll,
-                cur_y,
-                glass_card_bg,
-            );
-        }
     }
 
-    // ── 4. 설정된 단축키 안내 (MangoWC bind.conf) ──
+    // ── 2. 설정된 단축키 안내 (MangoWC bind.conf) ──
     let sc_hdr_sy = body_y + cur_y - scroll;
     let hdr_btn_w = 88.0 * s * ui;
     let hdr_btn_h = 22.0 * s * ui;
@@ -1159,118 +1030,4 @@ fn to_dubeolsik_label(raw: &str) -> String {
         "M" => "ㅡ".to_string(),
         _ => raw.to_string(),
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_preset_grid(
-    ui_frame: &mut UiFrame<'_>,
-    theme: &Theme,
-    clip: &ClipCtx,
-    section_title: &str,
-    items: &[(usize, &str, &str)],
-    s: f32,
-    ui: f32,
-    body_x: f32,
-    body_y: f32,
-    avail_w: f32,
-    scroll: f32,
-    mut cur_y: f32,
-    glass_card_bg: [f32; 4],
-) -> f32 {
-    let sec_fs = 11.5 * s * ui;
-    let preset_sec_sy = body_y + cur_y - scroll;
-    if clip.intersects(preset_sec_sy, 22.0 * s * ui) {
-        ui_frame.texts.push(TextItem {
-            spans: Vec::new(),
-            text: section_title.to_string(),
-            left: body_x + (4.0 * s),
-            top: preset_sec_sy,
-            width: avail_w - (8.0 * s),
-            height: 22.0 * s * ui,
-            font_size: sec_fs,
-            color: theme.text_secondary,
-            bold: true,
-            align: TextAlign::Left,
-            clip_y: Some([clip.top, clip.bottom]),
-        });
-    }
-    cur_y += 24.0 * s * ui;
-
-    let col_gap = 10.0 * s;
-    let row_gap = 8.0 * s;
-    let card_w = (avail_w - col_gap) * 0.5;
-    let card_h = 56.0 * s * ui;
-    let card_title_fs = 12.5 * s * ui;
-    let card_desc_fs = 10.5 * s * ui;
-    let preset_rows = items.len().div_ceil(2);
-
-    for (pos, (orig_idx, title, desc)) in items.iter().enumerate() {
-        let col = pos % 2;
-        let row = pos / 2;
-        let cx = body_x + (col as f32) * (card_w + col_gap);
-        let cy = body_y + cur_y + (row as f32) * (card_h + row_gap) - scroll;
-        if !clip.intersects(cy, card_h) {
-            continue;
-        }
-        let act = ClickAction::LaunchTermPreset(*orig_idx);
-        let hov_f = ui_frame.hover_factor(act, false);
-        if let Some((rcy, rch)) = clip.clamp_rect(cy, card_h) {
-            ui_frame.surface(
-                cx,
-                rcy,
-                card_w,
-                rch,
-                ui_frame.radius_md,
-                1.0 * s,
-                glass_card_bg,
-                theme.hairline_border,
-                0.0,
-                hov_f,
-            );
-            ui_frame.hitbox_px(cx, rcy, card_w, rch, act);
-        }
-        ui_frame.texts.push(TextItem {
-            spans: Vec::new(),
-            text: (*title).to_string(),
-            left: cx + (12.0 * s),
-            top: cy + (10.0 * s),
-            width: card_w - (40.0 * s),
-            height: 18.0 * s * ui,
-            font_size: card_title_fs,
-            color: theme.text_primary,
-            bold: true,
-            align: TextAlign::Left,
-            clip_y: Some([clip.top, clip.bottom]),
-        });
-        ui_frame.texts.push(TextItem {
-            spans: Vec::new(),
-            text: "↵".to_string(),
-            left: cx + card_w - (26.0 * s),
-            top: cy + (10.0 * s),
-            width: 16.0 * s,
-            height: 18.0 * s * ui,
-            font_size: card_desc_fs,
-            color: theme.text_secondary,
-            bold: false,
-            align: TextAlign::Center,
-            clip_y: Some([clip.top, clip.bottom]),
-        });
-        ui_frame.texts.push(TextItem {
-            spans: Vec::new(),
-            text: (*desc).to_string(),
-            left: cx + (12.0 * s),
-            top: cy + (12.0 * s) + card_title_fs * 1.4,
-            width: card_w - (24.0 * s),
-            height: 16.0 * s * ui,
-            font_size: card_desc_fs,
-            color: theme.text_secondary,
-            bold: false,
-            align: TextAlign::Left,
-            clip_y: Some([clip.top, clip.bottom]),
-        });
-    }
-    cur_y
-        + (preset_rows as f32) * card_h
-        + ((preset_rows.saturating_sub(1)) as f32) * row_gap
-        + (16.0 * s)
 }

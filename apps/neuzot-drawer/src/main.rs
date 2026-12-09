@@ -70,23 +70,6 @@ use crate::state::{
 };
 use crate::wayland::WaylandHandles;
 
-pub(crate) const TERM_PRESETS: [(&str, &str, &str); 6] = [
-    ("btop", "시스템 모니터", "kitty -e btop"),
-    ("nvtop", "GPU 모니터", "kitty -e nvtop"),
-    (
-        "Tui typing",
-        "Corne 타이핑 연습",
-        "kitty -e $HOME/.local/bin/rice-type",
-    ),
-    (
-        "corne",
-        "QMK 빌드 · 플래싱",
-        "kitty -e $HOME/.local/src/KBD/corne47/flash.sh",
-    ),
-    ("power", "전원 메뉴", "wlogout"),
-    ("lazygit", "깃워크트리", "kitty -e lazygit"),
-];
-
 /// Event-loop state = pure `DomainState` + non-domain `ShellRuntime`.
 /// `reduce()` only receives `&mut DomainState`, so runtime handles cannot be
 /// mutated by reducer logic. Runtime handles are accessed via `state.runtime.*`.

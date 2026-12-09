@@ -1,4 +1,3 @@
-use crate::TERM_PRESETS;
 use crate::app::{AppCommand, PopupOption, SideEffect, SystemThemeOp};
 use crate::services::ai_backend::{AiEffort, AiModel, ChatMessage};
 use crate::services::qmk_service;
@@ -815,15 +814,6 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 argv: vec!["kitty".to_string()],
                 fallback_cmd: "kitty".to_string(),
             });
-        }
-        ClickAction::LaunchTermPreset(idx) => {
-            if let Some((_, _, cmd)) = TERM_PRESETS.get(idx) {
-                effects.push(SideEffect::SetDrawerFocus(false));
-                effects.push(SideEffect::LaunchApp {
-                    argv: Vec::new(),
-                    fallback_cmd: (*cmd).to_string(),
-                });
-            }
         }
         ClickAction::ClearTermSearch => {
             state.kbd.input.text.clear();

@@ -765,15 +765,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             .sum()
     } else {
         let ql = term_q_raw.trim().to_lowercase();
-        let preset_matches = crate::TERM_PRESETS
-            .iter()
-            .filter(|(t, d, cmd)| {
-                t.to_lowercase().contains(&ql)
-                    || d.to_lowercase().contains(&ql)
-                    || cmd.to_lowercase().contains(&ql)
-            })
-            .count();
-        let shortcut_matches: usize = domain
+        domain
             .kbd
             .cheatsheet_sections
             .iter()
@@ -794,8 +786,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                         .count()
                 }
             })
-            .sum();
-        preset_matches + shortcut_matches
+            .sum()
     };
     if !query_is_empty {
         let clr_w = 22.0 * s * ui;

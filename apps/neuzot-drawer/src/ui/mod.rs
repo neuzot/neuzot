@@ -121,7 +121,6 @@ pub enum ClickAction {
     TranslateHistoryPick(usize),
     TranslateHistoryPage(usize),
     LaunchKitty,
-    LaunchTermPreset(usize),
     ClearTermSearch,
     SetTermSubMode(bool),
     TermRestart,
