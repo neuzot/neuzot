@@ -315,19 +315,14 @@ pub(crate) fn draw_term_tab(
                 let layer = &kbd_keymap.layers[active_layer_idx];
                 let layer_keys = &layer.keys;
 
-                // Recessed keyboard case & switch plate (VIA webapp style)
-                let plate_bg = [
-                    (theme.bg_base[0] * 0.45).clamp(0.0, 1.0),
-                    (theme.bg_base[1] * 0.45).clamp(0.0, 1.0),
-                    (theme.bg_base[2] * 0.48).clamp(0.0, 1.0),
-                    0.82,
-                ];
-                let plate_border = [
-                    theme.hairline_border[0],
-                    theme.hairline_border[1],
-                    theme.hairline_border[2],
-                    (theme.hairline_border[3] * 1.35).min(0.6),
-                ];
+                // VIA screenshot-calibrated warm ivory bezel + warm dark espresso plate
+                use crate::theme::srgb_hex_to_linear;
+                let case_bezel_col = srgb_hex_to_linear(0xE8, 0xC4, 0xB8, 0.98);
+                let case_bezel_border = srgb_hex_to_linear(0xF2, 0xD8, 0xCE, 0.70);
+                let plate_bg = srgb_hex_to_linear(0x2F, 0x27, 0x25, 0.98);
+                let plate_border = srgb_hex_to_linear(0x1E, 0x19, 0x18, 0.90);
+
+                // Outer ivory housing frame
                 if let Some((rcy, rch)) = clip.clamp_rect(plate_top, plate_h) {
                     ui_frame.surface(
                         plate_left,
@@ -336,6 +331,24 @@ pub(crate) fn draw_term_tab(
                         rch,
                         9.0 * s,
                         1.0 * s,
+                        case_bezel_col,
+                        case_bezel_border,
+                        0.0,
+                        0.0,
+                    );
+                }
+                // Inner recessed switch plate inside ivory bezel
+                let bezel_t = (5.0 * s).min(plate_pad * 0.65);
+                if let Some((rcy, rch)) =
+                    clip.clamp_rect(plate_top + bezel_t, (plate_h - bezel_t * 2.0).max(4.0 * s))
+                {
+                    ui_frame.surface(
+                        plate_left + bezel_t,
+                        rcy,
+                        (plate_w - bezel_t * 2.0).max(4.0 * s),
+                        rch,
+                        5.5 * s,
+                        0.8 * s,
                         plate_bg,
                         plate_border,
                         0.0,
@@ -343,43 +356,23 @@ pub(crate) fn draw_term_tab(
                     );
                 }
 
-                // Sculpted 3D keycap colorway (Alpha / Modifier / Accent / Dim)
-                let is_light =
-                    (theme.bg_base[0] + theme.bg_base[1] + theme.bg_base[2]) / 3.0 > 0.5;
-                let (alpha_skirt, alpha_top, mod_skirt, mod_top) = if is_light {
-                    (
-                        [0.74, 0.76, 0.80, 0.96],
-                        [0.94, 0.95, 0.97, 0.98],
-                        [0.64, 0.67, 0.73, 0.96],
-                        [0.82, 0.85, 0.89, 0.98],
-                    )
-                } else {
-                    (
-                        [0.09, 0.10, 0.12, 0.98],
-                        [0.18, 0.195, 0.23, 0.98],
-                        [0.065, 0.075, 0.10, 0.98],
-                        [0.135, 0.15, 0.19, 0.98],
-                    )
-                };
-                let accent_skirt = [
-                    theme.accent[0] * 0.42,
-                    theme.accent[1] * 0.42,
-                    theme.accent[2] * 0.42,
-                    0.95,
-                ];
-                let accent_top = [
-                    theme.accent[0] * 0.28 + alpha_top[0] * 0.72,
-                    theme.accent[1] * 0.28 + alpha_top[1] * 0.72,
-                    theme.accent[2] * 0.28 + alpha_top[2] * 0.72,
-                    0.98,
-                ];
-                let empty_bg = [alpha_skirt[0], alpha_skirt[1], alpha_skirt[2], 0.30];
-                let trns_bg = [alpha_skirt[0], alpha_skirt[1], alpha_skirt[2], 0.52];
-                let top_bevel = if is_light {
-                    [1.0, 1.0, 1.0, 0.55]
-                } else {
-                    [1.0, 1.0, 1.0, 0.08]
-                };
+                // Warm charcoal sculpted keycap palette (zero blue/purple tint)
+                let alpha_skirt = srgb_hex_to_linear(0x28, 0x25, 0x25, 0.98);
+                let alpha_top = srgb_hex_to_linear(0x3B, 0x37, 0x37, 0.98);
+                let mod_skirt = srgb_hex_to_linear(0x22, 0x20, 0x20, 0.98);
+                let mod_top = srgb_hex_to_linear(0x32, 0x2F, 0x2F, 0.98);
+                let accent_skirt = srgb_hex_to_linear(0xBA, 0x9D, 0x93, 0.98);
+                let accent_top = srgb_hex_to_linear(0xE8, 0xC4, 0xB8, 0.98);
+                let empty_bg = srgb_hex_to_linear(0x28, 0x22, 0x20, 0.55);
+                let trns_bg = srgb_hex_to_linear(0x31, 0x2B, 0x29, 0.72);
+                let skirt_border = srgb_hex_to_linear(0x1B, 0x18, 0x18, 0.85);
+                let top_bevel = srgb_hex_to_linear(0x52, 0x4D, 0x4C, 0.45);
+                let accent_bevel = srgb_hex_to_linear(0xF6, 0xE2, 0xDA, 0.55);
+
+                let legend_ivory = glyphon::Color::rgb(232, 196, 184);
+                let legend_mod = glyphon::Color::rgb(218, 184, 173);
+                let legend_dark = glyphon::Color::rgb(47, 39, 37);
+                let legend_trns = glyphon::Color::rgb(156, 134, 127);
 
                 let cap_gap = (2.2 * s).min(unit_px * 0.09);
                 let base_fs = (unit_px * 0.34).clamp(7.0 * s, 11.0 * s * ui);
@@ -404,9 +397,47 @@ pub(crate) fn draw_term_tab(
                         continue;
                     }
 
+                    // GMK70 top-left rotary encoder knob (round ivory metal dial)
+                    if kbd_keymap.keyboard_id == "gmk70" && idx == 0 {
+                        let knob_d = kw.min(kh);
+                        let knob_x = kx + (kw - knob_d) * 0.5;
+                        let knob_y = ky + (kh - knob_d) * 0.5;
+                        if let Some((rcy, rch)) = clip.clamp_rect(knob_y, knob_d) {
+                            ui_frame.surface(
+                                knob_x,
+                                rcy,
+                                knob_d,
+                                rch,
+                                knob_d * 0.5,
+                                1.0 * s,
+                                accent_skirt,
+                                skirt_border,
+                                0.0,
+                                0.0,
+                            );
+                        }
+                        let inner_d = (knob_d - 3.6 * s).max(6.0 * s);
+                        let inner_off = (knob_d - inner_d) * 0.5;
+                        if let Some((rcy, rch)) = clip.clamp_rect(knob_y + inner_off, inner_d) {
+                            ui_frame.surface(
+                                knob_x + inner_off,
+                                rcy,
+                                inner_d,
+                                rch,
+                                inner_d * 0.5,
+                                0.8 * s,
+                                accent_top,
+                                accent_bevel,
+                                0.0,
+                                0.0,
+                            );
+                        }
+                        continue;
+                    }
+
                     let is_empty = label == "·";
                     let is_trns = label == "▽";
-                    let is_accent = matches!(label, "Esc" | "Ent" | "Boot" | "TL↑" | "TL↓")
+                    let is_accent = matches!(label, "Boot" | "TL↑" | "TL↓")
                         || label.starts_with("MO(")
                         || label.starts_with("TO(")
                         || label.starts_with("DF(")
@@ -420,7 +451,9 @@ pub(crate) fn draw_term_tab(
                     let is_mod = !is_accent
                         && (matches!(
                             label,
-                            "Sft"
+                            "Esc"
+                                | "Ent"
+                                | "Sft"
                                 | "RSft"
                                 | "Ctl"
                                 | "RCtl"
@@ -461,7 +494,7 @@ pub(crate) fn draw_term_tab(
                                 outer_r,
                                 0.5 * s,
                                 if is_empty { empty_bg } else { trns_bg },
-                                theme.hairline_border,
+                                skirt_border,
                                 0.0,
                                 0.0,
                             );
@@ -475,7 +508,7 @@ pub(crate) fn draw_term_tab(
                                 width: kw,
                                 height: kh,
                                 font_size: base_fs * 0.9,
-                                color: theme.text_secondary,
+                                color: legend_trns,
                                 bold: false,
                                 align: TextAlign::Center,
                                 clip_y: Some([clip.top, clip.bottom]),
@@ -484,12 +517,12 @@ pub(crate) fn draw_term_tab(
                         continue;
                     }
 
-                    let (skirt_col, top_col, fg_col) = if is_accent {
-                        (accent_skirt, accent_top, theme.text_accent)
+                    let (skirt_col, top_col, bevel_col, fg_col) = if is_accent {
+                        (accent_skirt, accent_top, accent_bevel, legend_dark)
                     } else if is_mod {
-                        (mod_skirt, mod_top, theme.text_secondary)
+                        (mod_skirt, mod_top, top_bevel, legend_mod)
                     } else {
-                        (alpha_skirt, alpha_top, theme.text_primary)
+                        (alpha_skirt, alpha_top, top_bevel, legend_ivory)
                     };
 
                     // Layer 1: Keycap outer skirt (3D sidewall / bottom shadow)
@@ -502,7 +535,7 @@ pub(crate) fn draw_term_tab(
                             outer_r,
                             0.75 * s,
                             skirt_col,
-                            theme.hairline_border,
+                            skirt_border,
                             0.0,
                             0.0,
                         );
@@ -527,7 +560,7 @@ pub(crate) fn draw_term_tab(
                             inner_r,
                             0.6 * s,
                             top_col,
-                            top_bevel,
+                            bevel_col,
                             0.0,
                             0.0,
                         );
