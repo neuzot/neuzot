@@ -21,6 +21,19 @@ impl ClipCtx {
     }
 }
 
+pub(crate) struct TermSearchCtx<'a> {
+    pub raw_text: &'a str,
+    pub cursor_byte: usize,
+    pub ime_preedit: &'a str,
+    pub focused: bool,
+    pub cursor_vis: bool,
+    pub cursor_bar_col: [f32; 4],
+    pub measurer: &'a mut dyn crate::renderer::TextMeasurer,
+    pub active_input_box: &'a mut Option<(f32, f32, f32, f32, f32)>,
+    pub desired_ime_rect: &'a mut Option<[f32; 4]>,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_term_tab(
     ui_frame: &mut UiFrame<'_>,
     theme: &Theme,
@@ -28,7 +41,7 @@ pub(crate) fn draw_term_tab(
     kbd_layer: usize,
     kbd_hangul: bool,
     cheatsheet_sections: &[KeybindSection],
-    term_query: &str,
+    search_ctx: TermSearchCtx<'_>,
     term_scroll: &mut f32,
     term_max_scroll: &mut f32,
     s: f32,
@@ -45,7 +58,18 @@ pub(crate) fn draw_term_tab(
     };
     let scroll = *term_scroll;
     let mut cur_y = 0.0_f32;
-    let query_lower = term_query.trim().to_lowercase();
+    let term_q_raw = if !search_ctx.ime_preedit.is_empty() {
+        rice_input::format_input_text(
+            search_ctx.raw_text,
+            search_ctx.cursor_byte,
+            search_ctx.ime_preedit,
+        )
+        .0
+    } else {
+        search_ctx.raw_text.to_string()
+    };
+    let query_is_empty = search_ctx.raw_text.is_empty() && search_ctx.ime_preedit.is_empty();
+    let query_lower = term_q_raw.trim().to_lowercase();
     let is_searching = !query_lower.is_empty();
     let sec_fs = 11.5 * s * ui;
 
@@ -664,41 +688,7 @@ pub(crate) fn draw_term_tab(
         cur_y += kbd_card_h + (16.0 * s);
     }
 
-    // ── 2. 설정된 단축키 안내 (MangoWC bind.conf) ──
-    let sc_hdr_sy = body_y + cur_y - scroll;
-    let hdr_btn_w = 88.0 * s * ui;
-    let hdr_btn_h = 22.0 * s * ui;
-    if clip.intersects(sc_hdr_sy, hdr_btn_h) {
-        let sc_title_w = (avail_w - hdr_btn_w - (12.0 * s)).max(80.0 * s);
-        ui_frame.texts.push(TextItem {
-            spans: Vec::new(),
-            text: truncate_to_width("Configured Shortcuts (MangoWC)", sc_title_w, sec_fs),
-            left: body_x + (4.0 * s),
-            top: sc_hdr_sy + (2.0 * s),
-            width: sc_title_w,
-            height: hdr_btn_h,
-            font_size: sec_fs,
-            color: theme.text_accent,
-            bold: true,
-            align: TextAlign::Left,
-            clip_y: Some([clip.top, clip.bottom]),
-        });
-        ui_frame.pill_button(
-            body_x + avail_w - hdr_btn_w,
-            sc_hdr_sy,
-            hdr_btn_w,
-            hdr_btn_h,
-            "전체 보기 ↗",
-            10.0 * s * ui,
-            theme.text_primary,
-            false,
-            false,
-            true,
-            ClickAction::MenuKeybinds,
-        );
-    }
-    cur_y += hdr_btn_h + (8.0 * s);
-
+    // ── 2. 설정된 단축키 안내 (MangoWC bind.conf) + 인라인 검색 ──
     let filtered_sections: Vec<KeybindSection> = if !is_searching {
         cheatsheet_sections.to_vec()
     } else {
@@ -733,12 +723,158 @@ pub(crate) fn draw_term_tab(
             })
             .collect()
     };
+    let total_matches: usize = filtered_sections.iter().map(|sec| sec.items.len()).sum();
+
+    let sc_hdr_sy = body_y + cur_y - scroll;
+    let search_h = 26.0 * s * ui;
+    let search_fs = 11.0 * s * ui;
+    let search_w = (avail_w * 0.54).clamp(150.0 * s, 260.0 * s);
+    let search_x = body_x + avail_w - search_w;
+    let count_w = 40.0 * s;
+    let clr_w = if query_is_empty { 0.0 } else { 18.0 * s * ui };
+    let search_text_left = search_x + (10.0 * s);
+    let search_text_top = sc_hdr_sy + (search_h - search_fs * 1.25) * 0.5;
+    let search_text_w = (search_w - count_w - clr_w - 18.0 * s).max(48.0 * s);
+
+    *search_ctx.active_input_box = Some((
+        search_text_left,
+        search_text_top,
+        search_text_w,
+        search_h,
+        search_fs,
+    ));
+
+    let (search_text, search_cursor_byte) = if query_is_empty {
+        ("단축키 검색...".to_string(), 0)
+    } else {
+        rice_input::format_input_text(
+            search_ctx.raw_text,
+            search_ctx.cursor_byte,
+            search_ctx.ime_preedit,
+        )
+    };
+    let (term_cx, term_cy) = if query_is_empty {
+        (-2.0 * s, 0.0)
+    } else {
+        search_ctx.measurer.measure_cursor_offset(
+            &search_text,
+            search_cursor_byte,
+            search_text_w,
+            search_h,
+            search_fs,
+        )
+    };
+    *search_ctx.desired_ime_rect = Some([
+        search_text_left + term_cx.max(0.0),
+        search_text_top + term_cy,
+        2.0 * s,
+        search_fs * 1.25,
+    ]);
+
+    if clip.intersects(sc_hdr_sy, search_h) {
+        let sc_title_w = (avail_w - search_w - (10.0 * s)).max(60.0 * s);
+        ui_frame.texts.push(TextItem {
+            spans: Vec::new(),
+            text: truncate_to_width("Configured Shortcuts", sc_title_w, sec_fs),
+            left: body_x + (4.0 * s),
+            top: sc_hdr_sy + (search_h - sec_fs * 1.25) * 0.5,
+            width: sc_title_w,
+            height: search_h,
+            font_size: sec_fs,
+            color: theme.text_accent,
+            bold: true,
+            align: TextAlign::Left,
+            clip_y: Some([clip.top, clip.bottom]),
+        });
+
+        if let Some((rcy, rch)) = clip.clamp_rect(sc_hdr_sy, search_h) {
+            ui_frame.surface(
+                search_x,
+                rcy,
+                search_w,
+                rch,
+                search_h * 0.45,
+                1.0 * s,
+                glass_card_bg,
+                theme.hairline_border,
+                0.0,
+                0.0,
+            );
+        }
+        if search_ctx.focused && (search_ctx.cursor_vis || !search_ctx.ime_preedit.is_empty()) {
+            let cy = search_text_top + term_cy + search_fs * 0.08;
+            let ch = search_fs * 1.15;
+            if let Some((rcy, rch)) = clip.clamp_rect(cy, ch) {
+                ui_frame.surface(
+                    search_text_left + term_cx,
+                    rcy,
+                    1.5 * s,
+                    rch,
+                    0.5 * s,
+                    0.0,
+                    search_ctx.cursor_bar_col,
+                    search_ctx.cursor_bar_col,
+                    0.0,
+                    0.0,
+                );
+            }
+        }
+        ui_frame.texts.push(TextItem {
+            spans: Vec::new(),
+            text: search_text,
+            left: search_text_left,
+            top: search_text_top,
+            width: search_text_w,
+            height: search_h,
+            font_size: search_fs,
+            color: if query_is_empty {
+                theme.text_secondary
+            } else {
+                theme.text_primary
+            },
+            bold: false,
+            align: TextAlign::Left,
+            clip_y: Some([clip.top, clip.bottom]),
+        });
+        if !query_is_empty {
+            let clr_h = 18.0 * s * ui;
+            let clr_x = search_x + search_w - count_w - clr_w - 4.0 * s;
+            let clr_y = sc_hdr_sy + (search_h - clr_h) * 0.5;
+            ui_frame.pill_button(
+                clr_x,
+                clr_y,
+                clr_w,
+                clr_h,
+                "×",
+                10.5 * s * ui,
+                theme.text_secondary,
+                false,
+                false,
+                true,
+                ClickAction::ClearTermSearch,
+            );
+        }
+        ui_frame.texts.push(TextItem {
+            spans: Vec::new(),
+            text: format!("{total_matches}개"),
+            left: search_x + search_w - count_w - 4.0 * s,
+            top: sc_hdr_sy + (search_h - 10.0 * s * ui * 1.25) * 0.5,
+            width: count_w,
+            height: search_h,
+            font_size: 10.0 * s * ui,
+            color: theme.text_secondary,
+            bold: false,
+            align: TextAlign::Center,
+            clip_y: Some([clip.top, clip.bottom]),
+        });
+    }
+    cur_y += search_h + (8.0 * s);
 
     if filtered_sections.is_empty() {
         let empty_sy = body_y + cur_y - scroll;
         if clip.intersects(empty_sy, 24.0 * s * ui) {
             let empty_msg = if is_searching {
-                format!("'{term_query}'에 해당하는 단축키가 없습니다.")
+                format!("'{term_q_raw}'에 해당하는 단축키가 없습니다.")
             } else {
                 "설정된 단축키(mango/bind.conf)가 없습니다.".to_string()
             };

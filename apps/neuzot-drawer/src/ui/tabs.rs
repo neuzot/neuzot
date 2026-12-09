@@ -671,158 +671,6 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     let body_y = body_y + bar_h + 10.0 * s;
     let body_h = (body_h - bar_h - 10.0 * s).max(60.0 * s);
 
-    let search_h = 38.0 * s * ui;
-    let search_fs = 13.0 * s * ui;
-    ui_frame.surface(
-        body_x,
-        body_y,
-        avail_w,
-        search_h,
-        ui_frame.radius_md,
-        0.0,
-        glass_card_bg,
-        domain.theme.theme.hairline_border,
-        0.0,
-        0.0,
-    );
-    let term_q_raw = if !ime_preedit.is_empty() {
-        rice_input::format_input_text(&domain.kbd.input.text, domain.kbd.input.cursor, ime_preedit)
-            .0
-    } else {
-        domain.kbd.input.text.clone()
-    };
-    let query_is_empty = domain.kbd.input.text.is_empty() && ime_preedit.is_empty();
-    let search_text_top = body_y + (search_h - search_fs * 1.25) * 0.5;
-    let count_w = 64.0 * s;
-    let search_text_left = body_x + (12.0 * s);
-    let search_text_w = (avail_w - count_w - 24.0 * s).max(60.0 * s);
-    domain.drawer.active_input_box = Some((
-        search_text_left,
-        search_text_top,
-        search_text_w,
-        search_h,
-        search_fs,
-    ));
-    let (search_text, search_cursor_byte) = if query_is_empty {
-        ("프리셋 · 단축키 검색... (예: btop, Super, resize)".to_string(), 0)
-    } else {
-        rice_input::format_input_text(&domain.kbd.input.text, domain.kbd.input.cursor, ime_preedit)
-    };
-    let (term_cx, term_cy) = if query_is_empty {
-        (-3.0 * s, 0.0)
-    } else {
-        measurer.measure_cursor_offset(
-            &search_text,
-            search_cursor_byte,
-            search_text_w,
-            search_h,
-            search_fs,
-        )
-    };
-    *desired_ime_rect_ref = Some([
-        search_text_left + term_cx.max(0.0),
-        search_text_top + term_cy,
-        2.0 * s,
-        search_fs * 1.25,
-    ]);
-    if focused && (cursor_vis || !ime_preedit.is_empty()) {
-        ui_frame.surface(
-            search_text_left + term_cx,
-            search_text_top + term_cy + search_fs * 0.08,
-            1.5 * s,
-            search_fs * 1.15,
-            0.5 * s,
-            0.0,
-            cursor_bar_col,
-            cursor_bar_col,
-            0.0,
-            0.0,
-        );
-    }
-    ui_frame.texts.push(TextItem {
-        spans: Vec::new(),
-        text: search_text,
-        left: search_text_left,
-        top: search_text_top,
-        width: search_text_w,
-        height: search_h,
-        font_size: search_fs,
-        color: if query_is_empty {
-            domain.theme.theme.text_secondary
-        } else {
-            domain.theme.theme.text_primary
-        },
-        bold: false,
-        align: TextAlign::Left,
-        clip_y: None,
-    });
-    let total_matches: usize = if query_is_empty {
-        domain
-            .kbd
-            .cheatsheet_sections
-            .iter()
-            .map(|sec| sec.items.len())
-            .sum()
-    } else {
-        let ql = term_q_raw.trim().to_lowercase();
-        domain
-            .kbd
-            .cheatsheet_sections
-            .iter()
-            .map(|sec| {
-                if sec.title.to_lowercase().contains(&ql) {
-                    sec.items.len()
-                } else {
-                    sec.items
-                        .iter()
-                        .filter(|it| {
-                            it.combo.to_lowercase().contains(&ql)
-                                || it.desc.to_lowercase().contains(&ql)
-                                || it
-                                    .qmk_hint
-                                    .as_deref()
-                                    .is_some_and(|h| h.to_lowercase().contains(&ql))
-                        })
-                        .count()
-                }
-            })
-            .sum()
-    };
-    if !query_is_empty {
-        let clr_w = 22.0 * s * ui;
-        let clr_h = 22.0 * s * ui;
-        let clr_x = body_x + avail_w - count_w - clr_w - 14.0 * s;
-        let clr_y = body_y + (search_h - clr_h) * 0.5;
-        ui_frame.pill_button(
-            clr_x,
-            clr_y,
-            clr_w,
-            clr_h,
-            "×",
-            12.0 * s * ui,
-            domain.theme.theme.text_secondary,
-            false,
-            false,
-            true,
-            ClickAction::ClearTermSearch,
-        );
-    }
-    ui_frame.texts.push(TextItem {
-        spans: Vec::new(),
-        text: format!("{total_matches}개"),
-        left: body_x + avail_w - count_w - 8.0 * s,
-        top: search_text_top + 1.0 * s,
-        width: count_w,
-        height: search_h,
-        font_size: 11.0 * s * ui,
-        color: domain.theme.theme.text_secondary,
-        bold: false,
-        align: TextAlign::Center,
-        clip_y: None,
-    });
-
-    let sub_y = body_y + search_h + (12.0 * s);
-    let sub_h = (body_h - search_h - (12.0 * s)).max(60.0 * s);
     ui::term::draw_term_tab(
         &mut ui_frame,
         &domain.theme.theme,
@@ -830,15 +678,25 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         domain.kbd.layer,
         domain.kbd.hangul,
         &domain.kbd.cheatsheet_sections,
-        &term_q_raw,
+        ui::term::TermSearchCtx {
+            raw_text: &domain.kbd.input.text,
+            cursor_byte: domain.kbd.input.cursor,
+            ime_preedit,
+            focused,
+            cursor_vis,
+            cursor_bar_col,
+            measurer,
+            active_input_box: &mut domain.drawer.active_input_box,
+            desired_ime_rect: desired_ime_rect_ref,
+        },
         &mut domain.kbd.term_scroll,
         &mut domain.kbd.term_max_scroll,
         s,
         ui,
         body_x,
-        sub_y,
+        body_y,
         avail_w,
-        sub_h,
+        body_h,
         glass_card_bg,
     );
     capsules.extend(ui_frame.capsules.drain(..));
