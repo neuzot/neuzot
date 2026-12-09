@@ -45,6 +45,7 @@ pub struct PhysicalKey {
 
 #[derive(Debug, Clone, Default)]
 pub struct KbdKeymapData {
+    #[allow(dead_code)]
     pub source: String,
     pub keyboard_id: String,
     pub keymap_path: PathBuf,

@@ -81,27 +81,8 @@ pub(crate) fn draw_term_tab(
         let hangul_w = 48.0 * s * ui;
         let hdr_gap = 5.0 * s;
         let refresh_h = 20.0 * s * ui;
-        let kbd_title = if kbd_keymap.source.is_empty() {
-            "Keyboard Keymap".to_string()
-        } else {
-            format!("Keymap ({})", kbd_keymap.source)
-        };
         if clip.intersects(kbd_hdr_sy, 22.0 * s * ui) {
             let btns_w = edit_w + refresh_w + hangul_w + hdr_gap * 2.0;
-            let kbd_title_w = (avail_w - btns_w - (8.0 * s)).max(60.0 * s);
-            ui_frame.texts.push(TextItem {
-                spans: Vec::new(),
-                text: truncate_to_width(&kbd_title, kbd_title_w, sec_fs),
-                left: body_x + (4.0 * s),
-                top: kbd_hdr_sy,
-                width: kbd_title_w,
-                height: 22.0 * s * ui,
-                font_size: sec_fs,
-                color: theme.text_accent,
-                bold: true,
-                align: TextAlign::Left,
-                clip_y: Some([clip.top, clip.bottom]),
-            });
             let mode_label = if kbd_hangul { "한글" } else { "EN" };
             let edit_x = body_x + avail_w - btns_w;
             ui_frame.pill_button(

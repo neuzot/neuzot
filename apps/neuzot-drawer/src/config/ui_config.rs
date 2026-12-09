@@ -108,7 +108,7 @@ impl Default for UiConfig {
             user_bubble_ratio: 0.78,
             output_radius: 14.0,
             chat_margin_y: 10.0,
-            drawer_bg_alpha: 0.68,
+            drawer_bg_alpha: 0.90,
             chat_bg_alpha: 0.88,
             input_bg_alpha: 0.45,
             output_bg_alpha: 0.42,
