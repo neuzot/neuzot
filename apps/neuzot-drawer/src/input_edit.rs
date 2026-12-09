@@ -45,7 +45,7 @@ impl AppState {
     }
 
     pub(crate) fn push_undo_snapshot(&mut self) {
-        if self.domain.drawer.active_tab != TabId::Term
+        if !matches!(self.domain.drawer.active_tab, TabId::Term | TabId::System)
             && let Some(b) = self.active_input_buf_mut()
         {
             b.push_undo();
@@ -54,7 +54,7 @@ impl AppState {
 
     pub(crate) fn undo_active_input(&mut self) -> bool {
         let tab = self.domain.drawer.active_tab;
-        if tab == TabId::Term {
+        if matches!(tab, TabId::Term | TabId::System) {
             return false;
         }
         let Some(buf) = self.domain.active_input_mut() else {
@@ -73,7 +73,7 @@ impl AppState {
 
     pub(crate) fn redo_active_input(&mut self) -> bool {
         let tab = self.domain.drawer.active_tab;
-        if tab == TabId::Term {
+        if matches!(tab, TabId::Term | TabId::System) {
             return false;
         }
         let Some(buf) = self.domain.active_input_mut() else {

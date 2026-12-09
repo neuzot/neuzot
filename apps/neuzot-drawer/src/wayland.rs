@@ -27,7 +27,6 @@ use wayland_protocols::wp::text_input::zv3::client::{
 };
 
 use crate::app::{AppCommand, ClipboardRequestKind, PopupOption};
-use crate::apps::launch_app_with_fallback;
 use crate::renderer::GlassRenderer;
 use crate::services::process::copy_to_clipboard;
 use crate::state::TabId;
@@ -1049,7 +1048,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                                 state.domain.drawer.dirty = true;
                             }
                         }
-                        TabId::Term => {
+                        TabId::Term | TabId::System => {
                             let step = 48.0 * (state.domain.drawer.scale.max(1) as f32);
                             state.domain.kbd.term_scroll =
                                 (state.domain.kbd.term_scroll - step).max(0.0);
@@ -1082,7 +1081,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                             state.domain.apps.selected = state.domain.apps.selected.saturating_add(step);
                             state.domain.drawer.dirty = true;
                         }
-                        TabId::Term => {
+                        TabId::Term | TabId::System => {
                             let step = 48.0 * (state.domain.drawer.scale.max(1) as f32);
                             state.domain.kbd.term_scroll = (state.domain.kbd.term_scroll + step)
                                 .min(state.domain.kbd.term_max_scroll);
@@ -1172,13 +1171,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                             state.disarm_submit();
                             state.launch_selected_app();
                         }
-                        TabId::Term => {
+                        TabId::Term | TabId::System => {
                             state.disarm_submit();
-                            state.set_drawer_focus(false);
-                            launch_app_with_fallback(
-                                Some(&["kitty".to_string()]),
-                                Some("kitty"),
-                            );
                         }
                     },
                     14 => {
@@ -1458,7 +1452,7 @@ impl PointerHandler for AppState {
                             let in_scroll = match self.domain.drawer.active_tab {
                                 TabId::Ai => self.domain.ai.input_scroll,
                                 TabId::Translate => self.domain.translate.input_scroll,
-                                TabId::Apps | TabId::Term => 0.0,
+                                TabId::Apps | TabId::Term | TabId::System => 0.0,
                             };
                             dragged_pos = Some(renderer.hit_test_cursor(
                                 buf_copy,
@@ -1697,7 +1691,7 @@ impl PointerHandler for AppState {
                         let in_scroll = match self.domain.drawer.active_tab {
                             TabId::Ai => self.domain.ai.input_scroll,
                             TabId::Translate => self.domain.translate.input_scroll,
-                            TabId::Apps | TabId::Term => 0.0,
+                            TabId::Apps | TabId::Term | TabId::System => 0.0,
                         };
                         let byte_pos = self
                             .runtime

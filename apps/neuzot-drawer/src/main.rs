@@ -126,9 +126,7 @@ impl AppState {
         if self.domain.drawer.active_tab == TabId::Translate {
             self.maybe_autoload_primary_translate();
         }
-        if self.domain.drawer.active_tab == TabId::Term
-            && self.domain.kbd.term_mode == state::kbd_state::TermSubMode::Cli
-        {
+        if self.domain.drawer.active_tab == TabId::Term {
             let (cols, rows) = self.domain.kbd.desired_term_grid;
             self.runtime.term_pty.ensure_started(cols, rows);
             self.refresh_term_snapshot();

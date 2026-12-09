@@ -94,7 +94,7 @@ pub(crate) fn build_drawer_scene(
 
     let mut desired_ime_rect: Option<[f32; 4]> = None;
     domain.drawer.output_text_boxes.clear();
-    if domain.drawer.active_tab == TabId::Term {
+    if matches!(domain.drawer.active_tab, TabId::Term | TabId::System) {
         domain.drawer.active_input_box = None;
     }
 
@@ -243,11 +243,11 @@ pub(crate) fn build_drawer_scene(
     texts.extend(ui_frame.texts.drain(..));
     hitboxes.extend(ui_frame.hitboxes.drain(..));
 
-    // 3. 4-탭 바
+    // 3. 상단 탭 바
     let tabs_y = header_y + header_h + (domain.theme.ui_config.tabs_gap.clamp(4.0, 32.0) * s);
     let tabs_h = domain.theme.ui_config.tabs_h.clamp(28.0, 44.0) * s * ui;
     let avail_w = panel_w - inner_pad * 2.0;
-    let tab_w = panel_w / 4.0;
+    let tab_w = panel_w / (TabId::ALL.len() as f32);
     let tab_bar_bg = if domain.theme.theme.is_light > 0.5 {
         domain.theme.theme.bg_elevated
     } else {

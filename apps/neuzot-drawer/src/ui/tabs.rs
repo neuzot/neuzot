@@ -1,5 +1,4 @@
 use crate::renderer::{CapsuleInstance, IconItem, TextAlign, TextItem, TextSpan};
-use crate::state::kbd_state::TermSubMode;
 use crate::state::{DomainState, TabId};
 use crate::ui::{self, ClickAction, HitBox, TextMeasurer, UiFrame};
 
@@ -35,6 +34,7 @@ pub(crate) fn draw_tab_body(domain: &mut DomainState, mut ctx: TabDrawCtx<'_>) {
         TabId::Translate => ui::translate_tab::draw_translate_tab(domain, &mut ctx),
         TabId::Apps => ui::apps_tab::draw_apps_tab(domain, &mut ctx),
         TabId::Term => draw_term_tab_body(domain, &mut ctx),
+        TabId::System => ui::system_tab::draw_system_tab(domain, &mut ctx),
     }
 }
 
@@ -45,109 +45,25 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     let body_x = ctx.body_x;
     let body_y = ctx.body_y;
     let body_h = ctx.body_h;
-    let glass_card_bg = ctx.glass_card_bg;
     let focused = ctx.focused;
     let cursor_vis = ctx.cursor_vis;
-    let cursor_bar_col = ctx.cursor_bar_col;
     let ime_preedit = ctx.ime_preedit;
     let capsules = &mut *ctx.capsules;
     let texts = &mut *ctx.texts;
     let hitboxes = &mut *ctx.hitboxes;
-    let measurer = &mut *ctx.measurer;
     let desired_ime_rect_ref = &mut *ctx.desired_ime_rect;
 
     let mut ui_frame = UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action)
         .with_hover_t(domain.drawer.anim_hover_t);
 
-    // ── Term 탭 상단 서브모드 바: [ CLI ] [ Keymap ] ... [ Restart ] [ Kitty ] ──
-    let bar_h = 30.0 * s * ui;
-    let is_cli = domain.kbd.term_mode == TermSubMode::Cli;
-    let tab_btn_w = 74.0 * s * ui;
-    ui_frame.pill_button(
-        body_x,
-        body_y,
-        tab_btn_w,
-        bar_h,
-        "CLI",
-        12.0 * s * ui,
-        if is_cli {
-            domain.theme.theme.text_primary
-        } else {
-            domain.theme.theme.text_secondary
-        },
-        is_cli,
-        is_cli,
-        false,
-        ClickAction::SetTermSubMode(true),
-    );
-    ui_frame.pill_button(
-        body_x + tab_btn_w + 6.0 * s,
-        body_y,
-        tab_btn_w + 8.0 * s,
-        bar_h,
-        "Keymap",
-        12.0 * s * ui,
-        if !is_cli {
-            domain.theme.theme.text_primary
-        } else {
-            domain.theme.theme.text_secondary
-        },
-        !is_cli,
-        !is_cli,
-        false,
-        ClickAction::SetTermSubMode(false),
-    );
+    // ── Term 탭 (CLI 전용): 세션 바 + [ Find ] [ Restart ] ──
+    {
+        let sess_bar_y = body_y;
+        let sess_bar_h = 26.0 * s * ui;
+        let restart_w = 60.0 * s * ui;
+        let find_w = 46.0 * s * ui;
+        let right_reserved = restart_w + find_w + 18.0 * s;
 
-    if is_cli {
-        let kitty_w = 56.0 * s * ui;
-        let restart_w = 66.0 * s * ui;
-        let kitty_x = body_x + avail_w - kitty_w;
-        let restart_x = kitty_x - restart_w - 6.0 * s;
-        ui_frame.pill_button(
-            restart_x,
-            body_y,
-            restart_w,
-            bar_h,
-            "Restart",
-            11.0 * s * ui,
-            domain.theme.theme.text_secondary,
-            false,
-            false,
-            false,
-            ClickAction::TermRestart,
-        );
-        ui_frame.pill_button(
-            kitty_x,
-            body_y,
-            kitty_w,
-            bar_h,
-            "Kitty",
-            11.0 * s * ui,
-            domain.theme.theme.text_secondary,
-            false,
-            false,
-            false,
-            ClickAction::LaunchKitty,
-        );
-        if domain.kbd.term_snapshot.scrollback > 0 {
-            let sb_text = format!("↑{}", domain.kbd.term_snapshot.scrollback);
-            ui_frame.texts.push(TextItem {
-                spans: Vec::new(),
-                text: sb_text,
-                left: restart_x - 56.0 * s,
-                top: body_y + (bar_h - 11.0 * s * ui * 1.25) * 0.5,
-                width: 50.0 * s,
-                height: bar_h,
-                font_size: 11.0 * s * ui,
-                color: domain.theme.theme.text_primary,
-                bold: true,
-                align: TextAlign::Center,
-                clip_y: None,
-            });
-        }
-
-        let sess_bar_y = body_y + bar_h + 6.0 * s;
-        let sess_bar_h = 24.0 * s * ui;
         let sessions = domain.kbd.term_snapshot.sessions.clone();
         let active_sess = domain.kbd.term_snapshot.active_session;
         let mut sx = body_x;
@@ -156,7 +72,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             let pill_w = 58.0 * s * ui;
             let close_w = if sessions.len() > 1 { 18.0 * s * ui } else { 0.0 };
             let total_w = pill_w + close_w;
-            if sx + total_w > body_x + avail_w - 88.0 * s * ui {
+            if sx + total_w > body_x + avail_w - right_reserved {
                 break;
             }
             let bg = if is_act {
@@ -251,10 +167,27 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 ClickAction::TermNewSession,
             );
         }
-        // Right-aligned Find toggle button
-        let find_w = 48.0 * s * ui;
+
+        let restart_x = body_x + avail_w - restart_w;
+        let find_x = restart_x - find_w - 5.0 * s;
+        if domain.kbd.term_snapshot.scrollback > 0 {
+            let sb_text = format!("↑{}", domain.kbd.term_snapshot.scrollback);
+            ui_frame.texts.push(TextItem {
+                spans: Vec::new(),
+                text: sb_text,
+                left: find_x - 48.0 * s,
+                top: sess_bar_y + (sess_bar_h - 11.0 * s * ui * 1.25) * 0.5,
+                width: 44.0 * s,
+                height: sess_bar_h,
+                font_size: 11.0 * s * ui,
+                color: domain.theme.theme.text_primary,
+                bold: true,
+                align: TextAlign::Center,
+                clip_y: None,
+            });
+        }
         ui_frame.pill_button(
-            body_x + avail_w - find_w,
+            find_x,
             sess_bar_y,
             find_w,
             sess_bar_h,
@@ -269,6 +202,19 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             domain.kbd.term_search_open,
             false,
             ClickAction::TermToggleSearch,
+        );
+        ui_frame.pill_button(
+            restart_x,
+            sess_bar_y,
+            restart_w,
+            sess_bar_h,
+            "Restart",
+            10.5 * s * ui,
+            domain.theme.theme.text_secondary,
+            false,
+            false,
+            false,
+            ClickAction::TermRestart,
         );
 
         let search_bar_h = if domain.kbd.term_search_open {
@@ -665,41 +611,5 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         capsules.extend(ui_frame.capsules.drain(..));
         texts.extend(ui_frame.texts.drain(..));
         hitboxes.extend(ui_frame.hitboxes.drain(..));
-        return;
     }
-
-    let body_y = body_y + bar_h + 10.0 * s;
-    let body_h = (body_h - bar_h - 10.0 * s).max(60.0 * s);
-
-    ui::term::draw_term_tab(
-        &mut ui_frame,
-        &domain.theme.theme,
-        &domain.kbd.keymap,
-        domain.kbd.layer,
-        domain.kbd.hangul,
-        &domain.kbd.cheatsheet_sections,
-        ui::term::TermSearchCtx {
-            raw_text: &domain.kbd.input.text,
-            cursor_byte: domain.kbd.input.cursor,
-            ime_preedit,
-            focused,
-            cursor_vis,
-            cursor_bar_col,
-            measurer,
-            active_input_box: &mut domain.drawer.active_input_box,
-            desired_ime_rect: desired_ime_rect_ref,
-        },
-        &mut domain.kbd.term_scroll,
-        &mut domain.kbd.term_max_scroll,
-        s,
-        ui,
-        body_x,
-        body_y,
-        avail_w,
-        body_h,
-        glass_card_bg,
-    );
-    capsules.extend(ui_frame.capsules.drain(..));
-    texts.extend(ui_frame.texts.drain(..));
-    hitboxes.extend(ui_frame.hitboxes.drain(..));
 }

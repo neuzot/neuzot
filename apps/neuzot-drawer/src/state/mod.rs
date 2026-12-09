@@ -23,17 +23,25 @@ pub enum TabId {
     Translate = 1,
     Apps = 2,
     Term = 3,
+    System = 4,
 }
 
 impl TabId {
-    pub const ALL: [TabId; 4] = [TabId::Ai, TabId::Translate, TabId::Apps, TabId::Term];
+    pub const ALL: [TabId; 5] = [
+        TabId::Ai,
+        TabId::Translate,
+        TabId::Apps,
+        TabId::Term,
+        TabId::System,
+    ];
 
     pub fn from_index(idx: usize) -> Self {
         match idx {
             0 => Self::Ai,
             1 => Self::Translate,
             2 => Self::Apps,
-            _ => Self::Term,
+            3 => Self::Term,
+            _ => Self::System,
         }
     }
 
@@ -47,15 +55,16 @@ impl TabId {
             Self::Translate => "Translate",
             Self::Apps => "Apps",
             Self::Term => "Term",
+            Self::System => "System",
         }
     }
 
     pub fn next(self) -> Self {
-        Self::from_index((self.index() + 1) % 4)
+        Self::from_index((self.index() + 1) % Self::ALL.len())
     }
 
     pub fn prev(self) -> Self {
-        Self::from_index((self.index() + 3) % 4)
+        Self::from_index((self.index() + Self::ALL.len() - 1) % Self::ALL.len())
     }
 }
 
@@ -88,7 +97,8 @@ impl DomainState {
             TabId::Ai => Some(&self.ai.input),
             TabId::Translate => Some(&self.translate.input),
             TabId::Apps => Some(&self.apps.input),
-            TabId::Term => Some(&self.kbd.input),
+            TabId::Term => None,
+            TabId::System => Some(&self.kbd.input),
         }
     }
 
@@ -107,7 +117,8 @@ impl DomainState {
             TabId::Ai => Some(&mut self.ai.input),
             TabId::Translate => Some(&mut self.translate.input),
             TabId::Apps => Some(&mut self.apps.input),
-            TabId::Term => Some(&mut self.kbd.input),
+            TabId::Term => None,
+            TabId::System => Some(&mut self.kbd.input),
         }
     }
 }
@@ -123,8 +134,9 @@ mod tests {
             assert_eq!(tab.index(), i);
         }
         assert_eq!(TabId::Ai.next(), TabId::Translate);
-        assert_eq!(TabId::Term.next(), TabId::Ai);
-        assert_eq!(TabId::Ai.prev(), TabId::Term);
-        assert_eq!(TabId::from_index(99), TabId::Term);
+        assert_eq!(TabId::Term.next(), TabId::System);
+        assert_eq!(TabId::System.next(), TabId::Ai);
+        assert_eq!(TabId::Ai.prev(), TabId::System);
+        assert_eq!(TabId::from_index(99), TabId::System);
     }
 }

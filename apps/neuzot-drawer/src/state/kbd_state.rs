@@ -3,9 +3,20 @@ use crate::services::qmk_service::KbdKeymapData;
 use crate::services::term_pty::TermSnapshot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TermSubMode {
-    Cli,
-    Keymap,
+pub enum SystemSubTab {
+    Appearance,
+    Keyboard,
+}
+
+impl SystemSubTab {
+    pub const ALL: [SystemSubTab; 2] = [SystemSubTab::Appearance, SystemSubTab::Keyboard];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Keyboard => "Keyboard",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -52,7 +63,7 @@ pub struct KbdState {
     pub input: rice_input::InputBuffer,
     pub term_scroll: f32,
     pub term_max_scroll: f32,
-    pub term_mode: TermSubMode,
+    pub system_tab: SystemSubTab,
     pub term_snapshot: TermSnapshot,
     pub desired_term_grid: (u16, u16),
     pub term_viewport: TermViewport,
@@ -77,7 +88,7 @@ impl KbdState {
             input: rice_input::InputBuffer::new(),
             term_scroll: 0.0,
             term_max_scroll: 0.0,
-            term_mode: TermSubMode::Cli,
+            system_tab: SystemSubTab::Appearance,
             term_snapshot: TermSnapshot::default(),
             desired_term_grid: (80, 24),
             term_viewport: TermViewport::default(),

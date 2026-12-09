@@ -262,7 +262,8 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                             }
                             effects.push(SideEffect::Redraw);
                         }
-                        TabId::Term => {
+                        TabId::Term => {}
+                        TabId::System => {
                             let step = 48.0 * (state.drawer.scale.max(1) as f32);
                             if delta < 0 {
                                 state.kbd.term_scroll = (state.kbd.term_scroll - step).max(0.0);
@@ -318,7 +319,7 @@ fn submit_active_input(state: &mut DomainState, effects: &mut Vec<SideEffect>) {
             state.translate.scroll = 0;
             prepare_drawer_translate(state, None, effects);
         }
-        TabId::Apps | TabId::Term => {}
+        TabId::Apps | TabId::Term | TabId::System => {}
     }
 }
 
@@ -459,9 +460,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             if state.drawer.active_tab == TabId::Ai {
                 state.drawer.anim_hero_scramble_epoch = std::time::Instant::now();
             }
-            if state.drawer.active_tab == TabId::Term
-                && state.kbd.term_mode == crate::state::kbd_state::TermSubMode::Cli
-            {
+            if state.drawer.active_tab == TabId::Term {
                 effects.push(SideEffect::EnsureTermPty);
             }
             state.drawer.disarm_submit();
@@ -808,13 +807,6 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 state.drawer.set_copied_feedback(None);
             }
         }
-        ClickAction::LaunchKitty => {
-            effects.push(SideEffect::SetDrawerFocus(false));
-            effects.push(SideEffect::LaunchApp {
-                argv: vec!["kitty".to_string()],
-                fallback_cmd: "kitty".to_string(),
-            });
-        }
         ClickAction::ClearTermSearch => {
             state.kbd.input.text.clear();
             state.kbd.input.cursor = 0;
@@ -822,15 +814,22 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.kbd.term_scroll = 0.0;
             effects.push(SideEffect::Redraw);
         }
-        ClickAction::SetTermSubMode(is_cli) => {
-            state.kbd.term_mode = if is_cli {
-                crate::state::kbd_state::TermSubMode::Cli
-            } else {
-                crate::state::kbd_state::TermSubMode::Keymap
-            };
-            if is_cli {
-                effects.push(SideEffect::EnsureTermPty);
-            }
+        ClickAction::SetSystemSubTab(sub) => {
+            state.kbd.system_tab = sub;
+            state.kbd.term_scroll = 0.0;
+            effects.push(SideEffect::ResetImeInput);
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::SettingsBgAlphaDec => {
+            let next = ((state.theme.ui_config.drawer_bg_alpha - 0.05) * 100.0).round() / 100.0;
+            state.theme.ui_config.drawer_bg_alpha = next.clamp(0.20, 1.00);
+            effects.push(SideEffect::SaveUiConfig);
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::SettingsBgAlphaInc => {
+            let next = ((state.theme.ui_config.drawer_bg_alpha + 0.05) * 100.0).round() / 100.0;
+            state.theme.ui_config.drawer_bg_alpha = next.clamp(0.20, 1.00);
+            effects.push(SideEffect::SaveUiConfig);
             effects.push(SideEffect::Redraw);
         }
         ClickAction::TermRestart => {

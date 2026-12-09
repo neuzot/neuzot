@@ -40,7 +40,7 @@ pub fn load_mango_keybinds() -> Vec<KeybindSection> {
         items: vec![
             KeybindItem {
                 combo: "Ctrl + F13 / Ctrl + Shift + F13".to_string(),
-                desc: "탭 순환 (AI · Translate · Apps · Term)".to_string(),
+                desc: "탭 순환 (AI · Translate · Apps · Term · System)".to_string(),
                 qmk_hint: None,
             },
             KeybindItem {

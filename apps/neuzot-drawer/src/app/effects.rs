@@ -24,7 +24,6 @@ impl AppState {
     pub(crate) fn is_term_cli_active(&self) -> bool {
         self.domain.drawer.surface_mode == crate::SurfaceMode::Drawer
             && self.domain.drawer.active_tab == TabId::Term
-            && self.domain.kbd.term_mode == crate::state::kbd_state::TermSubMode::Cli
             && !self.domain.drawer.settings_modal_open
             && !self.domain.drawer.info_modal_open
             && !self.domain.drawer.menu_open

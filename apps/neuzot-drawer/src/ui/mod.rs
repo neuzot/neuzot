@@ -7,6 +7,7 @@ pub mod locus;
 pub mod markdown;
 pub mod modals;
 pub mod popover;
+pub mod system_tab;
 pub mod tabs;
 pub mod term;
 pub mod translate_tab;
@@ -120,9 +121,10 @@ pub enum ClickAction {
     TranslateCopy,
     TranslateHistoryPick(usize),
     TranslateHistoryPage(usize),
-    LaunchKitty,
     ClearTermSearch,
-    SetTermSubMode(bool),
+    SetSystemSubTab(crate::state::kbd_state::SystemSubTab),
+    SettingsBgAlphaDec,
+    SettingsBgAlphaInc,
     TermRestart,
     TermNewSession,
     TermSelectSession(usize),

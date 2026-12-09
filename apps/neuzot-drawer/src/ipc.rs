@@ -148,6 +148,9 @@ pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
         "tab term" | "tab terminal" | "opentab term" | "opentab terminal" => {
             Some(ParsedIpcLine::OpenTab(3))
         }
+        "tab system" | "tab sys" | "opentab system" | "opentab sys" => {
+            Some(ParsedIpcLine::OpenTab(4))
+        }
         "drawer next-tab" | "tab next" | "next-tab" => {
             Some(ParsedIpcLine::CycleTab { reverse: false })
         }
