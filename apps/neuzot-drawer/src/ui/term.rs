@@ -38,6 +38,7 @@ pub(crate) struct TermSearchCtx<'a> {
 pub(crate) fn draw_term_tab(
     ui_frame: &mut UiFrame<'_>,
     theme: &Theme,
+    ui_cfg: &crate::config::UiConfig,
     kbd_keymap: &KbdKeymapData,
     kbd_layer: usize,
     kbd_menu_open: bool,
@@ -159,8 +160,9 @@ pub(crate) fn draw_term_tab(
         }
         cur_y += hdr_h + (6.0 * s);
 
-        let inner_pad = 0.0_f32;
-        let inner_w = avail_w.max(160.0 * s);
+        let km_cfg = &ui_cfg.keymap;
+        let inner_pad = km_cfg.margin_x.clamp(0.0, 200.0) * s;
+        let inner_w = (avail_w - inner_pad * 2.0).max(160.0 * s);
         let active_rows = kbd_keymap
             .layers
             .get(active_layer_idx)
@@ -212,10 +214,10 @@ pub(crate) fn draw_term_tab(
             .map(|k| k.y + k.h)
             .fold(1.0_f32, f32::max);
 
-        let plate_pad = 7.0 * s;
+        let plate_pad = km_cfg.plate_pad.clamp(2.0, 32.0) * s;
         let usable_w = (inner_w - plate_pad * 2.0).max(120.0 * s);
         let unit_px = (usable_w / total_u_w).max(12.0 * s);
-        let unit_y = unit_px * 1.5;
+        let unit_y = unit_px * km_cfg.height_scale.clamp(0.6, 2.5);
         let board_w = total_u_w * unit_px;
         let board_h = total_u_h * unit_y;
         let plate_w = inner_w;
@@ -232,27 +234,37 @@ pub(crate) fn draw_term_tab(
         if clip.intersects(kbd_sy, kbd_card_h) {
             if layer_count > 0 {
                 let plate_top = kbd_sy;
-                let plate_left = body_x;
+                let plate_left = body_x + inner_pad;
                 let board_left = plate_left + (plate_w - board_w) * 0.5;
                 let board_top = plate_top + plate_pad;
                 let layer = &kbd_keymap.layers[active_layer_idx];
                 let layer_keys = &layer.keys;
 
-                // VIA screenshot-calibrated warm ivory bezel + warm dark espresso plate
-                use crate::theme::srgb_hex_to_linear;
-                let case_bezel_col = srgb_hex_to_linear(0xE8, 0xC4, 0xB8, 0.98);
+                // VIA screenshot-calibrated palette (hot-reloaded from ui.json keymap.*)
+                use crate::theme::{parse_css_color, srgb_hex_to_linear};
+                let parse_lin = |raw: &str, fb: (u8, u8, u8, f32)| -> [f32; 4] {
+                    let (r, g, b, a) = parse_css_color(raw).unwrap_or(fb);
+                    srgb_hex_to_linear(r, g, b, a)
+                };
+                let parse_txt = |raw: &str, fb: (u8, u8, u8)| -> glyphon::Color {
+                    let (r, g, b, _) = parse_css_color(raw).unwrap_or((fb.0, fb.1, fb.2, 1.0));
+                    glyphon::Color::rgb(r, g, b)
+                };
+
+                let case_bezel_col = parse_lin(&km_cfg.bezel_color, (0xE8, 0xC4, 0xB8, 0.98));
                 let case_bezel_border = srgb_hex_to_linear(0xF2, 0xD8, 0xCE, 0.70);
-                let plate_bg = srgb_hex_to_linear(0x2F, 0x27, 0x25, 0.98);
+                let plate_bg = parse_lin(&km_cfg.plate_color, (0x2F, 0x27, 0x25, 0.98));
                 let plate_border = srgb_hex_to_linear(0x1E, 0x19, 0x18, 0.90);
 
                 // Outer ivory housing frame
+                let bezel_r = km_cfg.bezel_radius.clamp(0.0, 24.0) * s;
                 if let Some((rcy, rch)) = clip.clamp_rect(plate_top, plate_h) {
                     ui_frame.surface(
                         plate_left,
                         rcy,
                         plate_w,
                         rch,
-                        9.0 * s,
+                        bezel_r,
                         1.0 * s,
                         case_bezel_col,
                         case_bezel_border,
@@ -261,7 +273,7 @@ pub(crate) fn draw_term_tab(
                     );
                 }
                 // Inner recessed switch plate inside ivory bezel
-                let bezel_t = (5.0 * s).min(plate_pad * 0.65);
+                let bezel_t = (km_cfg.bezel_thickness.clamp(0.0, 16.0) * s).min(plate_pad * 0.85);
                 if let Some((rcy, rch)) =
                     clip.clamp_rect(plate_top + bezel_t, (plate_h - bezel_t * 2.0).max(4.0 * s))
                 {
@@ -270,7 +282,7 @@ pub(crate) fn draw_term_tab(
                         rcy,
                         (plate_w - bezel_t * 2.0).max(4.0 * s),
                         rch,
-                        5.5 * s,
+                        (bezel_r * 0.6).max(2.0 * s),
                         0.8 * s,
                         plate_bg,
                         plate_border,
@@ -279,25 +291,25 @@ pub(crate) fn draw_term_tab(
                     );
                 }
 
-                // Warm charcoal sculpted keycap palette (zero blue/purple tint)
-                let alpha_skirt = srgb_hex_to_linear(0x28, 0x25, 0x25, 0.98);
-                let alpha_top = srgb_hex_to_linear(0x3B, 0x37, 0x37, 0.98);
-                let mod_skirt = srgb_hex_to_linear(0x22, 0x20, 0x20, 0.98);
-                let mod_top = srgb_hex_to_linear(0x32, 0x2F, 0x2F, 0.98);
-                let accent_skirt = srgb_hex_to_linear(0xBA, 0x9D, 0x93, 0.98);
-                let accent_top = srgb_hex_to_linear(0xE8, 0xC4, 0xB8, 0.98);
+                // Warm charcoal sculpted keycap palette (hot-reloaded from ui.json)
+                let alpha_skirt = parse_lin(&km_cfg.alpha_skirt, (0x28, 0x25, 0x25, 0.98));
+                let alpha_top = parse_lin(&km_cfg.alpha_top, (0x3B, 0x37, 0x37, 0.98));
+                let mod_skirt = parse_lin(&km_cfg.mod_skirt, (0x22, 0x20, 0x20, 0.98));
+                let mod_top = parse_lin(&km_cfg.mod_top, (0x32, 0x2F, 0x2F, 0.98));
+                let accent_skirt = parse_lin(&km_cfg.accent_skirt, (0xBA, 0x9D, 0x93, 0.98));
+                let accent_top = parse_lin(&km_cfg.accent_top, (0xE8, 0xC4, 0xB8, 0.98));
                 let empty_bg = srgb_hex_to_linear(0x28, 0x22, 0x20, 0.55);
                 let trns_bg = srgb_hex_to_linear(0x31, 0x2B, 0x29, 0.72);
                 let skirt_border = srgb_hex_to_linear(0x1B, 0x18, 0x18, 0.85);
                 let top_bevel = srgb_hex_to_linear(0x52, 0x4D, 0x4C, 0.45);
                 let accent_bevel = srgb_hex_to_linear(0xF6, 0xE2, 0xDA, 0.55);
 
-                let legend_ivory = glyphon::Color::rgb(232, 196, 184);
-                let legend_mod = glyphon::Color::rgb(218, 184, 173);
-                let legend_dark = glyphon::Color::rgb(47, 39, 37);
+                let legend_ivory = parse_txt(&km_cfg.legend_color, (232, 196, 184));
+                let legend_mod = parse_txt(&km_cfg.legend_mod, (218, 184, 173));
+                let legend_dark = parse_txt(&km_cfg.legend_accent, (47, 39, 37));
                 let legend_trns = glyphon::Color::rgb(156, 134, 127);
 
-                let cap_gap = (2.2 * s).min(unit_px * 0.09);
+                let cap_gap = (km_cfg.key_gap.clamp(0.0, 10.0) * s).min(unit_px * 0.14);
                 let base_fs = (unit_px * 0.36).clamp(7.5 * s, 12.0 * s * ui);
 
                 for (idx, geom) in resolved_geom.iter().enumerate() {
@@ -405,7 +417,9 @@ pub(crate) fn draw_term_tab(
                                 | "Mute"
                         ) || geom.w >= 1.25);
 
-                    let outer_r = (4.8 * s).min(kw * 0.22).min(kh * 0.22);
+                    let outer_r = (km_cfg.key_radius.clamp(0.0, 14.0) * s)
+                        .min(kw * 0.25)
+                        .min(kh * 0.25);
 
                     if is_empty || is_trns {
                         if let Some((rcy, rch)) = clip.clamp_rect(ky, kh) {
@@ -540,8 +554,8 @@ pub(crate) fn draw_term_tab(
                 let lb_y = plate_top + plate_h + (6.0 * s);
                 if clip.intersects(lb_y, layer_bar_h) {
                     let lb_w = 20.0 * s * ui;
-                    let lb_gap = 2.0 * s;
-                    let lb_fs = 11.5 * s * ui;
+                    let lb_gap = km_cfg.layer_bar_gap.clamp(0.0, 20.0) * s;
+                    let lb_fs = km_cfg.layer_font_size.clamp(8.0, 20.0) * s * ui;
                     for (idx, layer) in kbd_keymap.layers.iter().enumerate() {
                         let bx = plate_left + (idx as f32) * (lb_w + lb_gap);
                         let active = idx == active_layer_idx;
@@ -590,7 +604,7 @@ pub(crate) fn draw_term_tab(
                 });
             }
         }
-        cur_y += kbd_card_h + (16.0 * s);
+        cur_y += kbd_card_h + (km_cfg.margin_bottom.clamp(0.0, 80.0) * s);
     }
 
     // ── 2. 설정된 단축키 안내 (MangoWC bind.conf) + 인라인 검색 ──
@@ -801,7 +815,7 @@ pub(crate) fn draw_term_tab(
     } else {
         // 한글 기능 제목과 키맵 배지가 잘리지 않도록 860px 미만에서는 1열 카드로 넉넉하게 표시
         let cols = if avail_w >= 860.0 * s { 2usize } else { 1usize };
-        let sc_gap = 10.0 * s;
+        let sc_gap = ui_cfg.system.shortcut_col_gap.clamp(0.0, 48.0) * s;
         let sc_col_w = if cols == 2 {
             (avail_w - sc_gap) * 0.5
         } else {
@@ -813,7 +827,7 @@ pub(crate) fn draw_term_tab(
         let combo_fs = 10.0 * s * ui;
         let hint_fs = 9.8 * s * ui;
         let header_block_h = 34.0 * s * ui;
-        let item_step = 44.0 * s * ui;
+        let item_step = ui_cfg.system.shortcut_row_step.clamp(28.0, 80.0) * s * ui;
 
         for sec in &filtered_sections {
             let col = if cols == 2 && col_y[1] < col_y[0] {

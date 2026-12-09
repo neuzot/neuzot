@@ -43,6 +43,84 @@ pub const UI_CONFIG_SCHEMA: u32 = 1;
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
+pub struct KeymapUiConfig {
+    pub margin_x: f32,
+    pub margin_bottom: f32,
+    pub height_scale: f32,
+    pub plate_pad: f32,
+    pub bezel_thickness: f32,
+    pub bezel_radius: f32,
+    pub key_gap: f32,
+    pub key_radius: f32,
+    pub layer_bar_gap: f32,
+    pub layer_font_size: f32,
+    pub bezel_color: String,
+    pub plate_color: String,
+    pub alpha_top: String,
+    pub alpha_skirt: String,
+    pub mod_top: String,
+    pub mod_skirt: String,
+    pub accent_top: String,
+    pub accent_skirt: String,
+    pub legend_color: String,
+    pub legend_mod: String,
+    pub legend_accent: String,
+}
+
+impl Default for KeymapUiConfig {
+    fn default() -> Self {
+        Self {
+            margin_x: 50.0,
+            margin_bottom: 16.0,
+            height_scale: 1.5,
+            plate_pad: 7.0,
+            bezel_thickness: 5.0,
+            bezel_radius: 9.0,
+            key_gap: 2.2,
+            key_radius: 4.8,
+            layer_bar_gap: 2.0,
+            layer_font_size: 11.5,
+            bezel_color: "#E8C4B8".to_string(),
+            plate_color: "#2F2725".to_string(),
+            alpha_top: "#3B3737".to_string(),
+            alpha_skirt: "#282525".to_string(),
+            mod_top: "#322F2F".to_string(),
+            mod_skirt: "#222020".to_string(),
+            accent_top: "#E8C4B8".to_string(),
+            accent_skirt: "#BA9D93".to_string(),
+            legend_color: "#E8C4B8".to_string(),
+            legend_mod: "#DAB8AD".to_string(),
+            legend_accent: "#2F2725".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct SystemUiConfig {
+    pub sub_bar_h: f32,
+    pub sub_body_gap: f32,
+    pub sub_pad_x: f32,
+    pub row_step: f32,
+    pub shortcut_col_gap: f32,
+    pub shortcut_row_step: f32,
+}
+
+impl Default for SystemUiConfig {
+    fn default() -> Self {
+        Self {
+            sub_bar_h: 28.0,
+            sub_body_gap: 8.0,
+            sub_pad_x: 0.0,
+            row_step: 36.0,
+            shortcut_col_gap: 10.0,
+            shortcut_row_step: 46.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
 pub struct UiConfig {
     pub schema_version: u32,
     pub inner_pad: f32,
@@ -77,6 +155,8 @@ pub struct UiConfig {
     pub ai_hero_words: Vec<String>,
     pub ai_hero_loop_refresh: bool,
     pub colors: UiColors,
+    pub keymap: KeymapUiConfig,
+    pub system: SystemUiConfig,
 }
 
 impl Default for UiConfig {
@@ -115,6 +195,8 @@ impl Default for UiConfig {
             ai_hero_words: vec!["Welcome to the Matrix, Neo.".to_string()],
             ai_hero_loop_refresh: true,
             colors: UiColors::default(),
+            keymap: KeymapUiConfig::default(),
+            system: SystemUiConfig::default(),
         }
     }
 }

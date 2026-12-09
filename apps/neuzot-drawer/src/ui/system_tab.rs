@@ -61,7 +61,8 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
     } else {
         [1.0, 1.0, 1.0, 0.08]
     };
-    let bar_h = 28.0 * s * ui;
+    let sys_cfg = &domain.theme.ui_config.system;
+    let bar_h = sys_cfg.sub_bar_h.clamp(20.0, 48.0) * s * ui;
     let top_div_y = body_y + bar_h + 3.0 * s;
     let ind_col = [
         domain.theme.theme.accent[0],
@@ -126,11 +127,12 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
         0.0,
     );
 
-    let sub_pad_x = 50.0 * s;
+    let sub_pad_x = sys_cfg.sub_pad_x.clamp(0.0, 200.0) * s;
     let sub_x = body_x + sub_pad_x;
     let sub_w = (avail_w - sub_pad_x * 2.0).max(160.0 * s);
-    let sub_y = top_div_y + 8.0 * s;
-    let sub_h = (body_h - (bar_h + 12.0 * s)).max(60.0 * s);
+    let sub_gap = sys_cfg.sub_body_gap.clamp(0.0, 48.0) * s;
+    let sub_y = top_div_y + sub_gap;
+    let sub_h = (body_h - (bar_h + 4.0 * s + sub_gap)).max(60.0 * s);
 
     let mut kbd_menu_anchor: Option<PopoverAnchor> = None;
 
@@ -142,6 +144,7 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
             kbd_menu_anchor = ui::term::draw_term_tab(
                 &mut ui_frame,
                 &domain.theme.theme,
+                &domain.theme.ui_config,
                 &domain.kbd.keymap,
                 domain.kbd.layer,
                 domain.kbd.kbd_menu_open,
@@ -216,7 +219,7 @@ fn draw_appearance_panel(
     let sec_fs = 11.5 * s * ui;
     let label_fs = 12.0 * s * ui;
     let btn_h = 26.0 * s * ui;
-    let row_step = 36.0 * s * ui;
+    let row_step = cfg.system.row_step.clamp(24.0, 64.0) * s * ui;
     let hairline = if theme.is_light > 0.5 {
         [0.0, 0.0, 0.0, 0.08]
     } else {
