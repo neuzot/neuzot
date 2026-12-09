@@ -104,42 +104,6 @@ pub(crate) fn draw_term_tab(
         let kb_drop_x = refresh_x - kb_drop_w - hdr_gap;
 
         if clip.intersects(kbd_hdr_sy, hdr_h) {
-            // 좌측: 레이어 전환 버튼
-            if layer_count > 0 {
-                let layers_max_w = (kb_drop_x - body_x - 8.0 * s).max(60.0 * s);
-                let btn_gap = 4.0 * s;
-                let lb_w = ((layers_max_w - btn_gap * ((layer_count - 1) as f32))
-                    / (layer_count as f32))
-                    .clamp(42.0 * s, 72.0 * s);
-                for (idx, layer) in kbd_keymap.layers.iter().enumerate() {
-                    let bx = body_x + (idx as f32) * (lb_w + btn_gap);
-                    if bx + lb_w > kb_drop_x - 4.0 * s {
-                        break;
-                    }
-                    let active = idx == active_layer_idx;
-                    let label = format!("L{}:{}", layer.index, layer.name);
-                    ui_frame.button_styled(
-                        ButtonStyle::Ghost,
-                        bx,
-                        kbd_hdr_sy,
-                        lb_w,
-                        hdr_h,
-                        6.0 * s,
-                        &label,
-                        10.2 * s * ui,
-                        if active {
-                            theme.text_accent
-                        } else {
-                            theme.text_secondary
-                        },
-                        active,
-                        false,
-                        active,
-                        ClickAction::SelectKbdLayer(idx),
-                    );
-                }
-            }
-
             // 우측: 키보드 기기 드롭다운 트리거
             ui_frame.button_styled(
                 ButtonStyle::Ghost,
@@ -193,7 +157,7 @@ pub(crate) fn draw_term_tab(
                 ClickAction::RefreshKbdKeymap,
             );
         }
-        cur_y += hdr_h + (8.0 * s);
+        cur_y += hdr_h + (6.0 * s);
 
         let inner_pad = 0.0_f32;
         let inner_w = avail_w.max(160.0 * s);
@@ -251,13 +215,15 @@ pub(crate) fn draw_term_tab(
         let plate_pad = 7.0 * s;
         let usable_w = (inner_w - plate_pad * 2.0).max(120.0 * s);
         let unit_px = (usable_w / total_u_w).clamp(16.0 * s, 48.0 * s);
+        let unit_y = unit_px * 1.5;
         let board_w = total_u_w * unit_px;
-        let board_h = total_u_h * unit_px;
+        let board_h = total_u_h * unit_y;
         let plate_w = (board_w + plate_pad * 2.0).min(inner_w);
         let plate_h = board_h + plate_pad * 2.0;
 
+        let layer_bar_h = if layer_count > 0 { 22.0 * s * ui } else { 0.0 };
         let kbd_card_h = if layer_count > 0 {
-            plate_h
+            plate_h + (6.0 * s) + layer_bar_h
         } else {
             28.0 * s * ui
         };
@@ -332,7 +298,7 @@ pub(crate) fn draw_term_tab(
                 let legend_trns = glyphon::Color::rgb(156, 134, 127);
 
                 let cap_gap = (2.2 * s).min(unit_px * 0.09);
-                let base_fs = (unit_px * 0.34).clamp(7.0 * s, 11.0 * s * ui);
+                let base_fs = (unit_px * 0.36).clamp(7.5 * s, 12.0 * s * ui);
 
                 for (idx, geom) in resolved_geom.iter().enumerate() {
                     let Some(raw_label) = layer_keys.get(idx) else {
@@ -347,9 +313,9 @@ pub(crate) fn draw_term_tab(
                     let label = display_label.as_str();
 
                     let kx = board_left + geom.x * unit_px + cap_gap * 0.5;
-                    let ky = board_top + geom.y * unit_px + cap_gap * 0.5;
+                    let ky = board_top + geom.y * unit_y + cap_gap * 0.5;
                     let kw = (geom.w * unit_px - cap_gap).max(8.0 * s);
-                    let kh = (geom.h * unit_px - cap_gap).max(8.0 * s);
+                    let kh = (geom.h * unit_y - cap_gap).max(8.0 * s);
                     if !clip.intersects(ky, kh) {
                         continue;
                     }
@@ -568,6 +534,42 @@ pub(crate) fn draw_term_tab(
                         align: TextAlign::Center,
                         clip_y: Some([clip.top, clip.bottom]),
                     });
+                }
+
+                // 키맵 뷰어 아래: 미니멀 숫자 레이어 전환 (0 1 2 3 ... 박스 없음, 좁은 간격)
+                let lb_y = plate_top + plate_h + (6.0 * s);
+                if clip.intersects(lb_y, layer_bar_h) {
+                    let lb_w = 20.0 * s * ui;
+                    let lb_gap = 2.0 * s;
+                    let lb_fs = 11.5 * s * ui;
+                    for (idx, layer) in kbd_keymap.layers.iter().enumerate() {
+                        let bx = plate_left + (idx as f32) * (lb_w + lb_gap);
+                        let active = idx == active_layer_idx;
+                        let act = ClickAction::SelectKbdLayer(idx);
+                        let hovered = ui_frame.hover_factor(act, false) > 0.1;
+                        ui_frame.texts.push(TextItem {
+                            spans: Vec::new(),
+                            text: layer.index.to_string(),
+                            left: bx,
+                            top: lb_y + (layer_bar_h - lb_fs * 1.25) * 0.5,
+                            width: lb_w,
+                            height: layer_bar_h,
+                            font_size: lb_fs,
+                            color: if active {
+                                theme.text_accent
+                            } else if hovered {
+                                theme.text_primary
+                            } else {
+                                theme.text_secondary
+                            },
+                            bold: active,
+                            align: TextAlign::Center,
+                            clip_y: Some([clip.top, clip.bottom]),
+                        });
+                        if let Some((rcy, rch)) = clip.clamp_rect(lb_y, layer_bar_h) {
+                            ui_frame.hitbox_px(bx, rcy, lb_w, rch, act);
+                        }
+                    }
                 }
             } else if clip.intersects(kbd_sy + inner_pad, 24.0 * s * ui) {
                 ui_frame.texts.push(TextItem {
