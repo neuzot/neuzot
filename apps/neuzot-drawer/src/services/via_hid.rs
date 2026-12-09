@@ -332,18 +332,18 @@ pub fn decode_via_keycode(kc: u16) -> String {
 fn format_mod_bits(mods: u8) -> String {
     let mut parts = Vec::new();
     if mods & 0x01 != 0 {
-        parts.push("C");
+        parts.push("Ctl");
     }
     if mods & 0x02 != 0 {
-        parts.push("S");
+        parts.push("Sft");
     }
     if mods & 0x04 != 0 {
-        parts.push("A");
+        parts.push("Alt");
     }
     if mods & 0x08 != 0 {
-        parts.push("G");
+        parts.push("Gui");
     }
-    parts.join("")
+    parts.join("+")
 }
 
 fn decode_basic_keycode(kc: u8) -> String {

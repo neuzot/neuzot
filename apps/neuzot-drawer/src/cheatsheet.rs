@@ -416,10 +416,10 @@ fn fallback_qmk_hint(combo: &str) -> Option<String> {
         "F18" => Some("LGui→RGui"),
         "Super + n" => Some("RGui→LGui"),
         "Super + Up" | "Super + Down" => Some("RGui+↑/↓"),
-        "S+Sft + /" => Some("Gui+Sft+(,.)"),
+        "Super + Shift + /" => Some("Gui+Sft+(,.)"),
         "Alt + F4" => Some("Alt+_NUM(F4)"),
-        _ if combo.starts_with("S+C+Sft + ") => Some("RSft→LSft(Ctl)"),
-        _ if combo.starts_with("S+C + ") => Some("RSft→LSft(Ctl)"),
+        _ if combo.starts_with("Super + Ctrl + Shift + ") => Some("RSft→LSft(Ctl)"),
+        _ if combo.starts_with("Super + Ctrl + ") => Some("RSft→LSft(Ctl)"),
         _ => None,
     };
     hint.map(str::to_string)
@@ -437,37 +437,18 @@ fn clean_section_title(raw: &str) -> String {
 }
 
 fn humanize_mods(mods: &str) -> String {
-    let parts: Vec<&str> = mods.split('+').map(|p| p.trim()).collect();
-    let multi = parts.len() > 1;
-    parts
-        .into_iter()
+    mods.split('+')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
         .map(|p| match p.to_ascii_uppercase().as_str() {
-            "SUPER" => {
-                if multi {
-                    "S"
-                } else {
-                    "Super"
-                }
-            }
-            "CTRL" => {
-                if multi {
-                    "C"
-                } else {
-                    "Ctrl"
-                }
-            }
-            "SHIFT" => {
-                if multi {
-                    "Sft"
-                } else {
-                    "Shift"
-                }
-            }
-            "ALT" => "Alt",
+            "SUPER" | "META" | "MOD4" => "Super",
+            "CTRL" | "CONTROL" => "Ctrl",
+            "SHIFT" => "Shift",
+            "ALT" | "MOD1" => "Alt",
             _ => p,
         })
         .collect::<Vec<_>>()
-        .join("+")
+        .join(" + ")
 }
 
 fn humanize_key(k: &str) -> String {
