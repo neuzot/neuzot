@@ -1,9 +1,46 @@
 use crate::renderer::{TextAlign, TextItem};
+use crate::services::qmk_service::KbdOption;
 use crate::state::DomainState;
 use crate::state::kbd_state::SystemSubTab;
 use crate::theme;
+use crate::ui::popover::{PopoverAnchor, PopoverItem, PopoverList, PopoverRenderCtx};
 use crate::ui::tabs::TabDrawCtx;
 use crate::ui::{self, ButtonStyle, ClickAction, UiFrame};
+
+struct KbdSelectPopover<'a> {
+    anchor: PopoverAnchor,
+    keyboards: &'a [KbdOption],
+}
+
+impl PopoverList for KbdSelectPopover<'_> {
+    fn anchor(&self) -> PopoverAnchor {
+        self.anchor
+    }
+
+    fn items(&self) -> Vec<PopoverItem> {
+        self.keyboards
+            .iter()
+            .enumerate()
+            .map(|(idx, kb)| {
+                let dot = if kb.connected { "●" } else { "○" };
+                PopoverItem::new(format!("{dot} {}", kb.name), ClickAction::SelectKeyboard(idx))
+                    .selected(kb.active)
+            })
+            .collect()
+    }
+
+    fn width_bounds(&self, scale: f32) -> (f32, f32) {
+        (132.0 * scale, 192.0 * scale)
+    }
+
+    fn row_height(&self, scale: f32, ui: f32) -> f32 {
+        (28.0 * scale * ui).clamp(24.0 * scale, 34.0 * scale)
+    }
+
+    fn font_size(&self, scale: f32, ui: f32) -> f32 {
+        (11.0 * scale * ui).clamp(10.0 * scale, 13.5 * scale)
+    }
+}
 
 pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     let s = ctx.s;
@@ -92,17 +129,19 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
     let sub_y = top_div_y + 8.0 * s;
     let sub_h = (body_h - (bar_h + 12.0 * s)).max(60.0 * s);
 
+    let mut kbd_menu_anchor: Option<PopoverAnchor> = None;
+
     match domain.kbd.system_tab {
         SystemSubTab::Appearance => {
             draw_appearance_panel(&mut ui_frame, domain, s, ui, body_x, sub_y, avail_w);
         }
         SystemSubTab::Keyboard => {
-            ui::term::draw_term_tab(
+            kbd_menu_anchor = ui::term::draw_term_tab(
                 &mut ui_frame,
                 &domain.theme.theme,
                 &domain.kbd.keymap,
                 domain.kbd.layer,
-                domain.kbd.hangul,
+                domain.kbd.kbd_menu_open,
                 &domain.kbd.cheatsheet_sections,
                 ui::term::TermSearchCtx {
                     raw_text: &domain.kbd.input.text,
@@ -131,6 +170,30 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
     ctx.capsules.extend(ui_frame.capsules.drain(..));
     ctx.texts.extend(ui_frame.texts.drain(..));
     ctx.hitboxes.extend(ui_frame.hitboxes.drain(..));
+
+    if domain.kbd.system_tab == SystemSubTab::Keyboard
+        && domain.kbd.kbd_menu_open
+        && let Some(anchor) = kbd_menu_anchor
+    {
+        let popover = KbdSelectPopover {
+            anchor,
+            keyboards: &domain.kbd.keymap.keyboards,
+        };
+        let mut pop_ctx = PopoverRenderCtx {
+            theme: &domain.theme.theme,
+            scale: s,
+            ui,
+            bounds_w: ctx.panel_w,
+            bounds_h: ctx.panel_h,
+            hovered_action: domain.drawer.hovered_action,
+            anim_hover_t: domain.drawer.anim_hover_t,
+            overlay_capsules: ctx.overlay_capsules,
+            overlay_icons: ctx.overlay_icons,
+            overlay_texts: ctx.overlay_texts,
+            hitboxes: ctx.hitboxes,
+        };
+        popover.render(&mut pop_ctx);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

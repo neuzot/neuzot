@@ -2,7 +2,8 @@ use crate::cheatsheet::KeybindSection;
 use crate::renderer::{TextAlign, TextItem};
 use crate::services::qmk_service::{KbdKeymapData, PhysicalKey};
 use crate::theme::Theme;
-use crate::ui::{ClickAction, UiFrame};
+use crate::ui::popover::PopoverAnchor;
+use crate::ui::{ButtonStyle, ClickAction, UiFrame};
 
 struct ClipCtx {
     top: f32,
@@ -39,7 +40,7 @@ pub(crate) fn draw_term_tab(
     theme: &Theme,
     kbd_keymap: &KbdKeymapData,
     kbd_layer: usize,
-    kbd_hangul: bool,
+    kbd_menu_open: bool,
     cheatsheet_sections: &[KeybindSection],
     search_ctx: TermSearchCtx<'_>,
     term_scroll: &mut f32,
@@ -51,7 +52,7 @@ pub(crate) fn draw_term_tab(
     avail_w: f32,
     body_h: f32,
     glass_card_bg: [f32; 4],
-) {
+) -> Option<PopoverAnchor> {
     let clip = ClipCtx {
         top: body_y,
         bottom: body_y + body_h,
@@ -73,66 +74,12 @@ pub(crate) fn draw_term_tab(
     let is_searching = !query_lower.is_empty();
     let sec_fs = 11.5 * s * ui;
 
-    if !is_searching {
-        // ── 1. 키보드 키맵 (연결된 키보드 자동 감지) ──
-        let kbd_hdr_sy = body_y + cur_y - scroll;
-        let edit_w = 50.0 * s * ui;
-        let refresh_w = 62.0 * s * ui;
-        let hangul_w = 48.0 * s * ui;
-        let hdr_gap = 5.0 * s;
-        let refresh_h = 20.0 * s * ui;
-        if clip.intersects(kbd_hdr_sy, 22.0 * s * ui) {
-            let btns_w = edit_w + refresh_w + hangul_w + hdr_gap * 2.0;
-            let mode_label = if kbd_hangul { "한글" } else { "EN" };
-            let edit_x = body_x + avail_w - btns_w;
-            ui_frame.pill_button(
-                edit_x,
-                kbd_hdr_sy,
-                edit_w,
-                refresh_h,
-                "편집",
-                9.8 * s * ui,
-                theme.text_primary,
-                false,
-                false,
-                true,
-                ClickAction::OpenKbdKeymapEditor,
-            );
-            ui_frame.pill_button(
-                edit_x + edit_w + hdr_gap,
-                kbd_hdr_sy,
-                hangul_w,
-                refresh_h,
-                mode_label,
-                9.8 * s * ui,
-                if kbd_hangul {
-                    theme.text_accent
-                } else {
-                    theme.text_secondary
-                },
-                kbd_hangul,
-                false,
-                true,
-                ClickAction::ToggleKbdHangul,
-            );
-            ui_frame.pill_button(
-                body_x + avail_w - refresh_w,
-                kbd_hdr_sy,
-                refresh_w,
-                refresh_h,
-                "↻ 동기화",
-                9.8 * s * ui,
-                theme.text_primary,
-                false,
-                false,
-                true,
-                ClickAction::RefreshKbdKeymap,
-            );
-        }
-        cur_y += 24.0 * s * ui;
+    let mut kbd_menu_anchor: Option<PopoverAnchor> = None;
 
-        let inner_pad = 12.0 * s;
-        let inner_w = (avail_w - inner_pad * 2.0).max(160.0 * s);
+    if !is_searching {
+        // ── 1. 키보드 키맵 (레이어 탭 + 우측 기기 드롭다운 + 새로고침 아이콘) ──
+        let kbd_hdr_sy = body_y + cur_y - scroll;
+        let hdr_h = 26.0 * s * ui;
         let layer_count = kbd_keymap.layers.len();
         let active_layer_idx = if layer_count > 0 {
             kbd_layer.min(layer_count - 1)
@@ -140,14 +87,116 @@ pub(crate) fn draw_term_tab(
             0
         };
 
-        let guide = &kbd_keymap.guides;
-        let layer_btn_h = 22.0 * s * ui;
-        let kb_btn_h = 20.0 * s * ui;
-        let kb_row_h = if kbd_keymap.keyboards.len() > 1 {
-            kb_btn_h + 6.0 * s
-        } else {
-            0.0
-        };
+        let refresh_w = 26.0 * s * ui;
+        let active_kb_label = kbd_keymap
+            .keyboards
+            .iter()
+            .find(|k| k.active)
+            .map(|k| {
+                let dot = if k.connected { "●" } else { "○" };
+                format!("{dot} {} ▾", k.name)
+            })
+            .unwrap_or_else(|| "Keyboard ▾".to_string());
+        let kb_drop_w =
+            ((active_kb_label.chars().count() as f32 * 6.8) + 18.0).clamp(86.0, 146.0) * s * ui;
+        let hdr_gap = 4.0 * s;
+        let refresh_x = body_x + avail_w - refresh_w;
+        let kb_drop_x = refresh_x - kb_drop_w - hdr_gap;
+
+        if clip.intersects(kbd_hdr_sy, hdr_h) {
+            // 좌측: 레이어 전환 버튼
+            if layer_count > 0 {
+                let layers_max_w = (kb_drop_x - body_x - 8.0 * s).max(60.0 * s);
+                let btn_gap = 4.0 * s;
+                let lb_w = ((layers_max_w - btn_gap * ((layer_count - 1) as f32))
+                    / (layer_count as f32))
+                    .clamp(42.0 * s, 72.0 * s);
+                for (idx, layer) in kbd_keymap.layers.iter().enumerate() {
+                    let bx = body_x + (idx as f32) * (lb_w + btn_gap);
+                    if bx + lb_w > kb_drop_x - 4.0 * s {
+                        break;
+                    }
+                    let active = idx == active_layer_idx;
+                    let label = format!("L{}:{}", layer.index, layer.name);
+                    ui_frame.button_styled(
+                        ButtonStyle::Ghost,
+                        bx,
+                        kbd_hdr_sy,
+                        lb_w,
+                        hdr_h,
+                        6.0 * s,
+                        &label,
+                        10.2 * s * ui,
+                        if active {
+                            theme.text_accent
+                        } else {
+                            theme.text_secondary
+                        },
+                        active,
+                        false,
+                        active,
+                        ClickAction::SelectKbdLayer(idx),
+                    );
+                }
+            }
+
+            // 우측: 키보드 기기 드롭다운 트리거
+            ui_frame.button_styled(
+                ButtonStyle::Ghost,
+                kb_drop_x,
+                kbd_hdr_sy,
+                kb_drop_w,
+                hdr_h,
+                6.0 * s,
+                &active_kb_label,
+                10.5 * s * ui,
+                if kbd_menu_open {
+                    theme.text_accent
+                } else {
+                    theme.text_primary
+                },
+                kbd_menu_open,
+                false,
+                kbd_menu_open,
+                ClickAction::ToggleKbdMenu,
+            );
+            kbd_menu_anchor = Some(PopoverAnchor {
+                x: kb_drop_x,
+                y: kbd_hdr_sy,
+                w: kb_drop_w,
+                h: hdr_h,
+            });
+
+            // 우측 끝: 배경 없는 새로고침 아이콘 (↻)
+            ui_frame.texts.push(TextItem {
+                spans: Vec::new(),
+                text: "↻".to_string(),
+                left: refresh_x,
+                top: kbd_hdr_sy + (hdr_h - 16.0 * s * ui * 1.15) * 0.5,
+                width: refresh_w,
+                height: hdr_h,
+                font_size: 16.0 * s * ui,
+                color: if ui_frame.hover_factor(ClickAction::RefreshKbdKeymap, false) > 0.1 {
+                    theme.text_accent
+                } else {
+                    theme.text_secondary
+                },
+                bold: false,
+                align: TextAlign::Center,
+                clip_y: Some([clip.top, clip.bottom]),
+            });
+            ui_frame.hitbox_px(
+                refresh_x,
+                kbd_hdr_sy,
+                refresh_w,
+                hdr_h,
+                ClickAction::RefreshKbdKeymap,
+            );
+        }
+        cur_y += hdr_h + (8.0 * s);
+
+        let inner_pad = 0.0_f32;
+        let inner_w = avail_w.max(160.0 * s);
         let active_rows = kbd_keymap
             .layers
             .get(active_layer_idx)
@@ -199,117 +248,25 @@ pub(crate) fn draw_term_tab(
             .map(|k| k.y + k.h)
             .fold(1.0_f32, f32::max);
 
-        let plate_pad = 8.0 * s;
+        let plate_pad = 7.0 * s;
         let usable_w = (inner_w - plate_pad * 2.0).max(120.0 * s);
-        let unit_px = (usable_w / total_u_w).clamp(13.0 * s, 32.0 * s);
+        let unit_px = (usable_w / total_u_w).clamp(16.0 * s, 48.0 * s);
         let board_w = total_u_w * unit_px;
         let board_h = total_u_h * unit_px;
         let plate_w = (board_w + plate_pad * 2.0).min(inner_w);
         let plate_h = board_h + plate_pad * 2.0;
 
-        let kbd_grid_h = if layer_count > 0 {
-            kb_row_h + layer_btn_h + (10.0 * s) + plate_h
+        let kbd_card_h = if layer_count > 0 {
+            plate_h
         } else {
             28.0 * s * ui
         };
-        let guide_fs = 10.0 * s * ui;
-        let guide_line_h = guide_fs * 1.38;
-        let guide_row_heights: Vec<f32> = guide
-            .iter()
-            .map(|item| {
-                let trig_lines = crate::ui::markdown::estimate_wrapped_lines(
-                    &item.trigger,
-                    (inner_w * 0.36).max(32.0 * s),
-                    guide_fs,
-                );
-                let desc_lines = crate::ui::markdown::estimate_wrapped_lines(
-                    &item.desc,
-                    (inner_w * 0.62).max(48.0 * s),
-                    guide_fs,
-                );
-                let lines = trig_lines.max(desc_lines).max(1) as f32;
-                lines * guide_line_h + (4.0 * s)
-            })
-            .collect();
-        let guide_rows_total_h: f32 = guide_row_heights.iter().sum();
-        let guide_h = if guide.is_empty() {
-            0.0
-        } else {
-            (10.0 * s) + (20.0 * s * ui) + guide_rows_total_h
-        };
-        let kbd_card_h = inner_pad * 2.0 + kbd_grid_h + guide_h;
         let kbd_sy = body_y + cur_y - scroll;
 
         if clip.intersects(kbd_sy, kbd_card_h) {
             if layer_count > 0 {
-                // 연결된 키보드 선택 (하나뿐이면 숨김)
-                if kbd_keymap.keyboards.len() > 1 {
-                    let kb_gap = 4.0 * s;
-                    let kb_count = kbd_keymap.keyboards.len() as f32;
-                    let kb_w = ((inner_w - kb_gap * (kb_count - 1.0)) / kb_count).min(96.0 * s);
-                    let kb_y = kbd_sy + inner_pad;
-                    for (idx, keyboard) in kbd_keymap.keyboards.iter().enumerate() {
-                        let bx = body_x + inner_pad + (idx as f32) * (kb_w + kb_gap);
-                        let label = if keyboard.connected {
-                            format!("● {}", keyboard.name)
-                        } else {
-                            format!("○ {}", keyboard.name)
-                        };
-                        if clip.intersects(kb_y, kb_btn_h) {
-                            ui_frame.pill_button(
-                                bx,
-                                kb_y,
-                                kb_w,
-                                kb_btn_h,
-                                &label,
-                                9.2 * s * ui,
-                                if keyboard.active {
-                                    theme.text_accent
-                                } else {
-                                    theme.text_secondary
-                                },
-                                keyboard.active,
-                                false,
-                                true,
-                                ClickAction::SelectKeyboard(idx),
-                            );
-                        }
-                    }
-                }
-
-                // 레이어 전환 탭 버튼
-                let btn_gap = 4.0 * s;
-                let lb_w = ((inner_w - btn_gap * ((layer_count - 1) as f32))
-                    / (layer_count as f32))
-                    .min(72.0 * s);
-                let lb_y = kbd_sy + inner_pad + kb_row_h;
-                for (idx, layer) in kbd_keymap.layers.iter().enumerate() {
-                    let bx = body_x + inner_pad + (idx as f32) * (lb_w + btn_gap);
-                    let active = idx == active_layer_idx;
-                    let label = format!("L{}:{}", layer.index, layer.name);
-                    if clip.intersects(lb_y, layer_btn_h) {
-                        ui_frame.pill_button(
-                            bx,
-                            lb_y,
-                            lb_w,
-                            layer_btn_h,
-                            &label,
-                            9.5 * s * ui,
-                            if active {
-                                theme.text_accent
-                            } else {
-                                theme.text_secondary
-                            },
-                            active,
-                            false,
-                            true,
-                            ClickAction::SelectKbdLayer(idx),
-                        );
-                    }
-                }
-
-                let plate_top = lb_y + layer_btn_h + (10.0 * s);
-                let plate_left = body_x + inner_pad + (inner_w - plate_w) * 0.5;
+                let plate_top = kbd_sy;
+                let plate_left = body_x + (inner_w - plate_w) * 0.5;
                 let board_left = plate_left + (plate_w - board_w) * 0.5;
                 let board_top = plate_top + plate_pad;
                 let layer = &kbd_keymap.layers[active_layer_idx];
@@ -629,59 +586,6 @@ pub(crate) fn draw_term_tab(
                     align: TextAlign::Left,
                     clip_y: Some([clip.top, clip.bottom]),
                 });
-            }
-
-            // 키보드 레이아웃 전환 방법 안내
-            if !guide.is_empty() {
-                let k_top = kbd_sy + inner_pad + kbd_grid_h + (10.0 * s);
-                if clip.intersects(k_top, 18.0 * s * ui) {
-                    ui_frame.texts.push(TextItem {
-                        spans: Vec::new(),
-                        text: "키보드 동작 · 단축키 가이드".to_string(),
-                        left: body_x + inner_pad,
-                        top: k_top,
-                        width: inner_w,
-                        height: 18.0 * s * ui,
-                        font_size: 10.5 * s * ui,
-                        color: theme.text_accent,
-                        bold: true,
-                        align: TextAlign::Left,
-                        clip_y: Some([clip.top, clip.bottom]),
-                    });
-                }
-                let mut ry = k_top + (20.0 * s * ui);
-                for (r_idx, item) in guide.iter().enumerate() {
-                    let row_step = guide_row_heights[r_idx];
-                    if clip.intersects(ry, row_step) {
-                        ui_frame.texts.push(TextItem {
-                            spans: Vec::new(),
-                            text: item.trigger.clone(),
-                            left: body_x + inner_pad,
-                            top: ry,
-                            width: inner_w * 0.36,
-                            height: row_step,
-                            font_size: guide_fs,
-                            color: theme.text_primary,
-                            bold: true,
-                            align: TextAlign::Left,
-                            clip_y: Some([clip.top, clip.bottom]),
-                        });
-                        ui_frame.texts.push(TextItem {
-                            spans: Vec::new(),
-                            text: item.desc.clone(),
-                            left: body_x + inner_pad + inner_w * 0.38,
-                            top: ry,
-                            width: inner_w * 0.62,
-                            height: row_step,
-                            font_size: guide_fs,
-                            color: theme.text_secondary,
-                            bold: false,
-                            align: TextAlign::Left,
-                            clip_y: Some([clip.top, clip.bottom]),
-                        });
-                    }
-                    ry += row_step;
-                }
             }
         }
         cur_y += kbd_card_h + (16.0 * s);
@@ -1094,6 +998,7 @@ pub(crate) fn draw_term_tab(
             offset,
         );
     }
+    kbd_menu_anchor
 }
 
 fn estimate_text_px(s: &str, font_size: f32) -> f32 {

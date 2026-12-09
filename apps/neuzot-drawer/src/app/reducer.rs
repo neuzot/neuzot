@@ -286,12 +286,14 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                 || state.drawer.settings_modal_open
                 || state.ai.model_menu_open
                 || state.ai.effort_menu_open
+                || state.kbd.kbd_menu_open
             {
                 state.drawer.menu_open = false;
                 state.drawer.info_modal_open = false;
                 state.drawer.settings_modal_open = false;
                 state.ai.model_menu_open = false;
                 state.ai.effort_menu_open = false;
+                state.kbd.kbd_menu_open = false;
                 effects.push(SideEffect::Redraw);
             }
         }
@@ -450,6 +452,15 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         )
     {
         state.ai.effort_menu_open = false;
+        closed_overlay = true;
+    }
+    if state.kbd.kbd_menu_open
+        && !matches!(
+            action,
+            ClickAction::ToggleKbdMenu | ClickAction::SelectKeyboard(_)
+        )
+    {
+        state.kbd.kbd_menu_open = false;
         closed_overlay = true;
     }
 
@@ -865,7 +876,12 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.kbd.layer = idx;
             effects.push(SideEffect::Redraw);
         }
+        ClickAction::ToggleKbdMenu => {
+            state.kbd.kbd_menu_open = !state.kbd.kbd_menu_open;
+            effects.push(SideEffect::Redraw);
+        }
         ClickAction::SelectKeyboard(idx) => {
+            state.kbd.kbd_menu_open = false;
             if let Some(keyboard) = state.kbd.keymap.keyboards.get(idx) {
                 let id = keyboard.id.clone();
                 state.kbd.keymap = qmk_service::load_keyboard_keymap(&id);
@@ -877,13 +893,6 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         ClickAction::RefreshKbdKeymap => {
             effects.push(SideEffect::RefreshKbdAndKeybinds);
             effects.push(SideEffect::Redraw);
-        }
-        ClickAction::ToggleKbdHangul => {
-            state.kbd.hangul = !state.kbd.hangul;
-            effects.push(SideEffect::Redraw);
-        }
-        ClickAction::OpenKbdKeymapEditor => {
-            effects.push(SideEffect::OpenKbdKeymapEditor);
         }
         act @ (ClickAction::LocusActivateRow(_)
         | ClickAction::LocusToggleScope

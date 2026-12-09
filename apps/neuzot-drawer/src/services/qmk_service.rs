@@ -53,6 +53,7 @@ pub struct KbdKeymapData {
     pub keyboards: Vec<KbdOption>,
     pub layers: Vec<KbdLayer>,
     pub geometry: Vec<PhysicalKey>,
+    #[allow(dead_code)]
     pub guides: Vec<KbdGuideItem>,
 }
 
