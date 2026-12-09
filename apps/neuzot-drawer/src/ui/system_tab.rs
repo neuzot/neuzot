@@ -126,6 +126,9 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
         0.0,
     );
 
+    let sub_pad_x = 50.0 * s;
+    let sub_x = body_x + sub_pad_x;
+    let sub_w = (avail_w - sub_pad_x * 2.0).max(160.0 * s);
     let sub_y = top_div_y + 8.0 * s;
     let sub_h = (body_h - (bar_h + 12.0 * s)).max(60.0 * s);
 
@@ -133,7 +136,7 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
 
     match domain.kbd.system_tab {
         SystemSubTab::Appearance => {
-            draw_appearance_panel(&mut ui_frame, domain, s, ui, body_x, sub_y, avail_w);
+            draw_appearance_panel(&mut ui_frame, domain, s, ui, sub_x, sub_y, sub_w);
         }
         SystemSubTab::Keyboard => {
             kbd_menu_anchor = ui::term::draw_term_tab(
@@ -158,9 +161,9 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
                 &mut domain.kbd.term_max_scroll,
                 s,
                 ui,
-                body_x,
+                sub_x,
                 sub_y,
-                avail_w,
+                sub_w,
                 sub_h,
                 glass_card_bg,
             );
