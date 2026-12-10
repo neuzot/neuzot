@@ -962,10 +962,12 @@ fn draw_box_selection_rects(
     output_sel: Option<OutputSelection>,
     box_id: usize,
     text: &str,
+    spans: &[TextSpan],
     left: f32,
     top: f32,
     width: f32,
     font_size: f32,
+    bold: bool,
     s: f32,
     clip_top: f32,
     clip_bottom: f32,
@@ -976,8 +978,16 @@ fn draw_box_selection_rects(
     else {
         return;
     };
-    let rects =
-        measurer.measure_selection_range_rects(text, width, 100_000.0, font_size, sel_s, sel_e);
+    let rects = measurer.measure_selection_range_rects_rich(
+        spans,
+        text,
+        width,
+        100_000.0,
+        font_size,
+        bold,
+        sel_s,
+        sel_e,
+    );
     let sel_col = [theme.accent[0], theme.accent[1], theme.accent[2], 0.34];
     for [rx, ry, rw, rh] in rects {
         let r_top = (top + ry).max(clip_top);
@@ -1047,8 +1057,8 @@ pub(crate) fn render_markdown_blocks(
                 if y + h > clip_top && y < clip_bottom {
                     let plain = spans_plain_text(spans);
                     draw_box_selection_rects(
-                        theme, output_sel, block_box_id, &plain, body_left, y, body_w, fs, s,
-                        clip_top, clip_bottom, measurer, capsules,
+                        theme, output_sel, block_box_id, &plain, &ts, body_left, y, body_w, fs,
+                        true, s, clip_top, clip_bottom, measurer, capsules,
                     );
                     output_text_boxes.push(OutputTextBox {
                         card_idx: block_box_id,
@@ -1143,8 +1153,8 @@ pub(crate) fn render_markdown_blocks(
                     }
                     let code_top = y + pad + lang_h;
                     draw_box_selection_rects(
-                        theme, output_sel, block_box_id, code, body_left + pad, code_top, inner_w,
-                        code_fs, s, clip_top, clip_bottom, measurer, capsules,
+                        theme, output_sel, block_box_id, code, &ts, body_left + pad, code_top,
+                        inner_w, code_fs, false, s, clip_top, clip_bottom, measurer, capsules,
                     );
                     output_text_boxes.push(OutputTextBox {
                         card_idx: block_box_id,
@@ -1200,8 +1210,8 @@ pub(crate) fn render_markdown_blocks(
                     let plain = spans_plain_text(spans);
                     let text_top = y + 3.0 * s;
                     draw_box_selection_rects(
-                        theme, output_sel, block_box_id, &plain, q_left, text_top, q_w, out_fs, s,
-                        clip_top, clip_bottom, measurer, capsules,
+                        theme, output_sel, block_box_id, &plain, &ts, q_left, text_top, q_w,
+                        out_fs, false, s, clip_top, clip_bottom, measurer, capsules,
                     );
                     output_text_boxes.push(OutputTextBox {
                         card_idx: block_box_id,
@@ -1253,8 +1263,8 @@ pub(crate) fn render_markdown_blocks(
                 if y + h > clip_top && y < clip_bottom {
                     let plain = format!("{marker} {}", spans_plain_text(spans));
                     draw_box_selection_rects(
-                        theme, output_sel, block_box_id, &plain, l_left, y, l_w, out_fs, s,
-                        clip_top, clip_bottom, measurer, capsules,
+                        theme, output_sel, block_box_id, &plain, &ts, l_left, y, l_w, out_fs,
+                        false, s, clip_top, clip_bottom, measurer, capsules,
                     );
                     output_text_boxes.push(OutputTextBox {
                         card_idx: block_box_id,
@@ -1341,8 +1351,9 @@ pub(crate) fn render_markdown_blocks(
                         let cell_top = y + 4.0 * s;
                         let cell_box_id = block_box_id + c_idx;
                         draw_box_selection_rects(
-                            theme, output_sel, cell_box_id, &cell_plain, cell_left, cell_top, col_w,
-                            row_fs, s, clip_top, clip_bottom, measurer, capsules,
+                            theme, output_sel, cell_box_id, &cell_plain, &ts, cell_left,
+                            cell_top, col_w, row_fs, *is_header, s, clip_top, clip_bottom,
+                            measurer, capsules,
                         );
                         output_text_boxes.push(OutputTextBox {
                             card_idx: cell_box_id,
@@ -1394,8 +1405,8 @@ pub(crate) fn render_markdown_blocks(
                 if y + h > clip_top && y < clip_bottom {
                     let plain = spans_plain_text(spans);
                     draw_box_selection_rects(
-                        theme, output_sel, block_box_id, &plain, body_left, y, body_w, out_fs, s,
-                        clip_top, clip_bottom, measurer, capsules,
+                        theme, output_sel, block_box_id, &plain, &ts, body_left, y, body_w,
+                        out_fs, false, s, clip_top, clip_bottom, measurer, capsules,
                     );
                     output_text_boxes.push(OutputTextBox {
                         card_idx: block_box_id,

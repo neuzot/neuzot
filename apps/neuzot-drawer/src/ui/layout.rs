@@ -550,6 +550,52 @@ mod tests {
     }
 
     #[test]
+    fn ai_output_selection_emits_highlight_capsules() {
+        use crate::services::ai_backend::ChatMessage;
+        use crate::state::drawer::OutputSelection;
+
+        let mut domain = test_domain();
+        domain.drawer.active_tab = TabId::Ai;
+        domain.ai.messages.push(ChatMessage {
+            is_user: true,
+            content: "hello".into(),
+        });
+        domain.ai.messages.push(ChatMessage {
+            is_user: false,
+            content: "line one\n\nline two".into(),
+        });
+        let mut measurer = StubTextMeasurer;
+
+        // First pass registers the rendered output text boxes.
+        let _ = build_drawer_scene(&mut domain, "", &mut measurer);
+        let Some(first) = domain.drawer.output_text_boxes.first().cloned() else {
+            panic!("AI output produced no text boxes");
+        };
+
+        // Select the first box end-to-end, then redraw.
+        domain.drawer.output_sel = Some(OutputSelection {
+            anchor_box: first.card_idx,
+            anchor_byte: 0,
+            focus_box: first.card_idx,
+            focus_byte: first.text.len().max(1),
+        });
+        let scene = build_drawer_scene(&mut domain, "", &mut measurer);
+
+        let accent = domain.theme.theme.accent;
+        let is_accent_highlight = |c: &crate::renderer::CapsuleInstance| {
+            c.bg_color[3] > 0.0
+                && (c.bg_color[0] - accent[0]).abs() < 1e-3
+                && (c.bg_color[1] - accent[1]).abs() < 1e-3
+                && (c.bg_color[2] - accent[2]).abs() < 1e-3
+        };
+        assert!(
+            scene.capsules.iter().any(is_accent_highlight),
+            "selection over box {} produced no highlight capsule",
+            first.card_idx
+        );
+    }
+
+    #[test]
     fn drawer_scene_builds_all_tabs_and_modals_headlessly() {
         let mut domain = test_domain();
         let mut measurer = StubTextMeasurer;

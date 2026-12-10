@@ -505,6 +505,12 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
     // Remove placeholder nested output before scanning real DRM connectors.
     let placeholder_out = state.output.clone();
     state.space.unmap_output(&placeholder_out);
+    // Drop the placeholder's wl_output global as well: leaving it advertised makes
+    // screenshot clients (grim) queue a screencopy frame for a 1280x800 output that
+    // is never rendered, so they hang forever waiting for `ready`.
+    display
+        .handle()
+        .remove_global::<NeuzotCompState>(state.output_global.clone());
 
     let keyboard = state
         .seat

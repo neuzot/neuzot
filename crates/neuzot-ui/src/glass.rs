@@ -58,6 +58,25 @@ pub trait TextMeasurer {
         end: usize,
     ) -> Vec<[f32; 4]>;
 
+    /// Measure per-line selection rectangles using the exact rich-text spans and
+    /// attributes that will be rendered. Plain-text measurement diverges from the
+    /// rendered layout for bold/italic/inline-code text, which leaves the right
+    /// edge of the last selected glyph outside the highlight capsule.
+    fn measure_selection_range_rects_rich(
+        &mut self,
+        _spans: &[TextSpan],
+        text: &str,
+        max_w: f32,
+        max_h: f32,
+        font_size: f32,
+        _bold: bool,
+        start: usize,
+        end: usize,
+    ) -> Vec<[f32; 4]> {
+        self.measure_selection_range_rects(text, max_w, max_h, font_size, start, end)
+    }
+
+    /// Hit-test `(rel_x, rel_y)` against the same rich-text layout used for rendering.
     fn measure_wrapped_line_count(&mut self, text: &str, max_w: f32, font_size: f32) -> usize;
 
     fn measure_rich_text_height(
@@ -703,56 +722,50 @@ impl GlassRenderer {
         }
         let start_byte = start_byte.min(text.len());
         let end_byte = end_byte.min(text.len());
-        let line_h = font_size * 1.25;
-        let mut buf = Buffer::new(
+        let buf = Self::shape_buffer(
             &mut self.font_system,
-            Metrics::new(font_size, line_h),
-        );
-        buf.set_size(Some(width), Some(height));
-        buf.set_text(
             text,
-            &Attrs::new()
-                .family(Family::Name("Noto Sans CJK KR"))
-                .weight(Weight::NORMAL),
-            Shaping::Advanced,
-            None,
+            &[],
+            font_size,
+            width,
+            height,
+            false,
+            TextAlign::Left,
         );
-        buf.shape_until_scroll(&mut self.font_system, false);
+        layout_selection_rects(&buf, text, width, font_size, start_byte, end_byte)
+    }
 
-        let mut line_starts = Vec::new();
-        line_starts.push(0usize);
-        for (idx, b) in text.bytes().enumerate() {
-            if b == b'\n' {
-                line_starts.push(idx + 1);
-            }
+    /// Rich-text variant of [`Self::measure_selection_range_rects`]. Uses the
+    /// same span attributes (bold/italic/mono/colour) as `build_text_buffers`, so
+    /// highlight bounds line up with the glyphs that are actually painted.
+    #[allow(clippy::too_many_arguments)]
+    pub fn measure_selection_range_rects_rich(
+        &mut self,
+        spans: &[TextSpan],
+        text: &str,
+        width: f32,
+        height: f32,
+        font_size: f32,
+        bold: bool,
+        start_byte: usize,
+        end_byte: usize,
+    ) -> Vec<[f32; 4]> {
+        if text.is_empty() || start_byte >= end_byte {
+            return Vec::new();
         }
-
-        let mut rects = Vec::new();
-        for run in buf.layout_runs() {
-            let line_base = line_starts.get(run.line_i).copied().unwrap_or(0);
-            if run.glyphs.is_empty() {
-                if start_byte <= line_base && end_byte > line_base {
-                    rects.push([0.0, run.line_top, (font_size * 0.35).min(width), line_h]);
-                }
-                continue;
-            }
-            let mut min_x = f32::MAX;
-            let mut max_x = f32::MIN;
-            for g in run.glyphs {
-                let gs = line_base + g.start;
-                let ge = line_base + g.end;
-                if ge > start_byte && gs < end_byte {
-                    min_x = min_x.min(g.x);
-                    max_x = max_x.max(g.x + g.w);
-                }
-            }
-            if min_x < max_x {
-                let clamped_x = min_x.max(0.0);
-                let rw = (max_x - clamped_x).min(width - clamped_x).max(2.0);
-                rects.push([clamped_x, run.line_top, rw, line_h]);
-            }
-        }
-        rects
+        let start_byte = start_byte.min(text.len());
+        let end_byte = end_byte.min(text.len());
+        let buf = Self::shape_buffer(
+            &mut self.font_system,
+            text,
+            spans,
+            font_size,
+            width,
+            height,
+            bold,
+            TextAlign::Left,
+        );
+        layout_selection_rects(&buf, text, width, font_size, start_byte, end_byte)
     }
 
     /// Hit-test a local `(rel_x, rel_y)` point (relative to `TextItem` top-left) to a UTF-8 byte index in `text`.
@@ -768,53 +781,17 @@ impl GlassRenderer {
         if text.is_empty() {
             return 0;
         }
-        let line_h = font_size * 1.25;
-        let mut buf = Buffer::new(
+        let buf = Self::shape_buffer(
             &mut self.font_system,
-            Metrics::new(font_size, line_h),
-        );
-        buf.set_size(Some(width), Some(height));
-        buf.set_text(
             text,
-            &Attrs::new()
-                .family(Family::Name("Noto Sans CJK KR"))
-                .weight(Weight::NORMAL),
-            Shaping::Advanced,
-            None,
+            &[],
+            font_size,
+            width,
+            height,
+            false,
+            TextAlign::Left,
         );
-        buf.shape_until_scroll(&mut self.font_system, false);
-
-        let mut line_starts = Vec::new();
-        line_starts.push(0usize);
-        for (idx, b) in text.bytes().enumerate() {
-            if b == b'\n' {
-                line_starts.push(idx + 1);
-            }
-        }
-
-        let runs: Vec<_> = buf.layout_runs().collect();
-        if runs.is_empty() {
-            return 0;
-        }
-        let target_run = runs
-            .iter()
-            .find(|r| rel_y < r.line_top + line_h)
-            .unwrap_or_else(|| runs.last().unwrap());
-
-        let line_base = line_starts.get(target_run.line_i).copied().unwrap_or(0);
-        if target_run.glyphs.is_empty() {
-            return line_base.min(text.len());
-        }
-        if rel_x <= 0.0 {
-            return (line_base + target_run.glyphs[0].start).min(text.len());
-        }
-        for g in target_run.glyphs {
-            if rel_x < g.x + g.w * 0.5 {
-                return (line_base + g.start).min(text.len());
-            }
-        }
-        let last = target_run.glyphs.last().unwrap();
-        (line_base + last.end).min(text.len())
+        hit_test_buffer(&buf, text, font_size, rel_x, rel_y)
     }
 
     pub fn measure_rich_text_height(
@@ -832,7 +809,7 @@ impl GlassRenderer {
         let default_attrs = Attrs::new().family(Family::Name("Noto Sans CJK KR"));
         let rich = spans.iter().map(|sp| {
             let mut attrs = Attrs::new().family(if sp.mono {
-                Family::Monospace
+                Family::Name("JetBrains Mono")
             } else {
                 Family::Name("Noto Sans CJK KR")
             });
@@ -866,46 +843,16 @@ impl GlassRenderer {
     fn build_text_buffers(&mut self, texts: &[TextItem]) -> Vec<Buffer> {
         let mut buffers = Vec::with_capacity(texts.len());
         for item in texts {
-            let mut buf = Buffer::new(
+            let buf = Self::shape_buffer(
                 &mut self.font_system,
-                Metrics::new(item.font_size, item.font_size * 1.25),
+                &item.text,
+                &item.spans,
+                item.font_size,
+                item.width,
+                item.height,
+                item.bold,
+                item.align,
             );
-            buf.set_size(Some(item.width), Some(item.height));
-            let weight = if item.bold {
-                Weight::BOLD
-            } else {
-                Weight::NORMAL
-            };
-            let align = match item.align {
-                TextAlign::Left => None,
-                TextAlign::Center => Some(Align::Center),
-            };
-            let default_attrs = Attrs::new()
-                .family(Family::Name("Noto Sans CJK KR"))
-                .weight(weight);
-            if item.spans.is_empty() {
-                buf.set_text(&item.text, &default_attrs, Shaping::Advanced, align);
-            } else {
-                let rich = item.spans.iter().map(|sp| {
-                    let mut attrs = Attrs::new().family(if sp.mono {
-                        Family::Name("JetBrains Mono")
-                    } else {
-                        Family::Name("Noto Sans CJK KR")
-                    });
-                    if sp.bold || item.bold {
-                        attrs = attrs.weight(Weight::BOLD);
-                    }
-                    if sp.italic {
-                        attrs = attrs.style(Style::Italic);
-                    }
-                    if let Some(col) = sp.color {
-                        attrs = attrs.color(col);
-                    }
-                    (sp.text.as_str(), attrs)
-                });
-                buf.set_rich_text(rich, &default_attrs, Shaping::Advanced, align);
-            }
-            buf.shape_until_scroll(&mut self.font_system, false);
             buffers.push(buf);
         }
         buffers
@@ -1340,6 +1287,22 @@ impl TextMeasurer for GlassRenderer {
         GlassRenderer::measure_selection_range_rects(self, text, max_w, max_h, font_size, start, end)
     }
 
+    fn measure_selection_range_rects_rich(
+        &mut self,
+        spans: &[TextSpan],
+        text: &str,
+        max_w: f32,
+        max_h: f32,
+        font_size: f32,
+        bold: bool,
+        start: usize,
+        end: usize,
+    ) -> Vec<[f32; 4]> {
+        GlassRenderer::measure_selection_range_rects_rich(
+            self, spans, text, max_w, max_h, font_size, bold, start, end,
+        )
+    }
+
     fn measure_wrapped_line_count(&mut self, text: &str, max_w: f32, font_size: f32) -> usize {
         GlassRenderer::measure_wrapped_line_count(self, text, max_w, font_size)
     }
@@ -1356,5 +1319,223 @@ impl TextMeasurer for GlassRenderer {
 
     fn clear_icon_cache(&mut self) {
         GlassRenderer::clear_icon_cache(self)
+    }
+}
+
+impl GlassRenderer {
+    /// Build a shaped cosmic-text buffer using exactly the attributes the renderer
+    /// paints with, so measurement and rendering share one layout.
+    #[allow(clippy::too_many_arguments)]
+    fn shape_buffer(
+        font_system: &mut FontSystem,
+        text: &str,
+        spans: &[TextSpan],
+        font_size: f32,
+        width: f32,
+        height: f32,
+        bold: bool,
+        align: TextAlign,
+    ) -> Buffer {
+        let mut buf = Buffer::new(font_system, Metrics::new(font_size, font_size * 1.25));
+        buf.set_size(Some(width), Some(height));
+        let weight = if bold { Weight::BOLD } else { Weight::NORMAL };
+        let align = match align {
+            TextAlign::Left => None,
+            TextAlign::Center => Some(Align::Center),
+        };
+        let default_attrs = Attrs::new()
+            .family(Family::Name("Noto Sans CJK KR"))
+            .weight(weight);
+        if spans.is_empty() {
+            buf.set_text(text, &default_attrs, Shaping::Advanced, align);
+        } else {
+            let rich = spans.iter().map(|sp| {
+                let mut attrs = Attrs::new().family(if sp.mono {
+                    Family::Name("JetBrains Mono")
+                } else {
+                    Family::Name("Noto Sans CJK KR")
+                });
+                if sp.bold || bold {
+                    attrs = attrs.weight(Weight::BOLD);
+                }
+                if sp.italic {
+                    attrs = attrs.style(Style::Italic);
+                }
+                if let Some(col) = sp.color {
+                    attrs = attrs.color(col);
+                }
+                (sp.text.as_str(), attrs)
+            });
+            buf.set_rich_text(rich, &default_attrs, Shaping::Advanced, align);
+        }
+        buf.shape_until_scroll(font_system, false);
+        buf
+    }
+
+    /// Hit-test `(rel_x, rel_y)` against the same rich-text layout used for rendering.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hit_test_cursor_rich(
+        &mut self,
+        spans: &[TextSpan],
+        text: &str,
+        width: f32,
+        height: f32,
+        font_size: f32,
+        bold: bool,
+        rel_x: f32,
+        rel_y: f32,
+    ) -> usize {
+        if text.is_empty() {
+            return 0;
+        }
+        let buf = Self::shape_buffer(
+            &mut self.font_system,
+            text,
+            spans,
+            font_size,
+            width,
+            height,
+            bold,
+            TextAlign::Left,
+        );
+        hit_test_buffer(&buf, text, font_size, rel_x, rel_y)
+    }
+}
+
+fn layout_selection_rects(
+    buf: &Buffer,
+    text: &str,
+    width: f32,
+    font_size: f32,
+    start_byte: usize,
+    end_byte: usize,
+) -> Vec<[f32; 4]> {
+    let line_h = font_size * 1.25;
+    let mut line_starts = Vec::new();
+    line_starts.push(0usize);
+    for (idx, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            line_starts.push(idx + 1);
+        }
+    }
+
+    let mut rects = Vec::new();
+    for run in buf.layout_runs() {
+        let line_base = line_starts.get(run.line_i).copied().unwrap_or(0);
+        if run.glyphs.is_empty() {
+            if start_byte <= line_base && end_byte > line_base {
+                rects.push([0.0, run.line_top, (font_size * 0.35).min(width), line_h]);
+            }
+            continue;
+        }
+        let mut min_x = f32::MAX;
+        let mut max_x = f32::MIN;
+        for g in run.glyphs {
+            let gs = line_base + g.start;
+            let ge = line_base + g.end;
+            if ge > start_byte && gs < end_byte {
+                min_x = min_x.min(g.x);
+                max_x = max_x.max(g.x + g.w);
+            }
+        }
+        if min_x < max_x {
+            let clamped_x = min_x.max(0.0);
+            let rw = (max_x - clamped_x).min(width - clamped_x).max(2.0);
+            rects.push([clamped_x, run.line_top, rw, line_h]);
+        }
+    }
+    rects
+}
+
+fn hit_test_buffer(buf: &Buffer, text: &str, font_size: f32, rel_x: f32, rel_y: f32) -> usize {
+    let line_h = font_size * 1.25;
+    let mut line_starts = Vec::new();
+    line_starts.push(0usize);
+    for (idx, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            line_starts.push(idx + 1);
+        }
+    }
+
+    let runs: Vec<_> = buf.layout_runs().collect();
+    if runs.is_empty() {
+        return 0;
+    }
+    let target_run = runs
+        .iter()
+        .find(|r| rel_y < r.line_top + line_h)
+        .unwrap_or_else(|| runs.last().unwrap());
+
+    let line_base = line_starts.get(target_run.line_i).copied().unwrap_or(0);
+    if target_run.glyphs.is_empty() {
+        return line_base.min(text.len());
+    }
+    if rel_x <= 0.0 {
+        return (line_base + target_run.glyphs[0].start).min(text.len());
+    }
+    for g in target_run.glyphs {
+        if rel_x < g.x + g.w * 0.5 {
+            return (line_base + g.start).min(text.len());
+        }
+    }
+    let last = target_run.glyphs.last().unwrap();
+    (line_base + last.end).min(text.len())
+}
+
+#[cfg(test)]
+mod measurement_tests {
+    use super::*;
+
+    fn span(text: &str, bold: bool) -> TextSpan {
+        TextSpan {
+            text: text.to_string(),
+            bold,
+            italic: false,
+            mono: false,
+            color: None,
+        }
+    }
+
+    #[test]
+    fn rich_selection_rects_match_rendered_glyph_advances() {
+        let mut font_system = FontSystem::new();
+        let spans = vec![
+            span("plain ", false),
+            span("bold", true),
+            span(" tail", false),
+        ];
+        let text: String = spans.iter().map(|sp| sp.text.as_str()).collect();
+
+        let rich_buf = GlassRenderer::shape_buffer(
+            &mut font_system,
+            &text,
+            &spans,
+            14.0,
+            400.0,
+            1_000.0,
+            false,
+            TextAlign::Left,
+        );
+        let plain_buf = GlassRenderer::shape_buffer(
+            &mut font_system,
+            &text,
+            &[],
+            14.0,
+            400.0,
+            1_000.0,
+            false,
+            TextAlign::Left,
+        );
+        let rich = layout_selection_rects(&rich_buf, &text, 400.0, 14.0, 0, text.len());
+        let plain = layout_selection_rects(&plain_buf, &text, 400.0, 14.0, 0, text.len());
+
+        assert!(!rich.is_empty() && !plain.is_empty());
+        let right = |rects: &[[f32; 4]]| rects[0][0] + rects[0][2];
+        assert!(
+            right(&rich) > right(&plain),
+            "rich layout must be wider than plain: rich={} plain={}",
+            right(&rich),
+            right(&plain)
+        );
     }
 }

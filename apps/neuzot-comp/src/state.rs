@@ -17,7 +17,7 @@ use smithay::{
         calloop::LoopHandle,
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
-            backend::{ClientData, ClientId, DisconnectReason},
+            backend::{ClientData, ClientId, DisconnectReason, GlobalId},
             protocol::wl_surface::WlSurface,
             DisplayHandle, Resource,
         },
@@ -208,6 +208,7 @@ pub struct NeuzotCompState {
     pub seat: Seat<Self>,
     pub space: Space<Window>,
     pub output: Output,
+    pub output_global: GlobalId,
     pub output_size: Size<i32, Logical>,
 
     pub settings: CompSettings,
@@ -290,7 +291,7 @@ impl NeuzotCompState {
             Some((0, 0).into()),
         );
         output.set_preferred(mode);
-        let _global = output.create_global::<Self>(&dh);
+        let output_global = output.create_global::<Self>(&dh);
 
         let mut space = Space::default();
         space.map_output(&output, (0, 0));
@@ -349,6 +350,7 @@ impl NeuzotCompState {
             seat,
             space,
             output,
+            output_global,
             output_size: initial_size,
             settings,
             settings_mtime,

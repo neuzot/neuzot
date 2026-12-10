@@ -167,6 +167,12 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for NeuzotCompState {
                     Output::from_resource(&output).unwrap_or_else(|| state.output.clone());
                 let phys = output_physical_size(&target_output, state.output_size);
                 let region = clamp_region(phys, 0, 0, phys.w, phys.h);
+                if !state.space.outputs().any(|o| o == &target_output) {
+                    // Unmapped outputs are never rendered, so a queued copy would
+                    // never emit `ready`; fail it immediately instead of hanging.
+                    init_screencopy_frame(frame, data_init, target_output, None, overlay_cursor != 0);
+                    return;
+                }
                 init_screencopy_frame(frame, data_init, target_output, region, overlay_cursor != 0);
             }
             zwlr_screencopy_manager_v1::Request::CaptureOutputRegion {
@@ -182,6 +188,10 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for NeuzotCompState {
                     Output::from_resource(&output).unwrap_or_else(|| state.output.clone());
                 let phys = output_physical_size(&target_output, state.output_size);
                 let region = clamp_region(phys, x, y, width, height);
+                if !state.space.outputs().any(|o| o == &target_output) {
+                    init_screencopy_frame(frame, data_init, target_output, None, overlay_cursor != 0);
+                    return;
+                }
                 init_screencopy_frame(frame, data_init, target_output, region, overlay_cursor != 0);
             }
             zwlr_screencopy_manager_v1::Request::Destroy => {}
