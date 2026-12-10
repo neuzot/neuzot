@@ -1181,7 +1181,10 @@ impl NeuzotCompState {
             cmd.env_remove("DISPLAY");
         }
         match cmd.spawn() {
-            Ok(child) => info!(pid = child.id(), "kitty spawned"),
+            Ok(child) => {
+                info!(pid = child.id(), "kitty spawned");
+                reap_in_background(child);
+            }
             Err(err) => warn!(%err, "Failed to spawn kitty"),
         }
     }
@@ -1201,8 +1204,19 @@ impl NeuzotCompState {
             cmd.env_remove("DISPLAY");
         }
         match cmd.spawn() {
-            Ok(child) => info!(pid = child.id(), cmd = %cmdline, "Command spawned"),
+            Ok(child) => {
+                info!(pid = child.id(), cmd = %cmdline, "Command spawned");
+                reap_in_background(child);
+            }
             Err(err) => warn!(%err, cmd = %cmdline, "Failed to spawn command"),
         }
     }
+}
+
+/// Reap a spawned child so IPC-triggered helpers (`neuzot-drawer ipc ...`,
+/// short-lived shell commands) do not accumulate as `<defunct>` zombies.
+fn reap_in_background(mut child: std::process::Child) {
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
 }
