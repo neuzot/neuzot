@@ -1,32 +1,97 @@
-//! Event-loop controller for `SurfaceMode::Locus`:
+//! Event-loop controller for the independent Omni-Locus overlay surface:
 //! handles Wayland surface creation, `org.neuzot.Store` async responses,
 //! keyboard navigation, Action Panel (`Ctrl+K`), Mirroring (`Ctrl+M`),
 //! Inspector (`Ctrl+I`), and inline Space creation.
 
+use std::ffi::c_void;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
-use smithay_client_toolkit::shell::{
-    WaylandSurface,
-    wlr_layer::{Anchor, KeyboardInteractivity, Layer},
+use smithay_client_toolkit::{
+    reexports::client::{Proxy, protocol::wl_surface},
+    shell::{
+        WaylandSurface,
+        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerSurface, LayerSurfaceConfigure},
+    },
 };
 
 use crate::AppState;
 use crate::app::{AppCommand, ClipboardRequestKind};
 use crate::apps::{load_app_frecency, load_desktop_apps};
+use crate::renderer::GlassRenderer;
 use crate::services::process::copy_to_clipboard;
 use crate::services::store_client::{StoreEvent, StoreRequest};
 use crate::state::locus_state::{
     ActionPanelMode, LOCUS_HEIGHT, LOCUS_WIDTH, LocusActionId, LocusCommandId, LocusItem,
     LocusScope, LocusState, QueryPrefix, load_mango_guide_hotkeys,
 };
-use crate::state::drawer::SurfaceMode;
-use crate::ui::ClickAction;
+use crate::ui::{ClickAction, HitBox};
+
+/// Independent Wayland Layer::Overlay surface + GPU renderer for Omni-Locus.
+/// Drop order is critical: `renderer` (wgpu::Surface) MUST drop before `layer_surface` (wl_surface).
+pub(crate) struct LocusSurface {
+    pub(crate) renderer: Option<GlassRenderer>,
+    pub(crate) layer_surface: Option<LayerSurface>,
+    pub(crate) configured: bool,
+    pub(crate) pending_close: bool,
+    pub(crate) dirty: bool,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) hitboxes: Vec<HitBox>,
+    pub(crate) hovered_action: Option<ClickAction>,
+    pub(crate) cursor_visible: bool,
+    pub(crate) cursor_blink_epoch: Instant,
+}
+
+impl LocusSurface {
+    pub(crate) fn new() -> Self {
+        Self {
+            renderer: None,
+            layer_surface: None,
+            configured: false,
+            pending_close: false,
+            dirty: false,
+            width: LOCUS_WIDTH,
+            height: LOCUS_HEIGHT,
+            hitboxes: Vec::new(),
+            hovered_action: None,
+            cursor_visible: true,
+            cursor_blink_epoch: Instant::now(),
+        }
+    }
+
+    pub(crate) fn matches_surface(&self, surface: &wl_surface::WlSurface) -> bool {
+        self.layer_surface
+            .as_ref()
+            .is_some_and(|l| l.wl_surface().id() == surface.id())
+    }
+
+    pub(crate) fn request_close(&mut self) {
+        self.pending_close = true;
+    }
+
+    pub(crate) fn resize_scale(&mut self, scale: i32) {
+        if let Some(ref layer) = self.layer_surface {
+            layer.wl_surface().set_buffer_scale(scale.max(1));
+        }
+        if let Some(ref mut r) = self.renderer {
+            let s = scale.max(1) as u32;
+            r.resize(self.width * s, self.height * s);
+            self.dirty = true;
+        }
+    }
+
+    pub(crate) fn reset_cursor_blink(&mut self) {
+        self.cursor_visible = true;
+        self.cursor_blink_epoch = Instant::now();
+    }
+}
 
 impl AppState {
     pub(crate) fn open_locus(&mut self) {
-        if self.domain.drawer.surface_mode != SurfaceMode::None {
-            self.close_drawer();
+        if self.runtime.locus_surface.layer_surface.is_some() {
+            self.close_locus();
         }
         if self.domain.apps.all_apps.is_empty() {
             let apps = load_desktop_apps();
@@ -35,6 +100,7 @@ impl AppState {
         }
 
         self.domain.locus.reset_on_open();
+        self.domain.locus.is_open = true;
         self.domain.locus.guide_hotkeys = load_mango_guide_hotkeys();
         let (clips, snippets) = self.runtime.clipboard_history.snapshot();
         self.domain.locus.clips = clips;
@@ -62,20 +128,119 @@ impl AppState {
             None,
         );
         let ui = (self.domain.drawer.font_size / 13.0).clamp(1.0, 1.65);
+        let target_w = (LOCUS_WIDTH as f32 * ui).round() as u32;
+        let target_h = (LOCUS_HEIGHT as f32 * ui).round() as u32;
         layer_surface.set_anchor(Anchor::empty());
-        layer_surface.set_size(
-            (LOCUS_WIDTH as f32 * ui).round() as u32,
-            (LOCUS_HEIGHT as f32 * ui).round() as u32,
-        );
+        layer_surface.set_size(target_w, target_h);
         layer_surface.set_exclusive_zone(-1);
         layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer_surface.commit();
 
-        self.runtime.wl.layer_surface = Some(layer_surface);
-        self.domain.drawer.configured = false;
-        self.domain.drawer.surface_mode = SurfaceMode::Locus;
-        self.domain.drawer.drawer_focused = true;
-        self.domain.drawer.dirty = true;
+        self.runtime.locus_surface.layer_surface = Some(layer_surface);
+        self.runtime.locus_surface.configured = false;
+        self.runtime.locus_surface.pending_close = false;
+        self.runtime.locus_surface.width = target_w;
+        self.runtime.locus_surface.height = target_h;
+        self.runtime.locus_surface.hitboxes.clear();
+        self.runtime.locus_surface.hovered_action = None;
+        self.runtime.locus_surface.reset_cursor_blink();
+        self.runtime.locus_surface.dirty = true;
+        let _ = self.runtime.wl.conn.flush();
+    }
+
+    pub(crate) fn close_locus(&mut self) {
+        self.domain.locus.is_open = false;
+        self.runtime.locus_surface.pending_close = false;
+        self.runtime.locus_surface.configured = false;
+        self.runtime.locus_surface.dirty = false;
+        self.runtime.locus_surface.hitboxes.clear();
+        self.runtime.locus_surface.hovered_action = None;
+        // Drop GPU surface before wl_surface!
+        self.runtime.locus_surface.renderer = None;
+        self.runtime.locus_surface.layer_surface = None;
+        self.reset_ime_input();
+        let _ = self.runtime.wl.conn.flush();
+    }
+
+    pub(crate) fn handle_locus_configure(
+        &mut self,
+        layer: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+    ) {
+        let w = if configure.new_size.0 == 0 {
+            self.runtime.locus_surface.width.max(LOCUS_WIDTH)
+        } else {
+            configure.new_size.0
+        };
+        let h = if configure.new_size.1 == 0 {
+            self.runtime.locus_surface.height.max(LOCUS_HEIGHT)
+        } else {
+            configure.new_size.1
+        };
+        self.runtime.locus_surface.width = w;
+        self.runtime.locus_surface.height = h;
+        self.runtime.locus_surface.configured = true;
+
+        let scale = self.domain.drawer.scale.max(1);
+        let phys_w = w * scale as u32;
+        let phys_h = h * scale as u32;
+
+        if self.runtime.locus_surface.renderer.is_none() {
+            let display_ptr = self.runtime.wl.conn.backend().display_ptr() as *mut c_void;
+            let surface_ptr = layer.wl_surface().id().as_ptr() as *mut c_void;
+            match GlassRenderer::new(display_ptr, surface_ptr, phys_w, phys_h) {
+                Ok(r) => self.runtime.locus_surface.renderer = Some(r),
+                Err(e) => {
+                    eprintln!("Failed to initialize Locus GlassRenderer: {e}");
+                    self.runtime.locus_surface.request_close();
+                    return;
+                }
+            }
+        } else if let Some(ref mut r) = self.runtime.locus_surface.renderer {
+            r.resize(phys_w, phys_h);
+        }
+
+        layer.wl_surface().set_buffer_scale(scale);
+        self.runtime.locus_surface.dirty = true;
+        self.render_locus();
+    }
+
+    pub(crate) fn render_locus(&mut self) {
+        if !self.domain.locus.is_open
+            || !self.runtime.locus_surface.configured
+            || self.runtime.locus_surface.renderer.is_none()
+        {
+            return;
+        }
+        let Some(mut renderer) = self.runtime.locus_surface.renderer.take() else {
+            return;
+        };
+        let scene = crate::ui::locus::build_locus_scene(
+            &mut self.domain,
+            self.runtime.locus_surface.width,
+            self.runtime.locus_surface.height,
+            self.runtime.locus_surface.hovered_action,
+            self.runtime.locus_surface.cursor_visible,
+            &self.runtime.wl.ime_preedit,
+            &mut renderer,
+        );
+        if let Some([ix, iy, iw, ih]) = scene.desired_ime_rect {
+            self.update_ime_cursor_rect(ix, iy, iw, ih);
+        }
+        self.runtime.locus_surface.hitboxes = scene.hitboxes;
+        if let Err(e) = renderer.render_with_overlay(
+            &self.domain.theme.theme,
+            &scene.capsules,
+            &scene.icons,
+            &scene.texts,
+            &scene.overlay_capsules,
+            &scene.overlay_icons,
+            &scene.overlay_texts,
+        ) {
+            eprintln!("Locus render error: {e}");
+        }
+        self.runtime.locus_surface.renderer = Some(renderer);
+        self.runtime.locus_surface.dirty = false;
     }
 
     pub(crate) fn handle_store_event(&mut self, ev: StoreEvent) {
@@ -92,15 +257,15 @@ impl AppState {
                 self.domain.locus.spaces = spaces;
                 self.domain.locus.flows = flows;
                 self.domain.locus.objects = objects;
-                if self.domain.drawer.surface_mode == SurfaceMode::Locus {
-                    self.domain.drawer.dirty = true;
+                if self.domain.locus.is_open {
+                    self.runtime.locus_surface.dirty = true;
                 }
             }
             StoreEvent::QueryResults { query, objects } => {
                 if query == self.domain.locus.last_queried {
                     self.domain.locus.objects = objects;
-                    if self.domain.drawer.surface_mode == SurfaceMode::Locus {
-                        self.domain.drawer.dirty = true;
+                    if self.domain.locus.is_open {
+                        self.runtime.locus_surface.dirty = true;
                     }
                 }
             }
@@ -124,8 +289,8 @@ impl AppState {
                         .store_client
                         .send(StoreRequest::RefreshAll { scope_space });
                 }
-                if self.domain.drawer.surface_mode == SurfaceMode::Locus {
-                    self.domain.drawer.dirty = true;
+                if self.domain.locus.is_open {
+                    self.runtime.locus_surface.dirty = true;
                 }
             }
         }
@@ -160,7 +325,7 @@ impl AppState {
         });
     }
 
-    fn current_locus_items(&self) -> Vec<LocusItem> {
+    pub(crate) fn current_locus_items(&self) -> Vec<LocusItem> {
         let rows = self.domain.locus.build_rows(
             &self.runtime.wl.ime_preedit,
             &self.domain.apps.all_apps,
@@ -182,14 +347,14 @@ impl AppState {
                 self.domain.locus.toggle_scope();
                 self.domain.locus.last_queried.clear();
                 self.sync_locus_query();
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
             ClickAction::LocusToggleActions => {
                 self.toggle_locus_action_panel();
             }
             ClickAction::LocusToggleInspector => {
                 self.domain.locus.inspector_open = !self.domain.locus.inspector_open;
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
             ClickAction::LocusRunAction(idx) => {
                 self.execute_locus_action(idx);
@@ -208,7 +373,7 @@ impl AppState {
                 } = self.domain.locus.action_panel
                 {
                     *fi = focus_intent;
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
             }
             ClickAction::LocusCreateSpaceSubmit => {
@@ -216,7 +381,7 @@ impl AppState {
             }
             ClickAction::LocusCreateSpaceCancel => {
                 self.domain.locus.action_panel = ActionPanelMode::Closed;
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
             _ => {}
         }
@@ -227,12 +392,12 @@ impl AppState {
             ActionPanelMode::Closed => {
                 if !self.current_locus_items().is_empty() {
                     self.domain.locus.action_panel = ActionPanelMode::Root { selected: 0 };
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
             }
             ActionPanelMode::Root { .. } | ActionPanelMode::MirrorPicker { .. } => {
                 self.domain.locus.action_panel = ActionPanelMode::Closed;
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
             ActionPanelMode::CreateSpace { .. } => {}
         }
@@ -249,7 +414,7 @@ impl AppState {
                     selected: 0,
                 };
             }
-            self.domain.drawer.dirty = true;
+            self.runtime.locus_surface.dirty = true;
         }
     }
 
@@ -268,7 +433,7 @@ impl AppState {
                     .send(StoreRequest::SetActiveSpace(sp.name.clone()));
                 self.domain.locus.active_space = sp.name;
                 self.domain.locus.action_panel = ActionPanelMode::Closed;
-                self.close_drawer();
+                self.close_locus();
             }
             LocusItem::Flow(flow) => {
                 if let Some(tag) = self.domain.locus.tag_for_space(&flow.space_name) {
@@ -290,7 +455,7 @@ impl AppState {
                     }
                 }
                 self.domain.locus.action_panel = ActionPanelMode::Closed;
-                self.close_drawer();
+                self.close_locus();
                 let toast = format!("⚡ Flow '{}' 활성화 · Space '{}'", flow.name, flow.space_name);
                 self.runtime.osd.trigger_toast(
                     &toast,
@@ -303,7 +468,7 @@ impl AppState {
             LocusItem::ClipEntry(clip) => {
                 crate::services::process::copy_to_clipboard(&clip.content);
                 self.runtime.clipboard_history.record_copy(&clip.content);
-                self.close_drawer();
+                self.close_locus();
                 self.runtime.osd.trigger_toast(
                     "📋 클립보드에 복사됨",
                     &self.runtime.wl.compositor_state,
@@ -315,7 +480,7 @@ impl AppState {
             LocusItem::Snippet(snip) => {
                 crate::services::process::copy_to_clipboard(&snip.content);
                 self.runtime.clipboard_history.record_copy(&snip.content);
-                self.close_drawer();
+                self.close_locus();
                 let toast = format!("✂ 스니펫 '{}' 복사됨", snip.name);
                 self.runtime.osd.trigger_toast(
                     &toast,
@@ -335,18 +500,19 @@ impl AppState {
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .spawn();
-                self.close_drawer();
+                self.close_locus();
             }
             LocusItem::App { app_idx, .. } => {
-                self.close_drawer();
+                self.close_locus();
                 self.dispatch(AppCommand::Click(ClickAction::LaunchApp(app_idx)));
             }
             LocusItem::Command(cmd) => match cmd {
                 LocusCommandId::CreateSpace => {
                     self.domain.locus.open_create_space_form("");
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
                 LocusCommandId::OpenControlCenter => {
+                    self.close_locus();
                     self.open_control_center(None);
                 }
                 LocusCommandId::OpenClipboard => {
@@ -357,7 +523,7 @@ impl AppState {
                     self.domain.locus.input.cursor = 1;
                     self.domain.locus.selected = 0;
                     self.domain.locus.scroll = 0;
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
                 LocusCommandId::OpenShortcuts => {
                     self.domain.locus.guide_hotkeys = load_mango_guide_hotkeys();
@@ -365,11 +531,11 @@ impl AppState {
                     self.domain.locus.input.cursor = 1;
                     self.domain.locus.selected = 0;
                     self.domain.locus.scroll = 0;
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
                 LocusCommandId::GarbageCollect => {
                     self.runtime.store_client.send(StoreRequest::GarbageCollect);
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
                 LocusCommandId::ToggleTheme => {
                     self.dispatch(AppCommand::ToggleThemeMode);
@@ -386,7 +552,7 @@ impl AppState {
                 self.domain
                     .locus
                     .set_flash(format!("Copied: {}", hk.keys));
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
         }
     }
@@ -412,7 +578,7 @@ impl AppState {
                         object_id: obj.id,
                         selected: 0,
                     };
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
             }
             LocusActionId::CopyPath => {
@@ -420,7 +586,7 @@ impl AppState {
                     copy_to_clipboard(&obj.backing_path);
                     self.domain.locus.action_panel = ActionPanelMode::Closed;
                     self.domain.locus.set_flash("Copied backing path");
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
             }
             LocusActionId::OpenInTerminal => {
@@ -435,7 +601,7 @@ impl AppState {
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .spawn();
-                    self.close_drawer();
+                    self.close_locus();
                 }
             }
             LocusActionId::BrowseSpace => {
@@ -448,12 +614,12 @@ impl AppState {
                     self.domain.locus.action_panel = ActionPanelMode::Closed;
                     self.domain.locus.last_queried.clear();
                     self.sync_locus_query();
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
             }
             LocusActionId::CreateSpace => {
                 self.domain.locus.open_create_space_form("");
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
             LocusActionId::CopyExec => {
                 if let LocusItem::App { app_idx, .. } = item {
@@ -461,7 +627,7 @@ impl AppState {
                         copy_to_clipboard(&app.exec);
                         self.domain.locus.action_panel = ActionPanelMode::Closed;
                         self.domain.locus.set_flash("Copied exec command");
-                        self.domain.drawer.dirty = true;
+                        self.runtime.locus_surface.dirty = true;
                     }
                 }
             }
@@ -476,7 +642,7 @@ impl AppState {
             });
         }
         self.domain.locus.action_panel = ActionPanelMode::Closed;
-        self.domain.drawer.dirty = true;
+        self.runtime.locus_surface.dirty = true;
     }
 
     fn submit_locus_create_space(&mut self) {
@@ -488,14 +654,14 @@ impl AppState {
         };
         if name.is_empty() {
             self.domain.locus.set_flash("Space name cannot be empty");
-            self.domain.drawer.dirty = true;
+            self.runtime.locus_surface.dirty = true;
             return;
         }
         self.runtime
             .store_client
             .send(StoreRequest::CreateSpace { name, intent });
         self.domain.locus.action_panel = ActionPanelMode::Closed;
-        self.domain.drawer.dirty = true;
+        self.runtime.locus_surface.dirty = true;
     }
 
     /// Handles evdev keycodes while `SurfaceMode::Locus` is active.
@@ -512,7 +678,7 @@ impl AppState {
                 1 => {
                     // Esc
                     self.domain.locus.action_panel = ActionPanelMode::Closed;
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
                 15 => {
                     // Tab toggles Name <-> Intent
@@ -522,7 +688,7 @@ impl AppState {
                     } = self.domain.locus.action_panel
                     {
                         *focus_intent = !*focus_intent;
-                        self.domain.drawer.dirty = true;
+                        self.runtime.locus_surface.dirty = true;
                     }
                 }
                 28 | 96 => {
@@ -531,25 +697,25 @@ impl AppState {
                 }
                 14 => {
                     self.backspace_at_cursor();
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
                 111 => {
                     self.delete_at_cursor();
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
                 105 => {
                     self.move_cursor_left(shift);
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
                 106 => {
                     self.move_cursor_right(shift);
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
                 _ => {
                     if !ctrl && let Some(ch) = ascii {
                         let mut buf = [0u8; 4];
                         self.insert_at_cursor(ch.encode_utf8(&mut buf));
-                        self.domain.drawer.dirty = true;
+                        self.runtime.locus_surface.dirty = true;
                     }
                 }
             }
@@ -566,19 +732,19 @@ impl AppState {
             match key {
                 1 => {
                     self.domain.locus.action_panel = ActionPanelMode::Closed;
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
                 37 if ctrl => {
                     // Ctrl+K closes
                     self.domain.locus.action_panel = ActionPanelMode::Closed;
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
                 103 | 25 if key == 103 || ctrl => {
                     // Up or Ctrl+P
                     if count > 0 {
                         selected = (selected + count - 1) % count;
                         self.domain.locus.action_panel = ActionPanelMode::Root { selected };
-                        self.domain.drawer.dirty = true;
+                        self.runtime.locus_surface.dirty = true;
                     }
                 }
                 108 | 49 if key == 108 || ctrl => {
@@ -586,7 +752,7 @@ impl AppState {
                     if count > 0 {
                         selected = (selected + 1) % count;
                         self.domain.locus.action_panel = ActionPanelMode::Root { selected };
-                        self.domain.drawer.dirty = true;
+                        self.runtime.locus_surface.dirty = true;
                     }
                 }
                 28 | 96 => {
@@ -607,7 +773,7 @@ impl AppState {
             match key {
                 1 => {
                     self.domain.locus.action_panel = ActionPanelMode::Closed;
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
                 103 | 25 if key == 103 || ctrl => {
                     if count > 0 {
@@ -616,7 +782,7 @@ impl AppState {
                             object_id,
                             selected,
                         };
-                        self.domain.drawer.dirty = true;
+                        self.runtime.locus_surface.dirty = true;
                     }
                 }
                 108 | 49 if key == 108 || ctrl => {
@@ -626,7 +792,7 @@ impl AppState {
                             object_id,
                             selected,
                         };
-                        self.domain.drawer.dirty = true;
+                        self.runtime.locus_surface.dirty = true;
                     }
                 }
                 28 | 96 => {
@@ -647,9 +813,9 @@ impl AppState {
                     self.domain.locus.input.cursor = 0;
                     self.domain.locus.input.sel_anchor = None;
                     self.sync_locus_query();
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 } else {
-                    self.close_drawer();
+                    self.close_locus();
                 }
             }
             37 if ctrl => {
@@ -663,7 +829,7 @@ impl AppState {
             23 if ctrl => {
                 // Ctrl+I -> Toggle Inspector
                 self.domain.locus.inspector_open = !self.domain.locus.inspector_open;
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
             47 if ctrl => {
                 // Ctrl+V -> Paste
@@ -694,7 +860,7 @@ impl AppState {
                     }
                 }
                 self.domain.locus.action_panel = ActionPanelMode::Closed;
-                self.close_drawer();
+                self.close_locus();
                 let toast = format!("⚡ Flow '{}' 활성화 · Space '{}'", flow.name, flow.space_name);
                 self.runtime.osd.trigger_toast(
                     &toast,
@@ -707,13 +873,13 @@ impl AppState {
             LocusItem::Object(obj) => {
                             copy_to_clipboard(&obj.backing_path);
                             self.domain.locus.set_flash("Copied backing path");
-                            self.domain.drawer.dirty = true;
+                            self.runtime.locus_surface.dirty = true;
                         }
                         LocusItem::App { app_idx, .. } => {
                             if let Some(app) = self.domain.apps.all_apps.get(*app_idx) {
                                 copy_to_clipboard(&app.exec);
                                 self.domain.locus.set_flash("Copied exec command");
-                                self.domain.drawer.dirty = true;
+                                self.runtime.locus_surface.dirty = true;
                             }
                         }
                         _ => {}
@@ -723,22 +889,22 @@ impl AppState {
             103 => {
                 // Up
                 self.domain.locus.move_selection(-1, item_count);
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
             108 => {
                 // Down
                 self.domain.locus.move_selection(1, item_count);
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
             25 if ctrl => {
                 // Ctrl+P -> Up
                 self.domain.locus.move_selection(-1, item_count);
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
             49 if ctrl => {
                 // Ctrl+N -> Down
                 self.domain.locus.move_selection(1, item_count);
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
             15 => {
                 // Tab -> drill into Space if Space selected, else toggle All <-> ActiveSpace
@@ -754,7 +920,7 @@ impl AppState {
                 }
                 self.domain.locus.last_queried.clear();
                 self.sync_locus_query();
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
             28 | 96 => {
                 // Enter -> Primary action
@@ -772,27 +938,27 @@ impl AppState {
                     self.backspace_at_cursor();
                     self.sync_locus_query();
                 }
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
             111 => {
                 self.delete_at_cursor();
                 self.sync_locus_query();
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
             105 => {
                 self.move_cursor_left(shift);
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
             106 => {
                 self.move_cursor_right(shift);
-                self.domain.drawer.dirty = true;
+                self.runtime.locus_surface.dirty = true;
             }
             _ => {
                 if !ctrl && let Some(ch) = ascii {
                     let mut buf = [0u8; 4];
                     self.insert_at_cursor(ch.encode_utf8(&mut buf));
                     self.sync_locus_query();
-                    self.domain.drawer.dirty = true;
+                    self.runtime.locus_surface.dirty = true;
                 }
             }
         }

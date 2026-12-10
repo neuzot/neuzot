@@ -147,6 +147,84 @@ impl WmAdapter for MangoWmAdapter {
     }
 }
 
+/// Concrete `WmAdapter` backed by `neuzot-comp`'s Unix domain socket IPC.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NeuzotCompWmAdapter;
+
+impl WmAdapter for NeuzotCompWmAdapter {
+    fn active_monitor_name(&self) -> Option<String> {
+        let v = crate::mango_ipc::query_comp_json("monitors")?;
+        parse_active_monitor_name(&v)
+    }
+
+    fn focusing_client(&self) -> Option<WmClient> {
+        let v = crate::mango_ipc::query_comp_json("focused")?;
+        parse_client(&v)
+    }
+
+    fn visible_clients(&self, monitor: &str) -> Vec<WmClient> {
+        let Some(v) = crate::mango_ipc::query_comp_json("clients") else {
+            return Vec::new();
+        };
+        parse_visible_clients(&v, monitor)
+    }
+
+    fn focus_client(&self, id: u64) {
+        let _ = crate::mango_ipc::send_comp_ipc(&format!("focus-id {id}"));
+    }
+
+    fn focus_dir(&self, dir: FocusDir) {
+        let _ = crate::mango_ipc::send_comp_ipc(&format!("focus-dir {}", dir.as_str()));
+    }
+}
+
+/// Auto-detecting `WmAdapter`: uses `NeuzotCompWmAdapter` when the `neuzot-comp` IPC socket
+/// is present, and falls back to `MangoWmAdapter` (`mmsg`) otherwise.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AutoWmAdapter;
+
+impl WmAdapter for AutoWmAdapter {
+    fn active_monitor_name(&self) -> Option<String> {
+        if crate::mango_ipc::is_neuzot_comp_available() {
+            NeuzotCompWmAdapter.active_monitor_name()
+        } else {
+            MangoWmAdapter.active_monitor_name()
+        }
+    }
+
+    fn focusing_client(&self) -> Option<WmClient> {
+        if crate::mango_ipc::is_neuzot_comp_available() {
+            NeuzotCompWmAdapter.focusing_client()
+        } else {
+            MangoWmAdapter.focusing_client()
+        }
+    }
+
+    fn visible_clients(&self, monitor: &str) -> Vec<WmClient> {
+        if crate::mango_ipc::is_neuzot_comp_available() {
+            NeuzotCompWmAdapter.visible_clients(monitor)
+        } else {
+            MangoWmAdapter.visible_clients(monitor)
+        }
+    }
+
+    fn focus_client(&self, id: u64) {
+        if crate::mango_ipc::is_neuzot_comp_available() {
+            NeuzotCompWmAdapter.focus_client(id);
+        } else {
+            MangoWmAdapter.focus_client(id);
+        }
+    }
+
+    fn focus_dir(&self, dir: FocusDir) {
+        if crate::mango_ipc::is_neuzot_comp_available() {
+            NeuzotCompWmAdapter.focus_dir(dir);
+        } else {
+            MangoWmAdapter.focus_dir(dir);
+        }
+    }
+}
+
 fn json_i32(v: &Value, key: &str) -> Option<i32> {
     let field = v.get(key)?;
     field
@@ -554,5 +632,92 @@ mod tests {
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].id, 15);
         assert_eq!(visible[0].right_edge(), 5115);
+    }
+
+    #[test]
+    fn parses_neuzot_comp_monitors_clients_and_focused_json() {
+        let monitors_json: Value = serde_json::json!({
+            "monitors": [
+                { "name": "DP-1", "x": 0, "y": 0, "width": 5120, "height": 2160, "scale": 1.0, "active": true }
+            ]
+        });
+        assert_eq!(parse_active_monitor_name(&monitors_json).as_deref(), Some("DP-1"));
+
+        let clients_json: Value = serde_json::json!({
+            "clients": [
+                {
+                    "id": 101,
+                    "app_id": "kitty",
+                    "title": "fish",
+                    "monitor": "DP-1",
+                    "x": 0,
+                    "y": 0,
+                    "width": 2560,
+                    "height": 2160,
+                    "workspace": 1,
+                    "is_visible": true,
+                    "is_minimized": false,
+                    "is_floating": false,
+                    "is_fullscreen": false
+                },
+                {
+                    "id": 102,
+                    "app_id": "chromium",
+                    "title": "Browser",
+                    "monitor": "DP-1",
+                    "x": 2560,
+                    "y": 0,
+                    "width": 2560,
+                    "height": 2160,
+                    "workspace": 1,
+                    "is_visible": true,
+                    "is_minimized": false,
+                    "is_floating": false,
+                    "is_fullscreen": false
+                },
+                {
+                    "id": 103,
+                    "app_id": "hidden",
+                    "title": "WS2",
+                    "monitor": "DP-1",
+                    "x": 0,
+                    "y": 0,
+                    "width": 5120,
+                    "height": 2160,
+                    "workspace": 2,
+                    "is_visible": false,
+                    "is_minimized": false,
+                    "is_floating": false,
+                    "is_fullscreen": false
+                }
+            ]
+        });
+        let visible = parse_visible_clients(&clients_json, "DP-1");
+        assert_eq!(visible.len(), 2);
+        assert_eq!(visible[0].id, 101);
+        assert_eq!(visible[1].id, 102);
+        assert_eq!(visible[1].right_edge(), 5120);
+
+        let focused_obj: Value = serde_json::json!({
+            "id": 102,
+            "app_id": "chromium",
+            "title": "Browser",
+            "monitor": "DP-1",
+            "x": 2560,
+            "y": 0,
+            "width": 2560,
+            "height": 2160,
+            "workspace": 1,
+            "is_visible": true,
+            "is_minimized": false,
+            "is_floating": false,
+            "is_fullscreen": false
+        });
+        let focused = parse_client(&focused_obj).unwrap();
+        assert_eq!(focused.id, 102);
+        assert_eq!(focused.monitor, "DP-1");
+
+        // `focused` returns JSON null when no client is focused
+        assert_eq!(parse_client(&Value::Null), None);
     }
 }

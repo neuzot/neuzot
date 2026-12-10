@@ -156,6 +156,7 @@ impl CompositorHandler for AppState {
         }
         self.runtime.osd.resize_scale(self.domain.drawer.scale);
         self.runtime.tr_popup.resize_scale(self.domain.drawer.scale);
+        self.runtime.locus_surface.resize_scale(self.domain.drawer.scale);
         self.domain.drawer.dirty = true;
     }
 
@@ -205,6 +206,10 @@ impl LayerShellHandler for AppState {
             self.runtime.tr_popup.request_close();
             return;
         }
+        if self.runtime.locus_surface.matches_surface(layer.wl_surface()) {
+            self.runtime.locus_surface.request_close();
+            return;
+        }
         if self
             .runtime
             .wl
@@ -244,18 +249,20 @@ impl LayerShellHandler for AppState {
             );
             return;
         }
+        if self.runtime.locus_surface.matches_surface(layer.wl_surface()) {
+            self.handle_locus_configure(layer, configure);
+            return;
+        }
         if self.domain.drawer.surface_mode == SurfaceMode::None {
             return;
         }
         let default_w = match self.domain.drawer.surface_mode {
             SurfaceMode::Cheatsheet => CHEATSHEET_WIDTH,
-            SurfaceMode::Locus => crate::state::locus_state::LOCUS_WIDTH,
             SurfaceMode::ControlCenter => crate::state::control_state::CONTROL_WIDTH,
             _ => DRAWER_WIDTH,
         };
         let default_h = match self.domain.drawer.surface_mode {
             SurfaceMode::Cheatsheet => CHEATSHEET_HEIGHT,
-            SurfaceMode::Locus => crate::state::locus_state::LOCUS_HEIGHT,
             SurfaceMode::ControlCenter => crate::state::control_state::CONTROL_HEIGHT,
             _ => 1080,
         };
@@ -398,7 +405,21 @@ impl Dispatch<ZwpTextInputV3, ()> for AppState {
                     if state.runtime.tr_popup.is_open() && state.runtime.tr_popup.context_editing {
                         state.runtime.tr_popup.context_input.push_str(&committed);
                         state.runtime.tr_popup.dirty = true;
-                    } else if state.domain.drawer.settings_modal_open
+                    } else if state.domain.locus.is_open {
+                        state.insert_at_cursor(&committed);
+                        state.sync_locus_query();
+                        state.runtime.locus_surface.reset_cursor_blink();
+                        state.runtime.locus_surface.dirty = true;
+                    } else if state.domain.drawer.active_tab == TabId::System
+                        && state.domain.kbd.system_tab == crate::state::kbd_state::SystemSubTab::Appearance
+                        && state.domain.kbd.color_edit_field.is_some()
+                    {
+                        state.domain.kbd.color_edit_buf.push_str(&committed);
+                        state.domain.drawer.dirty = true;
+                    } else if (state.domain.drawer.settings_modal_open
+                        || (state.domain.drawer.active_tab == TabId::System
+                            && state.domain.kbd.system_tab
+                                == crate::state::kbd_state::SystemSubTab::Appearance))
                         && state.domain.drawer.settings_word_focused
                     {
                         state.domain.drawer.settings_word_input.push_str(&committed);
@@ -427,6 +448,11 @@ impl Dispatch<ZwpTextInputV3, ()> for AppState {
                             state.runtime.wl.ime_preedit = pre;
                             state.runtime.tr_popup.dirty = true;
                         }
+                    } else if state.domain.locus.is_open {
+                        if state.runtime.wl.ime_preedit != pre {
+                            state.runtime.wl.ime_preedit = pre;
+                            state.runtime.locus_surface.dirty = true;
+                        }
                     } else {
                         if !pre.is_empty() {
                             state.disarm_submit();
@@ -440,6 +466,8 @@ impl Dispatch<ZwpTextInputV3, ()> for AppState {
                     state.runtime.wl.ime_preedit.clear();
                     if state.runtime.tr_popup.is_open() && state.runtime.tr_popup.context_editing {
                         state.runtime.tr_popup.dirty = true;
+                    } else if state.domain.locus.is_open {
+                        state.runtime.locus_surface.dirty = true;
                     } else {
                         state.domain.drawer.dirty = true;
                     }
@@ -619,11 +647,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     }
                     return;
                 }
-                if state.domain.drawer.surface_mode == SurfaceMode::None {
+                if state.domain.locus.is_open {
+                    state.handle_locus_key(key, evdev_to_ascii(key, state.runtime.wl.shift_down));
+                    state.runtime.locus_surface.reset_cursor_blink();
                     return;
                 }
-                if state.domain.drawer.surface_mode == SurfaceMode::Locus {
-                    state.handle_locus_key(key, evdev_to_ascii(key, state.runtime.wl.shift_down));
+                if state.domain.drawer.surface_mode == SurfaceMode::None {
                     return;
                 }
                 if state.domain.drawer.surface_mode == SurfaceMode::ControlCenter {
@@ -650,6 +679,70 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         _ => {}
                     }
                     return;
+                }
+
+                if state.domain.drawer.active_tab == TabId::System
+                    && state.domain.kbd.system_tab
+                        == crate::state::kbd_state::SystemSubTab::Appearance
+                    && !state.domain.drawer.info_modal_open
+                    && !state.domain.drawer.settings_modal_open
+                {
+                    if state.domain.kbd.color_edit_field.is_some() {
+                        match key {
+                            1 => {
+                                state.dispatch(AppCommand::Click(
+                                    ClickAction::SettingsUiColorCancel,
+                                ));
+                            }
+                            28 | 96 => {
+                                state.dispatch(AppCommand::Click(
+                                    ClickAction::SettingsUiColorCommit,
+                                ));
+                            }
+                            14 => {
+                                state.domain.kbd.color_edit_buf.pop();
+                                state.domain.drawer.dirty = true;
+                            }
+                            _ => {
+                                if !state.runtime.wl.ctrl_down
+                                    && !state.runtime.wl.alt_down
+                                    && !state.runtime.wl.super_down
+                                    && let Some(ch) = evdev_to_ascii(key, state.runtime.wl.shift_down)
+                                {
+                                    state.domain.kbd.color_edit_buf.push(ch);
+                                    state.domain.drawer.dirty = true;
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    if state.domain.drawer.settings_word_focused {
+                        match key {
+                            1 => {
+                                state.domain.drawer.settings_word_focused = false;
+                                state.domain.drawer.settings_word_editing = None;
+                                state.domain.drawer.dirty = true;
+                            }
+                            28 | 96 => {
+                                state.dispatch(AppCommand::Click(ClickAction::SettingsWordSave));
+                            }
+                            14 => {
+                                state.domain.drawer.settings_word_input.pop();
+                                state.domain.drawer.dirty = true;
+                            }
+                            _ => {
+                                if !state.runtime.wl.ctrl_down
+                                    && !state.runtime.wl.alt_down
+                                    && !state.runtime.wl.super_down
+                                    && let Some(ch) = evdev_to_ascii(key, state.runtime.wl.shift_down)
+                                {
+                                    state.domain.drawer.settings_word_input.push(ch);
+                                    state.domain.drawer.dirty = true;
+                                }
+                            }
+                        }
+                        return;
+                    }
                 }
 
                 if state.domain.drawer.info_modal_open || state.domain.drawer.settings_modal_open {
@@ -1415,6 +1508,86 @@ impl PointerHandler for AppState {
                                 self.runtime.tr_popup.sel = None;
                                 self.runtime.tr_popup.dirty = true;
                             }
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if self.runtime.locus_surface.matches_surface(&event.surface) {
+                let s = self.domain.drawer.scale.max(1) as f32;
+                let (px, py) = (event.position.0 as f32 * s, event.position.1 as f32 * s);
+                match event.kind {
+                    PointerEventKind::Enter { serial } => {
+                        self.runtime.wl.pointer_enter_serial = serial;
+                        if let Some(ref mut r) = self.runtime.locus_surface.renderer {
+                            r.pointer_pos = [px, py];
+                        }
+                        let hovered = self
+                            .runtime
+                            .locus_surface
+                            .hitboxes
+                            .iter()
+                            .rev()
+                            .find(|hb| hb.contains(px, py))
+                            .map(|hb| hb.action);
+                        if self.runtime.locus_surface.hovered_action != hovered {
+                            self.runtime.locus_surface.hovered_action = hovered;
+                            self.runtime.locus_surface.dirty = true;
+                        }
+                    }
+                    PointerEventKind::Motion { .. } => {
+                        if let Some(ref mut r) = self.runtime.locus_surface.renderer {
+                            if (r.pointer_pos[0] - px).abs() > 1.5
+                                || (r.pointer_pos[1] - py).abs() > 1.5
+                            {
+                                r.pointer_pos = [px, py];
+                                self.runtime.locus_surface.dirty = true;
+                            }
+                        }
+                        let hovered = self
+                            .runtime
+                            .locus_surface
+                            .hitboxes
+                            .iter()
+                            .rev()
+                            .find(|hb| hb.contains(px, py))
+                            .map(|hb| hb.action);
+                        if self.runtime.locus_surface.hovered_action != hovered {
+                            self.runtime.locus_surface.hovered_action = hovered;
+                            self.runtime.locus_surface.dirty = true;
+                        }
+                    }
+                    PointerEventKind::Leave { .. } => {
+                        if self.runtime.locus_surface.hovered_action.is_some() {
+                            self.runtime.locus_surface.hovered_action = None;
+                            self.runtime.locus_surface.dirty = true;
+                        }
+                    }
+                    PointerEventKind::Press { button: 0x110, .. } => {
+                        if let Some(act) = self
+                            .runtime
+                            .locus_surface
+                            .hitboxes
+                            .iter()
+                            .rev()
+                            .find(|hb| hb.contains(px, py))
+                            .map(|hb| hb.action)
+                        {
+                            self.dispatch(AppCommand::Click(act));
+                        }
+                    }
+                    PointerEventKind::Axis { vertical, .. } => {
+                        let dy = if vertical.discrete != 0 {
+                            vertical.discrete as f64
+                        } else {
+                            vertical.absolute
+                        };
+                        if dy.abs() > 0.01 {
+                            let step: isize = if dy > 0.0 { 1 } else { -1 };
+                            let count = self.current_locus_items().len();
+                            self.domain.locus.move_selection(step, count);
+                            self.runtime.locus_surface.dirty = true;
                         }
                     }
                     _ => {}

@@ -11,7 +11,7 @@
 ARG FEDORA_VERSION=44
 
 # ---------------------------------------------------------------------------
-# Builder: compile the Neuzot 0S Rust workspace.
+# Builder: compile the Neuzot 0S Rust workspace (including neuzot-comp).
 # ---------------------------------------------------------------------------
 FROM quay.io/fedora/fedora:${FEDORA_VERSION} AS builder
 
@@ -25,8 +25,14 @@ RUN dnf install -y \
       wayland-devel \
       wayland-protocols-devel \
       libxkbcommon-devel \
+      libseat-devel \
+      libinput-devel \
+      systemd-devel \
+      libdrm-devel \
+      mesa-libgbm-devel \
       mesa-libEGL-devel \
       mesa-libGL-devel \
+      pixman-devel \
       vulkan-loader-devel \
       fontconfig-devel \
       freetype-devel \
@@ -43,13 +49,13 @@ COPY apps ./apps
 RUN cargo build --release --locked --workspace
 
 # ---------------------------------------------------------------------------
-# Runtime: Fedora bootc plus the Neuzot 0S desktop stack.
+# Runtime: Fedora bootc plus the Neuzot 0S desktop stack (100% neuzot-comp).
 # ---------------------------------------------------------------------------
 FROM quay.io/fedora/fedora-bootc:${FEDORA_VERSION}
 
 ARG FEDORA_VERSION
 
-# Base desktop, session, audio, network, and hardware support.
+# Base desktop, compositor runtime libs, session, audio, network, and hardware support.
 RUN dnf install -y \
       greetd \
       tuigreet \
@@ -64,13 +70,19 @@ RUN dnf install -y \
       bluez \
       bluez-obexd \
       xdg-desktop-portal \
+      xdg-desktop-portal-wlr \
       xdg-user-dirs \
       xdg-utils \
+      libseat \
+      libinput \
+      libdrm \
+      mesa-libgbm \
       mesa-dri-drivers \
       mesa-libEGL \
       mesa-libGL \
       vulkan-loader \
       libxkbcommon \
+      xorg-x11-server-Xwayland \
       fontconfig \
       freetype \
       fontawesome-fonts \
@@ -89,17 +101,13 @@ RUN dnf install -y \
     && dnf clean all \
     && rm -rf /var/cache/dnf /var/cache/libdnf5
 
-# MangoWC is the compositor used by the Neuzot session. It is currently in
-# Fedora 44 updates-testing. Try stable first, then the testing repository.
-RUN dnf install -y mango \
-    || dnf install -y --enablerepo=updates-testing mango
-
 # Root filesystem overlay: greetd config, systemd user units, session launcher,
 # Wayland session entry, and the XDG portal backend configuration.
 COPY os/rootfs/ /
 
 # Neuzot 0S binaries from the builder stage.
-COPY --from=builder /src/target/release/neuzot-drawer  /usr/local/bin/neuzot-drawer
+COPY --from=builder /src/target/release/neuzot-comp   /usr/local/bin/neuzot-comp
+COPY --from=builder /src/target/release/neuzot-drawer /usr/local/bin/neuzot-drawer
 COPY --from=builder /src/target/release/neuzot-store  /usr/local/bin/neuzot-store
 COPY --from=builder /src/target/release/neuzot-portal /usr/local/bin/neuzot-portal
 COPY --from=builder /src/target/release/neuzot-polkit /usr/local/bin/neuzot-polkit
@@ -114,5 +122,5 @@ RUN systemctl enable greetd.service \
     && systemctl set-default graphical.target
 
 LABEL org.opencontainers.image.title="Neuzot 0S" \
-      org.opencontainers.image.description="Immutable Fedora bootc desktop with the Neuzot 0S Wayland session" \
+      org.opencontainers.image.description="Immutable Fedora bootc desktop with the Neuzot 0S native Wayland compositor (neuzot-comp)" \
       org.opencontainers.image.source="https://github.com/ruukr8080/neuzot"

@@ -15,19 +15,27 @@ fi
 echo "PASS: Zero symlinks under os/"
 
 # 2. Shell syntax checks
-for sh in os/scripts/*.sh os/rootfs/usr/local/bin/neuzot-session; do
+for sh in os/scripts/*.sh os/rootfs/usr/local/bin/neuzot-session os/rootfs/usr/local/bin/neuzot-autostart os/rootfs/usr/local/bin/neuzot-ctl; do
     bash -n "$sh"
     echo "PASS: bash -n $sh"
 done
 
 # 3. Containerfile required directives
-for token in "AS builder" "fedora-bootc" "neuzot-drawer" "neuzot-store" "neuzot-portal" "neuzot-polkit" "neuzot-notify" "neuzot-tray" "neuzot-lock" "systemctl enable greetd.service"; do
+for token in "AS builder" "fedora-bootc" "neuzot-comp" "neuzot-drawer" "neuzot-store" "neuzot-portal" "neuzot-polkit" "neuzot-notify" "neuzot-tray" "neuzot-lock" "systemctl enable greetd.service"; do
     if ! grep -Fq "$token" os/Containerfile; then
         echo "FAIL: os/Containerfile missing '$token'" >&2
         exit 1
     fi
 done
-echo "PASS: os/Containerfile contains builder, fedora-bootc, all 7 neuzot-* binaries, and greetd enablement"
+echo "PASS: os/Containerfile contains builder, fedora-bootc, all 8 neuzot-* binaries, and greetd enablement"
+
+# 3b. Zero MangoWC / mmsg references under os/
+if grep -rn -i "mango\|mmsg" os/ --exclude-dir=out --exclude="verify-os.sh" >/dev/null 2>&1; then
+    echo "FAIL: MangoWC/mmsg references still exist under os/" >&2
+    grep -rn -i "mango\|mmsg" os/ --exclude-dir=out --exclude="verify-os.sh" >&2
+    exit 1
+fi
+echo "PASS: Zero MangoWC/mmsg references under os/"
 
 # 4. Systemd user units ExecStart binary verification
 for unit in os/rootfs/usr/lib/systemd/user/*.service; do

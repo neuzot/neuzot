@@ -3,7 +3,7 @@ use crate::app::{AppCommand, reducer};
 use crate::ipc::IpcCommand;
 use crate::osd::VolumeAction;
 use crate::services::wm_adapter::{
-    DrawerFocusState, MangoWmAdapter, SmartFocusAction, WmAdapter, plan_smart_focus,
+    AutoWmAdapter, DrawerFocusState, SmartFocusAction, WmAdapter, plan_smart_focus,
 };
 use crate::state::TabId;
 use crate::theme::ThemeMode;
@@ -18,7 +18,7 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
             let _ = reply_tx.send(state.domain.drawer.side.as_str());
         }
         IpcCommand::SmartFocus(dir, reply_tx) => {
-            let wm = MangoWmAdapter;
+            let wm = AutoWmAdapter;
             let drawer_state = DrawerFocusState::from_drawer(
                 state.domain.drawer.surface_mode,
                 state.domain.drawer.drawer_focused,
@@ -68,6 +68,7 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
         }
         IpcCommand::DrawerFocus => state.dispatch(AppCommand::DrawerSetFocus(true)),
         IpcCommand::OpenTab(idx) => state.dispatch(AppCommand::OpenTab(TabId::from_index(idx))),
+        IpcCommand::OpenSystemKeyboard => state.dispatch(AppCommand::OpenSystemKeyboard),
         IpcCommand::CycleTab { reverse } => state.dispatch(AppCommand::CycleTab { reverse }),
         IpcCommand::TranslatePopup => state.dispatch(AppCommand::TranslatePopupTrigger),
         IpcCommand::TranslatePopupClose => state.dispatch(AppCommand::TranslatePopupClose),

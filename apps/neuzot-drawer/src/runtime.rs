@@ -16,6 +16,7 @@ use smithay_client_toolkit::reexports::calloop::channel;
 
 use crate::app::ClipboardRequestKind;
 use crate::ipc::IpcCommand;
+use crate::locus_controller::LocusSurface;
 use crate::osd::VolumeOsd;
 use crate::renderer::GlassRenderer;
 use crate::services::ai_backend::AiEvent;
@@ -30,6 +31,7 @@ pub(crate) struct ShellRuntime {
     pub(crate) renderer: Option<GlassRenderer>,
     pub(crate) osd: VolumeOsd,
     pub(crate) tr_popup: TranslatePopup,
+    pub(crate) locus_surface: LocusSurface,
     pub(crate) wl: WaylandHandles,
     pub(crate) pending_drawer_close: bool,
     pub(crate) drawer_watch_active: Arc<AtomicBool>,

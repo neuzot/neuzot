@@ -125,41 +125,11 @@ fn get_ocr_engine() -> Result<&'static Mutex<RustO>, String> {
 }
 
 fn query_cursor_and_monitor() -> Result<(f32, f32, Option<MonitorRect>), String> {
-    let out = crate::mango_ipc::mmsg_command()
-        .args(["get", "cursorpos"])
-        .output()
-        .map_err(|e| format!("mmsg cursorpos 실행 실패: {e}"))?;
-    if !out.status.success() {
-        return Err("mmsg cursorpos 실패".into());
-    }
-    let cur: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("cursorpos 파싱 실패: {e}"))?;
-    let cx = cur.get("x").and_then(|v| v.as_f64()).ok_or("cursor x 없음")? as f32;
-    let cy = cur.get("y").and_then(|v| v.as_f64()).ok_or("cursor y 없음")? as f32;
-    let mon_name = cur.get("monitor").and_then(|v| v.as_str()).unwrap_or("");
-
-    let mon_rect = query_monitor_rect(mon_name);
-    Ok((cx, cy, mon_rect))
-}
-
-fn query_monitor_rect(mon_name: &str) -> Option<MonitorRect> {
-    let out = crate::mango_ipc::mmsg_command()
-        .args(["get", "all-monitors"])
-        .output()
-        .ok()?;
-    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let mons = val.get("monitors")?.as_array()?;
-    let target = mons
-        .iter()
-        .find(|m| m.get("name").and_then(|v| v.as_str()) == Some(mon_name))
-        .or_else(|| mons.iter().find(|m| m.get("active").and_then(|v| v.as_bool()) == Some(true)))
-        .or_else(|| mons.first())?;
-    Some(MonitorRect {
-        x: target.get("x")?.as_i64()? as i32,
-        y: target.get("y")?.as_i64()? as i32,
-        w: target.get("width")?.as_i64()? as i32,
-        h: target.get("height")?.as_i64()? as i32,
-    })
+    let (cx, cy, mon_name) =
+        crate::mango_ipc::query_cursor_pos().ok_or_else(|| "cursorpos 조회 실패".to_string())?;
+    let mon_rect = crate::mango_ipc::find_monitor_rect(cx, cy, mon_name.as_deref())
+        .map(|(x, y, w, h)| MonitorRect { x, y, w, h });
+    Ok((cx as f32, cy as f32, mon_rect))
 }
 
 fn compute_crop_rect(cx: f32, cy: f32, mon: Option<MonitorRect>) -> (i32, i32, i32, i32, f32, f32) {

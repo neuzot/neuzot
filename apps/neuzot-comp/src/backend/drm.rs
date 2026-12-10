@@ -33,7 +33,7 @@ use smithay::{
         layer_map_for_output,
         space::{space_render_elements, SpaceRenderElements},
     },
-    input::pointer::{ButtonEvent, MotionEvent},
+    input::pointer::{ButtonEvent, CursorImageStatus, MotionEvent, RelativeMotionEvent},
     output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{
@@ -46,12 +46,14 @@ use smithay::{
         wayland_server::{backend::GlobalId, Client, Display, ListeningSocket},
     },
     utils::{DeviceFd, Logical, Point, Size, Transform, SERIAL_COUNTER},
+    wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint},
 };
 use tracing::{error, info, warn};
 
 use crate::{
     backend::{
-        apply_comp_action, filter_key_action, handle_pointer_axis, CompAction, RunOptions,
+        apply_comp_action, filter_key_action, handle_pointer_axis, handle_pointer_button_grab,
+        CompAction, RunOptions,
     },
     ipc,
     state::{ClientState, NeuzotCompState},
@@ -97,6 +99,7 @@ smithay::backend::renderer::element::render_elements! {
     pub DrmRenderElement<=GlesRenderer>;
     Space=SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
     Cursor=SolidColorRenderElement,
+    CursorSurface=WaylandSurfaceRenderElement<GlesRenderer>,
 }
 
 impl DrmRuntime {
@@ -336,7 +339,7 @@ impl DrmRuntime {
                     .map(|r| !r.is_empty)
             } else {
                 let mut elements: Vec<DrmRenderElement> = Vec::new();
-                // Render software cursor indicator on the output containing the pointer.
+                // Render cursor on the output containing the pointer, respecting CursorImageStatus.
                 if let Some(out_geo) = self.state.space.output_geometry(&surf.output) {
                     let px = self.state.pointer_location.x.round() as i32;
                     let py = self.state.pointer_location.y.round() as i32;
@@ -346,13 +349,36 @@ impl DrmRuntime {
                         && py < out_geo.loc.y + out_geo.size.h
                     {
                         let local = Point::from((px - out_geo.loc.x, py - out_geo.loc.y));
-                        elements.push(DrmRenderElement::Cursor(SolidColorRenderElement::from_buffer(
-                            &self.cursor_buf,
-                            local,
-                            1.0,
-                            1.0,
-                            Kind::Cursor,
-                        )));
+                        match &self.state.cursor_status {
+                            CursorImageStatus::Hidden => {}
+                            CursorImageStatus::Surface(cursor_surf) => {
+                                let cursor_elems: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                                    render_elements_from_surface_tree(
+                                        &mut self.renderer,
+                                        cursor_surf,
+                                        local,
+                                        1.0,
+                                        1.0,
+                                        Kind::Cursor,
+                                    );
+                                elements.extend(
+                                    cursor_elems
+                                        .into_iter()
+                                        .map(DrmRenderElement::CursorSurface),
+                                );
+                            }
+                            CursorImageStatus::Named(_) => {
+                                elements.push(DrmRenderElement::Cursor(
+                                    SolidColorRenderElement::from_buffer(
+                                        &self.cursor_buf,
+                                        local,
+                                        1.0,
+                                        1.0,
+                                        Kind::Cursor,
+                                    ),
+                                ));
+                            }
+                        }
                     }
                 }
                 let space_elems: Vec<
@@ -383,6 +409,16 @@ impl DrmRuntime {
                 Err(err) => {
                     warn!(output = %surf.name, ?err, "DRM render_frame failed");
                 }
+            }
+
+            if !self.state.pending_screencopies.is_empty() {
+                crate::screencopy::process_screencopies_offscreen(
+                    &mut self.state,
+                    &mut self.renderer,
+                    &surf.output,
+                    Size::from((surf.size.w, surf.size.h)),
+                    bg_color,
+                );
             }
 
             if self.state.locked {
@@ -453,11 +489,19 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("Failed to get Wayland socket name")?
         .to_string();
 
-    let mut state = NeuzotCompState::new(dh, socket_name.clone(), Size::from((1280, 800)), opts.layout);
+    let xwayland_loop: EventLoop<'static, NeuzotCompState> = EventLoop::try_new()?;
+    let mut state = NeuzotCompState::new(
+        dh,
+        xwayland_loop.handle(),
+        socket_name.clone(),
+        Size::from((1280, 800)),
+        opts.layout,
+    );
     let render_node = EGLDevice::device_for_display(renderer.egl_context().display())
         .ok()
         .and_then(|dev| dev.try_get_render_node().ok().flatten());
     state.init_dmabuf(&display.handle(), renderer.dmabuf_formats(), render_node);
+    state.init_drm_syncobj(&display.handle(), drm_fd.clone());
     // Remove placeholder nested output before scanning real DRM connectors.
     let placeholder_out = state.output.clone();
     state.space.unmap_output(&placeholder_out);
@@ -479,7 +523,6 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
     let udev_backend = UdevBackend::new(&seat_name)?;
     let ipc_server = ipc::IpcServer::bind(ipc::default_ipc_socket_path())?;
 
-    let xwayland_loop: EventLoop<'static, NeuzotCompState> = EventLoop::try_new()?;
     if let Err(err) = xwayland::spawn_xwayland(xwayland_loop.handle(), &display.handle()) {
         warn!(%err, "Failed to start XWayland (continuing Wayland-only)");
     }
@@ -582,6 +625,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
     let ptr_handle = pointer.clone();
     loop_handle.insert_source(libinput_backend, move |event, _, rt| match event {
         InputEvent::Keyboard { event } => {
+            rt.state.notify_activity();
             let serial = SERIAL_COUNTER.next_serial();
             let time = event.time_msec();
             let key_state = event.state();
@@ -591,7 +635,16 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                 key_state,
                 serial,
                 time,
-                |s, modifiers, handle| filter_key_action(s.locked, key_state, modifiers, &handle),
+                |s, modifiers, handle| {
+                    filter_key_action(
+                        s.locked,
+                        s.shortcuts_inhibited_for_focused(),
+                        key_state,
+                        modifiers,
+                        &handle,
+                        &s.keybinds,
+                    )
+                },
             );
             if let Some(act) = action {
                 match act {
@@ -604,30 +657,71 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         InputEvent::PointerMotion { event } => {
+            rt.state.notify_activity();
             let delta = event.delta();
-            let bounds = rt.total_bounds;
-            let nx =
-                (rt.state.pointer_location.x + delta.x).clamp(0.0, (bounds.w - 1).max(0) as f64);
-            let ny =
-                (rt.state.pointer_location.y + delta.y).clamp(0.0, (bounds.h - 1).max(0) as f64);
-            let pos = Point::from((nx, ny));
-            rt.state.pointer_location = pos;
+            let delta_unaccel = event.delta_unaccel();
+            let utime = event.time();
+
+            // Check if the currently focused pointer surface has an active LockedPointer constraint.
+            let mut pointer_locked = false;
+            let current_under = rt.state.surface_under(rt.state.pointer_location);
+            if let Some((ref surf, _)) = current_under {
+                with_pointer_constraint(surf, &ptr_handle, |constraint| {
+                    if let Some(constraint) = constraint {
+                        if !constraint.is_active() {
+                            constraint.activate();
+                        }
+                        if matches!(&*constraint, PointerConstraint::Locked(_)) {
+                            pointer_locked = true;
+                        }
+                    }
+                });
+            }
+
+            if !pointer_locked {
+                let bounds = rt.total_bounds;
+                let nx = (rt.state.pointer_location.x + delta.x)
+                    .clamp(0.0, (bounds.w - 1).max(0) as f64);
+                let ny = (rt.state.pointer_location.y + delta.y)
+                    .clamp(0.0, (bounds.h - 1).max(0) as f64);
+                rt.state.pointer_location = Point::from((nx, ny));
+                if rt.state.update_interactive_grab() {
+                    return;
+                }
+            }
+
+            let pos = rt.state.pointer_location;
             let serial = SERIAL_COUNTER.next_serial();
             let under = rt.state.surface_under(pos);
-            ptr_handle.motion(
+            if !pointer_locked {
+                ptr_handle.motion(
+                    &mut rt.state,
+                    under.clone(),
+                    &MotionEvent {
+                        location: pos,
+                        serial,
+                        time: event.time_msec(),
+                    },
+                );
+            }
+            ptr_handle.relative_motion(
                 &mut rt.state,
                 under,
-                &MotionEvent {
-                    location: pos,
-                    serial,
-                    time: event.time_msec(),
+                &RelativeMotionEvent {
+                    delta: Point::from((delta.x, delta.y)),
+                    delta_unaccel: Point::from((delta_unaccel.x, delta_unaccel.y)),
+                    utime,
                 },
             );
             ptr_handle.frame(&mut rt.state);
         }
         InputEvent::PointerMotionAbsolute { event } => {
+            rt.state.notify_activity();
             let pos = event.position_transformed(rt.total_bounds);
             rt.state.pointer_location = pos;
+            if rt.state.update_interactive_grab() {
+                return;
+            }
             let serial = SERIAL_COUNTER.next_serial();
             let under = rt.state.surface_under(pos);
             ptr_handle.motion(
@@ -642,7 +736,18 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             ptr_handle.frame(&mut rt.state);
         }
         InputEvent::PointerButton { event } => {
+            rt.state.notify_activity();
             let serial = SERIAL_COUNTER.next_serial();
+            let super_pressed = kb_handle.modifier_state().logo;
+            if handle_pointer_button_grab(
+                &mut rt.state,
+                event.button_code(),
+                event.state(),
+                super_pressed,
+                serial,
+            ) {
+                return;
+            }
             if event.state() == ButtonState::Pressed {
                 rt.state.focus_surface_at(rt.state.pointer_location, serial);
             }
@@ -658,6 +763,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             ptr_handle.frame(&mut rt.state);
         }
         InputEvent::PointerAxis { event } => {
+            rt.state.notify_activity();
             handle_pointer_axis(&ptr_handle, &mut rt.state, &event);
         }
         _ => {}
@@ -688,6 +794,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             }
 
             rt.state.remove_dead_windows();
+            rt.state.popups.cleanup();
             rt.state.space.refresh();
             rt.render_and_present();
 

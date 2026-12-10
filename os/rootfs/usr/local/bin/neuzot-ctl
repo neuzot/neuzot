@@ -3,10 +3,8 @@ set -euo pipefail
 
 # neuzot-ctl — Unified control CLI for Neuzot 0S desktop & No-FS object store.
 
-SHELL_BIN="rice-shell"
-if ! command -v "$SHELL_BIN" &>/dev/null && command -v neuzot-drawer &>/dev/null; then
-    SHELL_BIN="neuzot-drawer"
-fi
+SHELL_BIN="neuzot-drawer"
+NEUZOT_COMP_SOCK="${NEUZOT_COMP_SOCK:-${XDG_RUNTIME_DIR:-/tmp}/neuzot-comp.sock}"
 
 SERVICES=(
     neuzot-drawer.service
@@ -23,7 +21,8 @@ usage() {
 Usage: neuzot-ctl <command> [args...]
 
 Commands:
-  status                       Show Neuzot 0S services, store stats, and active MangoWC tag
+  status                       Show Neuzot 0S services, neuzot-comp state, and store stats
+  comp <ipc-args...>           Forward IPC command to neuzot-comp (status, ws, layout, ...)
   locus [toggle|open|close]    Control Omni-Locus palette (default: toggle)
   control [audio|network|bluetooth|display|close]
                                Open/close Unified Control Center (default: audio)
@@ -40,6 +39,15 @@ cmd_status() {
         state="$(systemctl --user is-active "$svc" 2>/dev/null || true)"
         printf "  %-24s %s\n" "$svc" "${state:-unknown}"
     done
+
+    echo ""
+    echo "=== Wayland Compositor (neuzot-comp) ==="
+    if [[ -S "$NEUZOT_COMP_SOCK" ]] && command -v neuzot-comp &>/dev/null; then
+        neuzot-comp ipc status 2>/dev/null | sed 's/^/  /' || true
+    else
+        echo "  not running ($NEUZOT_COMP_SOCK)"
+    fi
+
     if command -v neuzot-store &>/dev/null; then
         echo ""
         echo "=== No-FS Object Store ==="
@@ -70,7 +78,7 @@ cmd_idle() {
 
 cmd_restart() {
     local target="${1:-all}"
-    systemctl --user import-environment WAYLAND_DISPLAY XDG_RUNTIME_DIR MANGO_INSTANCE_SIGNATURE 2>/dev/null || true
+    systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP NEUZOT_COMP_SOCK 2>/dev/null || true
     if [[ "$target" == "all" ]]; then
         systemctl --user restart neuzot-drawer.service neuzot-store.service neuzot-portal.service neuzot-polkit.service neuzot-notify.service neuzot-tray.service
     else
@@ -84,6 +92,7 @@ main() {
     shift || true
     case "$cmd" in
         status)  cmd_status ;;
+        comp)    exec neuzot-comp ipc "$@" ;;
         locus)   exec "$SHELL_BIN" ipc locus "${1:-toggle}" ;;
         control) exec "$SHELL_BIN" ipc control "${1:-audio}" ;;
         store)   exec neuzot-store "$@" ;;

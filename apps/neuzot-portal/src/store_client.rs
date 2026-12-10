@@ -103,3 +103,43 @@ pub async fn register_saved_path_async(conn: &zbus::Connection, path: &std::path
         )
         .await;
 }
+
+/// Best-effort async helper mirroring the local `portal-edgecases.jsonl` file into `neuzot-store`
+/// so edge-case telemetry is searchable via `#edgecase` / `#portal` tags without blocking the portal
+/// or losing logs when `neuzot-store` is down.
+pub fn mirror_edgecase_to_store(
+    conn: zbus::Connection,
+    path: std::path::PathBuf,
+    event: String,
+    app_id: String,
+) {
+    tokio::spawn(async move {
+        let Ok(proxy) = zbus::Proxy::new(&conn, STORE_BUS, STORE_PATH, STORE_IFACE).await else {
+            return;
+        };
+        let backing = path.to_string_lossy().into_owned();
+        let mut tags = vec![
+            "edgecase".to_string(),
+            "portal".to_string(),
+            "telemetry".to_string(),
+        ];
+        if !event.is_empty() {
+            tags.push(event);
+        }
+        if !app_id.is_empty() && app_id != "unknown" {
+            tags.push(app_id);
+        }
+        let _ = proxy
+            .call::<_, _, String>(
+                "RegisterObject",
+                &(
+                    "neuzot-portal edgecase log",
+                    backing.as_str(),
+                    "application/x-ndjson",
+                    tags,
+                    "",
+                ),
+            )
+            .await;
+    });
+}

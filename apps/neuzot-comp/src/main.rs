@@ -5,6 +5,7 @@ mod fx;
 mod handlers;
 mod ipc;
 mod layout;
+mod screencopy;
 mod state;
 mod xwayland;
 
@@ -40,19 +41,23 @@ fn parse_args() -> RunOptions {
                      \n\
                      USAGE:\n\
                        neuzot-comp [--backend auto|winit|drm] [--spawn-kitty] [--layout center_tile|tile|scroller]\n\
-                       neuzot-comp ipc <status|ws 1..9|move-ws 1..9|layout ...|focus next|prev|close|reload>\n\
+                       neuzot-comp ipc <status|monitors|clients|focused|cursor|ws 1..9|move-ws 1..9|layout ...|focus next|prev|focus-dir left|right|up|down|focus-id <id>|toggle-floating|toggle-fullscreen|close|spawn-terminal|spawn <cmd...>|reload|quit>\n\
                      \n\
                      SETTINGS:\n\
-                       ~/.config/neuzot/comp.json (auto-reloaded, or Super + R)\n\
+                       ~/.config/neuzot/comp.json & ~/.config/neuzot/keybinds.json (auto-reloaded, or Super + R)\n\
                      \n\
-                     HOTKEYS:\n\
+                     HOTKEYS (defaults):\n\
                        Super + T / Super + Enter   Spawn kitty inside neuzot-comp\n\
                        Super + Q                   Close focused window\n\
+                       Super + F                   Toggle fullscreen\n\
+                       Super + Shift + Space       Toggle floating\n\
                        Super + Space               Cycle layout (center_tile -> tile -> scroller)\n\
-                       Super + J / Super + L       Focus previous / next window\n\
+                       Super + H/J/K/L             Directional focus (left/down/up/right)\n\
+                       Super + Tab                 Cycle window focus\n\
+                       Super + Left/Right drag     Interactive move / resize\n\
                        Super + 1..9                Switch workspace\n\
                        Super + Shift + 1..9        Move focused window to workspace\n\
-                       Super + R                   Reload ~/.config/neuzot/comp.json\n\
+                       Super + R                   Reload comp.json & keybinds.json\n\
                        Ctrl + Alt + F1..F12        Switch TTY (DRM/KMS backend)\n\
                        Super + Shift + E           Exit neuzot-comp"
                 );

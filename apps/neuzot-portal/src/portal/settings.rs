@@ -1,6 +1,9 @@
 use std::collections::HashMap;
+use serde_json::json;
 use zbus::zvariant::{OwnedValue, Value};
-use zbus::{fdo, interface};
+use zbus::{Connection, fdo, interface};
+
+use crate::portal::edgecase_log::log_edgecase;
 
 /// Provides `org.freedesktop.impl.portal.Settings` (v2) so browsers and Flatpak apps
 /// receive Neuzot 0S's dark Liquid Glass appearance without GTK/Qt portals.
@@ -58,6 +61,7 @@ impl SettingsPortal {
 
     async fn read_all(
         &self,
+        #[zbus(connection)] conn: &Connection,
         namespaces: Vec<String>,
     ) -> HashMap<String, HashMap<String, OwnedValue>> {
         let ns = "org.freedesktop.appearance";
@@ -65,6 +69,19 @@ impl SettingsPortal {
             || namespaces
                 .iter()
                 .any(|p| Self::matches_namespace(p, ns));
+        let unsupported_ns: Vec<&String> = namespaces
+            .iter()
+            .filter(|p| !p.is_empty() && p.as_str() != "*" && !Self::matches_namespace(p, ns))
+            .collect();
+        if !unsupported_ns.is_empty() {
+            log_edgecase(
+                Some(conn),
+                "unsupported_setting_namespace",
+                "",
+                "Settings.ReadAll",
+                json!({ "namespaces": unsupported_ns }),
+            );
+        }
         let mut out = HashMap::new();
         if include {
             out.insert(ns.to_string(), self.appearance_map());
@@ -72,16 +89,33 @@ impl SettingsPortal {
         out
     }
 
-    async fn read(&self, namespace: &str, key: &str) -> fdo::Result<OwnedValue> {
-        self.read_one(namespace, key).await
+    async fn read(
+        &self,
+        #[zbus(connection)] conn: &Connection,
+        namespace: &str,
+        key: &str,
+    ) -> fdo::Result<OwnedValue> {
+        self.read_one(conn, namespace, key).await
     }
 
-    async fn read_one(&self, namespace: &str, key: &str) -> fdo::Result<OwnedValue> {
+    async fn read_one(
+        &self,
+        #[zbus(connection)] conn: &Connection,
+        namespace: &str,
+        key: &str,
+    ) -> fdo::Result<OwnedValue> {
         if namespace == "org.freedesktop.appearance" {
             if let Some(val) = self.appearance_map().remove(key) {
                 return Ok(val);
             }
         }
+        log_edgecase(
+            Some(conn),
+            "unsupported_setting",
+            "",
+            "Settings.ReadOne",
+            json!({ "namespace": namespace, "key": key }),
+        );
         Err(fdo::Error::Failed(format!(
             "Requested setting not found: {namespace}.{key}"
         )))

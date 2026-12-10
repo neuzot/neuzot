@@ -134,7 +134,7 @@ impl AppState {
 
         if matches!(
             self.domain.drawer.surface_mode,
-            SurfaceMode::Cheatsheet | SurfaceMode::Locus | SurfaceMode::ControlCenter
+            SurfaceMode::Cheatsheet | SurfaceMode::ControlCenter
         ) {
             self.close_drawer();
         }
@@ -256,30 +256,11 @@ impl AppState {
                 }
                 poll_delay = if saw_event { 15 } else { (poll_delay * 2).min(100) };
                 if saw_click
-                    && let Ok(out) = mango_ipc::mmsg_command().args(["get", "cursorpos"]).output()
-                    && out.status.success()
-                    && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
-                    && let Some(cx) = v
-                        .get("x")
-                        .and_then(|x| x.as_f64())
-                        .map(|n| n.round() as i32)
+                    && let Some((cx, cy, mon_name)) = mango_ipc::query_cursor_pos()
                 {
-                    let mon_name = v.get("monitor").and_then(|m| m.as_str()).unwrap_or("");
-                    let (mut mx, mut mw) = (0i32, 5120i32);
-                    if !mon_name.is_empty()
-                        && let Ok(mout) = mango_ipc::mmsg_command()
-                            .args(["get", "monitor", mon_name])
-                            .output()
-                        && mout.status.success()
-                        && let Ok(mv) = serde_json::from_slice::<serde_json::Value>(&mout.stdout)
-                    {
-                        mx = mv.get("x").and_then(|x| x.as_f64()).unwrap_or(0.0).round() as i32;
-                        mw = mv
-                            .get("width")
-                            .and_then(|x| x.as_f64())
-                            .unwrap_or(5120.0)
-                            .round() as i32;
-                    }
+                    let (mx, _, mw, _) =
+                        mango_ipc::find_monitor_rect(cx, cy, mon_name.as_deref())
+                            .unwrap_or((0i32, 0i32, 5120i32, 2160i32));
                     // 드로어 위치(좌/우)에 따라 바깥 클릭 판정
                     let clicked_outside = match drawer_side {
                         crate::state::drawer::DrawerSide::Right => cx < mx + mw - drawer_w,
@@ -442,34 +423,6 @@ impl AppState {
             self.domain.drawer.dirty = false;
             return;
         }
-        if self.domain.drawer.surface_mode == SurfaceMode::Locus {
-            let Some(mut renderer) = self.runtime.renderer.take() else {
-                return;
-            };
-            let scene = ui::locus::build_locus_scene(
-                &mut self.domain,
-                &self.runtime.wl.ime_preedit,
-                &mut renderer,
-            );
-            if let Some([ix, iy, iw, ih]) = scene.desired_ime_rect {
-                self.update_ime_cursor_rect(ix, iy, iw, ih);
-            }
-            self.domain.drawer.hitboxes = scene.hitboxes;
-            if let Err(e) = renderer.render_with_overlay(
-                &self.domain.theme.theme,
-                &scene.capsules,
-                &scene.icons,
-                &scene.texts,
-                &scene.overlay_capsules,
-                &scene.overlay_icons,
-                &scene.overlay_texts,
-            ) {
-                eprintln!("Render error: {e}");
-            }
-            self.runtime.renderer = Some(renderer);
-            self.domain.drawer.dirty = false;
-            return;
-        }
         if self.domain.drawer.surface_mode == SurfaceMode::ControlCenter {
             let scene = ui::control_center::build_control_center_scene(&mut self.domain);
             self.domain.drawer.hitboxes = scene.hitboxes;
@@ -524,6 +477,9 @@ impl AppState {
     fn hot_reload_configs(&mut self) {
         if self.hot_reload_theme_configs() {
             self.domain.drawer.dirty = true;
+            if self.domain.locus.is_open {
+                self.runtime.locus_surface.dirty = true;
+            }
         }
     }
 }
@@ -676,6 +632,7 @@ fn run_daemon() {
             renderer: None,
             osd: osd::VolumeOsd::new(),
             tr_popup: tr_popup::TranslatePopup::new(),
+            locus_surface: locus_controller::LocusSurface::new(),
             wl,
             pending_drawer_close: false,
             drawer_watch_active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -976,13 +933,17 @@ fn run_daemon() {
         if state.runtime.tr_popup.pending_close {
             state.runtime.tr_popup.close(&state.runtime.wl.conn);
         }
+        if state.runtime.locus_surface.pending_close {
+            state.close_locus();
+        }
         if state.runtime.osd.pending_close {
             state.runtime.osd.pending_close = false;
             state.runtime.osd.close(&state.runtime.wl.conn);
         }
         if state.runtime.pending_drawer_close {
             state.runtime.pending_drawer_close = false;
-            state.close_drawer();
+            state.close_locus();
+    state.close_drawer();
         }
         if state.domain.drawer.surface_mode != SurfaceMode::None {
             state.hot_reload_configs();
@@ -1017,9 +978,23 @@ fn run_daemon() {
         } else {
             was_animating = false;
         }
+        if state.domain.locus.is_open {
+            state.hot_reload_configs();
+            let vis = (state.runtime.locus_surface.cursor_blink_epoch.elapsed().as_millis()
+                / 530)
+                % 2
+                == 0;
+            if vis != state.runtime.locus_surface.cursor_visible {
+                state.runtime.locus_surface.cursor_visible = vis;
+                state.runtime.locus_surface.dirty = true;
+            }
+        }
         was_osd_animating = state.runtime.osd.step(&state.runtime.wl.conn);
         if state.domain.drawer.dirty {
             state.update_layout_and_draw();
+        }
+        if state.runtime.locus_surface.dirty {
+            state.render_locus();
         }
         if state.runtime.osd.dirty {
             state
@@ -1035,6 +1010,7 @@ fn run_daemon() {
             );
         }
     }
+    state.close_locus();
     state.close_drawer();
     state.runtime.osd.close(&state.runtime.wl.conn);
     state.runtime.tr_popup.close(&state.runtime.wl.conn);

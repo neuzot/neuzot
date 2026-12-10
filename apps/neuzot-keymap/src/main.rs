@@ -427,6 +427,149 @@ fn render_bind_conf(spec: &Spec) -> String {
     lines.join("\n")
 }
 
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn parse_wire_to_comp(wire: &str) -> Option<(Vec<String>, String)> {
+    let (raw_mods, raw_key) = wire.split_once(',')?;
+    let key = raw_key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let mods: Vec<String> = raw_mods
+        .split('+')
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("NONE"))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    Some((mods, key.to_string()))
+}
+
+fn map_binding_to_comp_action(dispatcher: &str, arg: &str) -> Option<String> {
+    let d = dispatcher.trim();
+    let a = arg.trim();
+    match d {
+        "focusdir" => match a.to_ascii_lowercase().as_str() {
+            "left" | "right" | "up" | "down" => Some(format!("focus-dir {}", a.to_ascii_lowercase())),
+            _ => None,
+        },
+        "killclient" => Some("close".to_string()),
+        "togglefloating" => Some("toggle-floating".to_string()),
+        "togglefullscreen" | "togglemaximizescreen" | "togglefakefullscreen" => {
+            Some("toggle-fullscreen".to_string())
+        }
+        "reload_config" => Some("reload".to_string()),
+        "quit" => Some("quit".to_string()),
+        "switch_layout" => Some("layout next".to_string()),
+        "setlayout" if !a.is_empty() => Some(format!("layout {a}")),
+        "overcircle" => match a.to_ascii_lowercase().as_str() {
+            "next" => Some("focus next".to_string()),
+            "prev" => Some("focus prev".to_string()),
+            _ => None,
+        },
+        "view" => a
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=9).contains(n))
+            .map(|n| format!("ws {n}")),
+        "tag" => a
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=9).contains(n))
+            .map(|n| format!("move-ws {n}")),
+        "spawn" if !a.is_empty() => Some(format!("spawn {a}")),
+        "spawn_shell" if !a.is_empty() => Some(format!("spawn sh -c {a}")),
+        _ => None,
+    }
+}
+
+fn render_comp_keybinds_json(spec: &Spec) -> String {
+    let mut entries: Vec<(Vec<String>, String, String)> = Vec::new();
+
+    for b in &spec.bindings {
+        if b.kind == "axis" {
+            continue;
+        }
+        let Some((mods, key)) = parse_wire_to_comp(&b.wire) else {
+            continue;
+        };
+        let Some(action) = map_binding_to_comp_action(&b.dispatcher, &b.arg) else {
+            continue;
+        };
+        entries.push((mods, key, action));
+    }
+
+    let ws = &spec.workspaces;
+    if ws.count > 0 {
+        for i in 0..ws.count {
+            let tag = i + 1;
+            let key_num = ws.start_key + i;
+            if !(i == 0 && ws.skip_view_start_key)
+                && !ws.view_mod.is_empty()
+                && let Some((mods, key)) = parse_wire_to_comp(&format!("{},{key_num}", ws.view_mod))
+            {
+                entries.push((mods, key, format!("ws {tag}")));
+            }
+            if !ws.move_mod.is_empty()
+                && let Some((mods, key)) = parse_wire_to_comp(&format!("{},{key_num}", ws.move_mod))
+            {
+                entries.push((mods, key, format!("move-ws {tag}")));
+            }
+        }
+    }
+
+    for wk in &spec.workspace_keys {
+        if !ws.view_mod.is_empty()
+            && let Some((mods, key)) = parse_wire_to_comp(&format!("{},{}", ws.view_mod, wk.key))
+        {
+            entries.push((mods, key, format!("ws {}", wk.tag)));
+        }
+        if !ws.move_mod.is_empty()
+            && let Some((mods, key)) = parse_wire_to_comp(&format!("{},{}", ws.move_mod, wk.key))
+        {
+            entries.push((mods, key, format!("move-ws {}", wk.tag)));
+        }
+    }
+
+    let mut lines = Vec::with_capacity(entries.len() + 4);
+    lines.push("{".to_string());
+    lines.push("  \"bindings\": [".to_string());
+    for (idx, (mods, key, action)) in entries.iter().enumerate() {
+        let mods_json = mods
+            .iter()
+            .map(|m| json_escape(m))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let comma = if idx + 1 < entries.len() { "," } else { "" };
+        lines.push(format!(
+            "    {{ \"mods\": [{mods_json}], \"key\": {}, \"action\": {} }}{comma}",
+            json_escape(key),
+            json_escape(action)
+        ));
+    }
+    lines.push("  ]".to_string());
+    lines.push("}".to_string());
+    lines.push(String::new());
+    lines.join("\n")
+}
+
 fn render_keymodes_toml(spec: &Spec) -> String {
     let mut lines = vec![
         "# Generated by neuzot-keymap (Rust) — DO NOT EDIT DIRECTLY".to_string(),
@@ -658,6 +801,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let check_only = args.iter().any(|a| a == "--check");
     let apply = args.iter().any(|a| a == "--apply");
+    let generate_comp_only = args.iter().any(|a| a == "generate-comp" || a == "--comp");
 
     let root = resolve_project_root();
     let spec_path = root.join("keymap.toml");
@@ -697,10 +841,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let bind_conf = render_bind_conf(&spec);
-    let keymodes_toml = render_keymodes_toml(&spec);
-    let qmk_hooks = render_qmk_hooks().to_string();
-    let keymap_section = render_keymap_section(&spec);
+    let comp_keybinds_json = render_comp_keybinds_json(&spec);
 
     let out_dir = root.join("out");
     if let Err(e) = fs::create_dir_all(&out_dir) {
@@ -708,11 +849,46 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    if generate_comp_only {
+        let out_path = out_dir.join("keybinds.json");
+        if let Err(e) = fs::write(&out_path, &comp_keybinds_json) {
+            eprintln!("Failed to write {}: {e}", out_path.display());
+            return ExitCode::FAILURE;
+        }
+        let home = match env::var("HOME") {
+            Ok(h) => PathBuf::from(h),
+            Err(e) => {
+                eprintln!("HOME not set: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let neuzot_dir = home.join(".config/neuzot");
+        if let Err(e) = fs::create_dir_all(&neuzot_dir) {
+            eprintln!("Failed to create {}: {e}", neuzot_dir.display());
+            return ExitCode::FAILURE;
+        }
+        let dst = neuzot_dir.join("keybinds.json");
+        if let Err(e) = fs::write(&dst, &comp_keybinds_json) {
+            eprintln!("Failed to write {}: {e}", dst.display());
+            return ExitCode::FAILURE;
+        }
+        println!("Generated neuzot-comp keybinds:");
+        println!("  - {}", out_path.display());
+        println!("  - {}", dst.display());
+        return ExitCode::SUCCESS;
+    }
+
+    let bind_conf = render_bind_conf(&spec);
+    let keymodes_toml = render_keymodes_toml(&spec);
+    let qmk_hooks = render_qmk_hooks().to_string();
+    let keymap_section = render_keymap_section(&spec);
+
     let outputs = [
         ("bind.conf", bind_conf.as_str()),
         ("keymodes.toml", keymodes_toml.as_str()),
         ("qmk_hooks.inc", qmk_hooks.as_str()),
         ("KEYMAP_SECTION.md", keymap_section.as_str()),
+        ("keybinds.json", comp_keybinds_json.as_str()),
     ];
     for (name, content) in outputs {
         let p = out_dir.join(name);
@@ -749,6 +925,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
 
+        let comp_dst = neuzot_dir.join("keybinds.json");
+        if let Err(e) = fs::write(&comp_dst, &comp_keybinds_json) {
+            eprintln!("Failed to write {}: {e}", comp_dst.display());
+            return ExitCode::FAILURE;
+        }
+
         let guide_dst = neuzot_dir.join("KEYMAP.md");
         let updated_guide = if guide_dst.exists() {
             match fs::read_to_string(&guide_dst)
@@ -773,6 +955,7 @@ fn main() -> ExitCode {
         println!("Applied:");
         println!("  - {}", bind_dst.display());
         println!("  - {}", modes_dst.display());
+        println!("  - {}", comp_dst.display());
         println!("  - {}", guide_dst.display());
     }
 
@@ -831,5 +1014,25 @@ dispatcher = "tagtoleft"
             merged,
             "HEADER\n<!-- BEGIN:neuzot-keymap -->\nNEW_BODY\n<!-- END:neuzot-keymap -->\nFOOTER\n"
         );
+    }
+
+    #[test]
+    fn renders_neuzot_comp_keybinds_json_from_real_keymap() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("keymap.toml");
+        let raw = fs::read_to_string(path).unwrap();
+        let spec = parse_toml(&raw).unwrap();
+        let json = render_comp_keybinds_json(&spec);
+
+        assert!(json.starts_with("{\n  \"bindings\": [\n"));
+        assert!(json.contains("\"mods\": [\"super\"], \"key\": \"Up\", \"action\": \"focus-dir up\""));
+        assert!(json.contains("\"mods\": [\"alt\"], \"key\": \"F4\", \"action\": \"close\""));
+        assert!(json.contains("\"mods\": [\"super\"], \"key\": \"r\", \"action\": \"reload\""));
+        assert!(json.contains("\"mods\": [\"super\", \"shift\"], \"key\": \"Escape\", \"action\": \"quit\""));
+        assert!(json.contains("\"mods\": [\"super\"], \"key\": \"space\", \"action\": \"spawn neuzot-drawer ipc locus toggle\""));
+        assert!(json.contains("\"mods\": [\"super\"], \"key\": \"1\", \"action\": \"ws 2\""));
+        assert!(json.contains("\"mods\": [\"super\", \"shift\"], \"key\": \"0\", \"action\": \"move-ws 1\""));
+        assert!(json.contains("\"mods\": [\"super\"], \"key\": \"n\", \"action\": \"ws 1\""));
+        // Axis bindings should be skipped
+        assert!(!json.contains("workspace_wheel"));
     }
 }

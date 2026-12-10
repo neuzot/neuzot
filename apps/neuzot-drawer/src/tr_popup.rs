@@ -481,14 +481,7 @@ impl TranslatePopup {
                     }
                 }
                 if clicked {
-                    if let Ok(out) = crate::mango_ipc::mmsg_command().args(["get", "cursorpos"]).output()
-                        && out.status.success()
-                        && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
-                        && let (Some(cx), Some(cy)) = (
-                            v.get("x").and_then(|x| x.as_f64()).map(|n| n.round() as i32),
-                            v.get("y").and_then(|y| y.as_f64()).map(|n| n.round() as i32),
-                        )
-                    {
+                    if let Some((cx, cy, _)) = crate::mango_ipc::query_cursor_pos() {
                         let inside = cx >= global_rect[0]
                             && cx <= global_rect[2]
                             && cy >= global_rect[1]

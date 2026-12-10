@@ -304,6 +304,7 @@ pub enum ActionPanelMode {
 }
 
 pub struct LocusState {
+    pub is_open: bool,
     pub input: rice_input::InputBuffer,
     pub scope: LocusScope,
     pub store_online: bool,
@@ -331,6 +332,7 @@ impl Default for LocusState {
 impl LocusState {
     pub fn new() -> Self {
         Self {
+            is_open: false,
             input: rice_input::InputBuffer::new(),
             scope: LocusScope::All,
             store_online: false,

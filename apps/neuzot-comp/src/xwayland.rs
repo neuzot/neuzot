@@ -1,14 +1,24 @@
-use std::process::Stdio;
+use std::{os::unix::io::OwnedFd, process::Stdio};
 
 use smithay::{
     delegate_xwayland_shell,
     desktop::Window,
-    reexports::{
-        calloop::LoopHandle,
-        wayland_server::DisplayHandle,
-    },
+    reexports::{calloop::LoopHandle, wayland_server::DisplayHandle},
     utils::{Logical, Rectangle},
-    wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+    wayland::{
+        selection::{
+            data_device::{
+                clear_data_device_selection, current_data_device_selection_userdata,
+                request_data_device_client_selection, set_data_device_selection,
+            },
+            primary_selection::{
+                clear_primary_selection, current_primary_selection_userdata,
+                request_primary_client_selection, set_primary_selection,
+            },
+            SelectionTarget,
+        },
+        xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+    },
     xwayland::{
         xwm::{Reorder, ResizeEdge, XwmId},
         X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
@@ -16,7 +26,7 @@ use smithay::{
 };
 use tracing::{error, info, warn};
 
-use crate::state::NeuzotCompState;
+use crate::state::{NeuzotCompState, ResizeEdges};
 
 /// Spawns `Xwayland` and attaches its readiness/lifecycle events to `loop_handle`.
 pub fn spawn_xwayland(
@@ -175,13 +185,71 @@ impl XwmHandler for NeuzotCompState {
     fn resize_request(
         &mut self,
         _xwm: XwmId,
-        _window: X11Surface,
+        window: X11Surface,
         _button: u32,
-        _resize_edge: ResizeEdge,
+        resize_edge: ResizeEdge,
     ) {
+        if let Some(id) = self.find_window_id_by_x11(&window) {
+            self.begin_interactive_resize(id, ResizeEdges::from(resize_edge));
+        }
     }
 
-    fn move_request(&mut self, _xwm: XwmId, _window: X11Surface, _button: u32) {}
+    fn move_request(&mut self, _xwm: XwmId, window: X11Surface, _button: u32) {
+        if let Some(id) = self.find_window_id_by_x11(&window) {
+            self.begin_interactive_move(id);
+        }
+    }
+
+    fn allow_selection_access(&mut self, _xwm: XwmId, _selection: SelectionTarget) -> bool {
+        true
+    }
+
+    fn send_selection(
+        &mut self,
+        _xwm: XwmId,
+        selection: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+    ) {
+        match selection {
+            SelectionTarget::Clipboard => {
+                if let Err(err) = request_data_device_client_selection(&self.seat, mime_type, fd) {
+                    warn!(?err, ?selection, "Failed to transfer Wayland clipboard to XWayland client");
+                }
+            }
+            SelectionTarget::Primary => {
+                if let Err(err) = request_primary_client_selection(&self.seat, mime_type, fd) {
+                    warn!(?err, ?selection, "Failed to transfer Wayland primary selection to XWayland client");
+                }
+            }
+        }
+    }
+
+    fn new_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
+        match selection {
+            SelectionTarget::Clipboard => {
+                set_data_device_selection(&self.display_handle, &self.seat, mime_types, ());
+            }
+            SelectionTarget::Primary => {
+                set_primary_selection(&self.display_handle, &self.seat, mime_types, ());
+            }
+        }
+    }
+
+    fn cleared_selection(&mut self, _xwm: XwmId, selection: SelectionTarget) {
+        match selection {
+            SelectionTarget::Clipboard => {
+                if current_data_device_selection_userdata(&self.seat).is_some() {
+                    clear_data_device_selection(&self.display_handle, &self.seat);
+                }
+            }
+            SelectionTarget::Primary => {
+                if current_primary_selection_userdata(&self.seat).is_some() {
+                    clear_primary_selection(&self.display_handle, &self.seat);
+                }
+            }
+        }
+    }
 }
 
 delegate_xwayland_shell!(NeuzotCompState);

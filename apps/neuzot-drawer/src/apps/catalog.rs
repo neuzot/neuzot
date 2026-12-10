@@ -75,6 +75,7 @@ fn parse_desktop_file(path: &Path, source_root: &Path) -> Option<AppEntry> {
     let mut icon = String::new();
     let mut no_display = false;
     let mut hidden = false;
+    let mut terminal = false;
     let mut is_app = true;
 
     for raw_line in content.lines() {
@@ -102,6 +103,7 @@ fn parse_desktop_file(path: &Path, source_root: &Path) -> Option<AppEntry> {
             }
             "NoDisplay" => no_display = val.eq_ignore_ascii_case("true"),
             "Hidden" => hidden = val.eq_ignore_ascii_case("true"),
+            "Terminal" => terminal = val.eq_ignore_ascii_case("true"),
             "Name" if name.is_none() => name = Some(val.to_string()),
             "Name[ko]" | "Name[ko_KR]" if local_name.is_empty() => local_name = val.to_string(),
             "GenericName" | "GenericName[ko]" | "GenericName[ko_KR]" if !val.is_empty() => {
@@ -130,7 +132,7 @@ fn parse_desktop_file(path: &Path, source_root: &Path) -> Option<AppEntry> {
         return None;
     }
 
-    let (exec_argv, exec_clean) = match parse_exec(&exec_raw) {
+    let (mut exec_argv, mut exec_clean) = match parse_exec(&exec_raw) {
         ExecParse::Argv(argv) => {
             let clean = argv.join(" ");
             (argv, clean)
@@ -147,6 +149,19 @@ fn parse_desktop_file(path: &Path, source_root: &Path) -> Option<AppEntry> {
     let generic_name = generic_parts.join(" ");
     let keywords = keyword_parts.join(" ");
     let exec_bin = extract_exec_bin(&exec_clean);
+
+    // XDG Desktop Entry `Terminal=true`: wrap TUI apps (e.g. btop, nvtop) in kitty
+    // so they open in a visible terminal instead of exiting immediately with null stdio.
+    if terminal && exec_bin != "kitty" {
+        if !exec_argv.is_empty() {
+            let mut wrapped = Vec::with_capacity(exec_argv.len() + 2);
+            wrapped.push("kitty".to_string());
+            wrapped.push("-e".to_string());
+            wrapped.extend(exec_argv);
+            exec_argv = wrapped;
+        }
+        exec_clean = format!("kitty -e {exec_clean}");
+    }
     let id = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -232,6 +247,32 @@ mod tests {
         let apps = load_desktop_apps_from_roots(&[base.join("user"), base.join("sys")]);
         let ids: Vec<&str> = apps.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, vec!["kitty"]);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn terminal_true_desktop_entry_wraps_exec_in_kitty_and_keeps_exec_bin() {
+        let base = std::env::temp_dir().join(format!(
+            "rice-shell-catalog-term-test-{}",
+            std::process::id()
+        ));
+        let sys_apps = base.join("sys/applications");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&sys_apps).unwrap();
+
+        fs::write(
+            sys_apps.join("btop.desktop"),
+            "[Desktop Entry]\nType=Application\nName=btop++\nExec=btop\nTerminal=true\n",
+        )
+        .unwrap();
+
+        let apps = load_desktop_apps_from_roots(&[base.join("sys")]);
+        assert_eq!(apps.len(), 1);
+        let btop = &apps[0];
+        assert_eq!(btop.exec_bin, "btop");
+        assert_eq!(btop.exec_argv, vec!["kitty", "-e", "btop"]);
+        assert_eq!(btop.exec, "kitty -e btop");
 
         let _ = fs::remove_dir_all(&base);
     }

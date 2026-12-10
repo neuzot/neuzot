@@ -2,14 +2,23 @@ pub mod drm;
 pub mod winit;
 
 use smithay::{
-    backend::input::{Axis, AxisSource, InputBackend, KeyState, PointerAxisEvent},
+    backend::input::{Axis, AxisSource, ButtonState, InputBackend, KeyState, PointerAxisEvent},
     input::{
         keyboard::{FilterResult, Keysym, KeysymHandle, ModifiersState},
         pointer::{AxisFrame, PointerHandle},
     },
+    utils::Serial,
 };
 
-use crate::{layout::LayoutMode, state::NeuzotCompState};
+use crate::{
+    config::KeyBinding,
+    ipc::{execute_ipc_command, IpcCommand},
+    layout::{FocusDirection, LayoutMode},
+    state::{NeuzotCompState, ResizeEdges},
+};
+
+pub const BTN_LEFT: u32 = 0x110;
+pub const BTN_RIGHT: u32 = 0x111;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
@@ -53,26 +62,40 @@ pub struct RunOptions {
     pub layout: Option<LayoutMode>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompAction {
-    SpawnTerminal,
-    CloseFocused,
-    CycleLayout,
-    FocusPrev,
-    FocusNext,
-    SwitchWorkspace(usize),
-    MoveToWorkspace(usize),
-    ReloadConfig,
+    Ipc(IpcCommand),
     SwitchVt(i32),
-    Exit,
+}
+
+fn keysym_matches(binding_key: Keysym, handle: &KeysymHandle<'_>) -> bool {
+    let mod_sym = handle.modified_sym();
+    if mod_sym == binding_key {
+        return true;
+    }
+    if handle.raw_syms().contains(&binding_key) {
+        return true;
+    }
+    // Case-insensitive ASCII letter fallback (e.g. Shift+e -> E vs e).
+    let raw_b = binding_key.raw();
+    let raw_m = mod_sym.raw();
+    if (0x41..=0x5a).contains(&raw_b) && raw_b + 0x20 == raw_m {
+        return true;
+    }
+    if (0x61..=0x7a).contains(&raw_b) && raw_b - 0x20 == raw_m {
+        return true;
+    }
+    false
 }
 
 /// Shared keyboard shortcut filter for both `winit` (nested) and `drm` (bare-metal).
 pub fn filter_key_action(
     locked: bool,
+    shortcuts_inhibited: bool,
     key_state: KeyState,
     modifiers: &ModifiersState,
     handle: &KeysymHandle<'_>,
+    user_bindings: &[KeyBinding],
 ) -> FilterResult<CompAction> {
     if locked || key_state != KeyState::Pressed {
         return FilterResult::Forward;
@@ -80,7 +103,7 @@ pub fn filter_key_action(
 
     let sym = handle.modified_sym();
 
-    // Bare-metal VT switching: Ctrl + Alt + F1..F12
+    // Bare-metal VT switching: Ctrl + Alt + F1..F12 (always allowed even when shortcuts are inhibited)
     if modifiers.ctrl && modifiers.alt {
         let vt = match sym {
             Keysym::XF86_Switch_VT_1 | Keysym::F1 => Some(1),
@@ -102,28 +125,65 @@ pub fn filter_key_action(
         }
     }
 
+    // Respect zwp_keyboard_shortcuts_inhibit_v1 (e.g. QEMU/VM/remote desktop).
+    if shortcuts_inhibited {
+        return FilterResult::Forward;
+    }
+
+    // 1. Check user-configured bindings from ~/.config/neuzot/keybinds.json first.
+    for binding in user_bindings {
+        if binding.mods.matches(modifiers) && keysym_matches(binding.key, handle) {
+            return FilterResult::Intercept(CompAction::Ipc(binding.action.clone()));
+        }
+    }
+
+    // 2. Built-in fallback defaults.
     if modifiers.logo {
         match sym {
             Keysym::t | Keysym::T | Keysym::Return => {
-                return FilterResult::Intercept(CompAction::SpawnTerminal);
+                return FilterResult::Intercept(CompAction::Ipc(IpcCommand::SpawnTerminal));
             }
             Keysym::q | Keysym::Q => {
-                return FilterResult::Intercept(CompAction::CloseFocused);
+                return FilterResult::Intercept(CompAction::Ipc(IpcCommand::CloseFocused));
+            }
+            Keysym::f | Keysym::F => {
+                return FilterResult::Intercept(CompAction::Ipc(IpcCommand::ToggleFullscreen));
+            }
+            Keysym::space if modifiers.shift => {
+                return FilterResult::Intercept(CompAction::Ipc(IpcCommand::ToggleFloating));
             }
             Keysym::space => {
-                return FilterResult::Intercept(CompAction::CycleLayout);
+                return FilterResult::Intercept(CompAction::Ipc(IpcCommand::CycleLayout));
+            }
+            Keysym::h | Keysym::H => {
+                return FilterResult::Intercept(CompAction::Ipc(IpcCommand::FocusDir(
+                    FocusDirection::Left,
+                )));
             }
             Keysym::j | Keysym::J => {
-                return FilterResult::Intercept(CompAction::FocusPrev);
+                return FilterResult::Intercept(CompAction::Ipc(IpcCommand::FocusDir(
+                    FocusDirection::Down,
+                )));
             }
-            Keysym::l | Keysym::L | Keysym::Tab => {
-                return FilterResult::Intercept(CompAction::FocusNext);
+            Keysym::k | Keysym::K => {
+                return FilterResult::Intercept(CompAction::Ipc(IpcCommand::FocusDir(
+                    FocusDirection::Up,
+                )));
+            }
+            Keysym::l | Keysym::L => {
+                return FilterResult::Intercept(CompAction::Ipc(IpcCommand::FocusDir(
+                    FocusDirection::Right,
+                )));
+            }
+            Keysym::Tab => {
+                let delta = if modifiers.shift { -1 } else { 1 };
+                return FilterResult::Intercept(CompAction::Ipc(IpcCommand::FocusDelta(delta)));
             }
             Keysym::r | Keysym::R => {
-                return FilterResult::Intercept(CompAction::ReloadConfig);
+                return FilterResult::Intercept(CompAction::Ipc(IpcCommand::Reload));
             }
-            Keysym::E if modifiers.shift => {
-                return FilterResult::Intercept(CompAction::Exit);
+            Keysym::e | Keysym::E if modifiers.shift => {
+                return FilterResult::Intercept(CompAction::Ipc(IpcCommand::Quit));
             }
             other => {
                 let ws_idx = match other {
@@ -140,9 +200,13 @@ pub fn filter_key_action(
                 };
                 if let Some(ws) = ws_idx {
                     if modifiers.shift {
-                        return FilterResult::Intercept(CompAction::MoveToWorkspace(ws));
+                        return FilterResult::Intercept(CompAction::Ipc(
+                            IpcCommand::MoveToWorkspace(ws),
+                        ));
                     } else {
-                        return FilterResult::Intercept(CompAction::SwitchWorkspace(ws));
+                        return FilterResult::Intercept(CompAction::Ipc(
+                            IpcCommand::SwitchWorkspace(ws),
+                        ));
                     }
                 }
             }
@@ -154,16 +218,69 @@ pub fn filter_key_action(
 
 pub fn apply_comp_action(action: CompAction, state: &mut NeuzotCompState) {
     match action {
-        CompAction::SpawnTerminal => state.spawn_terminal(),
-        CompAction::CloseFocused => state.close_focused(),
-        CompAction::CycleLayout => state.cycle_layout(),
-        CompAction::FocusPrev => state.focus_delta(-1),
-        CompAction::FocusNext => state.focus_delta(1),
-        CompAction::SwitchWorkspace(ws) => state.switch_workspace(ws),
-        CompAction::MoveToWorkspace(ws) => state.move_focused_to_workspace(ws),
-        CompAction::ReloadConfig => state.reload_settings(),
+        CompAction::Ipc(cmd) => {
+            let _ = execute_ipc_command(cmd, state);
+        }
         CompAction::SwitchVt(_) => {} // handled directly by DRM backend
-        CompAction::Exit => state.should_exit = true,
+    }
+}
+
+/// Handles `Super + Left-click` (interactive move) and `Super + Right-click` (interactive resize),
+/// plus ending an active grab on button release. Returns `true` if the button event was consumed.
+pub fn handle_pointer_button_grab(
+    state: &mut NeuzotCompState,
+    button: u32,
+    btn_state: ButtonState,
+    super_pressed: bool,
+    serial: Serial,
+) -> bool {
+    if btn_state == ButtonState::Released && state.active_grab.is_some() {
+        return state.end_interactive_grab();
+    }
+
+    if state.locked || btn_state != ButtonState::Pressed || !super_pressed {
+        return false;
+    }
+
+    if button != BTN_LEFT && button != BTN_RIGHT {
+        return false;
+    }
+
+    let pos = state.pointer_location;
+    state.focus_surface_at(pos, serial);
+    let Some(win_id) = state.window_id_under(pos) else {
+        return false;
+    };
+
+    if button == BTN_LEFT {
+        state.begin_interactive_move(win_id);
+        true
+    } else {
+        let edges = state
+            .active_windows()
+            .iter()
+            .find(|e| e.id == win_id)
+            .map(|e| {
+                let geo = state
+                    .space
+                    .element_geometry(&e.window)
+                    .unwrap_or(e.last_geo);
+                let mid_x = geo.loc.x as f64 + geo.size.w as f64 / 2.0;
+                let mid_y = geo.loc.y as f64 + geo.size.h as f64 / 2.0;
+                ResizeEdges {
+                    left: pos.x < mid_x,
+                    right: pos.x >= mid_x,
+                    top: pos.y < mid_y,
+                    bottom: pos.y >= mid_y,
+                }
+            })
+            .unwrap_or(ResizeEdges {
+                right: true,
+                bottom: true,
+                ..Default::default()
+            });
+        state.begin_interactive_resize(win_id, edges);
+        true
     }
 }
 

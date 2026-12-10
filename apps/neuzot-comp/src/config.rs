@@ -5,20 +5,36 @@ use std::{
 };
 
 use neuzot_proto::{CompLayoutMode, CompSettings, WindowDecorationMode, COMP_SETTINGS_REL_PATH};
-use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as XdgDecoMode;
+use smithay::{
+    input::keyboard::{xkb, Keysym, ModifiersState},
+    reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as XdgDecoMode,
+};
 use tracing::{info, warn};
 
-use crate::layout::{LayoutConfig, LayoutMode};
+use crate::{
+    ipc::{parse_ipc_command, IpcCommand},
+    layout::{LayoutConfig, LayoutMode},
+};
 
-pub fn comp_settings_path() -> Option<PathBuf> {
+pub const KEYBINDS_REL_PATH: &str = "neuzot/keybinds.json";
+
+fn config_root() -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
         if !xdg.is_empty() {
-            return Some(PathBuf::from(xdg).join(COMP_SETTINGS_REL_PATH));
+            return Some(PathBuf::from(xdg));
         }
     }
     std::env::var("HOME")
         .ok()
-        .map(|h| PathBuf::from(h).join(".config").join(COMP_SETTINGS_REL_PATH))
+        .map(|h| PathBuf::from(h).join(".config"))
+}
+
+pub fn comp_settings_path() -> Option<PathBuf> {
+    config_root().map(|root| root.join(COMP_SETTINGS_REL_PATH))
+}
+
+pub fn keybinds_path() -> Option<PathBuf> {
+    config_root().map(|root| root.join(KEYBINDS_REL_PATH))
 }
 
 pub fn load_comp_settings() -> (CompSettings, Option<SystemTime>) {
@@ -38,6 +54,137 @@ pub fn load_comp_settings() -> (CompSettings, Option<SystemTime>) {
             }
         },
         Err(_) => (CompSettings::default(), None),
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeyMods {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub logo: bool,
+}
+
+impl KeyMods {
+    pub fn matches(&self, mods: &ModifiersState) -> bool {
+        self.ctrl == mods.ctrl
+            && self.alt == mods.alt
+            && self.shift == mods.shift
+            && self.logo == mods.logo
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyBinding {
+    pub mods: KeyMods,
+    pub key: Keysym,
+    pub action: IpcCommand,
+}
+
+pub fn parse_key_name(name: &str) -> Option<Keysym> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let alias = match trimmed.to_ascii_lowercase().as_str() {
+        "enter" | "return" => Some(Keysym::Return),
+        "esc" | "escape" => Some(Keysym::Escape),
+        "space" => Some(Keysym::space),
+        "tab" => Some(Keysym::Tab),
+        "backspace" => Some(Keysym::BackSpace),
+        "delete" | "del" => Some(Keysym::Delete),
+        "left" => Some(Keysym::Left),
+        "right" => Some(Keysym::Right),
+        "up" => Some(Keysym::Up),
+        "down" => Some(Keysym::Down),
+        _ => None,
+    };
+    if alias.is_some() {
+        return alias;
+    }
+
+    let exact = xkb::keysym_from_name(trimmed, xkb::KEYSYM_NO_FLAGS);
+    if exact != Keysym::NoSymbol {
+        return Some(exact);
+    }
+
+    let ci = xkb::keysym_from_name(trimmed, xkb::KEYSYM_CASE_INSENSITIVE);
+    if ci != Keysym::NoSymbol {
+        return Some(ci);
+    }
+
+    None
+}
+
+pub fn parse_keybinds_json(raw: &str) -> Result<Vec<KeyBinding>, String> {
+    let root: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("invalid keybinds json: {e}"))?;
+    let Some(arr) = root.get("bindings").and_then(|v| v.as_array()) else {
+        return Err("keybinds.json missing \"bindings\" array".to_string());
+    };
+
+    let mut bindings = Vec::new();
+    for (idx, item) in arr.iter().enumerate() {
+        let mut mods = KeyMods::default();
+        if let Some(mod_arr) = item.get("mods").and_then(|v| v.as_array()) {
+            for m in mod_arr {
+                if let Some(ms) = m.as_str() {
+                    match ms.trim().to_ascii_lowercase().as_str() {
+                        "super" | "logo" | "mod4" | "meta" => mods.logo = true,
+                        "ctrl" | "control" => mods.ctrl = true,
+                        "alt" | "mod1" => mods.alt = true,
+                        "shift" => mods.shift = true,
+                        other => warn!(index = idx, modifier = other, "Unknown keybind modifier"),
+                    }
+                }
+            }
+        }
+
+        let Some(key_str) = item.get("key").and_then(|v| v.as_str()) else {
+            warn!(index = idx, "Skipping keybind missing \"key\"");
+            continue;
+        };
+        let Some(key) = parse_key_name(key_str) else {
+            warn!(index = idx, key = key_str, "Skipping keybind with unknown key");
+            continue;
+        };
+
+        let Some(action_str) = item.get("action").and_then(|v| v.as_str()) else {
+            warn!(index = idx, "Skipping keybind missing \"action\"");
+            continue;
+        };
+        let action = match parse_ipc_command(action_str) {
+            Ok(cmd) => cmd,
+            Err(err) => {
+                warn!(index = idx, action = action_str, %err, "Skipping keybind with invalid action");
+                continue;
+            }
+        };
+
+        bindings.push(KeyBinding { mods, key, action });
+    }
+
+    Ok(bindings)
+}
+
+pub fn load_keybinds() -> (Vec<KeyBinding>, Option<SystemTime>) {
+    let Some(path) = keybinds_path() else {
+        return (Vec::new(), None);
+    };
+    let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+    match fs::read_to_string(&path) {
+        Ok(raw) => match parse_keybinds_json(&raw) {
+            Ok(bindings) => {
+                info!(path = %path.display(), count = bindings.len(), "Loaded keybinds");
+                (bindings, mtime)
+            }
+            Err(err) => {
+                warn!(path = %path.display(), %err, "Invalid keybinds.json; using built-in defaults");
+                (Vec::new(), mtime)
+            }
+        },
+        Err(_) => (Vec::new(), None),
     }
 }
 
@@ -71,6 +218,7 @@ pub fn to_layout_config(settings: &CompSettings) -> LayoutConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::FocusDirection;
 
     #[test]
     fn decoration_policy_resolution() {
@@ -90,5 +238,62 @@ mod tests {
             resolve_decoration_mode(WindowDecorationMode::Auto, None),
             XdgDecoMode::ServerSide
         );
+    }
+
+    #[test]
+    fn parses_keybinds_json_cleanly() {
+        let raw = r#"{
+            "bindings": [
+                { "mods": ["super"], "key": "f", "action": "toggle-fullscreen" },
+                { "mods": ["logo", "shift"], "key": "space", "action": "toggle-floating" },
+                { "mods": ["super", "alt"], "key": "left", "action": "focus-dir left" },
+                { "mods": ["super"], "key": "d", "action": "spawn neuzot-drawer toggle" },
+                { "mods": ["ctrl"], "key": "Return", "action": "spawn-terminal" },
+                { "mods": ["super"], "key": "x", "action": "invalid-action" }
+            ]
+        }"#;
+
+        let parsed = parse_keybinds_json(raw).expect("valid json");
+        assert_eq!(parsed.len(), 5);
+
+        assert_eq!(
+            parsed[0],
+            KeyBinding {
+                mods: KeyMods {
+                    logo: true,
+                    ..Default::default()
+                },
+                key: Keysym::f,
+                action: IpcCommand::ToggleFullscreen,
+            }
+        );
+        assert_eq!(
+            parsed[1],
+            KeyBinding {
+                mods: KeyMods {
+                    logo: true,
+                    shift: true,
+                    ..Default::default()
+                },
+                key: Keysym::space,
+                action: IpcCommand::ToggleFloating,
+            }
+        );
+        assert_eq!(
+            parsed[2].action,
+            IpcCommand::FocusDir(FocusDirection::Left)
+        );
+        assert_eq!(
+            parsed[3].action,
+            IpcCommand::Spawn("neuzot-drawer toggle".to_string())
+        );
+        assert_eq!(parsed[4].key, Keysym::Return);
+        assert_eq!(parsed[4].action, IpcCommand::SpawnTerminal);
+    }
+
+    #[test]
+    fn rejects_malformed_keybinds_json() {
+        assert!(parse_keybinds_json("not json").is_err());
+        assert!(parse_keybinds_json("{}").is_err());
     }
 }

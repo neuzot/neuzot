@@ -1,36 +1,58 @@
 use std::os::unix::io::OwnedFd;
 
 use smithay::{
-    backend::{
-        allocator::dmabuf::Dmabuf,
-        renderer::utils::on_commit_buffer_handler,
+    backend::{allocator::dmabuf::Dmabuf, renderer::utils::on_commit_buffer_handler},
+    delegate_alpha_modifier, delegate_compositor, delegate_cursor_shape, delegate_data_control,
+    delegate_data_device, delegate_dmabuf, delegate_drm_syncobj, delegate_fractional_scale,
+    delegate_idle_inhibit, delegate_idle_notify, delegate_input_method_manager,
+    delegate_keyboard_shortcuts_inhibit, delegate_layer_shell, delegate_output,
+    delegate_pointer_constraints, delegate_presentation, delegate_primary_selection,
+    delegate_relative_pointer, delegate_seat, delegate_session_lock, delegate_shm,
+    delegate_single_pixel_buffer, delegate_text_input_manager, delegate_viewporter,
+    delegate_virtual_keyboard_manager, delegate_xdg_activation, delegate_xdg_decoration,
+    delegate_xdg_shell,
+    desktop::{
+        find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output,
+        LayerSurface as DesktopLayerSurface, PopupKeyboardGrab, PopupKind, PopupPointerGrab,
+        PopupUngrabStrategy, Window,
     },
-    delegate_compositor, delegate_data_control, delegate_data_device, delegate_dmabuf,
-    delegate_input_method_manager, delegate_layer_shell, delegate_output, delegate_seat,
-    delegate_session_lock, delegate_shm, delegate_text_input_manager,
-    delegate_virtual_keyboard_manager, delegate_xdg_decoration, delegate_xdg_shell,
-    desktop::{layer_map_for_output, LayerSurface as DesktopLayerSurface, Window},
-    input::{pointer::CursorImageStatus, Seat, SeatHandler, SeatState},
+    input::{
+        pointer::{CursorImageStatus, PointerHandle},
+        Seat, SeatHandler, SeatState,
+    },
     reexports::{
-        wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as XdgDecoMode,
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as XdgDecoMode,
+            shell::server::xdg_toplevel,
+        },
         wayland_server::{
             protocol::{wl_buffer, wl_output::WlOutput, wl_seat, wl_surface::WlSurface},
             Client,
         },
     },
-    utils::{Logical, Rectangle, Serial, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
         buffer::BufferHandler,
         compositor::{with_states, CompositorClientState, CompositorHandler, CompositorState},
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        drm_syncobj::{DrmSyncobjHandler, DrmSyncobjState},
+        fractional_scale::{with_fractional_scale, FractionalScaleHandler},
+        idle_inhibit::IdleInhibitHandler,
+        idle_notify::{IdleNotifierHandler, IdleNotifierState},
         input_method::{InputMethodHandler, PopupSurface as InputMethodPopupSurface},
+        keyboard_shortcuts_inhibit::{
+            KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState,
+            KeyboardShortcutsInhibitor,
+        },
         output::OutputHandler,
+        pointer_constraints::{with_pointer_constraint, PointerConstraintsHandler},
         selection::{
             data_device::{
                 ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
             },
+            primary_selection::{PrimarySelectionHandler, PrimarySelectionState},
             wlr_data_control::{DataControlHandler, DataControlState},
-            SelectionHandler,
+            SelectionHandler, SelectionSource, SelectionTarget,
         },
         session_lock::{
             LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
@@ -41,18 +63,22 @@ use smithay::{
             },
             xdg::{
                 decoration::XdgDecorationHandler, PopupSurface, PositionerState, ToplevelSurface,
-                XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
+                XdgPopupSurfaceData, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
             },
         },
         shm::{ShmHandler, ShmState},
+        tablet_manager::TabletSeatHandler,
+        xdg_activation::{
+            XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
+        },
     },
     xwayland::XWaylandClientData,
 };
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{
     config::resolve_decoration_mode,
-    state::{ClientState, NeuzotCompState},
+    state::{ClientState, NeuzotCompState, ResizeEdges},
 };
 
 impl BufferHandler for NeuzotCompState {
@@ -73,6 +99,29 @@ impl CompositorHandler for NeuzotCompState {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        self.popups.commit(surface);
+
+        let scale = self.output.current_scale().fractional_scale();
+        with_states(surface, |states| {
+            with_fractional_scale(states, |fs| {
+                fs.set_preferred_scale(scale);
+            });
+        });
+
+        // Handle xdg popup initial configure.
+        if let Some(PopupKind::Xdg(ref popup)) = self.popups.find_popup(surface) {
+            let initial_configure_sent = with_states(surface, |states| {
+                states
+                    .data_map
+                    .get::<XdgPopupSurfaceData>()
+                    .map(|d| d.lock().unwrap().initial_configure_sent)
+                    .unwrap_or(true)
+            });
+            if !initial_configure_sent {
+                let _ = popup.send_configure();
+            }
+            return;
+        }
 
         // Handle xdg toplevel commits.
         if let Some(window) = self.find_window_by_surface(surface) {
@@ -158,16 +207,110 @@ impl XdgShellHandler for NeuzotCompState {
         self.remove_dead_windows();
     }
 
-    fn new_popup(&mut self, _surface: PopupSurface, _positioner: PositionerState) {}
+    fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
+        if let Some(id) = self.find_window_id_by_surface(surface.wl_surface()) {
+            self.begin_interactive_move(id);
+        }
+    }
 
-    fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {}
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _seat: wl_seat::WlSeat,
+        _serial: Serial,
+        edges: xdg_toplevel::ResizeEdge,
+    ) {
+        if let Some(id) = self.find_window_id_by_surface(surface.wl_surface()) {
+            self.begin_interactive_resize(id, ResizeEdges::from(edges));
+        }
+    }
+
+    fn fullscreen_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _output: Option<WlOutput>,
+    ) {
+        self.set_window_fullscreen(surface.wl_surface(), true);
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.set_window_fullscreen(surface.wl_surface(), false);
+    }
+
+    fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
+        let kind = PopupKind::Xdg(surface.clone());
+        let geo = if let Ok(root) = find_popup_root_surface(&kind) {
+            if let Some(win) = self.find_window_by_surface(&root) {
+                if let Some(win_geo) = self.space.element_geometry(&win) {
+                    let mut target = Rectangle::from_size(self.output_size);
+                    target.loc -= get_popup_toplevel_coords(&kind);
+                    target.loc -= win_geo.loc;
+                    positioner.get_unconstrained_geometry(target)
+                } else {
+                    positioner.get_geometry()
+                }
+            } else {
+                positioner.get_geometry()
+            }
+        } else {
+            positioner.get_geometry()
+        };
+
+        surface.with_pending_state(|state| {
+            state.geometry = geo;
+            state.positioner = positioner;
+        });
+
+        if let Err(err) = self.popups.track_popup(kind) {
+            warn!(%err, "Failed to track XDG popup");
+        }
+    }
+
+    fn grab(&mut self, surface: PopupSurface, _seat: wl_seat::WlSeat, serial: Serial) {
+        let kind = PopupKind::Xdg(surface);
+        let Ok(root) = find_popup_root_surface(&kind) else {
+            return;
+        };
+        let seat = self.seat.clone();
+        if let Ok(mut grab) =
+            self.popups
+                .grab_popup(root, kind, &seat, serial)
+        {
+            if let Some(keyboard) = seat.get_keyboard() {
+                if keyboard.is_grabbed()
+                    && !(keyboard.has_grab(serial)
+                        || keyboard.has_grab(grab.previous_serial().unwrap_or(serial)))
+                {
+                    grab.ungrab(PopupUngrabStrategy::All);
+                    return;
+                }
+                keyboard.set_focus(self, grab.current_grab(), serial);
+                keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+            }
+            if let Some(pointer) = seat.get_pointer() {
+                if pointer.is_grabbed()
+                    && !(pointer.has_grab(serial)
+                        || pointer.has_grab(grab.previous_serial().unwrap_or(serial)))
+                {
+                    grab.ungrab(PopupUngrabStrategy::All);
+                    return;
+                }
+                pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, smithay::input::pointer::Focus::Keep);
+            }
+        }
+    }
 
     fn reposition_request(
         &mut self,
-        _surface: PopupSurface,
-        _positioner: PositionerState,
-        _token: u32,
+        surface: PopupSurface,
+        positioner: PositionerState,
+        token: u32,
     ) {
+        surface.with_pending_state(|state| {
+            state.geometry = positioner.get_geometry();
+            state.positioner = positioner;
+        });
+        surface.send_repositioned(token);
     }
 }
 
@@ -247,16 +390,53 @@ impl SeatHandler for NeuzotCompState {
 
     fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&WlSurface>) {}
 
-    fn cursor_image(&mut self, _seat: &Seat<Self>, _image: CursorImageStatus) {}
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        self.cursor_status = image;
+    }
 }
 
 impl SelectionHandler for NeuzotCompState {
     type SelectionUserData = ();
+
+    fn new_selection(
+        &mut self,
+        ty: SelectionTarget,
+        source: Option<SelectionSource>,
+        _seat: Seat<Self>,
+    ) {
+        if let Some(xwm) = self.xwm.as_mut() {
+            let mime_types = source.map(|s| s.mime_types());
+            if let Err(err) = xwm.new_selection(ty, mime_types) {
+                warn!(?err, ?ty, "Failed to propagate Wayland selection to XWayland");
+            }
+        }
+    }
+
+    fn send_selection(
+        &mut self,
+        ty: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        _seat: Seat<Self>,
+        _user_data: &Self::SelectionUserData,
+    ) {
+        if let Some(xwm) = self.xwm.as_mut() {
+            if let Err(err) = xwm.send_selection(ty, mime_type, fd, self.loop_handle.clone()) {
+                warn!(?err, ?ty, "Failed to transfer XWayland selection to Wayland client");
+            }
+        }
+    }
 }
 
 impl DataDeviceHandler for NeuzotCompState {
     fn data_device_state(&self) -> &DataDeviceState {
         &self.data_device_state
+    }
+}
+
+impl PrimarySelectionHandler for NeuzotCompState {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primary_selection_state
     }
 }
 
@@ -273,6 +453,12 @@ impl ServerDndGrabHandler for NeuzotCompState {
 }
 
 impl OutputHandler for NeuzotCompState {}
+
+impl IdleNotifierHandler for NeuzotCompState {
+    fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
+        &mut self.idle_notifier_state
+    }
+}
 
 impl InputMethodHandler for NeuzotCompState {
     fn new_popup(&mut self, _surface: InputMethodPopupSurface) {}
@@ -315,16 +501,130 @@ impl SessionLockHandler for NeuzotCompState {
     }
 }
 
+impl DrmSyncobjHandler for NeuzotCompState {
+    fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {
+        self.drm_syncobj_state.as_mut()
+    }
+}
+
+impl FractionalScaleHandler for NeuzotCompState {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        let scale = self.output.current_scale().fractional_scale();
+        with_states(&surface, |states| {
+            with_fractional_scale(states, |fs| {
+                fs.set_preferred_scale(scale);
+            });
+        });
+    }
+}
+
+impl IdleInhibitHandler for NeuzotCompState {
+    fn inhibit(&mut self, surface: WlSurface) {
+        if !self.idle_inhibitors.iter().any(|s| *s == surface) {
+            self.idle_inhibitors.push(surface);
+        }
+        self.refresh_idle_inhibit();
+    }
+
+    fn uninhibit(&mut self, surface: WlSurface) {
+        self.idle_inhibitors.retain(|s| *s != surface);
+        self.refresh_idle_inhibit();
+    }
+}
+
+impl XdgActivationHandler for NeuzotCompState {
+    fn activation_state(&mut self) -> &mut XdgActivationState {
+        &mut self.xdg_activation_state
+    }
+
+    fn request_activation(
+        &mut self,
+        token: XdgActivationToken,
+        _token_data: XdgActivationTokenData,
+        surface: WlSurface,
+    ) {
+        if let Some(id) = self.find_window_id_by_surface(&surface) {
+            info!(window_id = id, "Activating window via xdg_activation_v1");
+            self.focus_by_id(id);
+        }
+        self.xdg_activation_state.remove_token(&token);
+    }
+}
+
+impl TabletSeatHandler for NeuzotCompState {}
+
+impl PointerConstraintsHandler for NeuzotCompState {
+    fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
+        if pointer.current_focus().as_ref() == Some(surface) {
+            with_pointer_constraint(surface, pointer, |constraint| {
+                if let Some(constraint) = constraint {
+                    constraint.activate();
+                }
+            });
+        }
+    }
+
+    fn cursor_position_hint(
+        &mut self,
+        surface: &WlSurface,
+        pointer: &PointerHandle<Self>,
+        location: Point<f64, Logical>,
+    ) {
+        with_pointer_constraint(surface, pointer, |constraint| {
+            if let Some(constraint) = constraint {
+                if constraint.is_active() {
+                    if let Some(win) = self.find_window_by_surface(surface) {
+                        if let Some(geo) = self.space.element_geometry(&win) {
+                            self.pointer_location = geo.loc.to_f64() + location;
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+impl KeyboardShortcutsInhibitHandler for NeuzotCompState {
+    fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
+        &mut self.keyboard_shortcuts_inhibit_state
+    }
+
+    fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
+        inhibitor.activate();
+        self.active_shortcut_inhibitors.push(inhibitor);
+        info!("Activated zwp_keyboard_shortcuts_inhibit_v1 inhibitor");
+    }
+
+    fn inhibitor_destroyed(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
+        self.active_shortcut_inhibitors
+            .retain(|existing| existing.wl_surface() != inhibitor.wl_surface());
+    }
+}
+
 delegate_compositor!(NeuzotCompState);
 delegate_shm!(NeuzotCompState);
 delegate_dmabuf!(NeuzotCompState);
+delegate_drm_syncobj!(NeuzotCompState);
+delegate_viewporter!(NeuzotCompState);
+delegate_fractional_scale!(NeuzotCompState);
+delegate_presentation!(NeuzotCompState);
+delegate_single_pixel_buffer!(NeuzotCompState);
+delegate_alpha_modifier!(NeuzotCompState);
 delegate_xdg_shell!(NeuzotCompState);
 delegate_xdg_decoration!(NeuzotCompState);
 delegate_layer_shell!(NeuzotCompState);
 delegate_seat!(NeuzotCompState);
 delegate_data_device!(NeuzotCompState);
+delegate_primary_selection!(NeuzotCompState);
 delegate_data_control!(NeuzotCompState);
 delegate_output!(NeuzotCompState);
+delegate_idle_notify!(NeuzotCompState);
+delegate_idle_inhibit!(NeuzotCompState);
+delegate_xdg_activation!(NeuzotCompState);
+delegate_cursor_shape!(NeuzotCompState);
+delegate_pointer_constraints!(NeuzotCompState);
+delegate_relative_pointer!(NeuzotCompState);
+delegate_keyboard_shortcuts_inhibit!(NeuzotCompState);
 delegate_text_input_manager!(NeuzotCompState);
 delegate_input_method_manager!(NeuzotCompState);
 delegate_virtual_keyboard_manager!(NeuzotCompState);

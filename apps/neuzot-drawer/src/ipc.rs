@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::paths;
-use crate::services::wm_adapter::{FocusDir, MangoWmAdapter, WmAdapter};
+use crate::services::wm_adapter::{AutoWmAdapter, FocusDir, WmAdapter};
 use crate::state::drawer::DrawerSide;
 
 #[derive(Debug, Clone)]
@@ -32,6 +32,7 @@ pub enum IpcCommand {
     SmartWidthCycle(mpsc::SyncSender<bool>),
     SmartWidthAdjust(i32, mpsc::SyncSender<bool>),
     OpenTab(usize),
+    OpenSystemKeyboard,
     CycleTab { reverse: bool },
     TranslatePopup,
     TranslatePopupClose,
@@ -77,6 +78,7 @@ pub enum ParsedIpcLine {
     DrawerToggleSide,
     DrawerSetSide(DrawerSide),
     OpenTab(usize),
+    OpenSystemKeyboard,
     CycleTab { reverse: bool },
     TranslatePopup,
     TranslatePopupClose,
@@ -150,6 +152,9 @@ pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
         }
         "tab system" | "tab sys" | "opentab system" | "opentab sys" => {
             Some(ParsedIpcLine::OpenTab(4))
+        }
+        "tab keyboard" | "tab kbd" | "tab keymap" | "opentab keyboard" | "opentab keymap" => {
+            Some(ParsedIpcLine::OpenSystemKeyboard)
         }
         "drawer next-tab" | "tab next" | "next-tab" => {
             Some(ParsedIpcLine::CycleTab { reverse: false })
@@ -393,6 +398,9 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
                     ParsedIpcLine::OpenTab(idx) => {
                         let _ = tx.send(IpcCommand::OpenTab(idx));
                     }
+                    ParsedIpcLine::OpenSystemKeyboard => {
+                        let _ = tx.send(IpcCommand::OpenSystemKeyboard);
+                    }
                     ParsedIpcLine::CycleTab { reverse } => {
                         let _ = tx.send(IpcCommand::CycleTab { reverse });
                     }
@@ -525,7 +533,7 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
         }
-        MangoWmAdapter.focus_dir(dir);
+        AutoWmAdapter.focus_dir(dir);
         return Ok(());
     }
     if msg_body.eq_ignore_ascii_case("smart-close") {
@@ -539,9 +547,7 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
         }
-        let _ = crate::mango_ipc::mmsg_command()
-            .args(["dispatch", "killclient"])
-            .spawn();
+        crate::mango_ipc::dispatch("killclient");
         return Ok(());
     }
     if msg_body.eq_ignore_ascii_case("smart-width-cycle") {

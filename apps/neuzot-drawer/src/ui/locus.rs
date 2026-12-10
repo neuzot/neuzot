@@ -152,14 +152,18 @@ fn draw_keycap(
 
 pub(crate) fn build_locus_scene(
     domain: &mut DomainState,
+    surface_w: u32,
+    surface_h: u32,
+    hovered_action: Option<ClickAction>,
+    cursor_visible: bool,
     ime_preedit: &str,
     measurer: &mut dyn TextMeasurer,
 ) -> DrawerScene {
     let phys_s = domain.drawer.scale.max(1) as f32;
     let ui = (domain.drawer.font_size / 13.0).clamp(1.0, 1.65);
     let s = phys_s * ui;
-    let w = (domain.drawer.width as f32) * phys_s;
-    let h = (domain.drawer.height as f32) * phys_s;
+    let w = (surface_w as f32) * phys_s;
+    let h = (surface_h as f32) * phys_s;
     let is_light = domain.theme.theme.is_light > 0.5;
     let accent = domain.theme.theme.accent;
     let text_pri = domain.theme.theme.text_primary;
@@ -365,7 +369,7 @@ pub(crate) fn build_locus_scene(
         let caret_x = input_x + cx;
         let caret_y = input_y + cy + 1.0 * s;
         desired_ime_rect = Some([caret_x / s, caret_y / s, 2.0, caret_h / s]);
-        if domain.drawer.cursor_visible {
+        if cursor_visible {
             push_rect(
                 &mut capsules,
                 [caret_x, caret_y, 1.8 * s, caret_h],
@@ -563,7 +567,7 @@ pub(crate) fn build_locus_scene(
         let caret_x = field_x + 10.0 * s + cx;
         let caret_y = box_y + (field_h - field_fs * 1.1) * 0.5;
         desired_ime_rect = Some([caret_x / s, caret_y / s, 2.0, (field_fs * 1.1) / s]);
-        if domain.drawer.cursor_visible {
+        if cursor_visible {
             push_rect(
                 &mut capsules,
                 [caret_x, caret_y, 1.8 * s, field_fs * 1.1],
@@ -745,7 +749,7 @@ pub(crate) fn build_locus_scene(
                         sel_idx += 1;
                         let is_selected = cur_idx == domain.locus.selected;
                         let is_hovered =
-                            domain.drawer.hovered_action == Some(ClickAction::LocusActivateRow(cur_idx));
+                            hovered_action == Some(ClickAction::LocusActivateRow(cur_idx));
                         let rx = 8.0 * s;
                         let rw = list_w - 16.0 * s;
 

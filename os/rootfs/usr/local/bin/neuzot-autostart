@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Executed by `mango -s /usr/local/bin/neuzot-autostart` AFTER WAYLAND_DISPLAY
-# and MANGO_INSTANCE_SIGNATURE are created by the compositor.
+# Executed by /usr/local/bin/neuzot-session AFTER neuzot-comp creates
+# WAYLAND_DISPLAY and binds NEUZOT_COMP_SOCK.
 ENV_VARS=(
-    PATH WAYLAND_DISPLAY MANGO_INSTANCE_SIGNATURE
-    XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+    PATH WAYLAND_DISPLAY DISPLAY NEUZOT_COMP_SOCK
+    XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE
     MOZ_ENABLE_WAYLAND GTK_USE_PORTAL QT_QPA_PLATFORM
 )
 

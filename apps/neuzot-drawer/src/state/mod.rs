@@ -83,7 +83,7 @@ pub struct DomainState {
 
 impl DomainState {
     pub fn active_input(&self) -> Option<&rice_input::InputBuffer> {
-        if self.drawer.surface_mode == drawer::SurfaceMode::Locus {
+        if self.locus.is_open {
             return match &self.locus.action_panel {
                 locus_state::ActionPanelMode::CreateSpace {
                     name,
@@ -103,7 +103,7 @@ impl DomainState {
     }
 
     pub fn active_input_mut(&mut self) -> Option<&mut rice_input::InputBuffer> {
-        if self.drawer.surface_mode == drawer::SurfaceMode::Locus {
+        if self.locus.is_open {
             return match &mut self.locus.action_panel {
                 locus_state::ActionPanelMode::CreateSpace {
                     name,

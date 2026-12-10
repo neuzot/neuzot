@@ -205,27 +205,51 @@ pub(crate) fn draw_term_tab(
                 out
             };
 
-        let total_u_w = resolved_geom
-            .iter()
-            .map(|k| k.x + k.w)
-            .fold(1.0_f32, f32::max);
         let total_u_h = resolved_geom
             .iter()
             .map(|k| k.y + k.h)
             .fold(1.0_f32, f32::max);
 
+        // Detect physical split boundary for split keyboards (GMK70, Corne v4, etc.)
+        let split_bounds: Option<(f32, f32, f32, f32, f32)> = if kbd_keymap.split_gap > 0.0 {
+            detect_split_halves(&resolved_geom)
+        } else {
+            None
+        };
+
         let plate_pad = km_cfg.plate_pad.clamp(2.0, 32.0) * s;
-        let usable_w = (inner_w - plate_pad * 2.0).max(120.0 * s);
-        let unit_px = (usable_w / total_u_w).max(12.0 * s);
+        let split_gap_px = if split_bounds.is_some() {
+            (kbd_keymap.split_gap.max(18.0)) * s
+        } else {
+            0.0
+        };
+        let (unit_px, left_plate_w, right_plate_w, plate_w) =
+            if let Some((_, l_min, l_max, r_min, r_max)) = split_bounds {
+                let l_u = (l_max - l_min).max(1.0);
+                let r_u = (r_max - r_min).max(1.0);
+                let total_keys_u = l_u + r_u;
+                let usable_w = (inner_w - plate_pad * 4.0 - split_gap_px).max(120.0 * s);
+                let u = (usable_w / total_keys_u).max(10.0 * s);
+                let lw = l_u * u + plate_pad * 2.0;
+                let rw = r_u * u + plate_pad * 2.0;
+                (u, lw, rw, lw + split_gap_px + rw)
+            } else {
+                let total_u_w = resolved_geom
+                    .iter()
+                    .map(|k| k.x + k.w)
+                    .fold(1.0_f32, f32::max);
+                let usable_w = (inner_w - plate_pad * 2.0).max(120.0 * s);
+                let u = (usable_w / total_u_w).max(10.0 * s);
+                (u, inner_w, 0.0, inner_w)
+            };
         let unit_y = unit_px * km_cfg.height_scale.clamp(0.6, 2.5);
-        let board_w = total_u_w * unit_px;
         let board_h = total_u_h * unit_y;
-        let plate_w = inner_w;
         let plate_h = board_h + plate_pad * 2.0;
 
+        let layer_bar_gap_top = km_cfg.layer_bar_top_gap.clamp(0.0, 240.0) * s;
         let layer_bar_h = if layer_count > 0 { 22.0 * s * ui } else { 0.0 };
         let kbd_card_h = if layer_count > 0 {
-            plate_h + (6.0 * s) + layer_bar_h
+            plate_h + layer_bar_gap_top + layer_bar_h
         } else {
             28.0 * s * ui
         };
@@ -234,8 +258,8 @@ pub(crate) fn draw_term_tab(
         if clip.intersects(kbd_sy, kbd_card_h) {
             if layer_count > 0 {
                 let plate_top = kbd_sy;
-                let plate_left = body_x + inner_pad;
-                let board_left = plate_left + (plate_w - board_w) * 0.5;
+                let plate_left = body_x + inner_pad + (inner_w - plate_w) * 0.5;
+                let right_plate_left = plate_left + left_plate_w + split_gap_px;
                 let board_top = plate_top + plate_pad;
                 let layer = &kbd_keymap.layers[active_layer_idx];
                 let layer_keys = &layer.keys;
@@ -253,24 +277,77 @@ pub(crate) fn draw_term_tab(
 
                 let plate_bg = parse_lin(&km_cfg.plate_color, (0x3A, 0x3A, 0x3C, 0.98));
                 let bezel_r = km_cfg.bezel_radius.clamp(0.0, 24.0) * s;
+                let plate_rim = srgb_hex_to_linear(0xA5, 0xA5, 0xA5, 0.16);
+                let noise_param = -3.0 - km_cfg.noise_strength.clamp(0.0, 3.0);
 
-                // Soft multi-layer dark shadow beneath the keyboard housing
-                ui_frame.perfect_dark_shadow(plate_left, plate_top, plate_w, plate_h, bezel_r, 0.22);
-
-                // Studio matte textured housing & plate (spotlight + subtle grid + matte grain)
-                if let Some((rcy, rch)) = clip.clamp_rect(plate_top, plate_h) {
-                    ui_frame.surface(
+                if split_bounds.is_some() {
+                    // Two independent split halves (Left + Right), each with its own dark shadow & matte plate
+                    ui_frame.perfect_dark_shadow(
                         plate_left,
-                        rcy,
-                        plate_w,
-                        rch,
+                        plate_top,
+                        left_plate_w,
+                        plate_h,
                         bezel_r,
-                        1.0 * s,
-                        plate_bg,
-                        srgb_hex_to_linear(0xA5, 0xA5, 0xA5, 0.16),
-                        -3.0 - km_cfg.noise_strength.clamp(0.0, 3.0),
-                        28.0 * s,
+                        0.22,
                     );
+                    ui_frame.perfect_dark_shadow(
+                        right_plate_left,
+                        plate_top,
+                        right_plate_w,
+                        plate_h,
+                        bezel_r,
+                        0.22,
+                    );
+                    if let Some((rcy, rch)) = clip.clamp_rect(plate_top, plate_h) {
+                        ui_frame.surface(
+                            plate_left,
+                            rcy,
+                            left_plate_w,
+                            rch,
+                            bezel_r,
+                            1.0 * s,
+                            plate_bg,
+                            plate_rim,
+                            noise_param,
+                            28.0 * s,
+                        );
+                        ui_frame.surface(
+                            right_plate_left,
+                            rcy,
+                            right_plate_w,
+                            rch,
+                            bezel_r,
+                            1.0 * s,
+                            plate_bg,
+                            plate_rim,
+                            noise_param,
+                            28.0 * s,
+                        );
+                    }
+                } else {
+                    // Single unibody keyboard housing
+                    ui_frame.perfect_dark_shadow(
+                        plate_left,
+                        plate_top,
+                        plate_w,
+                        plate_h,
+                        bezel_r,
+                        0.22,
+                    );
+                    if let Some((rcy, rch)) = clip.clamp_rect(plate_top, plate_h) {
+                        ui_frame.surface(
+                            plate_left,
+                            rcy,
+                            plate_w,
+                            rch,
+                            bezel_r,
+                            1.0 * s,
+                            plate_bg,
+                            plate_rim,
+                            noise_param,
+                            28.0 * s,
+                        );
+                    }
                 }
 
                 // Warm charcoal sculpted keycap palette (hot-reloaded from ui.json)
@@ -306,7 +383,18 @@ pub(crate) fn draw_term_tab(
                         };
                     let label = display_label.as_str();
 
-                    let kx = board_left + geom.x * unit_px + cap_gap * 0.5;
+                    let kx = if let Some((split_x, l_min, _, r_min, _)) = split_bounds {
+                        if geom.x < split_x {
+                            plate_left + plate_pad + (geom.x - l_min) * unit_px + cap_gap * 0.5
+                        } else {
+                            right_plate_left
+                                + plate_pad
+                                + (geom.x - r_min) * unit_px
+                                + cap_gap * 0.5
+                        }
+                    } else {
+                        plate_left + plate_pad + geom.x * unit_px + cap_gap * 0.5
+                    };
                     let ky = board_top + geom.y * unit_y + cap_gap * 0.5;
                     let kw = (geom.w * unit_px - cap_gap).max(8.0 * s);
                     let kh = (geom.h * unit_y - cap_gap).max(8.0 * s);
@@ -562,14 +650,22 @@ pub(crate) fn draw_term_tab(
                     });
                 }
 
-                // 키맵 뷰어 아래: 미니멀 숫자 레이어 전환 (0 1 2 3 ... 박스 없음, 좁은 간격)
-                let lb_y = plate_top + plate_h + (6.0 * s);
+                // 키맵 뷰어 아래: 미니멀 숫자 레이어 전환 (0 1 2 3 ... 박스 없음, 가운데 정렬)
+                let lb_y = plate_top + plate_h + layer_bar_gap_top;
                 if clip.intersects(lb_y, layer_bar_h) {
                     let lb_w = 20.0 * s * ui;
                     let lb_gap = km_cfg.layer_bar_gap.clamp(0.0, 20.0) * s;
                     let lb_fs = km_cfg.layer_font_size.clamp(8.0, 20.0) * s * ui;
+                    let total_lb_w = (layer_count as f32) * lb_w
+                        + ((layer_count.saturating_sub(1)) as f32) * lb_gap;
+                    let visual_center_x = if split_bounds.is_some() {
+                        plate_left + left_plate_w + split_gap_px * 0.5
+                    } else {
+                        plate_left + plate_w * 0.5
+                    };
+                    let lb_start_x = visual_center_x - total_lb_w * 0.5;
                     for (idx, layer) in kbd_keymap.layers.iter().enumerate() {
-                        let bx = plate_left + (idx as f32) * (lb_w + lb_gap);
+                        let bx = lb_start_x + (idx as f32) * (lb_w + lb_gap);
                         let active = idx == active_layer_idx;
                         let act = ClickAction::SelectKbdLayer(idx);
                         let hovered = ui_frame.hover_factor(act, false) > 0.1;
@@ -1027,6 +1123,58 @@ pub(crate) fn draw_term_tab(
         );
     }
     kbd_menu_anchor
+}
+
+/// Finds a clean vertical split gap in the middle 30%..70% of a keyboard layout.
+/// Returns `(split_x, left_min_x, left_max_x, right_min_x, right_max_x)` in key units.
+fn detect_split_halves(geom: &[PhysicalKey]) -> Option<(f32, f32, f32, f32, f32)> {
+    if geom.len() < 4 {
+        return None;
+    }
+    let min_x = geom.iter().map(|k| k.x).fold(f32::INFINITY, f32::min);
+    let max_x = geom.iter().map(|k| k.x + k.w).fold(0.0_f32, f32::max);
+    let span = max_x - min_x;
+    if span <= 4.0 {
+        return None;
+    }
+    let mid_lo = min_x + span * 0.30;
+    let mid_hi = min_x + span * 0.70;
+
+    // Collect candidate split points at the right edge of every key in the middle band
+    let mut best: Option<(f32, f32, f32, f32, f32, f32)> = None; // (gap, split_x, l_min, l_max, r_min, r_max)
+    for k in geom {
+        let edge = k.x + k.w;
+        if edge < mid_lo || edge > mid_hi {
+            continue;
+        }
+        // Check if any key straddles `edge`
+        if geom.iter().any(|o| o.x < edge - 0.01 && (o.x + o.w) > edge + 0.01) {
+            continue;
+        }
+        let mut l_min = f32::INFINITY;
+        let mut l_max = 0.0_f32;
+        let mut r_min = f32::INFINITY;
+        let mut r_max = 0.0_f32;
+        for o in geom {
+            if o.x + o.w <= edge + 0.01 {
+                l_min = l_min.min(o.x);
+                l_max = l_max.max(o.x + o.w);
+            } else {
+                r_min = r_min.min(o.x);
+                r_max = r_max.max(o.x + o.w);
+            }
+        }
+        if l_min.is_finite() && r_min.is_finite() {
+            let gap = r_min - l_max;
+            if gap >= 0.15 {
+                let split_x = (l_max + r_min) * 0.5;
+                if best.is_none_or(|(bg, ..)| gap > bg) {
+                    best = Some((gap, split_x, l_min, l_max, r_min, r_max));
+                }
+            }
+        }
+    }
+    best.map(|(_, sx, lmin, lmax, rmin, rmax)| (sx, lmin, lmax, rmin, rmax))
 }
 
 fn estimate_text_px(s: &str, font_size: f32) -> f32 {

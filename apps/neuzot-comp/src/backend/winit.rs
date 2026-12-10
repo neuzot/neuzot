@@ -2,6 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use smithay::{
     backend::{
+        drm::DrmDeviceFd,
         egl::EGLDevice,
         input::{
             AbsolutePositionEvent, ButtonState, Event, InputEvent, KeyboardKeyEvent,
@@ -16,19 +17,20 @@ use smithay::{
         winit::{self, WinitEvent},
     },
     desktop::{layer_map_for_output, space::render_output},
-    input::pointer::{ButtonEvent, MotionEvent},
+    input::pointer::{ButtonEvent, CursorImageStatus, MotionEvent},
     reexports::{
         calloop::EventLoop,
         wayland_server::{Display, ListeningSocket},
         winit::platform::pump_events::PumpStatus,
     },
-    utils::{Point, Rectangle, Size, Transform, SERIAL_COUNTER},
+    utils::{DeviceFd, Point, Rectangle, Size, Transform, SERIAL_COUNTER},
 };
 use tracing::{info, warn};
 
 use crate::{
     backend::{
-        apply_comp_action, filter_key_action, handle_pointer_axis, CompAction, RunOptions,
+        apply_comp_action, filter_key_action, handle_pointer_axis, handle_pointer_button_grab,
+        CompAction, RunOptions,
     },
     blur::DualKawaseBlur,
     fx::SceneFxShaders,
@@ -73,13 +75,26 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let mut state = NeuzotCompState::new(dh, socket_name.clone(), initial_size, opts.layout);
+    let mut xwayland_loop: EventLoop<'static, NeuzotCompState> = EventLoop::try_new()?;
+    let mut state = NeuzotCompState::new(
+        dh,
+        xwayland_loop.handle(),
+        socket_name.clone(),
+        initial_size,
+        opts.layout,
+    );
 
     let dmabuf_formats = backend.renderer().dmabuf_formats();
     let render_node = EGLDevice::device_for_display(backend.renderer().egl_context().display())
         .ok()
         .and_then(|dev| dev.try_get_render_node().ok().flatten());
     state.init_dmabuf(&display.handle(), dmabuf_formats, render_node);
+    if let Some(dev_path) = render_node.and_then(|n| n.dev_path()) {
+        if let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&dev_path) {
+            let drm_fd = DrmDeviceFd::new(DeviceFd::from(std::os::unix::io::OwnedFd::from(file)));
+            state.init_drm_syncobj(&display.handle(), drm_fd);
+        }
+    }
 
     let keyboard = state
         .seat
@@ -90,7 +105,6 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
     let mut damage_tracker = OutputDamageTracker::from_output(&state.output);
     let ipc_server = ipc::IpcServer::bind(ipc::default_ipc_socket_path())?;
 
-    let mut xwayland_loop: EventLoop<'static, NeuzotCompState> = EventLoop::try_new()?;
     if let Err(err) = xwayland::spawn_xwayland(xwayland_loop.handle(), &display.handle()) {
         warn!(%err, "Failed to start XWayland (continuing Wayland-only)");
     }
@@ -127,6 +141,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             }
             WinitEvent::Input(event) => match event {
                 InputEvent::Keyboard { event } => {
+                    state.notify_activity();
                     let serial = SERIAL_COUNTER.next_serial();
                     let time = event.time_msec();
                     let key_state = event.state();
@@ -138,7 +153,14 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                         serial,
                         time,
                         |s, modifiers, handle| {
-                            filter_key_action(s.locked, key_state, modifiers, &handle)
+                            filter_key_action(
+                                s.locked,
+                                s.shortcuts_inhibited_for_focused(),
+                                key_state,
+                                modifiers,
+                                &handle,
+                                &s.keybinds,
+                            )
                         },
                     );
                     if let Some(act) = action {
@@ -146,9 +168,13 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 InputEvent::PointerMotionAbsolute { event } => {
+                    state.notify_activity();
                     let size = state.output_size;
                     let pos: Point<f64, _> = event.position_transformed(size);
                     state.pointer_location = pos;
+                    if state.update_interactive_grab() {
+                        return;
+                    }
                     let serial = SERIAL_COUNTER.next_serial();
                     let under = state.surface_under(pos);
                     pointer.motion(
@@ -163,7 +189,18 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                     pointer.frame(&mut state);
                 }
                 InputEvent::PointerButton { event } => {
+                    state.notify_activity();
                     let serial = SERIAL_COUNTER.next_serial();
+                    let super_pressed = keyboard.modifier_state().logo;
+                    if handle_pointer_button_grab(
+                        &mut state,
+                        event.button_code(),
+                        event.state(),
+                        super_pressed,
+                        serial,
+                    ) {
+                        return;
+                    }
                     if event.state() == ButtonState::Pressed {
                         state.focus_surface_at(state.pointer_location, serial);
                     }
@@ -179,6 +216,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                     pointer.frame(&mut state);
                 }
                 InputEvent::PointerAxis { event } => {
+                    state.notify_activity();
                     handle_pointer_axis(&pointer, &mut state, &event);
                 }
                 _ => {}
@@ -211,7 +249,12 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         }
 
         state.remove_dead_windows();
+        state.popups.cleanup();
         state.space.refresh();
+
+        backend
+            .window()
+            .set_cursor_visible(!matches!(state.cursor_status, CursorImageStatus::Hidden));
 
         let size = backend.window_size();
         let damage = Rectangle::from_size(size);
@@ -344,6 +387,18 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             backend.submit(Some(&dmg))?;
         } else {
             std::thread::sleep(Duration::from_millis(4));
+        }
+
+        if !state.pending_screencopies.is_empty() {
+            let out = state.output.clone();
+            crate::screencopy::process_screencopies_offscreen(
+                &mut state,
+                backend.renderer(),
+                &out,
+                size,
+                bg_color,
+            );
+            display.flush_clients()?;
         }
     }
 }

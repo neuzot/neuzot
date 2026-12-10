@@ -1,6 +1,6 @@
 # Neuzot 0S — Ecosystem Meta & Master Guide
 
-> **Neuzot 0S**는 Fedora Linux (`bootc`)와 Wayland (`MangoWC`) 위에 구축하는 **Zero GTK/Qt · Rust 네이티브 · No-Filesystem 지향 데스크톱 OS 생태계**입니다.  
+> **Neuzot 0S**는 Fedora Linux (`bootc`)와 자체 Rust Wayland 컴포지터 (`neuzot-comp`) 위에 구축하는 **Zero GTK/Qt · Rust 네이티브 · No-Filesystem · 학습형(Adaptive) 데스크톱 OS 생태계**입니다.  
 > 이 문서는 Neuzot 0S의 철학, 계층 구조, 모노레포 구성, 입력/세션 규약, 운영 도구를 정의하는 최상위 메타 문서입니다.
 
 ---
@@ -13,12 +13,19 @@
    - 어떤 앱이든 `Cargo.toml`에서 1줄 제거 + 디렉터리 삭제로 깔끔하게 분리/교체할 수 있다.
 2. **Process & cgroup Fault Isolation**
    - 모든 데스크톱 구성 요소는 독립 바이너리(`~/.local/bin/neuzot-*`)로 배포되며 `systemd --user` (`neuzot-session.target`)가 개별 감독한다.
-   - 컴포지터(`MangoWC`)와 입력·셸 데몬을 분리하여, 데몬 장애나 재시작이 Wayland 세션이나 실행 중인 사용자 앱을 죽이지 않도록 보장한다.
+   - 컴포지터(`neuzot-comp`)와 입력·셸 데몬을 분리하여, 데몬 장애나 재시작이 Wayland 세션이나 실행 중인 사용자 앱을 죽이지 않도록 보장한다.
    - 데몬 서비스는 `KillMode=process`를 유지하고, 사용자 앱 실행은 `app.slice` 독립 scope(`systemd-run --user --scope --slice=app.slice`)로 격리한다.
 3. **Zero GTK/Qt Native Liquid Glass UI**
    - 툴킷 의존성 없이 Rust + `sctk` + `wgpu` + `glyphon` + `taffy` 기반의 자체 UI 키트(`neuzot-ui`)로 모든 시스템 GUI의 시각·레이아웃 일관성을 유지한다.
 4. **No-Filesystem Object Store**
    - 전통적인 폴더 트리 중심 탐색에서 벗어나 객체·태그·Space/Flow 그래프 기반 저장소(`neuzot-store`, SQLite + FTS5 + D-Bus)를 데스크톱의 데이터 허브로 삼는다.
+5. **Local-First Adaptive & Learning OS (학습형 운영체제)**
+   - 정적인 설정 파일에만 의존하지 않고, 사용자의 반복 행동과 교정 피드백을 **100% 로컬(온디바이스)**에서 조용히 학습해 OS가 점진적으로 사용자에게 적응한다.
+   - 적용 영역: 앱 실행·검색 빈도(`frecency`), `neuzot-store` 객체·Space·태그 자동 분류 및 연관 추천, `neuzot-ime` 무전환 한/영 교정 학습, 창 배치·워크스페이스 습관 적응.
+   - 모든 학습 데이터는 투명하게 조회·수정·초기화할 수 있으며 외부 전송 없이 로컬 SQLite/설정에만 저장한다.
+6. **Pragmatic Edge-Case Absorption (검증된 엣지케이스 솔루션 흡수)**
+   - 자체 구현 컴포넌트(`neuzot-comp`, `neuzot-portal`, `neuzot-ime` 등)에서 앱 호환성 실패나 런타임 엣지케이스(예: `FileChooser` 옵션·경로 인코딩, NVIDIA DRM 동기화, XWayland/Electron/Flatpak 특이 동작)가 발생하면, 맨땅에서 추측해 땜질하지 않는다.
+   - 기존 상용·성숙 생태계(`wlroots`, `xdg-desktop-portal-gtk`/`-wlr`, `Mutter`/`KWin`, `fcitx5` 등)가 수년간 검증해 축적한 **표준 엣지케이스 솔루션을 적극적으로 분석·흡수해 Neuzot 자체 구현에 내재화**하고 회귀 테스트로 고정한다.
 
 ---
 
@@ -39,7 +46,7 @@ flowchart TB
     end
 
     subgraph WM["Wayland Core"]
-        MANGO["MangoWC<br/>(Wayland Compositor: wlroots / scenefx)"]
+        COMP["neuzot-comp<br/>(Native Rust Wayland Compositor: Smithay)"]
         FCITX["fcitx5<br/>(IME: Korean/English)"]
     end
 
@@ -59,12 +66,12 @@ flowchart TB
 
     K_IN --> XREMAP & MOUSE
     XREMAP --> WHEEL
-    XREMAP & MOUSE & WHEEL --> MANGO
-    K_GFX --> MANGO
+    XREMAP & MOUSE & WHEEL --> COMP
+    K_GFX --> COMP
     K_AV --> PORTAL
-    MANGO <--> FCITX
-    MANGO <--> SHELL
-    MANGO <--> APPS
+    COMP <--> FCITX
+    COMP <--> SHELL
+    COMP <--> APPS
     SHELL <-->|"D-Bus / Unix Socket"| APPS
 ```
 
@@ -90,12 +97,12 @@ flowchart TB
 | `neuzot-tray` | 시스템 트레이 호스트 | StatusNotifierWatcher (D-Bus) | `neuzot-tray.service` |
 | `neuzot-lock` | 네이티브 화면 잠금 & 유휴 데몬 | `ext-session-lock-v1`, `ext-idle-notify-v1` | `neuzot-idle.service` |
 | `neuzot-mouse` | 우클릭 8방향 방사형 Ping Dial 마우스 제스처 데몬 | `evdev` / `uinput`, `wlr-layer-shell` | `neuzot-mouse.service` |
-| `neuzot-comp` | Rust `Smithay` 네이티브 Wayland 컴포지터 (Nested/DRM-KMS, XWayland, Dual Kawase 블러, IPC) | `xdg-shell`, `wlr-layer-shell`, `dmabuf`, `text-input-v3`, `session-lock`, `data-control`, Unix Socket | — |
+| `neuzot-comp` | 기본 Rust `Smithay` 네이티브 Wayland 컴포지터 (DRM-KMS/Nested, XWayland, Dual Kawase 블러, Unix Socket IPC) | `xdg-shell`, `wlr-layer-shell`, `dmabuf`, `text-input-v3`, `session-lock`, `data-control`, Unix Socket | — |
 | `neuzot-keymap` | QMK(Corne v4) × MangoWC 키맵 SSOT 검증·생성기 | CLI 도구 ([README](./apps/neuzot-keymap/README.md)) | — |
 
 ### 3.3 Immutable OS 파이프라인 (`os/`)
 - `quay.io/fedora/fedora-bootc` 기반 부팅 가능한 불변 OS OCI 이미지 및 QCOW2 VM 디스크 빌드 파이프라인 ([os/README.md](./os/README.md)).
-- `greetd`/`tuigreet` + `MangoWC` + Neuzot 워크스페이스 바이너리 + 시스템 전역 `neuzot-session.target` 유닛 내장.
+- `greetd`/`tuigreet` + `neuzot-comp` (Zero MangoWC) + Neuzot 워크스페이스 바이너리 8종 + 시스템 전역 `neuzot-session.target` 유닛 내장.
 
 ---
 
@@ -108,14 +115,17 @@ flowchart TB
 - **한/영 IME (`neuzot-fcitx5.service`)**: `fcitx5` 기반 텍스트 조합.
 
 ### 4.2 장기 로드맵 (컴포지터 & 입력 네이티브 통합)
-- **Phase 0 (현재 — 결합도 최소화)**: `MangoWC`를 안정적인 런타임으로 유지하되, `mmsg` 등 MangoWC 종속 호출은 `wm_adapter` 계층 뒤로 격리한다.
-- **Phase 1 (`apps/neuzot-comp` — Rust `Smithay` PoC)**:
-  1. Nested 창 / QEMU VM(`os/scripts/run-vm.sh`)에서 `kitty` 실행 + `center_tile`/`tile`/`scroller` 타일링 검증
-  2. `wlr-layer-shell`(`neuzot-drawer`, `neuzot-notify`) + 커스텀 GLES/wgpu 배경 블러 셰이더 검증
-  3. `fcitx5`(`text-input-v3`), `ext-session-lock-v1`(`neuzot-lock`), `XWayland`, `screencopy`(화면공유) 검증
-  4. `neuzot-proto` 기반 네이티브 IPC로 `mmsg` 대체 후 `greetd` 세션을 `mango` → `neuzot-comp`로 전환 및 MangoWC 제거
+- **Phase 0 (완료 — 결합도 최소화)**: `mmsg` 등 MangoWC 종속 호출을 `wm_adapter` 계층 뒤로 격리하고 `neuzot-comp` IPC 인터페이스로 추상화.
+- **Phase 1 (완료 — `apps/neuzot-comp` 기본 컴포지터 전환)**:
+  1. Nested 창 / DRM-KMS 멀티 출력 + `center_tile`/`tile`/`scroller` 타일링 구현
+  2. `wlr-layer-shell`(`neuzot-drawer`, `neuzot-notify`) + Dual Kawase 배경 블러 셰이더 구현
+  3. `fcitx5`(`text-input-v3`), `ext-session-lock-v1`(`neuzot-lock`), `XWayland`, `data-control` 구현
+  4. `neuzot-comp ipc`로 호스트 세션(`rice-session`, 비상 탈출 `NEUZOT_WM=mango` 유지) 및 불변 OS 파이프라인(`os/`, Zero MangoWC) 전환 완료
 - **Phase 2 (`neuzot-inputd` — 단일 Rust 입력 데몬 통합)**:
-  - `MangoWC`/`neuzot-comp`와 별도 프로세스 경계(장애 격리)는 유지하되, 분산된 `xremap` + `neuzot-mouse` + `neuzot-wheel`을 단일 Rust 입력 데몬으로 통합해 키보드+마우스 복합 제스처와 단일 상태머신을 구현한다.
+  - `neuzot-comp`와 별도 프로세스 경계(장애 격리)는 유지하되, 분산된 `xremap` + `neuzot-mouse` + `neuzot-wheel`을 단일 Rust 입력 데몬으로 통합해 키보드+마우스 복합 제스처와 단일 상태머신을 구현한다.
+- **Phase 3 (`neuzot-ime` — 자체 Rust 네이티브 IME & 자동 언어 판별)**:
+  - `neuzot-comp` 내장 또는 독립 `input-method-v2` Rust 데몬으로 두벌식 오토마타 + `text-input-v3`를 직접 구현해 `fcitx5` 의존성을 제거한다.
+  - Tacit 컨셉(한/영 키 없는 단어 단위 영어·한글 자동 판별, 영어+조사 분리, `Esc` 읽기 순환 및 로컬 학습)을 결합해 개발자 친화적 무전환 입력 경험을 제공한다. (XWayland XIM 호환은 선택적 브릿지 또는 단계적 대응)
 
 ### 4.3 운영 · 진단 · 긴급 복구 CLI (`~/.local/bin/`)
 | 도구 | 역할 |
@@ -159,12 +169,14 @@ flowchart TB
   - `neuzot-drawer`는 순수 뷰(UI)로서 `org.neuzot.Store`에서 클립보드 히스토리를 조회·표시만 담당.
 - [ ] **`neuzot-drawer` 앱 실행 cgroup 스코프 분리**
   - `apps/neuzot-drawer` 내부 앱 런처가 `systemd-run --user --scope --slice=app.slice`로 사용자 앱을 독립 실행하도록 통일.
-- [ ] **`neuzot-comp` → `neuzot-drawer` IPC 어댑터 전환**
-  - `apps/neuzot-drawer/src/services/wm_adapter.rs` 및 `neuzot-mouse`가 `mmsg` 대신 `neuzot-comp ipc`도 지원하도록 추상화.
-- [ ] **`neuzot-comp` 시각 효과 & XWayland 클립보드 보강**
-  - SDF 둥근 모서리(`corner_radius`), 드롭 섀도우, 비활성 창 디밍, XWayland ↔ Wayland 클립보드 브릿지(`XwmHandler::send_selection`/`new_selection`).
+- [x] **`neuzot-comp` → `neuzot-drawer` / 호스트 스크립트 / `os/` 파이프라인 전환**
+  - `apps/neuzot-drawer/src/services/wm_adapter.rs`, 호스트 `~/.local/bin/` 스크립트(소켓 부재 시 `mmsg` 폴백), `os/` 불변 OS 파이프라인(100% `neuzot-comp`, Zero MangoWC)을 `neuzot-comp ipc` 중심으로 전환 완료.
+- [x] **`neuzot-comp` 핵심 프로토콜 & XWayland 클립보드 보강**
+  - `wp_linux_drm_syncobj_v1` (Explicit Sync), `wlr-screencopy`, `idle-inhibit`, `xdg-activation`, `fractional-scale`, `viewporter`, `pointer-constraints`, `relative-pointer`, `keyboard-shortcuts-inhibit`, `cursor-shape`, XWayland ↔ Wayland 클립보드 브릿지 구현 완료.
 - [ ] **단일 Rust 입력 데몬 (`neuzot-inputd`) 통합**
   - `xremap` + `neuzot-mouse` + `neuzot-wheel`을 단일 프로세스 상태머신으로 통합.
+- [ ] **자체 Rust 네이티브 IME (`neuzot-ime`, 탈 `fcitx5`)**
+  - 두벌식 오토마타 + `text-input-v3` 직접 연동 + Tacit 스타일 무전환 한/영 자동 판별·로컬 학습 구현.
 
 ---
 

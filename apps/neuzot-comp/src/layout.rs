@@ -1,6 +1,26 @@
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusDirection {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl FocusDirection {
+    pub fn from_arg(s: &str) -> Option<Self> {
+        match s {
+            "left" | "l" => Some(Self::Left),
+            "right" | "r" => Some(Self::Right),
+            "up" | "u" => Some(Self::Up),
+            "down" | "d" => Some(Self::Down),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutMode {
     CenterTile,
     Tile,
@@ -231,6 +251,104 @@ fn vertical_stack(
     rects
 }
 
+/// Per-window layout flags used by [`compute_workspace_layout`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WindowLayoutSpec {
+    pub floating: bool,
+    pub fullscreen: bool,
+    pub floating_geo: Option<Rectangle<i32, Logical>>,
+}
+
+/// Computes a centered default floating geometry inside `area` (60% width/height, min 400x300).
+pub fn default_floating_geometry(area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let w = ((area.size.w as f32 * 0.6).round() as i32)
+        .max(400)
+        .min(area.size.w.max(1));
+    let h = ((area.size.h as f32 * 0.6).round() as i32)
+        .max(300)
+        .min(area.size.h.max(1));
+    let x = area.loc.x + (area.size.w - w) / 2;
+    let y = area.loc.y + (area.size.h - h) / 2;
+    Rectangle::new(Point::from((x, y)), Size::from((w, h)))
+}
+
+/// Computes target rectangles for all windows on a workspace:
+/// - Fullscreen windows occupy `output_rect`.
+/// - Floating windows keep their `floating_geo` (or [`default_floating_geometry`]) and are excluded
+///   from tiled layout calculation.
+/// - Tiled windows are laid out inside `area` via [`compute_layout_in_area`].
+pub fn compute_workspace_layout(
+    mode: LayoutMode,
+    area: Rectangle<i32, Logical>,
+    output_rect: Rectangle<i32, Logical>,
+    specs: &[WindowLayoutSpec],
+    cfg: LayoutConfig,
+) -> Vec<Rectangle<i32, Logical>> {
+    let tiled_indices: Vec<usize> = specs
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.floating && !s.fullscreen)
+        .map(|(i, _)| i)
+        .collect();
+
+    let tiled_rects = compute_layout_in_area(mode, area, tiled_indices.len(), cfg);
+    let mut out = vec![Rectangle::default(); specs.len()];
+
+    for (&idx, rect) in tiled_indices.iter().zip(tiled_rects.into_iter()) {
+        out[idx] = rect;
+    }
+
+    for (idx, spec) in specs.iter().enumerate() {
+        if spec.fullscreen {
+            out[idx] = output_rect;
+        } else if spec.floating {
+            out[idx] = spec
+                .floating_geo
+                .unwrap_or_else(|| default_floating_geometry(area));
+        }
+    }
+
+    out
+}
+
+/// Finds the nearest spatial neighbor of `rects[current]` in `dir` based on window centers.
+pub fn find_spatial_neighbor(
+    rects: &[Rectangle<i32, Logical>],
+    current: usize,
+    dir: FocusDirection,
+) -> Option<usize> {
+    let cur = *rects.get(current)?;
+    let cur_cx = cur.loc.x as f64 + cur.size.w as f64 / 2.0;
+    let cur_cy = cur.loc.y as f64 + cur.size.h as f64 / 2.0;
+
+    let mut best: Option<(usize, f64)> = None;
+    for (idx, rect) in rects.iter().enumerate() {
+        if idx == current {
+            continue;
+        }
+        let cx = rect.loc.x as f64 + rect.size.w as f64 / 2.0;
+        let cy = rect.loc.y as f64 + rect.size.h as f64 / 2.0;
+        let dx = cx - cur_cx;
+        let dy = cy - cur_cy;
+
+        let (primary, cross) = match dir {
+            FocusDirection::Left if dx < -1.0 => (-dx, dy.abs()),
+            FocusDirection::Right if dx > 1.0 => (dx, dy.abs()),
+            FocusDirection::Up if dy < -1.0 => (-dy, dx.abs()),
+            FocusDirection::Down if dy > 1.0 => (dy, dx.abs()),
+            _ => continue,
+        };
+
+        // Prefer windows closely aligned along the requested axis.
+        let score = primary + cross * 2.0;
+        if best.map_or(true, |(_, best_score)| score < best_score) {
+            best = Some((idx, score));
+        }
+    }
+
+    best.map(|(idx, _)| idx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +416,53 @@ mod tests {
                 assert_contained_and_disjoint(&rects, size);
             }
         }
+    }
+
+    #[test]
+    fn floating_and_fullscreen_windows_excluded_from_tiling() {
+        let output = Rectangle::from_size(Size::from((1920, 1080)));
+        let area = Rectangle::new(Point::from((0, 32)), Size::from((1920, 1048)));
+        let custom_float = Rectangle::new(Point::from((200, 150)), Size::from((640, 480)));
+        let cfg = LayoutConfig::default();
+
+        let specs = vec![
+            WindowLayoutSpec::default(), // tiled #0
+            WindowLayoutSpec {
+                floating: true,
+                fullscreen: false,
+                floating_geo: Some(custom_float),
+            },
+            WindowLayoutSpec {
+                floating: false,
+                fullscreen: true,
+                floating_geo: None,
+            },
+            WindowLayoutSpec::default(), // tiled #1
+        ];
+
+        let rects = compute_workspace_layout(LayoutMode::Tile, area, output, &specs, cfg);
+        assert_eq!(rects.len(), 4);
+        assert_eq!(rects[1], custom_float);
+        assert_eq!(rects[2], output);
+
+        // The two tiled windows should match a 2-window tiled layout in `area`.
+        let expected_tiled = compute_layout_in_area(LayoutMode::Tile, area, 2, cfg);
+        assert_eq!(rects[0], expected_tiled[0]);
+        assert_eq!(rects[3], expected_tiled[1]);
+    }
+
+    #[test]
+    fn spatial_neighbor_finds_expected_windows() {
+        let rects = vec![
+            Rectangle::new(Point::from((0, 0)), Size::from((500, 500))),     // 0: top-left
+            Rectangle::new(Point::from((510, 0)), Size::from((500, 245))),   // 1: top-right
+            Rectangle::new(Point::from((510, 255)), Size::from((500, 245))), // 2: bottom-right
+        ];
+
+        assert_eq!(find_spatial_neighbor(&rects, 0, FocusDirection::Right), Some(1));
+        assert_eq!(find_spatial_neighbor(&rects, 0, FocusDirection::Left), None);
+        assert_eq!(find_spatial_neighbor(&rects, 1, FocusDirection::Down), Some(2));
+        assert_eq!(find_spatial_neighbor(&rects, 2, FocusDirection::Up), Some(1));
+        assert_eq!(find_spatial_neighbor(&rects, 2, FocusDirection::Left), Some(0));
     }
 }
