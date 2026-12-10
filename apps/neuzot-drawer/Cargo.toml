@@ -14,6 +14,7 @@ resvg = "0.45"
 pollster = "0.4"
 raw-window-handle = "0.6"
 serde = { version = "1.0", features = ["derive"] }
+neuzot-proto = { path = "../../crates/neuzot-proto" }
 serde_json = "1.0"
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
 wayland-client = { version = "0.31", features = ["system"] }

@@ -77,6 +77,10 @@ pub enum ClickAction {
     SettingsWordEdit(usize),
     SettingsWordDelete(usize),
     SettingsToggleHeroLoop,
+    SettingsCompCycleDecoration,
+    SettingsCompCycleLayout,
+    SettingsCompGapStep(i32),
+    SettingsCompToggleBlur,
     LaunchApp(usize),
     AppsSetViewMode(bool),
     AiToggleModelMenu,
@@ -123,8 +127,12 @@ pub enum ClickAction {
     TranslateHistoryPage(usize),
     ClearTermSearch,
     SetSystemSubTab(crate::state::kbd_state::SystemSubTab),
-    SettingsBgAlphaDec,
-    SettingsBgAlphaInc,
+    SettingsToggleSection(u8),
+    SettingsUiNumStep(crate::config::UiNumField, i8),
+    SettingsToggleCustomColors,
+    SettingsUiColorFocus(crate::config::UiColorField),
+    SettingsUiColorCommit,
+    SettingsUiColorCancel,
     TermRestart,
     TermNewSession,
     TermSelectSession(usize),
@@ -362,12 +370,28 @@ impl<'a> UiFrame<'a> {
                 if active { 0.45 } else { 0.0 },
             ),
             ButtonStyle::Ghost => {
-                let bg = if active {
-                    self.theme.bg_surface_high
+                // 완전한 박스리스(borderless & backgroundless) 미니멀 텍스트/아이콘 버튼:
+                // 배경 박스 대신 텍스트 색 변화로만 호버/활성 피드백을 제공한다.
+                let fg = if !active && hover_f > 0.1 {
+                    self.theme.text_primary
                 } else {
-                    [0.0, 0.0, 0.0, 0.0]
+                    text_color
                 };
-                (bg, 0.0, text_color, if active { 0.35 } else { 0.0 })
+                self.texts.push(TextItem {
+                    spans: Vec::new(),
+                    text: label.to_string(),
+                    left: x,
+                    top: y + (h - font_size * 1.25) * 0.5,
+                    width: w,
+                    height: (font_size * 1.35).min(h),
+                    font_size,
+                    color: fg,
+                    bold,
+                    align: TextAlign::Center,
+                    clip_y: None,
+                });
+                self.hitbox_px(x, y, w, h, action);
+                return;
             }
         };
         self.surface(

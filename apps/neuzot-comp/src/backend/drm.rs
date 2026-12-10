@@ -1,0 +1,705 @@
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+use smithay::{
+    backend::{
+        allocator::{
+            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+            Fourcc as DrmFourcc,
+        },
+        drm::{
+            compositor::{DrmCompositor, FrameFlags},
+            exporter::gbm::GbmFramebufferExporter,
+            DrmDevice, DrmDeviceFd, DrmEvent,
+        },
+        egl::{EGLContext, EGLDevice, EGLDisplay},
+        input::{
+            AbsolutePositionEvent, ButtonState, Event, InputEvent, KeyboardKeyEvent,
+            PointerButtonEvent, PointerMotionEvent,
+        },
+        libinput::{LibinputInputBackend, LibinputSessionInterface},
+        renderer::{
+            element::{
+                solid::{SolidColorBuffer, SolidColorRenderElement},
+                surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
+                Kind,
+            },
+            gles::GlesRenderer,
+            Color32F, ImportDma,
+        },
+        session::{libseat::LibSeatSession, Event as SessionEvent, Session},
+        udev::{self, UdevBackend, UdevEvent},
+    },
+    desktop::{
+        layer_map_for_output,
+        space::{space_render_elements, SpaceRenderElements},
+    },
+    input::pointer::{ButtonEvent, MotionEvent},
+    output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel},
+    reexports::{
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            EventLoop,
+        },
+        drm::control::{connector, crtc, Device as ControlDevice, ModeTypeFlags},
+        input::Libinput,
+        rustix::fs::OFlags,
+        wayland_server::{backend::GlobalId, Client, Display, ListeningSocket},
+    },
+    utils::{DeviceFd, Logical, Point, Size, Transform, SERIAL_COUNTER},
+};
+use tracing::{error, info, warn};
+
+use crate::{
+    backend::{
+        apply_comp_action, filter_key_action, handle_pointer_axis, CompAction, RunOptions,
+    },
+    ipc,
+    state::{ClientState, NeuzotCompState},
+    xwayland,
+};
+
+type CompDrmCompositor = DrmCompositor<
+    GbmAllocator<DrmDeviceFd>,
+    GbmFramebufferExporter<DrmDeviceFd>,
+    (),
+    DrmDeviceFd,
+>;
+
+struct DrmOutputSurface {
+    connector: connector::Handle,
+    name: String,
+    output: Output,
+    _global: GlobalId,
+    compositor: CompDrmCompositor,
+    size: Size<i32, Logical>,
+    waiting_vblank: bool,
+}
+
+struct DrmRuntime {
+    state: NeuzotCompState,
+    display: Display<NeuzotCompState>,
+    listener: ListeningSocket,
+    clients: Vec<Client>,
+    ipc_server: ipc::IpcServer,
+    xwayland_loop: EventLoop<'static, NeuzotCompState>,
+    session: LibSeatSession,
+    libinput: Libinput,
+    drm_device: DrmDevice,
+    gbm: GbmDevice<DrmDeviceFd>,
+    renderer: GlesRenderer,
+    surfaces: HashMap<crtc::Handle, DrmOutputSurface>,
+    cursor_buf: SolidColorBuffer,
+    total_bounds: Size<i32, Logical>,
+    paused: bool,
+}
+
+smithay::backend::renderer::element::render_elements! {
+    pub DrmRenderElement<=GlesRenderer>;
+    Space=SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
+    Cursor=SolidColorRenderElement,
+}
+
+impl DrmRuntime {
+    /// Scans all DRM connectors: adds newly plugged monitors, removes unplugged ones,
+    /// and arranges all active outputs left-to-right in `state.space`.
+    fn scan_connectors(&mut self) {
+        let Ok(res_handles) = self.drm_device.resource_handles() else {
+            warn!("Failed to query DRM resource handles");
+            return;
+        };
+
+        // 1. Detect disconnected monitors and remove them.
+        let mut disconnected_crtcs = Vec::new();
+        for (&crtc_handle, surf) in &self.surfaces {
+            let still_connected = self
+                .drm_device
+                .get_connector(surf.connector, true)
+                .map(|c| c.state() == connector::State::Connected)
+                .unwrap_or(false);
+            if !still_connected {
+                disconnected_crtcs.push(crtc_handle);
+            }
+        }
+        for crtc_handle in disconnected_crtcs {
+            if let Some(removed) = self.surfaces.remove(&crtc_handle) {
+                info!(output = %removed.name, "DRM output disconnected");
+                self.state.space.unmap_output(&removed.output);
+                self.display
+                    .handle()
+                    .remove_global::<NeuzotCompState>(removed._global);
+            }
+        }
+
+        // 2. Discover newly connected monitors and bind free CRTCs.
+        let color_formats = [DrmFourcc::Argb8888, DrmFourcc::Xrgb8888];
+        let renderer_formats = self.renderer.dmabuf_formats();
+
+        for &conn_handle in res_handles.connectors() {
+            if self.surfaces.values().any(|s| s.connector == conn_handle) {
+                continue;
+            }
+            let Ok(conn) = self.drm_device.get_connector(conn_handle, true) else {
+                continue;
+            };
+            if conn.state() != connector::State::Connected {
+                continue;
+            }
+            let Some(&drm_mode) = conn
+                .modes()
+                .iter()
+                .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
+                .or_else(|| conn.modes().first())
+            else {
+                continue;
+            };
+
+            let mut free_crtc = None;
+            for &enc_handle in conn.encoders() {
+                if let Ok(enc) = self.drm_device.get_encoder(enc_handle) {
+                    for crtc_cand in res_handles.filter_crtcs(enc.possible_crtcs()) {
+                        if !self.surfaces.contains_key(&crtc_cand) {
+                            free_crtc = Some(crtc_cand);
+                            break;
+                        }
+                    }
+                }
+                if free_crtc.is_some() {
+                    break;
+                }
+            }
+            let Some(crtc_handle) = free_crtc else {
+                warn!(connector = ?conn_handle, "No free CRTC available for connected output");
+                continue;
+            };
+
+            let name = format!("{}-{}", conn.interface().as_str(), conn.interface_id());
+            let (mode_w, mode_h) = drm_mode.size();
+            let mode_size = Size::from((mode_w as i32, mode_h as i32));
+            let refresh_mhz = ((drm_mode.vrefresh() as i32) * 1000).max(60_000);
+            let (phys_w, phys_h) = conn.size().unwrap_or((0, 0));
+
+            let output = Output::new(
+                name.clone(),
+                PhysicalProperties {
+                    size: (phys_w as i32, phys_h as i32).into(),
+                    subpixel: Subpixel::Unknown,
+                    make: "Neuzot".into(),
+                    model: name.clone(),
+                },
+            );
+            let out_mode = OutputMode {
+                size: (mode_size.w, mode_size.h).into(),
+                refresh: refresh_mhz,
+            };
+            output.change_current_state(
+                Some(out_mode),
+                Some(Transform::Normal),
+                None,
+                Some((0, 0).into()),
+            );
+            output.set_preferred(out_mode);
+            let global = output.create_global::<NeuzotCompState>(&self.display.handle());
+
+            let drm_surface =
+                match self
+                    .drm_device
+                    .create_surface(crtc_handle, drm_mode, &[conn_handle])
+                {
+                    Ok(s) => s,
+                    Err(err) => {
+                        warn!(%name, %err, "Failed to create DRM surface");
+                        self.display
+                            .handle()
+                            .remove_global::<NeuzotCompState>(global);
+                        continue;
+                    }
+                };
+
+            let allocator = GbmAllocator::new(
+                self.gbm.clone(),
+                GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+            );
+            let exporter = GbmFramebufferExporter::new(self.gbm.clone(), None);
+            let compositor = match DrmCompositor::new(
+                &output,
+                drm_surface,
+                None,
+                allocator,
+                exporter,
+                color_formats,
+                renderer_formats.clone(),
+                self.drm_device.cursor_size(),
+                Some(self.gbm.clone()),
+            ) {
+                Ok(c) => c,
+                Err(err) => {
+                    warn!(%name, ?err, "Failed to create DrmCompositor");
+                    self.display
+                        .handle()
+                        .remove_global::<NeuzotCompState>(global);
+                    continue;
+                }
+            };
+
+            info!(
+                output = %name,
+                crtc = ?crtc_handle,
+                width = mode_size.w,
+                height = mode_size.h,
+                refresh_hz = drm_mode.vrefresh(),
+                "Connected DRM/KMS output"
+            );
+
+            self.surfaces.insert(
+                crtc_handle,
+                DrmOutputSurface {
+                    connector: conn_handle,
+                    name,
+                    output,
+                    _global: global,
+                    compositor,
+                    size: mode_size,
+                    waiting_vblank: false,
+                },
+            );
+        }
+
+        // 3. Arrange all connected outputs left-to-right deterministically by name.
+        let mut order: Vec<(String, crtc::Handle)> = self
+            .surfaces
+            .iter()
+            .map(|(&c, s)| (s.name.clone(), c))
+            .collect();
+        order.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut cur_x = 0i32;
+        let mut max_h = 0i32;
+        let mut primary: Option<(Output, Size<i32, Logical>)> = None;
+
+        for (_, crtc_handle) in order {
+            if let Some(surf) = self.surfaces.get(&crtc_handle) {
+                let loc = Point::from((cur_x, 0));
+                surf.output
+                    .change_current_state(None, None, None, Some(loc));
+                self.state.space.map_output(&surf.output, loc);
+                if primary.is_none() {
+                    primary = Some((surf.output.clone(), surf.size));
+                }
+                cur_x += surf.size.w;
+                max_h = max_h.max(surf.size.h);
+            }
+        }
+
+        self.total_bounds = Size::from((cur_x.max(1), max_h.max(1)));
+        if let Some((prim_out, prim_size)) = primary {
+            self.state.output = prim_out;
+            self.state.output_size = prim_size;
+            self.state.arrange_layers();
+            self.state.retile();
+        }
+    }
+
+    fn render_and_present(&mut self) {
+        if self.paused {
+            return;
+        }
+
+        let bg_color = if self.state.locked {
+            Color32F::new(0.0, 0.0, 0.0, 1.0)
+        } else {
+            Color32F::new(0.045, 0.055, 0.085, 1.0)
+        };
+
+        let elapsed = self.state.start_time.elapsed();
+
+        for surf in self.surfaces.values_mut() {
+            if surf.waiting_vblank {
+                continue;
+            }
+
+            let render_result = if self.state.locked {
+                let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                    if let Some(lock_surf) = self.state.lock_surface.clone() {
+                        render_elements_from_surface_tree(
+                            &mut self.renderer,
+                            lock_surf.wl_surface(),
+                            (0, 0),
+                            1.0,
+                            1.0,
+                            Kind::Unspecified,
+                        )
+                    } else {
+                        Vec::new()
+                    };
+                surf.compositor
+                    .render_frame(&mut self.renderer, &elements, bg_color, FrameFlags::empty())
+                    .map(|r| !r.is_empty)
+            } else {
+                let mut elements: Vec<DrmRenderElement> = Vec::new();
+                // Render software cursor indicator on the output containing the pointer.
+                if let Some(out_geo) = self.state.space.output_geometry(&surf.output) {
+                    let px = self.state.pointer_location.x.round() as i32;
+                    let py = self.state.pointer_location.y.round() as i32;
+                    if px >= out_geo.loc.x
+                        && px < out_geo.loc.x + out_geo.size.w
+                        && py >= out_geo.loc.y
+                        && py < out_geo.loc.y + out_geo.size.h
+                    {
+                        let local = Point::from((px - out_geo.loc.x, py - out_geo.loc.y));
+                        elements.push(DrmRenderElement::Cursor(SolidColorRenderElement::from_buffer(
+                            &self.cursor_buf,
+                            local,
+                            1.0,
+                            1.0,
+                            Kind::Cursor,
+                        )));
+                    }
+                }
+                let space_elems: Vec<
+                    SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
+                > = space_render_elements(
+                    &mut self.renderer,
+                    [&self.state.space],
+                    &surf.output,
+                    1.0,
+                )
+                .unwrap_or_default();
+                elements.extend(space_elems.into_iter().map(DrmRenderElement::Space));
+                surf.compositor
+                    .render_frame(&mut self.renderer, &elements, bg_color, FrameFlags::empty())
+                    .map(|r| !r.is_empty)
+            };
+
+            match render_result {
+                Ok(rendered) => {
+                    if rendered {
+                        if let Err(err) = surf.compositor.queue_frame(()) {
+                            warn!(output = %surf.name, %err, "DRM queue_frame failed");
+                        } else {
+                            surf.waiting_vblank = true;
+                        }
+                    }
+                }
+                Err(err) => {
+                    warn!(output = %surf.name, ?err, "DRM render_frame failed");
+                }
+            }
+
+            if self.state.locked {
+                if let Some(ref lock_surf) = self.state.lock_surface {
+                    smithay::desktop::utils::send_frames_surface_tree(
+                        lock_surf.wl_surface(),
+                        &surf.output,
+                        elapsed,
+                        Some(Duration::ZERO),
+                        |_, _| Some(surf.output.clone()),
+                    );
+                }
+            } else {
+                for win in self.state.space.elements() {
+                    win.send_frame(
+                        &surf.output,
+                        elapsed,
+                        Some(Duration::ZERO),
+                        |_, _| Some(surf.output.clone()),
+                    );
+                }
+                let map = layer_map_for_output(&surf.output);
+                for layer in map.layers() {
+                    layer.send_frame(
+                        &surf.output,
+                        elapsed,
+                        Some(Duration::ZERO),
+                        |_, _| Some(surf.output.clone()),
+                    );
+                }
+            }
+        }
+    }
+}
+
+pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
+    let mut event_loop: EventLoop<'static, DrmRuntime> = EventLoop::try_new()?;
+    let loop_handle = event_loop.handle();
+    let loop_signal = event_loop.get_signal();
+
+    let (mut session, session_notifier) = LibSeatSession::new()?;
+    let seat_name = session.seat();
+    info!(seat = %seat_name, "Initialized libseat session");
+
+    let gpu_path = udev::primary_gpu(&seat_name)?
+        .ok_or_else(|| format!("No primary DRM GPU found on seat '{seat_name}'"))?;
+    info!(gpu = %gpu_path.display(), "Selected primary DRM GPU");
+
+    let raw_fd = session.open(
+        &gpu_path,
+        OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
+    )?;
+    let drm_fd = DrmDeviceFd::new(DeviceFd::from(raw_fd));
+
+    let (drm_device, drm_notifier) = DrmDevice::new(drm_fd.clone(), true)?;
+    let gbm = GbmDevice::new(drm_fd.clone())?;
+    let egl_display = unsafe { EGLDisplay::new(gbm.clone())? };
+    let egl_context = EGLContext::new(&egl_display)?;
+    let renderer = unsafe { GlesRenderer::new(egl_context)? };
+
+    let display: Display<NeuzotCompState> = Display::new()?;
+    let dh = display.handle();
+
+    let listener = ListeningSocket::bind_auto("neuzot", 0..16)?;
+    let socket_name = listener
+        .socket_name()
+        .and_then(|s| s.to_str())
+        .ok_or("Failed to get Wayland socket name")?
+        .to_string();
+
+    let mut state = NeuzotCompState::new(dh, socket_name.clone(), Size::from((1280, 800)), opts.layout);
+    let render_node = EGLDevice::device_for_display(renderer.egl_context().display())
+        .ok()
+        .and_then(|dev| dev.try_get_render_node().ok().flatten());
+    state.init_dmabuf(&display.handle(), renderer.dmabuf_formats(), render_node);
+    // Remove placeholder nested output before scanning real DRM connectors.
+    let placeholder_out = state.output.clone();
+    state.space.unmap_output(&placeholder_out);
+
+    let keyboard = state
+        .seat
+        .add_keyboard(Default::default(), 300, 35)
+        .expect("failed to initialize keyboard");
+    let pointer = state.seat.add_pointer();
+
+    let mut libinput = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(
+        session.clone().into(),
+    );
+    libinput
+        .udev_assign_seat(&seat_name)
+        .map_err(|_| format!("Failed to assign libinput seat '{seat_name}'"))?;
+    let libinput_backend = LibinputInputBackend::new(libinput.clone());
+
+    let udev_backend = UdevBackend::new(&seat_name)?;
+    let ipc_server = ipc::IpcServer::bind(ipc::default_ipc_socket_path())?;
+
+    let xwayland_loop: EventLoop<'static, NeuzotCompState> = EventLoop::try_new()?;
+    if let Err(err) = xwayland::spawn_xwayland(xwayland_loop.handle(), &display.handle()) {
+        warn!(%err, "Failed to start XWayland (continuing Wayland-only)");
+    }
+
+    let mut runtime = DrmRuntime {
+        state,
+        display,
+        listener,
+        clients: Vec::new(),
+        ipc_server,
+        xwayland_loop,
+        session,
+        libinput,
+        drm_device,
+        gbm,
+        renderer,
+        surfaces: HashMap::new(),
+        cursor_buf: SolidColorBuffer::new(Size::from((12, 12)), [0.92, 0.96, 1.0, 0.95]),
+        total_bounds: Size::from((1280, 800)),
+        paused: false,
+    };
+
+    // Initial multi-monitor KMS scan.
+    runtime.scan_connectors();
+    if runtime.surfaces.is_empty() {
+        return Err("No connected DRM/KMS display connectors found".into());
+    }
+
+    info!(
+        backend = "drm-kms",
+        outputs = runtime.surfaces.len(),
+        socket = %socket_name,
+        ipc = %runtime.ipc_server.path().display(),
+        layout = runtime.state.layout_mode.as_str(),
+        decoration = ?runtime.state.settings.decoration_mode,
+        "neuzot-comp DRM/KMS multi-output compositor started — WAYLAND_DISPLAY={}",
+        socket_name
+    );
+
+    if opts.spawn_kitty {
+        runtime.state.spawn_terminal();
+    }
+
+    // 1. udev monitor hotplug events
+    loop_handle.insert_source(udev_backend, |event, _, rt| match event {
+        UdevEvent::Changed { .. } | UdevEvent::Added { .. } | UdevEvent::Removed { .. } => {
+            if !rt.paused {
+                info!(?event, "udev DRM hotplug event — rescanning connectors");
+                rt.scan_connectors();
+                rt.render_and_present();
+            }
+        }
+    })?;
+
+    // 2. libseat pause/resume (VT switching)
+    loop_handle.insert_source(session_notifier, |event, _, rt| match event {
+        SessionEvent::PauseSession => {
+            info!("Pausing DRM/libinput session (VT switched away)");
+            rt.paused = true;
+            rt.libinput.suspend();
+            rt.drm_device.pause();
+        }
+        SessionEvent::ActivateSession => {
+            info!("Resuming DRM/libinput session");
+            if let Err(err) = rt.libinput.resume() {
+                error!(?err, "Failed to resume libinput");
+            }
+            if let Err(err) = rt.drm_device.activate(true) {
+                error!(%err, "Failed to reactivate DRM device");
+            }
+            for surf in rt.surfaces.values_mut() {
+                if let Err(err) = surf.compositor.reset_state() {
+                    warn!(output = %surf.name, %err, "DRM compositor reset_state failed");
+                }
+                surf.waiting_vblank = false;
+            }
+            rt.paused = false;
+            rt.scan_connectors();
+            rt.render_and_present();
+        }
+    })?;
+
+    // 3. Per-CRTC DRM VBlank notifications
+    loop_handle.insert_source(drm_notifier, |event, _, rt| match event {
+        DrmEvent::VBlank(crtc_handle) => {
+            if let Some(surf) = rt.surfaces.get_mut(&crtc_handle) {
+                if let Err(err) = surf.compositor.frame_submitted() {
+                    warn!(output = %surf.name, %err, "DRM frame_submitted failed");
+                }
+                surf.waiting_vblank = false;
+            }
+        }
+        DrmEvent::Error(err) => {
+            error!(%err, "DRM device error");
+        }
+    })?;
+
+    // 4. libinput keyboard & pointer events
+    let kb_handle = keyboard.clone();
+    let ptr_handle = pointer.clone();
+    loop_handle.insert_source(libinput_backend, move |event, _, rt| match event {
+        InputEvent::Keyboard { event } => {
+            let serial = SERIAL_COUNTER.next_serial();
+            let time = event.time_msec();
+            let key_state = event.state();
+            let action = kb_handle.input::<CompAction, _>(
+                &mut rt.state,
+                event.key_code(),
+                key_state,
+                serial,
+                time,
+                |s, modifiers, handle| filter_key_action(s.locked, key_state, modifiers, &handle),
+            );
+            if let Some(act) = action {
+                match act {
+                    CompAction::SwitchVt(vt) => {
+                        info!(vt, "Switching VT");
+                        let _ = rt.session.change_vt(vt);
+                    }
+                    other => apply_comp_action(other, &mut rt.state),
+                }
+            }
+        }
+        InputEvent::PointerMotion { event } => {
+            let delta = event.delta();
+            let bounds = rt.total_bounds;
+            let nx =
+                (rt.state.pointer_location.x + delta.x).clamp(0.0, (bounds.w - 1).max(0) as f64);
+            let ny =
+                (rt.state.pointer_location.y + delta.y).clamp(0.0, (bounds.h - 1).max(0) as f64);
+            let pos = Point::from((nx, ny));
+            rt.state.pointer_location = pos;
+            let serial = SERIAL_COUNTER.next_serial();
+            let under = rt.state.surface_under(pos);
+            ptr_handle.motion(
+                &mut rt.state,
+                under,
+                &MotionEvent {
+                    location: pos,
+                    serial,
+                    time: event.time_msec(),
+                },
+            );
+            ptr_handle.frame(&mut rt.state);
+        }
+        InputEvent::PointerMotionAbsolute { event } => {
+            let pos = event.position_transformed(rt.total_bounds);
+            rt.state.pointer_location = pos;
+            let serial = SERIAL_COUNTER.next_serial();
+            let under = rt.state.surface_under(pos);
+            ptr_handle.motion(
+                &mut rt.state,
+                under,
+                &MotionEvent {
+                    location: pos,
+                    serial,
+                    time: event.time_msec(),
+                },
+            );
+            ptr_handle.frame(&mut rt.state);
+        }
+        InputEvent::PointerButton { event } => {
+            let serial = SERIAL_COUNTER.next_serial();
+            if event.state() == ButtonState::Pressed {
+                rt.state.focus_surface_at(rt.state.pointer_location, serial);
+            }
+            ptr_handle.button(
+                &mut rt.state,
+                &ButtonEvent {
+                    serial,
+                    time: event.time_msec(),
+                    button: event.button_code(),
+                    state: event.state(),
+                },
+            );
+            ptr_handle.frame(&mut rt.state);
+        }
+        InputEvent::PointerAxis { event } => {
+            handle_pointer_axis(&ptr_handle, &mut rt.state, &event);
+        }
+        _ => {}
+    })?;
+
+    // 5. 120Hz tick: Wayland accept/dispatch, IPC, settings reload, render/present
+    let signal_clone = loop_signal.clone();
+    loop_handle.insert_source(
+        Timer::from_duration(Duration::from_millis(8)),
+        move |_, _, rt| {
+            if rt.state.should_exit {
+                signal_clone.stop();
+                return TimeoutAction::Drop;
+            }
+
+            rt.state.poll_settings_reload();
+            rt.ipc_server.poll(&mut rt.state);
+            let _ = rt.xwayland_loop.dispatch(Some(Duration::ZERO), &mut rt.state);
+
+            while let Ok(Some(stream)) = rt.listener.accept() {
+                if let Ok(client) = rt
+                    .display
+                    .handle()
+                    .insert_client(stream, Arc::new(ClientState::default()))
+                {
+                    rt.clients.push(client);
+                }
+            }
+
+            rt.state.remove_dead_windows();
+            rt.state.space.refresh();
+            rt.render_and_present();
+
+            let _ = rt.display.dispatch_clients(&mut rt.state);
+            let _ = rt.display.flush_clients();
+
+            TimeoutAction::ToDuration(Duration::from_millis(8))
+        },
+    )?;
+
+    runtime.render_and_present();
+    event_loop.run(None, &mut runtime, |_| {})?;
+    info!("Exiting neuzot-comp (drm-kms)");
+    Ok(())
+}

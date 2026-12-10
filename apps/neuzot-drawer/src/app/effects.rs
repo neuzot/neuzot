@@ -213,6 +213,7 @@ impl AppState {
                 SideEffect::SyncDrawerSide => self.sync_drawer_side(),
                 SideEffect::OpenCheatsheet => self.open_cheatsheet(),
                 SideEffect::OpenLocus => self.open_locus(),
+                SideEffect::CloseLocus => self.close_locus(),
                 SideEffect::LocusClick(act) => self.handle_locus_click(act),
                 SideEffect::OpenControlCenter(sec) => {
                     self.open_control_center(sec.map(crate::state::control_state::ControlSection::from_index));
@@ -234,6 +235,9 @@ impl AppState {
                 SideEffect::SaveUiConfig => {
                     self.domain.theme.ui_config_mtime =
                         crate::config::save_ui_config(&self.domain.theme.ui_config);
+                }
+                SideEffect::SaveCompSettings => {
+                    crate::state::theme_state::save_comp_settings(&self.domain.theme.comp_settings);
                 }
                 SideEffect::ResetZoomToSystem => {
                     self.domain.drawer.font_size = detect_system_font_size();

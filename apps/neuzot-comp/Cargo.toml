@@ -1,0 +1,24 @@
+[package]
+name = "neuzot-comp"
+version = "0.1.0"
+edition = "2021"
+description = "Neuzot 0S native Rust Wayland compositor (Smithay) — Phase 1 nested PoC"
+
+[dependencies]
+neuzot-proto = { path = "../../crates/neuzot-proto" }
+serde_json = "1"
+smithay = { version = "0.7", default-features = false, features = [
+    "backend_drm",
+    "backend_gbm",
+    "backend_libinput",
+    "backend_session_libseat",
+    "backend_udev",
+    "backend_winit",
+    "renderer_gl",
+    "wayland_frontend",
+    "desktop",
+    "use_system_lib",
+    "xwayland",
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

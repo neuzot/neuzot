@@ -102,6 +102,25 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                 }
             }
         }
+        AppCommand::OpenSystemKeyboard => {
+            state.kbd.system_tab = crate::state::kbd_state::SystemSubTab::Keyboard;
+            state.kbd.term_scroll = 0.0;
+            if state.drawer.surface_mode != SurfaceMode::Drawer {
+                effects.push(SideEffect::OpenDrawer(Some(TabId::System)));
+            } else {
+                if state.drawer.active_tab != TabId::System {
+                    state.drawer.active_tab = TabId::System;
+                    if let Some(b) = state.active_input_mut() {
+                        b.sel_anchor = None;
+                    }
+                    effects.push(SideEffect::ResetImeInput);
+                }
+                effects.push(SideEffect::Redraw);
+                if !state.drawer.drawer_focused {
+                    effects.push(SideEffect::SetDrawerFocus(true));
+                }
+            }
+        }
         AppCommand::CycleTab { reverse } => {
             state.drawer.active_tab = if reverse {
                 state.drawer.active_tab.prev()
@@ -122,18 +141,22 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
             }
         }
         AppCommand::LocusToggle => {
-            if state.drawer.surface_mode == SurfaceMode::Locus {
-                effects.push(SideEffect::CloseDrawer);
+            if state.locus.is_open {
+                state.locus.is_open = false;
+                effects.push(SideEffect::CloseLocus);
             } else {
+                state.locus.is_open = true;
                 effects.push(SideEffect::OpenLocus);
             }
         }
         AppCommand::LocusOpen => {
+            state.locus.is_open = true;
             effects.push(SideEffect::OpenLocus);
         }
         AppCommand::LocusClose => {
-            if state.drawer.surface_mode == SurfaceMode::Locus {
-                effects.push(SideEffect::CloseDrawer);
+            if state.locus.is_open {
+                state.locus.is_open = false;
+                effects.push(SideEffect::CloseLocus);
             }
         }
         AppCommand::ControlToggle(sec) => {
@@ -828,19 +851,92 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         ClickAction::SetSystemSubTab(sub) => {
             state.kbd.system_tab = sub;
             state.kbd.term_scroll = 0.0;
+            state.kbd.color_edit_field = None;
+            state.kbd.color_edit_buf.clear();
+            state.drawer.settings_word_focused = false;
+            state.drawer.settings_word_editing = None;
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
         }
-        ClickAction::SettingsBgAlphaDec => {
-            let next = ((state.theme.ui_config.drawer_bg_alpha - 0.05) * 100.0).round() / 100.0;
-            state.theme.ui_config.drawer_bg_alpha = next.clamp(0.20, 1.00);
+        ClickAction::SettingsToggleSection(idx) => {
+            if idx < 16 {
+                state.kbd.appearance_collapsed_mask ^= 1u16 << idx;
+                effects.push(SideEffect::Redraw);
+            }
+        }
+        ClickAction::SettingsCompCycleDecoration => {
+            use neuzot_proto::WindowDecorationMode as M;
+            state.theme.comp_settings.decoration_mode =
+                match state.theme.comp_settings.decoration_mode {
+                    M::ServerSide => M::ClientSide,
+                    M::ClientSide => M::Auto,
+                    M::Auto => M::ServerSide,
+                };
+            effects.push(SideEffect::SaveCompSettings);
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::SettingsCompCycleLayout => {
+            use neuzot_proto::CompLayoutMode as L;
+            state.theme.comp_settings.default_layout =
+                match state.theme.comp_settings.default_layout {
+                    L::CenterTile => L::Tile,
+                    L::Tile => L::Scroller,
+                    L::Scroller => L::CenterTile,
+                };
+            effects.push(SideEffect::SaveCompSettings);
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::SettingsCompGapStep(delta) => {
+            let next = (state.theme.comp_settings.gap_inner + delta).clamp(0, 32);
+            state.theme.comp_settings.gap_inner = next;
+            state.theme.comp_settings.gap_outer = next;
+            effects.push(SideEffect::SaveCompSettings);
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::SettingsCompToggleBlur => {
+            state.theme.comp_settings.blur_enabled = !state.theme.comp_settings.blur_enabled;
+            effects.push(SideEffect::SaveCompSettings);
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::SettingsUiNumStep(field, dir) => {
+            field.step(&mut state.theme.ui_config, dir);
             effects.push(SideEffect::SaveUiConfig);
             effects.push(SideEffect::Redraw);
         }
-        ClickAction::SettingsBgAlphaInc => {
-            let next = ((state.theme.ui_config.drawer_bg_alpha + 0.05) * 100.0).round() / 100.0;
-            state.theme.ui_config.drawer_bg_alpha = next.clamp(0.20, 1.00);
+        ClickAction::SettingsToggleCustomColors => {
+            let mode = state.theme.theme.mode;
+            state.theme.ui_config.colors.use_custom_colors =
+                !state.theme.ui_config.colors.use_custom_colors;
             effects.push(SideEffect::SaveUiConfig);
+            effects.push(SideEffect::ReloadTheme(mode));
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::SettingsUiColorFocus(field) => {
+            state.drawer.settings_word_focused = false;
+            state.drawer.settings_word_editing = None;
+            state.kbd.color_edit_buf = field.get(&state.theme.ui_config).to_string();
+            state.kbd.color_edit_field = Some(field);
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::SettingsUiColorCommit => {
+            if let Some(field) = state.kbd.color_edit_field {
+                let trimmed = state.kbd.color_edit_buf.trim().to_string();
+                if theme::parse_css_color(&trimmed).is_some() {
+                    field.set(&mut state.theme.ui_config, trimmed);
+                    state.kbd.color_edit_field = None;
+                    state.kbd.color_edit_buf.clear();
+                    effects.push(SideEffect::SaveUiConfig);
+                    if field.is_theme_color() {
+                        let mode = state.theme.theme.mode;
+                        effects.push(SideEffect::ReloadTheme(mode));
+                    }
+                    effects.push(SideEffect::Redraw);
+                }
+            }
+        }
+        ClickAction::SettingsUiColorCancel => {
+            state.kbd.color_edit_field = None;
+            state.kbd.color_edit_buf.clear();
             effects.push(SideEffect::Redraw);
         }
         ClickAction::TermRestart => {
@@ -1014,6 +1110,8 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::OpenMangoConfigEditor);
         }
         ClickAction::SettingsWordFocusInput => {
+            state.kbd.color_edit_field = None;
+            state.kbd.color_edit_buf.clear();
             state.drawer.settings_word_focused = true;
             effects.push(SideEffect::Redraw);
         }
@@ -1107,6 +1205,7 @@ mod tests {
                 accent_override: None,
                 system_color_scheme_dark: true,
                 ui_config: UiConfig::default(),
+                comp_settings: neuzot_proto::CompSettings::default(),
                 ui_config_mtime: None,
                 colors_css_mtime: None,
                 last_hot_reload: std::time::Instant::now(),
@@ -1362,6 +1461,40 @@ mod tests {
         st.ai.input.text = "/rev".into();
         let filtered = st.ai.filtered_slash_commands();
         assert_eq!(filtered, vec![1]);
+    }
+
+    #[test]
+    fn settings_ui_num_color_and_section_actions_work() {
+        use crate::config::{UiColorField, UiNumField};
+
+        let mut st = mock_domain();
+        let orig_pad = st.theme.ui_config.inner_pad;
+        let effs = reduce(
+            &mut st,
+            AppCommand::Click(ClickAction::SettingsUiNumStep(UiNumField::InnerPad, 1)),
+        );
+        assert_eq!(st.theme.ui_config.inner_pad, orig_pad + 2.0);
+        assert!(effs.contains(&SideEffect::SaveUiConfig));
+
+        let _ = reduce(&mut st, AppCommand::Click(ClickAction::SettingsToggleSection(3)));
+        assert_eq!(st.kbd.appearance_collapsed_mask, 1 << 3);
+
+        let effs = reduce(&mut st, AppCommand::Click(ClickAction::SettingsToggleCustomColors));
+        assert!(st.theme.ui_config.colors.use_custom_colors);
+        assert!(effs.contains(&SideEffect::SaveUiConfig));
+        assert!(effs.iter().any(|e| matches!(e, SideEffect::ReloadTheme(_))));
+
+        let _ = reduce(
+            &mut st,
+            AppCommand::Click(ClickAction::SettingsUiColorFocus(UiColorField::AccentColor)),
+        );
+        assert_eq!(st.kbd.color_edit_field, Some(UiColorField::AccentColor));
+        st.kbd.color_edit_buf = "#123456".to_string();
+        let effs = reduce(&mut st, AppCommand::Click(ClickAction::SettingsUiColorCommit));
+        assert_eq!(st.theme.ui_config.colors.accent_color, "#123456");
+        assert_eq!(st.kbd.color_edit_field, None);
+        assert!(effs.contains(&SideEffect::SaveUiConfig));
+        assert!(effs.iter().any(|e| matches!(e, SideEffect::ReloadTheme(_))));
     }
 
     #[test]

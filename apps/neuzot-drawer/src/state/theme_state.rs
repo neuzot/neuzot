@@ -1,13 +1,50 @@
+use std::fs;
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
+use neuzot_proto::{CompSettings, COMP_SETTINGS_REL_PATH};
 use crate::theme::{self, Theme, ThemeMode};
 use crate::config::UiConfig;
+
+fn comp_settings_path() -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.is_empty() {
+            return Some(PathBuf::from(xdg).join(COMP_SETTINGS_REL_PATH));
+        }
+    }
+    std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join(".config").join(COMP_SETTINGS_REL_PATH))
+}
+
+pub fn load_comp_settings() -> CompSettings {
+    let Some(path) = comp_settings_path() else {
+        return CompSettings::default();
+    };
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<CompSettings>(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_comp_settings(settings: &CompSettings) {
+    let Some(path) = comp_settings_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(settings) {
+        let _ = fs::write(&path, json);
+    }
+}
 
 pub struct ThemeState {
     pub theme: Theme,
     pub accent_override: Option<String>,
     pub system_color_scheme_dark: bool,
     pub ui_config: UiConfig,
+    pub comp_settings: CompSettings,
     pub ui_config_mtime: Option<SystemTime>,
     pub colors_css_mtime: Option<SystemTime>,
     pub last_hot_reload: Instant,
@@ -28,6 +65,7 @@ impl ThemeState {
             accent_override,
             system_color_scheme_dark,
             ui_config,
+            comp_settings: load_comp_settings(),
             ui_config_mtime,
             colors_css_mtime,
             last_hot_reload,

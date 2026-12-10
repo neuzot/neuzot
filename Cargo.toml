@@ -12,6 +12,8 @@ members = [
     "apps/neuzot-tray",
     "apps/neuzot-lock",
     "apps/neuzot-keymap",
+    "apps/neuzot-mouse",
+    "apps/neuzot-comp",
 ]
 
 [profile.release]

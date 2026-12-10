@@ -534,6 +534,7 @@ mod tests {
                 accent_override: None,
                 system_color_scheme_dark: true,
                 ui_config: UiConfig::default(),
+                comp_settings: neuzot_proto::CompSettings::default(),
                 ui_config_mtime: None,
                 colors_css_mtime: None,
                 last_hot_reload: std::time::Instant::now(),

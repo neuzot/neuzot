@@ -6,15 +6,21 @@ use crate::services::term_pty::TermSnapshot;
 pub enum SystemSubTab {
     Appearance,
     Keyboard,
+    Graphic,
 }
 
 impl SystemSubTab {
-    pub const ALL: [SystemSubTab; 2] = [SystemSubTab::Appearance, SystemSubTab::Keyboard];
+    pub const ALL: [SystemSubTab; 3] = [
+        SystemSubTab::Appearance,
+        SystemSubTab::Keyboard,
+        SystemSubTab::Graphic,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
             Self::Keyboard => "Keyboard",
+            Self::Graphic => "Graphic",
         }
     }
 }
@@ -65,6 +71,9 @@ pub struct KbdState {
     pub term_scroll: f32,
     pub term_max_scroll: f32,
     pub system_tab: SystemSubTab,
+    pub appearance_collapsed_mask: u16,
+    pub color_edit_field: Option<crate::config::UiColorField>,
+    pub color_edit_buf: String,
     pub term_snapshot: TermSnapshot,
     pub desired_term_grid: (u16, u16),
     pub term_viewport: TermViewport,
@@ -91,6 +100,9 @@ impl KbdState {
             term_scroll: 0.0,
             term_max_scroll: 0.0,
             system_tab: SystemSubTab::Appearance,
+            appearance_collapsed_mask: 0,
+            color_edit_field: None,
+            color_edit_buf: String::new(),
             term_snapshot: TermSnapshot::default(),
             desired_term_grid: (80, 24),
             term_viewport: TermViewport::default(),

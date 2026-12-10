@@ -1,3 +1,4 @@
+use crate::config::{UiColorField, UiNumField};
 use crate::renderer::{TextAlign, TextItem};
 use crate::services::qmk_service::KbdOption;
 use crate::state::DomainState;
@@ -138,7 +139,18 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
 
     match domain.kbd.system_tab {
         SystemSubTab::Appearance => {
-            draw_appearance_panel(&mut ui_frame, domain, s, ui, sub_x, sub_y, sub_w);
+            draw_appearance_panel(
+                &mut ui_frame,
+                &domain.theme,
+                &domain.drawer,
+                &mut domain.kbd,
+                s,
+                ui,
+                sub_x,
+                sub_y,
+                sub_w,
+                sub_h,
+            );
         }
         SystemSubTab::Keyboard => {
             kbd_menu_anchor = ui::term::draw_term_tab(
@@ -170,6 +182,19 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
                 sub_h,
                 glass_card_bg,
             );
+        }
+        SystemSubTab::Graphic => {
+            draw_graphic_panel(
+                &mut ui_frame,
+                &domain.theme.theme,
+                s,
+                ui,
+                sub_x,
+                sub_y,
+                sub_w,
+            );
+            domain.kbd.term_max_scroll = 0.0;
+            domain.kbd.term_scroll = 0.0;
         }
     }
 
@@ -205,321 +230,1011 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
 #[allow(clippy::too_many_arguments)]
 fn draw_appearance_panel(
     ui_frame: &mut UiFrame<'_>,
-    domain: &DomainState,
+    theme_state: &crate::state::theme_state::ThemeState,
+    drawer: &crate::state::drawer::DrawerWindowState,
+    kbd: &mut crate::state::kbd_state::KbdState,
+    s: f32,
+    ui: f32,
+    body_x: f32,
+    body_y: f32,
+    avail_w: f32,
+    body_h: f32,
+) {
+    let theme = &theme_state.theme;
+    let cfg = &theme_state.ui_config;
+    let scroll = kbd.term_scroll;
+    let collapsed_mask = kbd.appearance_collapsed_mask;
+    let color_edit_field = kbd.color_edit_field;
+    let color_edit_buf = kbd.color_edit_buf.as_str();
+    let clip_top = body_y;
+    let clip_bottom = body_y + body_h;
+    let clip = Some([clip_top, clip_bottom]);
+
+    let pad = 6.0 * s;
+    let inner_w = (avail_w - pad * 2.0).max(160.0 * s);
+    let left_x = body_x + pad;
+    let right_x = body_x + avail_w - pad;
+    let sec_fs = 11.5 * s * ui;
+    let label_fs = 12.0 * s * ui;
+    let btn_h = 26.0 * s * ui;
+    let sec_hdr_h = 24.0 * s * ui;
+    let row_step = cfg.system.row_step.clamp(24.0, 64.0) * s * ui;
+    let step_btn_w = 30.0 * s * ui;
+    let val_w = 58.0 * s * ui;
+    let hairline = if theme.is_light > 0.5 {
+        [0.0, 0.0, 0.0, 0.08]
+    } else {
+        [1.0, 1.0, 1.0, 0.08]
+    };
+
+    let row_visible = |sy: f32, h: f32| -> bool { sy >= clip_top - 1.0 && sy + h <= clip_bottom + 1.0 };
+
+    let mut cur_y = pad;
+
+    let draw_divider = |ui_frame: &mut UiFrame<'_>, cur_y: &mut f32| {
+        *cur_y += 4.0 * s;
+        let sy = body_y + *cur_y - scroll;
+        if row_visible(sy, 1.0 * s) {
+            ui_frame.surface(
+                left_x,
+                sy,
+                inner_w,
+                1.0 * s,
+                0.0,
+                0.0,
+                hairline,
+                [0.0; 4],
+                0.0,
+                0.0,
+            );
+        }
+        *cur_y += 10.0 * s;
+    };
+
+    let draw_section_header = |ui_frame: &mut UiFrame<'_>,
+                               cur_y: &mut f32,
+                               sec_idx: u8,
+                               title: &str|
+     -> bool {
+        let collapsed = (collapsed_mask & (1u16 << sec_idx)) != 0;
+        let sy = body_y + *cur_y - scroll;
+        if row_visible(sy, sec_hdr_h) {
+            let arrow = if collapsed { "▸" } else { "▾" };
+            ui_frame.texts.push(TextItem {
+                spans: Vec::new(),
+                text: format!("{arrow} {title}"),
+                left: left_x,
+                top: sy + (sec_hdr_h - sec_fs * 1.25) * 0.5,
+                width: inner_w,
+                height: sec_hdr_h,
+                font_size: sec_fs,
+                color: theme.text_accent,
+                bold: true,
+                align: TextAlign::Left,
+                clip_y: clip,
+            });
+            ui_frame.hitbox_px(
+                left_x,
+                sy,
+                inner_w,
+                sec_hdr_h,
+                ClickAction::SettingsToggleSection(sec_idx),
+            );
+        }
+        *cur_y += sec_hdr_h + 2.0 * s;
+        !collapsed
+    };
+
+    let draw_num_row = |ui_frame: &mut UiFrame<'_>, cur_y: &mut f32, field: UiNumField| {
+        let sy = body_y + *cur_y - scroll;
+        if row_visible(sy, btn_h) {
+            draw_setting_label(
+                ui_frame,
+                theme,
+                left_x,
+                sy,
+                btn_h,
+                label_fs,
+                field.label(),
+                clip,
+            );
+            ui_frame.pill_button(
+                right_x - step_btn_w,
+                sy,
+                step_btn_w,
+                btn_h,
+                "+",
+                13.0 * s * ui,
+                theme.text_primary,
+                false,
+                false,
+                true,
+                ClickAction::SettingsUiNumStep(field, 1),
+            );
+            ui_frame.texts.push(TextItem {
+                spans: Vec::new(),
+                text: field.format_value(cfg),
+                left: right_x - step_btn_w - val_w - 4.0 * s,
+                top: sy + (btn_h - 11.5 * s * ui * 1.25) * 0.5,
+                width: val_w,
+                height: btn_h,
+                font_size: 11.5 * s * ui,
+                color: theme.text_primary,
+                bold: true,
+                align: TextAlign::Center,
+                clip_y: clip,
+            });
+            ui_frame.pill_button(
+                right_x - step_btn_w * 2.0 - val_w - 8.0 * s,
+                sy,
+                step_btn_w,
+                btn_h,
+                "−",
+                13.0 * s * ui,
+                theme.text_primary,
+                false,
+                false,
+                true,
+                ClickAction::SettingsUiNumStep(field, -1),
+            );
+        }
+        *cur_y += row_step;
+    };
+
+    let draw_color_row = |ui_frame: &mut UiFrame<'_>, cur_y: &mut f32, field: UiColorField| {
+        let sy = body_y + *cur_y - scroll;
+        if row_visible(sy, btn_h) {
+            draw_setting_label(
+                ui_frame,
+                theme,
+                left_x,
+                sy,
+                btn_h,
+                label_fs,
+                field.label(),
+                clip,
+            );
+            let editing = color_edit_field == Some(field);
+            let raw_str = if editing {
+                color_edit_buf
+            } else {
+                field.get(cfg)
+            };
+            let parsed = theme::parse_css_color(raw_str.trim());
+            let swatch_sz = 18.0 * s * ui;
+            let swatch_y = sy + (btn_h - swatch_sz) * 0.5;
+
+            if editing {
+                let act_w = 26.0 * s * ui;
+                let gap = 4.0 * s;
+                let box_w = (inner_w - 138.0 * s * ui - act_w * 2.0 - swatch_sz - gap * 3.0)
+                    .clamp(110.0 * s * ui, 220.0 * s * ui);
+                let cancel_x = right_x - act_w;
+                let save_x = cancel_x - gap - act_w;
+                let box_x = save_x - gap - box_w;
+                let swatch_x = box_x - gap - swatch_sz;
+
+                let swatch_col = parsed
+                    .map(|(r, g, b, a)| theme::srgb_hex_to_linear(r, g, b, a.max(0.25)))
+                    .unwrap_or(theme.danger);
+                ui_frame.surface(
+                    swatch_x,
+                    swatch_y,
+                    swatch_sz,
+                    swatch_sz,
+                    swatch_sz * 0.3,
+                    1.0 * s,
+                    swatch_col,
+                    theme.hairline_border,
+                    0.0,
+                    0.0,
+                );
+
+                let border_col = if parsed.is_some() {
+                    theme.accent
+                } else {
+                    theme.danger
+                };
+                let inp_fill = if theme.is_light > 0.5 {
+                    theme.bg_base
+                } else {
+                    theme::srgb_hex_to_linear(0x28, 0x28, 0x2C, 0.85)
+                };
+                ui_frame.surface(
+                    box_x,
+                    sy,
+                    box_w,
+                    btn_h,
+                    ui_frame.radius_sm,
+                    1.5 * s,
+                    inp_fill,
+                    border_col,
+                    0.35,
+                    0.0,
+                );
+                let disp = format!("{color_edit_buf}|");
+                ui_frame.texts.push(TextItem {
+                    spans: Vec::new(),
+                    text: disp,
+                    left: box_x + 7.0 * s,
+                    top: sy + (btn_h - 10.5 * s * ui * 1.25) * 0.5,
+                    width: (box_w - 14.0 * s).max(20.0 * s),
+                    height: btn_h,
+                    font_size: 10.5 * s * ui,
+                    color: theme.text_primary,
+                    bold: false,
+                    align: TextAlign::Left,
+                    clip_y: clip,
+                });
+
+                ui_frame.pill_button(
+                    save_x,
+                    sy,
+                    act_w,
+                    btn_h,
+                    "✓",
+                    11.5 * s * ui,
+                    if parsed.is_some() {
+                        theme.text_accent
+                    } else {
+                        theme.text_secondary
+                    },
+                    parsed.is_some(),
+                    false,
+                    true,
+                    ClickAction::SettingsUiColorCommit,
+                );
+                ui_frame.pill_button(
+                    cancel_x,
+                    sy,
+                    act_w,
+                    btn_h,
+                    "✕",
+                    11.0 * s * ui,
+                    theme.text_secondary,
+                    false,
+                    false,
+                    true,
+                    ClickAction::SettingsUiColorCancel,
+                );
+            } else {
+                let val_btn_w = (inner_w - 150.0 * s * ui - swatch_sz - 6.0 * s)
+                    .clamp(120.0 * s * ui, 210.0 * s * ui);
+                let val_btn_x = right_x - val_btn_w;
+                let swatch_x = val_btn_x - 6.0 * s - swatch_sz;
+
+                let swatch_col = parsed
+                    .map(|(r, g, b, a)| theme::srgb_hex_to_linear(r, g, b, a.max(0.25)))
+                    .unwrap_or(theme.bg_elevated);
+                ui_frame.surface(
+                    swatch_x,
+                    swatch_y,
+                    swatch_sz,
+                    swatch_sz,
+                    swatch_sz * 0.3,
+                    1.0 * s,
+                    swatch_col,
+                    theme.hairline_border,
+                    0.0,
+                    0.0,
+                );
+                ui_frame.hitbox_px(
+                    swatch_x,
+                    swatch_y,
+                    swatch_sz,
+                    swatch_sz,
+                    ClickAction::SettingsUiColorFocus(field),
+                );
+                ui_frame.pill_button(
+                    val_btn_x,
+                    sy,
+                    val_btn_w,
+                    btn_h,
+                    raw_str,
+                    10.5 * s * ui,
+                    theme.text_primary,
+                    false,
+                    false,
+                    true,
+                    ClickAction::SettingsUiColorFocus(field),
+                );
+            }
+        }
+        *cur_y += row_step;
+    };
+
+    // ── 1. Theme & Color ──
+    if draw_section_header(ui_frame, &mut cur_y, 0, "Theme & Color") {
+        // Row: Color Scheme + Matugen Sync
+        let sy = body_y + cur_y - scroll;
+        if row_visible(sy, btn_h) {
+            draw_setting_label(ui_frame, theme, left_x, sy, btn_h, label_fs, "Color Scheme", clip);
+            let matugen_w = 88.0 * s * ui;
+            let scheme_w = 84.0 * s * ui;
+            let scheme_label = if theme.is_light > 0.5 { "Light" } else { "Dark" };
+            ui_frame.pill_button(
+                right_x - matugen_w - scheme_w - 6.0 * s,
+                sy,
+                scheme_w,
+                btn_h,
+                scheme_label,
+                11.0 * s * ui,
+                theme.text_primary,
+                true,
+                false,
+                true,
+                ClickAction::SettingsToggleColorScheme,
+            );
+            ui_frame.pill_button(
+                right_x - matugen_w,
+                sy,
+                matugen_w,
+                btn_h,
+                "Matugen",
+                11.0 * s * ui,
+                theme.text_secondary,
+                false,
+                false,
+                true,
+                ClickAction::SettingsSyncMatugen,
+            );
+        }
+        cur_y += row_step;
+
+        // Row: Accent Color swatches
+        let sy = body_y + cur_y - scroll;
+        if row_visible(sy, btn_h) {
+            draw_setting_label(ui_frame, theme, left_x, sy, btn_h, label_fs, "Accent", clip);
+            let chip_count = theme::ACCENT_PRESETS.len();
+            let chip_gap = 6.0 * s;
+            let chip_w = 24.0 * s * ui;
+            let chips_total_w = (chip_count as f32) * chip_w
+                + ((chip_count.saturating_sub(1)) as f32) * chip_gap;
+            let chip_start_x = right_x - chips_total_w;
+            for (i, &(hex, r, g, b)) in theme::ACCENT_PRESETS.iter().enumerate() {
+                let cx = chip_start_x + (i as f32) * (chip_w + chip_gap);
+                let is_cur = theme_state.accent_override.as_deref() == Some(hex);
+                let chip_col = theme::srgb_hex_to_linear(r, g, b, 1.0);
+                let border = if is_cur {
+                    [1.0, 1.0, 1.0, 0.9]
+                } else {
+                    theme.hairline_border
+                };
+                ui_frame.surface(
+                    cx,
+                    sy + (btn_h - chip_w) * 0.5,
+                    chip_w,
+                    chip_w,
+                    chip_w * 0.5,
+                    if is_cur { 2.0 * s } else { 1.0 * s },
+                    chip_col,
+                    border,
+                    0.0,
+                    0.0,
+                );
+                ui_frame.hitbox_px(
+                    cx,
+                    sy + (btn_h - chip_w) * 0.5,
+                    chip_w,
+                    chip_w,
+                    ClickAction::SettingsAccent(i),
+                );
+            }
+        }
+        cur_y += row_step;
+
+        // Row: Use Custom Colors toggle
+        let sy = body_y + cur_y - scroll;
+        if row_visible(sy, btn_h) {
+            draw_setting_label(
+                ui_frame,
+                theme,
+                left_x,
+                sy,
+                btn_h,
+                label_fs,
+                "Use Custom Colors",
+                clip,
+            );
+            let toggle_w = 88.0 * s * ui;
+            let on = cfg.colors.use_custom_colors;
+            ui_frame.pill_button(
+                right_x - toggle_w,
+                sy,
+                toggle_w,
+                btn_h,
+                if on { "ON" } else { "OFF" },
+                11.0 * s * ui,
+                if on { theme.text_accent } else { theme.text_secondary },
+                on,
+                false,
+                true,
+                ClickAction::SettingsToggleCustomColors,
+            );
+        }
+        cur_y += row_step;
+    }
+
+    draw_divider(ui_frame, &mut cur_y);
+
+    // ── 2. Opacity ──
+    if draw_section_header(ui_frame, &mut cur_y, 1, "Opacity") {
+        for &field in UiNumField::OPACITY_FIELDS {
+            draw_num_row(ui_frame, &mut cur_y, field);
+        }
+    }
+
+    draw_divider(ui_frame, &mut cur_y);
+
+    // ── 3. Typography & Icons ──
+    if draw_section_header(ui_frame, &mut cur_y, 2, "Typography & Icons") {
+        // UI Font Size
+        let sy = body_y + cur_y - scroll;
+        if row_visible(sy, btn_h) {
+            draw_setting_label(ui_frame, theme, left_x, sy, btn_h, label_fs, "UI Font Size", clip);
+            ui_frame.pill_button(
+                right_x - step_btn_w,
+                sy,
+                step_btn_w,
+                btn_h,
+                "+",
+                13.0 * s * ui,
+                theme.text_primary,
+                false,
+                false,
+                true,
+                ClickAction::SettingsFontInc,
+            );
+            ui_frame.texts.push(TextItem {
+                spans: Vec::new(),
+                text: format!("{:.0}px", drawer.font_size),
+                left: right_x - step_btn_w - val_w - 4.0 * s,
+                top: sy + (btn_h - 11.5 * s * ui * 1.25) * 0.5,
+                width: val_w,
+                height: btn_h,
+                font_size: 11.5 * s * ui,
+                color: theme.text_primary,
+                bold: true,
+                align: TextAlign::Center,
+                clip_y: clip,
+            });
+            ui_frame.pill_button(
+                right_x - step_btn_w * 2.0 - val_w - 8.0 * s,
+                sy,
+                step_btn_w,
+                btn_h,
+                "−",
+                13.0 * s * ui,
+                theme.text_primary,
+                false,
+                false,
+                true,
+                ClickAction::SettingsFontDec,
+            );
+        }
+        cur_y += row_step;
+
+        // Icon Theme
+        let sy = body_y + cur_y - scroll;
+        if row_visible(sy, btn_h) {
+            draw_setting_label(ui_frame, theme, left_x, sy, btn_h, label_fs, "Icon Theme", clip);
+            let icon_btn_w = 136.0 * s * ui;
+            let icon_theme_label = if theme.icon_theme.is_empty() {
+                "Auto"
+            } else {
+                theme.icon_theme.as_str()
+            };
+            ui_frame.pill_button(
+                right_x - icon_btn_w,
+                sy,
+                icon_btn_w,
+                btn_h,
+                icon_theme_label,
+                11.0 * s * ui,
+                theme.text_primary,
+                false,
+                false,
+                true,
+                ClickAction::SettingsCycleIconTheme,
+            );
+        }
+        cur_y += row_step;
+
+        // Icon Size
+        let sy = body_y + cur_y - scroll;
+        if row_visible(sy, btn_h) {
+            draw_setting_label(ui_frame, theme, left_x, sy, btn_h, label_fs, "Icon Size", clip);
+            ui_frame.pill_button(
+                right_x - step_btn_w,
+                sy,
+                step_btn_w,
+                btn_h,
+                "+",
+                13.0 * s * ui,
+                theme.text_primary,
+                false,
+                false,
+                true,
+                ClickAction::SettingsIconSizeInc,
+            );
+            ui_frame.texts.push(TextItem {
+                spans: Vec::new(),
+                text: format!("{:.0}px", theme.icon_size),
+                left: right_x - step_btn_w - val_w - 4.0 * s,
+                top: sy + (btn_h - 11.5 * s * ui * 1.25) * 0.5,
+                width: val_w,
+                height: btn_h,
+                font_size: 11.5 * s * ui,
+                color: theme.text_primary,
+                bold: true,
+                align: TextAlign::Center,
+                clip_y: clip,
+            });
+            ui_frame.pill_button(
+                right_x - step_btn_w * 2.0 - val_w - 8.0 * s,
+                sy,
+                step_btn_w,
+                btn_h,
+                "−",
+                13.0 * s * ui,
+                theme.text_primary,
+                false,
+                false,
+                true,
+                ClickAction::SettingsIconSizeDec,
+            );
+        }
+        cur_y += row_step;
+
+        // Open ui.json
+        let sy = body_y + cur_y - scroll;
+        if row_visible(sy, btn_h) {
+            draw_setting_label(ui_frame, theme, left_x, sy, btn_h, label_fs, "Config File", clip);
+            let cfg_btn_w = 112.0 * s * ui;
+            ui_frame.pill_button(
+                right_x - cfg_btn_w,
+                sy,
+                cfg_btn_w,
+                btn_h,
+                "ui.json 열기",
+                11.0 * s * ui,
+                theme.text_accent,
+                false,
+                false,
+                true,
+                ClickAction::SettingsOpenConfig,
+            );
+        }
+        cur_y += row_step;
+    }
+
+    draw_divider(ui_frame, &mut cur_y);
+
+    // ── 4. Drawer & Header ──
+    if draw_section_header(ui_frame, &mut cur_y, 3, "Drawer & Header") {
+        for &field in UiNumField::DRAWER_FIELDS {
+            draw_num_row(ui_frame, &mut cur_y, field);
+        }
+    }
+
+    draw_divider(ui_frame, &mut cur_y);
+
+    // ── 5. Chat & Input ──
+    if draw_section_header(ui_frame, &mut cur_y, 4, "Chat & Input") {
+        for &field in UiNumField::CHAT_FIELDS {
+            draw_num_row(ui_frame, &mut cur_y, field);
+        }
+    }
+
+    draw_divider(ui_frame, &mut cur_y);
+
+    // ── 6. AI Hero ──
+    if draw_section_header(ui_frame, &mut cur_y, 5, "AI Hero") {
+        // Loop refresh toggle
+        let sy = body_y + cur_y - scroll;
+        if row_visible(sy, btn_h) {
+            draw_setting_label(
+                ui_frame,
+                theme,
+                left_x,
+                sy,
+                btn_h,
+                label_fs,
+                "Loop Refresh",
+                clip,
+            );
+            let loop_on = cfg.ai_hero_loop_refresh;
+            let toggle_w = 88.0 * s * ui;
+            ui_frame.pill_button(
+                right_x - toggle_w,
+                sy,
+                toggle_w,
+                btn_h,
+                if loop_on { "ON" } else { "OFF" },
+                11.0 * s * ui,
+                if loop_on {
+                    theme.text_accent
+                } else {
+                    theme.text_secondary
+                },
+                loop_on,
+                false,
+                true,
+                ClickAction::SettingsToggleHeroLoop,
+            );
+        }
+        cur_y += row_step;
+
+        // Add / Edit word input row
+        let sy = body_y + cur_y - scroll;
+        if row_visible(sy, btn_h) {
+            let save_w = 56.0 * s * ui;
+            let inp_w = (inner_w - save_w - 6.0 * s).max(100.0 * s);
+            let focused_inp = drawer.settings_word_focused;
+            let editing_idx = drawer.settings_word_editing;
+            let inp_fill = if theme.is_light > 0.5 {
+                theme.bg_base
+            } else {
+                theme::srgb_hex_to_linear(0x28, 0x28, 0x2C, 0.85)
+            };
+            ui_frame.surface(
+                left_x,
+                sy,
+                inp_w,
+                btn_h,
+                ui_frame.radius_sm,
+                if focused_inp { 1.5 * s } else { 1.0 * s },
+                inp_fill,
+                if focused_inp {
+                    theme.accent
+                } else {
+                    theme.hairline_border
+                },
+                if focused_inp { 0.35 } else { 0.0 },
+                0.0,
+            );
+            let (inp_disp, inp_col) = if drawer.settings_word_input.is_empty() {
+                (
+                    if focused_inp {
+                        "| 문구 입력 후 Enter...".to_string()
+                    } else {
+                        "새 히어로 문구 입력...".to_string()
+                    },
+                    theme.text_secondary,
+                )
+            } else if focused_inp {
+                (format!("{}|", drawer.settings_word_input), theme.text_primary)
+            } else {
+                (drawer.settings_word_input.clone(), theme.text_primary)
+            };
+            ui_frame.texts.push(TextItem {
+                spans: Vec::new(),
+                text: inp_disp,
+                left: left_x + 8.0 * s,
+                top: sy + (btn_h - 11.0 * s * ui * 1.25) * 0.5,
+                width: (inp_w - 16.0 * s).max(20.0 * s),
+                height: btn_h,
+                font_size: 11.0 * s * ui,
+                color: inp_col,
+                bold: false,
+                align: TextAlign::Left,
+                clip_y: clip,
+            });
+            ui_frame.hitbox_px(
+                left_x,
+                sy,
+                inp_w,
+                btn_h,
+                ClickAction::SettingsWordFocusInput,
+            );
+            ui_frame.pill_button(
+                right_x - save_w,
+                sy,
+                save_w,
+                btn_h,
+                if editing_idx.is_some() { "수정" } else { "추가" },
+                11.0 * s * ui,
+                theme.text_accent,
+                true,
+                false,
+                true,
+                ClickAction::SettingsWordSave,
+            );
+        }
+        cur_y += row_step;
+
+        // Existing hero words list
+        for (idx, word) in cfg.ai_hero_words.iter().enumerate() {
+            let sy = body_y + cur_y - scroll;
+            if row_visible(sy, btn_h) {
+                let del_w = 26.0 * s * ui;
+                let edit_w = 42.0 * s * ui;
+                let text_w = (inner_w - del_w - edit_w - 12.0 * s).max(60.0 * s);
+                ui_frame.texts.push(TextItem {
+                    spans: Vec::new(),
+                    text: word.clone(),
+                    left: left_x + 4.0 * s,
+                    top: sy + (btn_h - 11.0 * s * ui * 1.25) * 0.5,
+                    width: text_w,
+                    height: btn_h,
+                    font_size: 11.0 * s * ui,
+                    color: if drawer.settings_word_editing == Some(idx) {
+                        theme.text_accent
+                    } else {
+                        theme.text_primary
+                    },
+                    bold: drawer.settings_word_editing == Some(idx),
+                    align: TextAlign::Left,
+                    clip_y: clip,
+                });
+                ui_frame.pill_button(
+                    right_x - del_w - edit_w - 4.0 * s,
+                    sy,
+                    edit_w,
+                    btn_h,
+                    "편집",
+                    10.5 * s * ui,
+                    theme.text_secondary,
+                    false,
+                    false,
+                    true,
+                    ClickAction::SettingsWordEdit(idx),
+                );
+                ui_frame.pill_button(
+                    right_x - del_w,
+                    sy,
+                    del_w,
+                    btn_h,
+                    "✕",
+                    10.5 * s * ui,
+                    theme.text_danger,
+                    false,
+                    false,
+                    true,
+                    ClickAction::SettingsWordDelete(idx),
+                );
+            }
+            cur_y += row_step;
+        }
+    }
+
+    draw_divider(ui_frame, &mut cur_y);
+
+    // ── 7. Custom Colors ──
+    if draw_section_header(ui_frame, &mut cur_y, 6, "Custom Colors") {
+        for &field in UiColorField::THEME_FIELDS {
+            draw_color_row(ui_frame, &mut cur_y, field);
+        }
+    }
+
+    draw_divider(ui_frame, &mut cur_y);
+
+    // ── 8. Keymap ──
+    if draw_section_header(ui_frame, &mut cur_y, 7, "Keymap") {
+        for &field in UiNumField::KEYMAP_FIELDS {
+            draw_num_row(ui_frame, &mut cur_y, field);
+        }
+        for &field in UiColorField::KEYMAP_FIELDS {
+            draw_color_row(ui_frame, &mut cur_y, field);
+        }
+    }
+
+    draw_divider(ui_frame, &mut cur_y);
+
+    // ── 9. System Layout ──
+    if draw_section_header(ui_frame, &mut cur_y, 8, "System Layout") {
+        for &field in UiNumField::SYSTEM_FIELDS {
+            draw_num_row(ui_frame, &mut cur_y, field);
+        }
+    }
+
+    draw_divider(ui_frame, &mut cur_y);
+
+    // ── 10. Window & Compositor (neuzot-comp via ~/.config/neuzot/comp.json) ──
+    if draw_section_header(ui_frame, &mut cur_y, 9, "Window & Compositor") {
+        let comp = &theme_state.comp_settings;
+
+        // Row: Window Decoration (SSD Borderless / CSD Titlebar / Auto)
+        let sy = body_y + cur_y - scroll;
+        if row_visible(sy, btn_h) {
+            draw_setting_label(ui_frame, theme, left_x, sy, btn_h, label_fs, "Titlebar", clip);
+            let deco_w = 132.0 * s * ui;
+            let deco_label = match comp.decoration_mode {
+                neuzot_proto::WindowDecorationMode::ServerSide => "Borderless (SSD)",
+                neuzot_proto::WindowDecorationMode::ClientSide => "App Bar (CSD)",
+                neuzot_proto::WindowDecorationMode::Auto => "Auto",
+            };
+            ui_frame.pill_button(
+                right_x - deco_w,
+                sy,
+                deco_w,
+                btn_h,
+                deco_label,
+                11.0 * s * ui,
+                theme.text_primary,
+                true,
+                false,
+                true,
+                ClickAction::SettingsCompCycleDecoration,
+            );
+        }
+        cur_y += row_step;
+
+        // Row: Default Tiling Layout
+        let sy = body_y + cur_y - scroll;
+        if row_visible(sy, btn_h) {
+            draw_setting_label(ui_frame, theme, left_x, sy, btn_h, label_fs, "Layout", clip);
+            let lay_w = 112.0 * s * ui;
+            let lay_label = match comp.default_layout {
+                neuzot_proto::CompLayoutMode::CenterTile => "Center Tile",
+                neuzot_proto::CompLayoutMode::Tile => "Tile",
+                neuzot_proto::CompLayoutMode::Scroller => "Scroller",
+            };
+            ui_frame.pill_button(
+                right_x - lay_w,
+                sy,
+                lay_w,
+                btn_h,
+                lay_label,
+                11.0 * s * ui,
+                theme.text_primary,
+                false,
+                false,
+                true,
+                ClickAction::SettingsCompCycleLayout,
+            );
+        }
+        cur_y += row_step;
+
+        // Row: Window Gaps (- / Npx / +)
+        let sy = body_y + cur_y - scroll;
+        if row_visible(sy, btn_h) {
+            draw_setting_label(ui_frame, theme, left_x, sy, btn_h, label_fs, "Window Gap", clip);
+            let plus_x = right_x - step_btn_w;
+            let val_x = plus_x - val_w - 4.0 * s;
+            let minus_x = val_x - step_btn_w - 4.0 * s;
+            ui_frame.pill_button(
+                plus_x,
+                sy,
+                step_btn_w,
+                btn_h,
+                "+",
+                12.0 * s * ui,
+                theme.text_primary,
+                false,
+                false,
+                true,
+                ClickAction::SettingsCompGapStep(2),
+            );
+            ui_frame.texts.push(TextItem {
+                spans: Vec::new(),
+                text: format!("{}px", comp.gap_inner),
+                left: val_x,
+                top: sy + (btn_h - label_fs * 1.25) * 0.5,
+                width: val_w,
+                height: btn_h,
+                font_size: label_fs,
+                color: theme.text_secondary,
+                bold: false,
+                align: TextAlign::Center,
+                clip_y: clip,
+            });
+            ui_frame.pill_button(
+                minus_x,
+                sy,
+                step_btn_w,
+                btn_h,
+                "-",
+                12.0 * s * ui,
+                theme.text_primary,
+                false,
+                false,
+                true,
+                ClickAction::SettingsCompGapStep(-2),
+            );
+        }
+        cur_y += row_step;
+
+        // Row: Background Blur
+        let sy = body_y + cur_y - scroll;
+        if row_visible(sy, btn_h) {
+            draw_setting_label(ui_frame, theme, left_x, sy, btn_h, label_fs, "Glass Blur", clip);
+            let blur_w = 72.0 * s * ui;
+            let blur_label = if comp.blur_enabled { "On" } else { "Off" };
+            ui_frame.pill_button(
+                right_x - blur_w,
+                sy,
+                blur_w,
+                btn_h,
+                blur_label,
+                11.0 * s * ui,
+                theme.text_primary,
+                comp.blur_enabled,
+                false,
+                true,
+                ClickAction::SettingsCompToggleBlur,
+            );
+        }
+        cur_y += row_step;
+    }
+
+    let content_h = cur_y + pad;
+    kbd.term_max_scroll = (content_h - body_h).max(0.0);
+    if kbd.term_scroll > kbd.term_max_scroll {
+        kbd.term_scroll = kbd.term_max_scroll;
+    }
+
+    if kbd.term_max_scroll > 1.0 {
+        let total = content_h.max(1.0) as usize;
+        let visible = body_h.max(1.0) as usize;
+        let offset = kbd.term_scroll as usize;
+        ui_frame.scroll_indicator(
+            body_x + avail_w + (6.0 * s),
+            body_y,
+            body_h,
+            total,
+            visible,
+            offset,
+        );
+    }
+}
+
+fn draw_graphic_panel(
+    ui_frame: &mut UiFrame<'_>,
+    theme: &theme::Theme,
     s: f32,
     ui: f32,
     body_x: f32,
     body_y: f32,
     avail_w: f32,
 ) {
-    let theme = &domain.theme.theme;
-    let cfg = &domain.theme.ui_config;
-    let pad = 6.0 * s;
-    let inner_w = (avail_w - pad * 2.0).max(160.0 * s);
-    let sec_fs = 11.5 * s * ui;
-    let label_fs = 12.0 * s * ui;
-    let btn_h = 26.0 * s * ui;
-    let row_step = cfg.system.row_step.clamp(24.0, 64.0) * s * ui;
-    let hairline = if theme.is_light > 0.5 {
-        [0.0, 0.0, 0.0, 0.08]
-    } else {
-        [1.0, 1.0, 1.0, 0.08]
-    };
-    let mut cur_y = body_y;
+    let pad = 8.0 * s;
+    let x = body_x + pad;
+    let w = (avail_w - pad * 2.0).max(160.0 * s);
+    let title_fs = 12.5 * s * ui;
+    let row_fs = 11.5 * s * ui;
+    let mut y = body_y + pad;
 
-    // ── 1. Theme & Color ──
-    let theme_card_h = pad + 24.0 * s * ui + row_step * 3.0;
-    let mut ry = cur_y + pad;
     ui_frame.texts.push(TextItem {
         spans: Vec::new(),
-        text: "Theme & Color".to_string(),
-        left: body_x + pad,
-        top: ry,
-        width: inner_w,
-        height: 20.0 * s * ui,
-        font_size: sec_fs,
-        color: theme.text_accent,
+        text: "Graphics & Shaders".to_string(),
+        left: x,
+        top: y,
+        width: w,
+        height: 22.0 * s * ui,
+        font_size: title_fs,
+        color: theme.text_primary,
         bold: true,
         align: TextAlign::Left,
         clip_y: None,
     });
-    ry += 22.0 * s * ui;
+    y += 28.0 * s * ui;
 
-    // Row 1: Color Scheme + Matugen Sync
-    draw_setting_label(ui_frame, theme, body_x + pad, ry, btn_h, label_fs, "Color Scheme");
-    let matugen_w = 88.0 * s * ui;
-    let scheme_w = 84.0 * s * ui;
-    let scheme_label = if theme.is_light > 0.5 { "Light" } else { "Dark" };
-    ui_frame.pill_button(
-        body_x + avail_w - pad - matugen_w - scheme_w - 6.0 * s,
-        ry,
-        scheme_w,
-        btn_h,
-        scheme_label,
-        11.0 * s * ui,
-        theme.text_primary,
-        true,
-        false,
-        true,
-        ClickAction::SettingsToggleColorScheme,
-    );
-    ui_frame.pill_button(
-        body_x + avail_w - pad - matugen_w,
-        ry,
-        matugen_w,
-        btn_h,
-        "Matugen",
-        11.0 * s * ui,
-        theme.text_secondary,
-        false,
-        false,
-        true,
-        ClickAction::SettingsSyncMatugen,
-    );
-    ry += row_step;
+    let rows = [
+        ("Compositor", "MangoWC (scenefx GLES2) / neuzot-comp (Smithay GLES2)"),
+        ("UI Toolkit", "neuzot-ui (wgpu / Vulkan + glyphon)"),
+        ("Post-Process", "Dual Kawase Blur · (Global Shaders: Coming Soon)"),
+    ];
 
-    // Row 2: Accent Color swatches
-    draw_setting_label(ui_frame, theme, body_x + pad, ry, btn_h, label_fs, "Accent");
-    let chip_count = theme::ACCENT_PRESETS.len();
-    let chip_gap = 6.0 * s;
-    let chip_w = 24.0 * s * ui;
-    let chips_total_w = (chip_count as f32) * chip_w + ((chip_count.saturating_sub(1)) as f32) * chip_gap;
-    let chip_start_x = body_x + avail_w - pad - chips_total_w;
-    for (i, &(hex, r, g, b)) in theme::ACCENT_PRESETS.iter().enumerate() {
-        let cx = chip_start_x + (i as f32) * (chip_w + chip_gap);
-        let is_cur = domain.theme.accent_override.as_deref() == Some(hex);
-        let chip_col = theme::srgb_hex_to_linear(r, g, b, 1.0);
-        let border = if is_cur {
-            [1.0, 1.0, 1.0, 0.9]
-        } else {
-            theme.hairline_border
-        };
-        ui_frame.surface(
-            cx,
-            ry + (btn_h - chip_w) * 0.5,
-            chip_w,
-            chip_w,
-            chip_w * 0.5,
-            if is_cur { 2.0 * s } else { 1.0 * s },
-            chip_col,
-            border,
-            0.0,
-            0.0,
-        );
-        ui_frame.hitbox_px(
-            cx,
-            ry + (btn_h - chip_w) * 0.5,
-            chip_w,
-            chip_w,
-            ClickAction::SettingsAccent(i),
-        );
+    for (label, value) in rows {
+        ui_frame.texts.push(TextItem {
+            spans: Vec::new(),
+            text: format!("{label}:  {value}"),
+            left: x,
+            top: y,
+            width: w,
+            height: 20.0 * s * ui,
+            font_size: row_fs,
+            color: theme.text_secondary,
+            bold: false,
+            align: TextAlign::Left,
+            clip_y: None,
+        });
+        y += 24.0 * s * ui;
     }
-    ry += row_step;
-
-    // Row 3: Background Opacity (drawer_bg_alpha)
-    draw_setting_label(ui_frame, theme, body_x + pad, ry, btn_h, label_fs, "Background Opacity");
-    let step_btn_w = 32.0 * s * ui;
-    let val_w = 54.0 * s * ui;
-    let right_x = body_x + avail_w - pad;
-    ui_frame.pill_button(
-        right_x - step_btn_w,
-        ry,
-        step_btn_w,
-        btn_h,
-        "+",
-        13.0 * s * ui,
-        theme.text_primary,
-        false,
-        false,
-        true,
-        ClickAction::SettingsBgAlphaInc,
-    );
-    ui_frame.texts.push(TextItem {
-        spans: Vec::new(),
-        text: format!("{}%", (cfg.drawer_bg_alpha * 100.0).round() as i32),
-        left: right_x - step_btn_w - val_w - 4.0 * s,
-        top: ry + (btn_h - 11.5 * s * ui * 1.25) * 0.5,
-        width: val_w,
-        height: btn_h,
-        font_size: 11.5 * s * ui,
-        color: theme.text_primary,
-        bold: true,
-        align: TextAlign::Center,
-        clip_y: None,
-    });
-    ui_frame.pill_button(
-        right_x - step_btn_w * 2.0 - val_w - 8.0 * s,
-        ry,
-        step_btn_w,
-        btn_h,
-        "−",
-        13.0 * s * ui,
-        theme.text_primary,
-        false,
-        false,
-        true,
-        ClickAction::SettingsBgAlphaDec,
-    );
-
-    cur_y += theme_card_h + 6.0 * s;
-    ui_frame.surface(
-        body_x + pad,
-        cur_y,
-        inner_w,
-        1.0 * s,
-        0.0,
-        0.0,
-        hairline,
-        [0.0; 4],
-        0.0,
-        0.0,
-    );
-    cur_y += 10.0 * s;
-
-    // ── 2. Typography & Icons ──
-    let mut ty = cur_y + pad;
-    ui_frame.texts.push(TextItem {
-        spans: Vec::new(),
-        text: "Typography & Icons".to_string(),
-        left: body_x + pad,
-        top: ty,
-        width: inner_w,
-        height: 20.0 * s * ui,
-        font_size: sec_fs,
-        color: theme.text_accent,
-        bold: true,
-        align: TextAlign::Left,
-        clip_y: None,
-    });
-    ty += 22.0 * s * ui;
-
-    // UI Font Size
-    draw_setting_label(ui_frame, theme, body_x + pad, ty, btn_h, label_fs, "UI Font Size");
-    ui_frame.pill_button(
-        right_x - step_btn_w,
-        ty,
-        step_btn_w,
-        btn_h,
-        "+",
-        13.0 * s * ui,
-        theme.text_primary,
-        false,
-        false,
-        true,
-        ClickAction::SettingsFontInc,
-    );
-    ui_frame.texts.push(TextItem {
-        spans: Vec::new(),
-        text: format!("{:.0}px", domain.drawer.font_size),
-        left: right_x - step_btn_w - val_w - 4.0 * s,
-        top: ty + (btn_h - 11.5 * s * ui * 1.25) * 0.5,
-        width: val_w,
-        height: btn_h,
-        font_size: 11.5 * s * ui,
-        color: theme.text_primary,
-        bold: true,
-        align: TextAlign::Center,
-        clip_y: None,
-    });
-    ui_frame.pill_button(
-        right_x - step_btn_w * 2.0 - val_w - 8.0 * s,
-        ty,
-        step_btn_w,
-        btn_h,
-        "−",
-        13.0 * s * ui,
-        theme.text_primary,
-        false,
-        false,
-        true,
-        ClickAction::SettingsFontDec,
-    );
-    ty += row_step;
-
-    // Icon Theme
-    draw_setting_label(ui_frame, theme, body_x + pad, ty, btn_h, label_fs, "Icon Theme");
-    let icon_btn_w = 136.0 * s * ui;
-    let icon_theme_label = if theme.icon_theme.is_empty() {
-        "Auto"
-    } else {
-        theme.icon_theme.as_str()
-    };
-    ui_frame.pill_button(
-        right_x - icon_btn_w,
-        ty,
-        icon_btn_w,
-        btn_h,
-        icon_theme_label,
-        11.0 * s * ui,
-        theme.text_primary,
-        false,
-        false,
-        true,
-        ClickAction::SettingsCycleIconTheme,
-    );
-    ty += row_step;
-
-    // Icon Size
-    draw_setting_label(ui_frame, theme, body_x + pad, ty, btn_h, label_fs, "Icon Size");
-    ui_frame.pill_button(
-        right_x - step_btn_w,
-        ty,
-        step_btn_w,
-        btn_h,
-        "+",
-        13.0 * s * ui,
-        theme.text_primary,
-        false,
-        false,
-        true,
-        ClickAction::SettingsIconSizeInc,
-    );
-    ui_frame.texts.push(TextItem {
-        spans: Vec::new(),
-        text: format!("{:.0}px", theme.icon_size),
-        left: right_x - step_btn_w - val_w - 4.0 * s,
-        top: ty + (btn_h - 11.5 * s * ui * 1.25) * 0.5,
-        width: val_w,
-        height: btn_h,
-        font_size: 11.5 * s * ui,
-        color: theme.text_primary,
-        bold: true,
-        align: TextAlign::Center,
-        clip_y: None,
-    });
-    ui_frame.pill_button(
-        right_x - step_btn_w * 2.0 - val_w - 8.0 * s,
-        ty,
-        step_btn_w,
-        btn_h,
-        "−",
-        13.0 * s * ui,
-        theme.text_primary,
-        false,
-        false,
-        true,
-        ClickAction::SettingsIconSizeDec,
-    );
-    ty += row_step;
-
-    // Open ui.json
-    draw_setting_label(ui_frame, theme, body_x + pad, ty, btn_h, label_fs, "Config File");
-    let cfg_btn_w = 112.0 * s * ui;
-    ui_frame.pill_button(
-        right_x - cfg_btn_w,
-        ty,
-        cfg_btn_w,
-        btn_h,
-        "ui.json 열기",
-        11.0 * s * ui,
-        theme.text_accent,
-        false,
-        false,
-        true,
-        ClickAction::SettingsOpenConfig,
-    );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_setting_label(
     ui_frame: &mut UiFrame<'_>,
     theme: &theme::Theme,
@@ -528,6 +1243,7 @@ fn draw_setting_label(
     h: f32,
     fs: f32,
     text: &str,
+    clip_y: Option<[f32; 2]>,
 ) {
     ui_frame.texts.push(TextItem {
         spans: Vec::new(),
@@ -540,6 +1256,6 @@ fn draw_setting_label(
         color: theme.text_primary,
         bold: false,
         align: TextAlign::Left,
-        clip_y: None,
+        clip_y,
     });
 }
