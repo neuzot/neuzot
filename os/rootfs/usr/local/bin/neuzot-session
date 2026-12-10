@@ -31,12 +31,19 @@ fi
     for _ in $(seq 1 100); do
         if [[ -S "$NEUZOT_COMP_SOCK" ]]; then
             status_json="$(neuzot-comp ipc status 2>/dev/null || true)"
-            if [[ "$status_json" == *'"ok":true'* ]]; then
-                if [[ "$status_json" =~ \"socket\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]]; then
-                    export WAYLAND_DISPLAY="${BASH_REMATCH[1]}"
+            if [[ "$status_json" == *'"workspace":'* || "$status_json" == *'"ok":true'* ]]; then
+                if [[ "$status_json" =~ \"(wayland_display|socket)\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]]; then
+                    export WAYLAND_DISPLAY="${BASH_REMATCH[2]}"
+                elif [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
+                    for sock in "${XDG_RUNTIME_DIR:-/run/user/$UID}"/neuzot-[0-9]* "${XDG_RUNTIME_DIR:-/run/user/$UID}"/wayland-[0-9]*; do
+                        if [[ -S "$sock" ]]; then
+                            export WAYLAND_DISPLAY="$(basename "$sock")"
+                            break
+                        fi
+                    done
                 fi
-                if [[ "$status_json" =~ \"x11_display\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]]; then
-                    export DISPLAY="${BASH_REMATCH[1]}"
+                if [[ "$status_json" =~ \"(xwayland_display|x11_display)\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]]; then
+                    export DISPLAY="${BASH_REMATCH[2]}"
                 fi
                 exec /usr/local/bin/neuzot-autostart
             fi
