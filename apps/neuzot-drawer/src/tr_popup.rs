@@ -1171,11 +1171,15 @@ impl TranslatePopup {
             clip_y: None,
         });
 
-        if let Err(e) = renderer.render(theme, &capsules, &[], &texts) {
-            eprintln!("TranslatePopup render error: {e}");
+        match renderer.render(theme, &capsules, &[], &texts) {
+            Ok(true) => self.dirty = false,
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("TranslatePopup render error: {e}");
+                self.dirty = false;
+            }
         }
         self.renderer = Some(renderer);
-        self.dirty = false;
     }
 }
 

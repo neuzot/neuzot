@@ -378,11 +378,15 @@ impl VolumeOsd {
                 align: TextAlign::Center,
                 clip_y: None,
             }];
-            if let Err(e) = renderer.render(theme, &capsules, &[], &texts) {
-                eprintln!("OSD render error: {e}");
+            match renderer.render(theme, &capsules, &[], &texts) {
+                Ok(true) => self.dirty = false,
+                Ok(false) => {}
+                Err(e) => {
+                    eprintln!("OSD render error: {e}");
+                    self.dirty = false;
+                }
             }
             self.renderer = Some(renderer);
-            self.dirty = false;
             return;
         }
 
@@ -504,11 +508,15 @@ impl VolumeOsd {
             },
         ];
 
-        if let Err(e) = renderer.render(theme, &capsules, &[], &texts) {
-            eprintln!("OSD render error: {e}");
+        match renderer.render(theme, &capsules, &[], &texts) {
+            Ok(true) => self.dirty = false,
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("OSD render error: {e}");
+                self.dirty = false;
+            }
         }
         self.renderer = Some(renderer);
-        self.dirty = false;
     }
 }
 

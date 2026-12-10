@@ -613,16 +613,20 @@ impl WaylandPromptApp {
             &mut renderer,
         );
         self.hitboxes = scene.hitboxes;
-        if let Err(e) = renderer.render(
+        match renderer.render(
             &ObsidianGlassTheme,
             &scene.capsules,
             &scene.icons,
             &scene.texts,
         ) {
-            eprintln!("[neuzot-polkit] gui render error: {e}");
+            Ok(true) => self.dirty = false,
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("[neuzot-polkit] gui render error: {e}");
+                self.dirty = false;
+            }
         }
         self.renderer = Some(renderer);
-        self.dirty = false;
     }
 }
 

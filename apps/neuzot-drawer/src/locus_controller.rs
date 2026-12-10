@@ -228,7 +228,7 @@ impl AppState {
             self.update_ime_cursor_rect(ix, iy, iw, ih);
         }
         self.runtime.locus_surface.hitboxes = scene.hitboxes;
-        if let Err(e) = renderer.render_with_overlay(
+        match renderer.render_with_overlay(
             &self.domain.theme.theme,
             &scene.capsules,
             &scene.icons,
@@ -237,10 +237,14 @@ impl AppState {
             &scene.overlay_icons,
             &scene.overlay_texts,
         ) {
-            eprintln!("Locus render error: {e}");
+            Ok(true) => self.runtime.locus_surface.dirty = false,
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("Locus render error: {e}");
+                self.runtime.locus_surface.dirty = false;
+            }
         }
         self.runtime.locus_surface.renderer = Some(renderer);
-        self.runtime.locus_surface.dirty = false;
     }
 
     pub(crate) fn handle_store_event(&mut self, ev: StoreEvent) {
