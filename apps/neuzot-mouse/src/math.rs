@@ -13,7 +13,7 @@ pub const SPAN_DIAG: f32 = 36.0;
 pub const DIR_KEYS: [&str; 8] = ["u", "ru", "r", "rd", "d", "ld", "l", "lu"];
 
 pub fn is_cardinal(idx: usize) -> bool {
-    idx % 2 == 0
+    idx.is_multiple_of(2)
 }
 
 pub fn slot_span_deg(idx: usize) -> f32 {

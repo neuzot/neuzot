@@ -446,12 +446,11 @@ impl SeatHandler for LockApp {
         _seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
-        if capability == Capability::Keyboard {
-            if let Some(keyboard) = self.keyboard.take() {
-                if keyboard.version() >= 3 {
-                    keyboard.release();
-                }
-            }
+        if capability == Capability::Keyboard
+            && let Some(keyboard) = self.keyboard.take()
+            && keyboard.version() >= 3
+        {
+            keyboard.release();
         }
     }
 
@@ -461,10 +460,10 @@ impl SeatHandler for LockApp {
         _qh: &QueueHandle<Self>,
         _seat: wl_seat::WlSeat,
     ) {
-        if let Some(keyboard) = self.keyboard.take() {
-            if keyboard.version() >= 3 {
-                keyboard.release();
-            }
+        if let Some(keyboard) = self.keyboard.take()
+            && keyboard.version() >= 3
+        {
+            keyboard.release();
         }
     }
 }

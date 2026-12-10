@@ -169,7 +169,12 @@ impl CompositorHandler for NeuzotCompState {
         };
 
         if is_layer {
-            self.retile();
+            // Layer surfaces (drawer/OSD/popups) commit on every animation frame.
+            // Only re-tile clients when the usable area actually changed; otherwise
+            // this floods every toplevel with configure events and causes flicker.
+            if self.layout_zone != Some(self.non_exclusive_zone()) {
+                self.retile();
+            }
         }
     }
 }
@@ -528,7 +533,7 @@ impl FractionalScaleHandler for NeuzotCompState {
 
 impl IdleInhibitHandler for NeuzotCompState {
     fn inhibit(&mut self, surface: WlSurface) {
-        if !self.idle_inhibitors.iter().any(|s| *s == surface) {
+        if !self.idle_inhibitors.contains(&surface) {
             self.idle_inhibitors.push(surface);
         }
         self.refresh_idle_inhibit();

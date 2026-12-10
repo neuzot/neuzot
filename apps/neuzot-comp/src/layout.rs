@@ -294,7 +294,7 @@ pub fn compute_workspace_layout(
     let tiled_rects = compute_layout_in_area(mode, area, tiled_indices.len(), cfg);
     let mut out = vec![Rectangle::default(); specs.len()];
 
-    for (&idx, rect) in tiled_indices.iter().zip(tiled_rects.into_iter()) {
+    for (&idx, rect) in tiled_indices.iter().zip(tiled_rects) {
         out[idx] = rect;
     }
 
@@ -341,7 +341,7 @@ pub fn find_spatial_neighbor(
 
         // Prefer windows closely aligned along the requested axis.
         let score = primary + cross * 2.0;
-        if best.map_or(true, |(_, best_score)| score < best_score) {
+        if best.is_none_or(|(_, best_score)| score < best_score) {
             best = Some((idx, score));
         }
     }

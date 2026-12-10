@@ -1,4 +1,8 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::{
@@ -75,6 +79,7 @@ struct DrmOutputSurface {
     compositor: CompDrmCompositor,
     size: Size<i32, Logical>,
     waiting_vblank: bool,
+    queued_at: Option<Instant>,
 }
 
 struct DrmRuntime {
@@ -263,6 +268,7 @@ impl DrmRuntime {
                     compositor,
                     size: mode_size,
                     waiting_vblank: false,
+                    queued_at: None,
                 },
             );
         }
@@ -317,7 +323,22 @@ impl DrmRuntime {
 
         for surf in self.surfaces.values_mut() {
             if surf.waiting_vblank {
-                continue;
+                // Guard against a lost page-flip event: without this the output
+                // freezes forever (no more frames until the next VT switch).
+                if surf
+                    .queued_at
+                    .is_some_and(|at| at.elapsed() > Duration::from_millis(100))
+                {
+                    warn!(
+                        output = %surf.name,
+                        "DRM vblank timeout — unblocking output and forcing a redraw"
+                    );
+                    let _ = surf.compositor.frame_submitted();
+                    surf.waiting_vblank = false;
+                    surf.queued_at = None;
+                } else {
+                    continue;
+                }
             }
 
             let render_result = if self.state.locked {
@@ -403,6 +424,7 @@ impl DrmRuntime {
                             warn!(output = %surf.name, %err, "DRM queue_frame failed");
                         } else {
                             surf.waiting_vblank = true;
+                            surf.queued_at = Some(Instant::now());
                         }
                     }
                 }
@@ -604,6 +626,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                     warn!(output = %surf.name, %err, "DRM compositor reset_state failed");
                 }
                 surf.waiting_vblank = false;
+                surf.queued_at = None;
             }
             rt.paused = false;
             rt.scan_connectors();
@@ -619,6 +642,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                     warn!(output = %surf.name, %err, "DRM frame_submitted failed");
                 }
                 surf.waiting_vblank = false;
+                surf.queued_at = None;
             }
         }
         DrmEvent::Error(err) => {

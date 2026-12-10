@@ -272,7 +272,12 @@ impl DialRenderer {
 pub fn pixmap_to_argb8888(pixmap: &Pixmap, dst: &mut [u8]) {
     let src = pixmap.data();
     let n = src.len().min(dst.len()) & !3;
-    for (s, d) in src[..n].chunks_exact(4).zip(dst[..n].chunks_exact_mut(4)) {
+    for (s, d) in src[..n]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst[..n].as_chunks_mut::<4>().0.iter_mut())
+    {
         d[0] = s[2];
         d[1] = s[1];
         d[2] = s[0];

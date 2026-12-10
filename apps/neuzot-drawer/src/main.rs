@@ -415,28 +415,36 @@ impl AppState {
             let texts = frame.texts;
             let hitboxes = frame.hitboxes;
             self.domain.drawer.hitboxes = hitboxes;
-            if let Some(ref mut renderer) = self.runtime.renderer
-                && let Err(e) = renderer.render(&self.domain.theme.theme, &capsules, &[], &texts)
-            {
-                eprintln!("Render error: {e}");
+            if let Some(ref mut renderer) = self.runtime.renderer {
+                match renderer.render(&self.domain.theme.theme, &capsules, &[], &texts) {
+                    Ok(true) => self.domain.drawer.dirty = false,
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!("Render error: {e}");
+                        self.domain.drawer.dirty = false;
+                    }
+                }
             }
-            self.domain.drawer.dirty = false;
             return;
         }
         if self.domain.drawer.surface_mode == SurfaceMode::ControlCenter {
             let scene = ui::control_center::build_control_center_scene(&mut self.domain);
             self.domain.drawer.hitboxes = scene.hitboxes;
-            if let Some(ref mut renderer) = self.runtime.renderer
-                && let Err(e) = renderer.render(
+            if let Some(ref mut renderer) = self.runtime.renderer {
+                match renderer.render(
                     &self.domain.theme.theme,
                     &scene.capsules,
                     &scene.icons,
                     &scene.texts,
-                )
-            {
-                eprintln!("Render error: {e}");
+                ) {
+                    Ok(true) => self.domain.drawer.dirty = false,
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!("Render error: {e}");
+                        self.domain.drawer.dirty = false;
+                    }
+                }
             }
-            self.domain.drawer.dirty = false;
             return;
         }
 
@@ -459,7 +467,7 @@ impl AppState {
             self.update_ime_cursor_rect(ix, iy, iw, ih);
         }
         self.domain.drawer.hitboxes = scene.hitboxes;
-        if let Err(e) = renderer.render_with_overlay(
+        match renderer.render_with_overlay(
             &self.domain.theme.theme,
             &scene.capsules,
             &scene.icons,
@@ -468,10 +476,16 @@ impl AppState {
             &scene.overlay_icons,
             &scene.overlay_texts,
         ) {
-            eprintln!("Render error: {e}");
+            Ok(true) => self.domain.drawer.dirty = false,
+            // No frame was presented (surface lost/outdated/timeout): keep the
+            // dirty flag so the next tick retries instead of leaving a stale frame.
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("Render error: {e}");
+                self.domain.drawer.dirty = false;
+            }
         }
         self.runtime.renderer = Some(renderer);
-        self.domain.drawer.dirty = false;
     }
 
     fn hot_reload_configs(&mut self) {

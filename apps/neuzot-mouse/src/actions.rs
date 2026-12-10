@@ -210,17 +210,16 @@ fn spawn_copy_flow(uinput_tx: Sender<UinputCmd>, target: CopyTarget) {
 
         // Restore clipboard
         thread::sleep(Duration::from_millis(100));
-        if let Some(data) = backup {
-            if let Ok(mut child) = std::process::Command::new("wl-copy")
+        if let Some(data) = backup
+            && let Ok(mut child) = std::process::Command::new("wl-copy")
                 .stdin(std::process::Stdio::piped())
                 .spawn()
-            {
-                if let Some(mut stdin) = child.stdin.take() {
-                    use std::io::Write;
-                    let _ = stdin.write_all(&data);
-                }
-                let _ = child.wait();
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write;
+                let _ = stdin.write_all(&data);
             }
+            let _ = child.wait();
         }
     });
 }

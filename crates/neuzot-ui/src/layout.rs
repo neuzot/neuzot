@@ -76,7 +76,7 @@ fn to_style(node: &UiNode) -> taffy::Style {
     }
 
     let padding = node.padding;
-    let style = taffy::Style {
+    taffy::Style {
         display: taffy::Display::Flex,
         flex_direction: match node.direction {
             Direction::Row => taffy::FlexDirection::Row,
@@ -114,8 +114,7 @@ fn to_style(node: &UiNode) -> taffy::Style {
             height: taffy::LengthPercentage::Length(node.gap),
         },
         ..Default::default()
-    };
-    style
+    }
 }
 
 struct Built<'a> {

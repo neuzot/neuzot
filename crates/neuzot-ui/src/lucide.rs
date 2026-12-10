@@ -74,7 +74,7 @@ pub fn rasterize_lucide(name: &str, target_px: u32, color_rgba: u32) -> Option<(
     let mut rgba = pixmap.take();
     if a < 255 {
         let af = a as u16;
-        for ch in rgba.chunks_exact_mut(4) {
+        for ch in rgba.as_chunks_mut::<4>().0.iter_mut() {
             ch[0] = ((ch[0] as u16 * af + 127) / 255) as u8;
             ch[1] = ((ch[1] as u16 * af + 127) / 255) as u8;
             ch[2] = ((ch[2] as u16 * af + 127) / 255) as u8;

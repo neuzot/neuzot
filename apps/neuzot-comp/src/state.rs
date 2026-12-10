@@ -219,6 +219,10 @@ pub struct NeuzotCompState {
 
     pub layout_mode: LayoutMode,
     pub layout_config: LayoutConfig,
+    /// Usable zone at the time of the last `retile()`. Layer surfaces commit every
+    /// frame while animating (drawer, OSD, translate popup); retiling on those
+    /// commits re-sent a configure to every client 120x/s and made app UIs flicker.
+    pub layout_zone: Option<Rectangle<i32, Logical>>,
     /// Workspaces 0..9 (displayed as 1..9); each workspace holds its ordered managed windows.
     pub workspaces: [Vec<ManagedWindow>; WORKSPACE_COUNT],
     pub active_ws: usize,
@@ -359,6 +363,7 @@ impl NeuzotCompState {
             last_settings_poll: Instant::now(),
             layout_mode,
             layout_config,
+            layout_zone: None,
             workspaces: std::array::from_fn(|_| Vec::new()),
             active_ws: 0,
             focused_idx: [None; WORKSPACE_COUNT],
@@ -909,6 +914,7 @@ impl NeuzotCompState {
 
     pub fn retile(&mut self) {
         let zone = self.non_exclusive_zone();
+        self.layout_zone = Some(zone);
         let output_rect = Rectangle::from_size(self.output_size);
         let ws = self.active_ws;
 

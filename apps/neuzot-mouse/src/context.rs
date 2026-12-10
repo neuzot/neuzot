@@ -150,13 +150,14 @@ fn desktop_id_candidates(app_id: &str) -> Vec<String> {
         out.push(format!("{lower}.desktop"));
     }
     // Try last segment after '.' (e.g. org.mozilla.firefox -> firefox.desktop)
-    if let Some(last) = base.rsplit('.').next() {
-        if !last.is_empty() && last != base {
-            out.push(format!("{last}.desktop"));
-            let last_lower = last.to_ascii_lowercase();
-            if last_lower != last {
-                out.push(format!("{last_lower}.desktop"));
-            }
+    if let Some(last) = base.rsplit('.').next()
+        && !last.is_empty()
+        && last != base
+    {
+        out.push(format!("{last}.desktop"));
+        let last_lower = last.to_ascii_lowercase();
+        if last_lower != last {
+            out.push(format!("{last_lower}.desktop"));
         }
     }
     out.sort();
@@ -261,16 +262,13 @@ fn shallow_find_icon(root: &Path, icon_name: &str) -> Option<PathBuf> {
     let entries = fs::read_dir(root).ok()?;
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_file() {
-            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                if stem == icon_name {
-                    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
-                        if ext == "png" || ext == "svg" {
-                            return Some(path);
-                        }
-                    }
-                }
-            }
+        if path.is_file()
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            && stem == icon_name
+            && let Some(ext) = path.extension().and_then(|s| s.to_str())
+            && (ext == "png" || ext == "svg")
+        {
+            return Some(path);
         }
     }
     None
@@ -321,7 +319,7 @@ fn decode_png(path: &Path, size: u32) -> Option<Pixmap> {
             src.data_mut().copy_from_slice(bytes);
         }
         png::ColorType::Rgb => {
-            for (i, chunk) in bytes.chunks_exact(3).enumerate() {
+            for (i, chunk) in bytes.as_chunks::<3>().0.iter().enumerate() {
                 let off = i * 4;
                 src.data_mut()[off] = chunk[0];
                 src.data_mut()[off + 1] = chunk[1];
@@ -330,7 +328,7 @@ fn decode_png(path: &Path, size: u32) -> Option<Pixmap> {
             }
         }
         png::ColorType::GrayscaleAlpha => {
-            for (i, chunk) in bytes.chunks_exact(2).enumerate() {
+            for (i, chunk) in bytes.as_chunks::<2>().0.iter().enumerate() {
                 let off = i * 4;
                 src.data_mut()[off] = chunk[0];
                 src.data_mut()[off + 1] = chunk[0];
@@ -377,8 +375,10 @@ fn decode_png(path: &Path, size: u32) -> Option<Pixmap> {
     let tx = (size as f32 - info.width as f32 * scale) / 2.0;
     let ty = (size as f32 - info.height as f32 * scale) / 2.0;
     let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(tx, ty);
-    let mut paint = tiny_skia::PixmapPaint::default();
-    paint.quality = tiny_skia::FilterQuality::Bilinear;
+    let paint = tiny_skia::PixmapPaint {
+        quality: tiny_skia::FilterQuality::Bilinear,
+        ..Default::default()
+    };
     out.draw_pixmap(
         0,
         0,

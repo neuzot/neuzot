@@ -62,6 +62,7 @@ pub trait TextMeasurer {
     /// attributes that will be rendered. Plain-text measurement diverges from the
     /// rendered layout for bold/italic/inline-code text, which leaves the right
     /// edge of the last selected glyph outside the highlight capsule.
+    #[allow(clippy::too_many_arguments)]
     fn measure_selection_range_rects_rich(
         &mut self,
         _spans: &[TextSpan],
@@ -836,7 +837,7 @@ impl GlassRenderer {
         capsules: &[CapsuleInstance],
         icons: &[IconItem],
         texts: &[TextItem],
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         self.render_with_overlay(theme, capsules, icons, texts, &[], &[], &[])
     }
 
@@ -919,7 +920,7 @@ impl GlassRenderer {
         overlay_capsules: &[CapsuleInstance],
         overlay_icons: &[IconItem],
         overlay_texts: &[TextItem],
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let globals = GlobalsUniform {
             viewport_size: [self.config.width as f32, self.config.height as f32],
             specular_strength: theme.specular_strength(),
@@ -1004,11 +1005,16 @@ impl GlassRenderer {
             wgpu::CurrentSurfaceTexture::Success(f)
             | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                eprintln!("surface lost/outdated — reconfiguring (redraw required)");
                 self.surface.configure(&self.device, &self.config);
-                return Ok(());
+                return Ok(false);
             }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(());
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                eprintln!("surface acquire timeout — skipping frame (redraw required)");
+                return Ok(false);
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                return Ok(false);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 return Err("surface validation error".to_string());
@@ -1133,7 +1139,7 @@ impl GlassRenderer {
         self.queue.present(frame);
         self.atlas.trim();
 
-        Ok(())
+        Ok(true)
     }
 
     fn load_icon_bind_group(&self, source: &IconSource, target_px: u32) -> Option<wgpu::BindGroup> {
@@ -1230,7 +1236,7 @@ fn decode_icon_rgba(path: &Path, target_px: u32) -> Option<(u32, u32, Vec<u8>)> 
             let mut rgba = Vec::with_capacity(px_count * 4);
             match info.color_type {
                 png::ColorType::Rgba => {
-                    for ch in raw.chunks_exact(4) {
+                    for ch in raw.as_chunks::<4>().0.iter() {
                         let a = ch[3] as u16;
                         rgba.push(((ch[0] as u16 * a + 127) / 255) as u8);
                         rgba.push(((ch[1] as u16 * a + 127) / 255) as u8);
@@ -1239,12 +1245,12 @@ fn decode_icon_rgba(path: &Path, target_px: u32) -> Option<(u32, u32, Vec<u8>)> 
                     }
                 }
                 png::ColorType::Rgb => {
-                    for ch in raw.chunks_exact(3) {
+                    for ch in raw.as_chunks::<3>().0.iter() {
                         rgba.extend_from_slice(&[ch[0], ch[1], ch[2], 255]);
                     }
                 }
                 png::ColorType::GrayscaleAlpha => {
-                    for ch in raw.chunks_exact(2) {
+                    for ch in raw.as_chunks::<2>().0.iter() {
                         let a = ch[1] as u16;
                         let g = ((ch[0] as u16 * a + 127) / 255) as u8;
                         rgba.extend_from_slice(&[g, g, g, ch[1]]);
