@@ -81,7 +81,7 @@ pub const LOCUS_COMMANDS: [LocusCommandDef; 8] = [
     LocusCommandDef {
         id: LocusCommandId::OpenShortcuts,
         title: "Shortcuts Guide (?)",
-        subtitle: "Live shortcuts from ~/.config/neuzot/KEYMAP.md (?)",
+        subtitle: "Live shortcuts from ~/.config/neuzot/keybinds.json (?)",
         keywords: "shortcuts keys hotkeys guide mango vim 빔 단축키 가이드",
     },
     LocusCommandDef {
@@ -216,10 +216,114 @@ pub fn parse_mango_guide(md: &str) -> Vec<GuideHotkey> {
     out
 }
 
+#[derive(Debug, serde::Deserialize)]
+struct KeybindsJsonFile {
+    #[serde(default)]
+    bindings: Vec<KeybindJsonEntry>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct KeybindJsonEntry {
+    #[serde(default)]
+    mods: Vec<String>,
+    key: String,
+    action: String,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    desc: Option<String>,
+}
+
+fn format_key_label(key: &str) -> String {
+    match key.trim() {
+        "space" => "Space".to_string(),
+        "comma" => ",".to_string(),
+        "period" => ".".to_string(),
+        "equal" => "=".to_string(),
+        "minus" => "-".to_string(),
+        "Return" | "return" => "Enter".to_string(),
+        "Escape" | "escape" => "Esc".to_string(),
+        k if k.len() == 1 => k.to_ascii_uppercase(),
+        k => k.to_string(),
+    }
+}
+
+fn format_mod_label(m: &str) -> String {
+    match m.trim().to_ascii_lowercase().as_str() {
+        "super" | "meta" | "logo" | "mod4" => "Super".to_string(),
+        "ctrl" | "control" => "Ctrl".to_string(),
+        "shift" => "Shift".to_string(),
+        "alt" | "mod1" => "Alt".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn infer_keybind_category(action: &str) -> &'static str {
+    let a = action.trim();
+    if a.starts_with("ws ") || a.starts_with("move-ws ") {
+        "Workspace"
+    } else if a.starts_with("focus") {
+        "Focus"
+    } else if a.starts_with("toggle-") || a.starts_with("layout") || a == "close" {
+        "Window"
+    } else if a == "reload" || a == "quit" {
+        "System"
+    } else if a.starts_with("spawn") {
+        "Apps & Commands"
+    } else {
+        "General"
+    }
+}
+
+/// Parse `~/.config/neuzot/keybinds.json` into searchable shortcut rows.
+pub fn parse_keybinds_json_hotkeys(raw: &str) -> Vec<GuideHotkey> {
+    let Ok(parsed) = serde_json::from_str::<KeybindsJsonFile>(raw) else {
+        return Vec::new();
+    };
+    parsed
+        .bindings
+        .into_iter()
+        .filter(|b| !b.key.trim().is_empty() && !b.action.trim().is_empty())
+        .map(|b| {
+            let mut parts: Vec<String> = b.mods.iter().map(|m| format_mod_label(m)).collect();
+            parts.push(format_key_label(&b.key));
+            let keys = parts.join(" + ");
+            let category = b
+                .category
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| infer_keybind_category(&b.action))
+                .to_string();
+            let desc = b
+                .desc
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| b.action.trim())
+                .to_string();
+            GuideHotkey {
+                keys,
+                category,
+                desc,
+            }
+        })
+        .collect()
+}
+
 pub fn load_mango_guide_hotkeys() -> Vec<GuideHotkey> {
     let home = std::env::var("HOME")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::path::PathBuf::from("/home/han"));
+
+    let keybinds_json = home.join(".config/neuzot/keybinds.json");
+    if let Ok(raw) = std::fs::read_to_string(&keybinds_json) {
+        let items = parse_keybinds_json_hotkeys(&raw);
+        if !items.is_empty() {
+            return items;
+        }
+    }
+
     let primary = home.join(".config/neuzot/KEYMAP.md");
     let path = if primary.exists() {
         primary
@@ -730,27 +834,21 @@ impl LocusState {
                     shortcut: "^N",
                 },
             ],
-            LocusItem::Flow(_) => vec![
-                LocusActionEntry {
-                    id: LocusActionId::Primary,
-                    label: "Activate Flow (Space + Commands)",
-                    shortcut: "↵",
-                },
-            ],
-            LocusItem::ClipEntry(_) => vec![
-                LocusActionEntry {
-                    id: LocusActionId::Primary,
-                    label: "Copy to Clipboard",
-                    shortcut: "↵",
-                },
-            ],
-            LocusItem::Snippet(_) => vec![
-                LocusActionEntry {
-                    id: LocusActionId::Primary,
-                    label: "Copy Snippet to Clipboard",
-                    shortcut: "↵",
-                },
-            ],
+            LocusItem::Flow(_) => vec![LocusActionEntry {
+                id: LocusActionId::Primary,
+                label: "Activate Flow (Space + Commands)",
+                shortcut: "↵",
+            }],
+            LocusItem::ClipEntry(_) => vec![LocusActionEntry {
+                id: LocusActionId::Primary,
+                label: "Copy to Clipboard",
+                shortcut: "↵",
+            }],
+            LocusItem::Snippet(_) => vec![LocusActionEntry {
+                id: LocusActionId::Primary,
+                label: "Copy Snippet to Clipboard",
+                shortcut: "↵",
+            }],
             LocusItem::App { .. } => vec![
                 LocusActionEntry {
                     id: LocusActionId::Primary,
@@ -934,5 +1032,23 @@ mod tests {
         assert_eq!(st.space_for_tag(2).map(|s| s.name.as_str()), Some("Dev"));
         assert_eq!(st.space_for_tag(0), None);
         assert_eq!(st.space_for_tag(9), None);
+    }
+
+    #[test]
+    fn parses_keybinds_json_hotkeys_with_optional_metadata() {
+        let raw = r#"{
+          "bindings": [
+            { "mods": ["super"], "key": "space", "action": "spawn neuzot-drawer ipc locus toggle", "category": "Apps", "desc": "Omni-Locus 토글" },
+            { "mods": ["super", "shift"], "key": "1", "action": "move-ws 1" }
+          ]
+        }"#;
+        let items = parse_keybinds_json_hotkeys(raw);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].keys, "Super + Space");
+        assert_eq!(items[0].category, "Apps");
+        assert_eq!(items[0].desc, "Omni-Locus 토글");
+        assert_eq!(items[1].keys, "Super + Shift + 1");
+        assert_eq!(items[1].category, "Workspace");
+        assert_eq!(items[1].desc, "move-ws 1");
     }
 }

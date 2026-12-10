@@ -236,12 +236,16 @@ pub fn execute_ipc_command(cmd: IpcCommand, state: &mut NeuzotCompState) -> Stri
 }
 
 pub fn format_status_json(state: &NeuzotCompState) -> String {
+    let x11 = state.x11_display.map(|d| format!(":{d}"));
     serde_json::json!({
+        "ok": true,
+        "socket": state.socket_name,
         "workspace": state.active_ws + 1,
         "layout": state.layout_mode.as_str(),
         "windows": state.active_windows().len(),
         "focused_id": state.focused_entry().map(|e| e.id),
-        "xwayland_display": state.x11_display.map(|d| format!(":{d}")),
+        "x11_display": x11,
+        "xwayland_display": x11,
     })
     .to_string()
 }
@@ -284,11 +288,7 @@ pub fn format_monitors_json(state: &NeuzotCompState) -> String {
     serde_json::json!({ "monitors": monitors }).to_string()
 }
 
-fn client_json(
-    state: &NeuzotCompState,
-    ws_idx: usize,
-    entry: &ManagedWindow,
-) -> serde_json::Value {
+fn client_json(state: &NeuzotCompState, ws_idx: usize, entry: &ManagedWindow) -> serde_json::Value {
     let (app_id, title) = state.window_app_id_and_title(&entry.window);
     let geo = state
         .space

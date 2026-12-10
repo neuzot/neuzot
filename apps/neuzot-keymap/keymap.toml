@@ -335,49 +335,11 @@ desc = "현재 레이아웃 수평 ↔ 수직 대칭 전환"
 # ==============================================================================
 [workspaces]
 count = 9
-start_key = 0
-skip_view_start_key = true
+start_key = 1
+skip_view_start_key = false
 view_mod = "SUPER"
 move_mod = "SUPER+SHIFT"
 multi_view_mod = "SUPER+CTRL"
-
-# Corne V4 40% 전용: 넘패드 물리 위치를 그대로 워크스페이스 직접 접근에 매핑
-# 하단(n/m/,) = Tag 1~3 | 홈로우(h/j/k) = Tag 4~6 | 상단(y/u/i) = Tag 7~9
-[[workspace_keys]]
-key = "n"
-tag = 1
-
-[[workspace_keys]]
-key = "m"
-tag = 2
-
-[[workspace_keys]]
-key = "comma"
-tag = 3
-
-[[workspace_keys]]
-key = "h"
-tag = 4
-
-[[workspace_keys]]
-key = "j"
-tag = 5
-
-[[workspace_keys]]
-key = "k"
-tag = 6
-
-[[workspace_keys]]
-key = "y"
-tag = 7
-
-[[workspace_keys]]
-key = "u"
-tag = 8
-
-[[workspace_keys]]
-key = "i"
-tag = 9
 
 # ==============================================================================
 # 5. 앱 실행 · 셸 · OS 시스템 제어

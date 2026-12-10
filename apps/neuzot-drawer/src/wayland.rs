@@ -9,7 +9,9 @@ use smithay_client_toolkit::{
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
-        pointer::{PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager},
+        pointer::{
+            PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager,
+        },
     },
     shell::{
         WaylandSurface,
@@ -65,18 +67,90 @@ pub(crate) struct WaylandHandles {
 
 fn evdev_to_ascii(keycode: u32, shift: bool) -> Option<char> {
     let ch = match keycode {
-        2 => if shift { '!' } else { '1' },
-        3 => if shift { '@' } else { '2' },
-        4 => if shift { '#' } else { '3' },
-        5 => if shift { '$' } else { '4' },
-        6 => if shift { '%' } else { '5' },
-        7 => if shift { '^' } else { '6' },
-        8 => if shift { '&' } else { '7' },
-        9 => if shift { '*' } else { '8' },
-        10 => if shift { '(' } else { '9' },
-        11 => if shift { ')' } else { '0' },
-        12 => if shift { '_' } else { '-' },
-        13 => if shift { '+' } else { '=' },
+        2 => {
+            if shift {
+                '!'
+            } else {
+                '1'
+            }
+        }
+        3 => {
+            if shift {
+                '@'
+            } else {
+                '2'
+            }
+        }
+        4 => {
+            if shift {
+                '#'
+            } else {
+                '3'
+            }
+        }
+        5 => {
+            if shift {
+                '$'
+            } else {
+                '4'
+            }
+        }
+        6 => {
+            if shift {
+                '%'
+            } else {
+                '5'
+            }
+        }
+        7 => {
+            if shift {
+                '^'
+            } else {
+                '6'
+            }
+        }
+        8 => {
+            if shift {
+                '&'
+            } else {
+                '7'
+            }
+        }
+        9 => {
+            if shift {
+                '*'
+            } else {
+                '8'
+            }
+        }
+        10 => {
+            if shift {
+                '('
+            } else {
+                '9'
+            }
+        }
+        11 => {
+            if shift {
+                ')'
+            } else {
+                '0'
+            }
+        }
+        12 => {
+            if shift {
+                '_'
+            } else {
+                '-'
+            }
+        }
+        13 => {
+            if shift {
+                '+'
+            } else {
+                '='
+            }
+        }
         16 => 'q',
         17 => 'w',
         18 => 'e',
@@ -87,8 +161,20 @@ fn evdev_to_ascii(keycode: u32, shift: bool) -> Option<char> {
         23 => 'i',
         24 => 'o',
         25 => 'p',
-        26 => if shift { '{' } else { '[' },
-        27 => if shift { '}' } else { ']' },
+        26 => {
+            if shift {
+                '{'
+            } else {
+                '['
+            }
+        }
+        27 => {
+            if shift {
+                '}'
+            } else {
+                ']'
+            }
+        }
         30 => 'a',
         31 => 's',
         32 => 'd',
@@ -98,10 +184,34 @@ fn evdev_to_ascii(keycode: u32, shift: bool) -> Option<char> {
         36 => 'j',
         37 => 'k',
         38 => 'l',
-        39 => if shift { ':' } else { ';' },
-        40 => if shift { '"' } else { '\'' },
-        41 => if shift { '~' } else { '`' },
-        43 => if shift { '|' } else { '\\' },
+        39 => {
+            if shift {
+                ':'
+            } else {
+                ';'
+            }
+        }
+        40 => {
+            if shift {
+                '"'
+            } else {
+                '\''
+            }
+        }
+        41 => {
+            if shift {
+                '~'
+            } else {
+                '`'
+            }
+        }
+        43 => {
+            if shift {
+                '|'
+            } else {
+                '\\'
+            }
+        }
         44 => 'z',
         45 => 'x',
         46 => 'c',
@@ -109,9 +219,27 @@ fn evdev_to_ascii(keycode: u32, shift: bool) -> Option<char> {
         48 => 'b',
         49 => 'n',
         50 => 'm',
-        51 => if shift { '<' } else { ',' },
-        52 => if shift { '>' } else { '.' },
-        53 => if shift { '?' } else { '/' },
+        51 => {
+            if shift {
+                '<'
+            } else {
+                ','
+            }
+        }
+        52 => {
+            if shift {
+                '>'
+            } else {
+                '.'
+            }
+        }
+        53 => {
+            if shift {
+                '?'
+            } else {
+                '/'
+            }
+        }
         57 => ' ',
         _ => return None,
     };
@@ -582,11 +710,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     if key == 1 {
                         state.runtime.tr_popup.request_close();
                     } else if state.runtime.wl.ctrl_down && key == 46 {
-                        let txt = state
-                            .runtime
-                            .tr_popup
-                            .selected_text()
-                            .unwrap_or_else(|| state.runtime.tr_popup.result.trim().to_string());
+                        let txt =
+                            state.runtime.tr_popup.selected_text().unwrap_or_else(|| {
+                                state.runtime.tr_popup.result.trim().to_string()
+                            });
                         if !txt.is_empty() {
                             copy_to_clipboard(&txt);
                             state.runtime.osd.trigger_toast(
@@ -976,19 +1103,29 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         if s < e {
                             copy_to_clipboard(&buf[s..e]);
                         }
-                    } else if let Some((sel_card, sel_a, sel_b)) = state.domain.drawer.output_sel
-                        && sel_a != sel_b
-                        && let Some(obox) = state
-                            .domain
-                            .drawer
-                            .output_text_boxes
-                            .iter()
-                            .find(|b| b.card_idx == sel_card)
+                    } else if let Some(sel) = state.domain.drawer.output_sel
+                        && !sel.is_empty()
                     {
-                        let s = rice_input::clamp_cursor(&obox.text, sel_a.min(sel_b));
-                        let e = rice_input::clamp_cursor(&obox.text, sel_a.max(sel_b));
-                        if s < e {
-                            copy_to_clipboard(&obox.text[s..e]);
+                        let mut parts: Vec<(usize, String)> = Vec::new();
+                        for obox in &state.domain.drawer.output_text_boxes {
+                            if let Some((raw_s, raw_e)) =
+                                sel.range_for_box(obox.card_idx, obox.text.len())
+                            {
+                                let s = rice_input::clamp_cursor(&obox.text, raw_s);
+                                let e = rice_input::clamp_cursor(&obox.text, raw_e);
+                                if s < e {
+                                    parts.push((obox.card_idx, obox.text[s..e].to_string()));
+                                }
+                            }
+                        }
+                        parts.sort_by_key(|(id, _)| *id);
+                        if !parts.is_empty() {
+                            let joined: String = parts
+                                .into_iter()
+                                .map(|(_, txt)| txt)
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            copy_to_clipboard(&joined);
                         }
                     }
                     return;
@@ -1393,13 +1530,13 @@ impl PointerHandler for AppState {
                                     self.runtime.tr_popup.dirty = true;
                                 }
                             }
-                            let over_hb = self.runtime.tr_popup.hitboxes.iter().any(|&(hx, hy, hw, hh, _)| {
-                                px >= hx && px <= hx + hw && py >= hy && py <= hy + hh
-                            });
-                            let over_res = px * s >= rx
-                                && px * s <= rx + rw
-                                && py * s >= ry
-                                && py * s <= rbot;
+                            let over_hb = self.runtime.tr_popup.hitboxes.iter().any(
+                                |&(hx, hy, hw, hh, _)| {
+                                    px >= hx && px <= hx + hw && py >= hy && py <= hy + hh
+                                },
+                            );
+                            let over_res =
+                                px * s >= rx && px * s <= rx + rw && py * s >= ry && py * s <= rbot;
                             let shape = if over_hb {
                                 Shape::Pointer
                             } else if over_res || self.runtime.tr_popup.selecting {
@@ -1455,8 +1592,12 @@ impl PointerHandler for AppState {
                                         );
                                     }
                                     crate::tr_popup::PopupHitAction::OpenWikiLink(lidx) => {
-                                        if let Some(target) = self.runtime.tr_popup.highlights.get(lidx).cloned()
-                                            && !self.runtime.tr_popup.load_saved_note_into_popup(&target, &self.runtime.wl.conn)
+                                        if let Some(target) =
+                                            self.runtime.tr_popup.highlights.get(lidx).cloned()
+                                            && !self.runtime.tr_popup.load_saved_note_into_popup(
+                                                &target,
+                                                &self.runtime.wl.conn,
+                                            )
                                         {
                                             self.run_popup_translate(target);
                                         }
@@ -1645,32 +1786,72 @@ impl PointerHandler for AppState {
                         self.domain.drawer.reset_cursor_blink();
                         self.domain.drawer.dirty = true;
                     } else if self.domain.drawer.output_selecting
-                        && let Some((sel_card, anchor, focus)) = self.domain.drawer.output_sel
-                        && let Some(obox) = self
+                        && let Some(sel) = self.domain.drawer.output_sel
+                        && !self.domain.drawer.output_text_boxes.is_empty()
+                        && let Some(ref mut renderer) = self.runtime.renderer
+                    {
+                        let pxs = px * s;
+                        let pys = py * s;
+                        // Pick the box directly under pointer, or the nearest box vertically when
+                        // dragging across gaps between paragraphs / list items.
+                        let target_box = self
                             .domain
                             .drawer
                             .output_text_boxes
                             .iter()
-                            .find(|b| b.card_idx == sel_card)
-                            .cloned()
-                        && let Some(ref mut renderer) = self.runtime.renderer
-                    {
-                        let byte_pos = renderer.hit_test_cursor(
-                            &obox.text,
-                            obox.width,
-                            100_000.0,
-                            obox.font_size,
-                            px * s - obox.left,
-                            py * s - obox.top,
-                        );
-                        if byte_pos != focus {
-                            self.domain.drawer.output_sel = Some((sel_card, anchor, byte_pos));
-                            self.domain.drawer.dirty = true;
+                            .find(|b| {
+                                let vis_top = b.top.max(b.clip_top);
+                                let vis_bot = b.bottom.min(b.clip_bottom);
+                                pys >= vis_top && pys <= vis_bot
+                            })
+                            .or_else(|| {
+                                self.domain.drawer.output_text_boxes.iter().min_by(|a, b| {
+                                    let dist = |box_item: &crate::OutputTextBox| {
+                                        if pys < box_item.top {
+                                            box_item.top - pys
+                                        } else if pys > box_item.bottom {
+                                            pys - box_item.bottom
+                                        } else {
+                                            0.0
+                                        }
+                                    };
+                                    dist(a)
+                                        .partial_cmp(&dist(b))
+                                        .unwrap_or(std::cmp::Ordering::Equal)
+                                })
+                            })
+                            .cloned();
+                        if let Some(obox) = target_box {
+                            let byte_pos = if pys < obox.top {
+                                0
+                            } else if pys > obox.bottom {
+                                obox.text.len()
+                            } else {
+                                renderer.hit_test_cursor(
+                                    &obox.text,
+                                    obox.width,
+                                    100_000.0,
+                                    obox.font_size,
+                                    (pxs - obox.left).max(0.0),
+                                    pys - obox.top,
+                                )
+                            };
+                            if obox.card_idx != sel.focus_box || byte_pos != sel.focus_byte {
+                                self.domain.drawer.output_sel =
+                                    Some(crate::state::drawer::OutputSelection {
+                                        anchor_box: sel.anchor_box,
+                                        anchor_byte: sel.anchor_byte,
+                                        focus_box: obox.card_idx,
+                                        focus_byte: byte_pos,
+                                    });
+                                self.domain.drawer.dirty = true;
+                            }
                         }
                     } else if self.domain.kbd.term_selecting
                         && self.is_term_cli_active()
                         && let Some((anchor, focus)) = self.domain.kbd.term_sel
-                        && let Some(cell) = self.domain.kbd.term_viewport.cell_from_px(px * s, py * s)
+                        && let Some(cell) =
+                            self.domain.kbd.term_viewport.cell_from_px(px * s, py * s)
                         && cell != focus
                     {
                         self.domain.kbd.term_sel = Some((anchor, cell));
@@ -1928,7 +2109,13 @@ impl PointerHandler for AppState {
                             .unwrap_or(0);
                         self.clear_selection();
                         self.domain.drawer.mouse_selecting = false;
-                        self.domain.drawer.output_sel = Some((obox.card_idx, byte_pos, byte_pos));
+                        self.domain.drawer.output_sel =
+                            Some(crate::state::drawer::OutputSelection {
+                                anchor_box: obox.card_idx,
+                                anchor_byte: byte_pos,
+                                focus_box: obox.card_idx,
+                                focus_byte: byte_pos,
+                            });
                         self.domain.drawer.output_selecting = true;
                         self.domain.drawer.dirty = true;
                         continue;
@@ -1999,8 +2186,11 @@ impl PointerHandler for AppState {
                     }
                     if self.domain.drawer.output_selecting {
                         self.domain.drawer.output_selecting = false;
-                        if let Some((_, a, b)) = self.domain.drawer.output_sel
-                            && a == b
+                        if self
+                            .domain
+                            .drawer
+                            .output_sel
+                            .is_some_and(|sel| sel.is_empty())
                         {
                             self.domain.drawer.output_sel = None;
                         }

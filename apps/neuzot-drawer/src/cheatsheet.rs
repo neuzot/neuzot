@@ -19,20 +19,50 @@ pub struct KeybindSection {
 }
 
 pub fn load_mango_keybinds() -> Vec<KeybindSection> {
-    let mango_dir = paths::mango_config_dir();
-    let path = mango_dir.join("bind.conf");
-    let Ok(raw) = fs::read_to_string(path) else {
-        return vec![];
+    let home = std::env::var("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("/home/han"));
+    let keybinds_json = home.join(".config/neuzot/keybinds.json");
+
+    let mut sections: Vec<KeybindSection> = if let Ok(raw) = fs::read_to_string(&keybinds_json) {
+        let hotkeys = crate::state::locus_state::parse_keybinds_json_hotkeys(&raw);
+        let mut grouped: Vec<KeybindSection> = Vec::new();
+        for hk in hotkeys {
+            if let Some(sec) = grouped.iter_mut().find(|s| s.title == hk.category) {
+                sec.items.push(KeybindItem {
+                    combo: hk.keys,
+                    desc: hk.desc,
+                    qmk_hint: None,
+                });
+            } else {
+                grouped.push(KeybindSection {
+                    title: hk.category,
+                    items: vec![KeybindItem {
+                        combo: hk.keys,
+                        desc: hk.desc,
+                        qmk_hint: None,
+                    }],
+                });
+            }
+        }
+        grouped
+    } else {
+        let mango_dir = paths::mango_config_dir();
+        let path = mango_dir.join("bind.conf");
+        let Ok(raw) = fs::read_to_string(path) else {
+            return vec![];
+        };
+
+        let mut secs = parse_bind_conf(&raw);
+
+        // keymodes.toml (예: SUPER+n 레이아웃 선택 모드)
+        let keymodes_path = mango_dir.join("keymodes.toml");
+        if let Ok(km_raw) = fs::read_to_string(keymodes_path) {
+            let km_sections = parse_keymodes_toml(&km_raw);
+            secs.extend(km_sections);
+        }
+        secs
     };
-
-    let mut sections = parse_bind_conf(&raw);
-
-    // keymodes.toml (예: SUPER+n 레이아웃 선택 모드)
-    let keymodes_path = mango_dir.join("keymodes.toml");
-    if let Ok(km_raw) = fs::read_to_string(keymodes_path) {
-        let km_sections = parse_keymodes_toml(&km_raw);
-        sections.extend(km_sections);
-    }
 
     // 드로어 기본 내장 단축키 (neuzot-drawer)
     sections.push(KeybindSection {
@@ -374,7 +404,11 @@ fn tag_item_kind(desc: &str) -> Option<TagKind> {
 fn extract_common_combo_prefix(group: &[KeybindItem]) -> (String, Vec<String>) {
     let split: Vec<(&str, &str)> = group
         .iter()
-        .map(|it| it.combo.rsplit_once(" + ").unwrap_or(("", it.combo.as_str())))
+        .map(|it| {
+            it.combo
+                .rsplit_once(" + ")
+                .unwrap_or(("", it.combo.as_str()))
+        })
         .collect();
     let first_prefix = split[0].0;
     if !first_prefix.is_empty() && split.iter().all(|(p, _)| *p == first_prefix) {

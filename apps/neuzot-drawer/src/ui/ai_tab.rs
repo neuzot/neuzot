@@ -108,8 +108,11 @@ impl PopoverList for CommandPalettePopover<'_> {
             .iter()
             .map(|&cmd_idx| {
                 let (icon, label, prefix, _) = AI_SLASH_COMMANDS[cmd_idx];
-                PopoverItem::new(format!("{icon}   {label}"), ClickAction::AiQuickPrompt(cmd_idx))
-                    .subtitle(prefix)
+                PopoverItem::new(
+                    format!("{icon}   {label}"),
+                    ClickAction::AiQuickPrompt(cmd_idx),
+                )
+                .subtitle(prefix)
             })
             .collect()
     }
@@ -472,7 +475,12 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         let card_y = stack_top + hero_block_h;
         (card_x, card_y, card_w, card_h)
     } else {
-        (body_x, body_y + body_h - base_input_h, avail_w, base_input_h)
+        (
+            body_x,
+            body_y + body_h - base_input_h,
+            avail_w,
+            base_input_h,
+        )
     };
 
     // Raycast-faithful whisper-soft translucent input surface (no heavy opaque box)
@@ -1117,7 +1125,18 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 } else {
                     domain.theme.theme.text_secondary
                 };
-                ui_frame.surface(qx, qc_y, cw, qc_h, 8.0 * s, 1.0 * s, chip_bg, chip_bd, 0.0, if is_hovered { 0.5 } else { 0.0 });
+                ui_frame.surface(
+                    qx,
+                    qc_y,
+                    cw,
+                    qc_h,
+                    8.0 * s,
+                    1.0 * s,
+                    chip_bg,
+                    chip_bd,
+                    0.0,
+                    if is_hovered { 0.5 } else { 0.0 },
+                );
                 ui_frame.button_styled(
                     ButtonStyle::Ghost,
                     qx,
@@ -1151,7 +1170,18 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 } else {
                     domain.theme.theme.text_secondary
                 };
-                ui_frame.surface(qx, qy, col_w, qc_h, 8.0 * s, 1.0 * s, chip_bg, chip_bd, 0.0, if is_hovered { 0.5 } else { 0.0 });
+                ui_frame.surface(
+                    qx,
+                    qy,
+                    col_w,
+                    qc_h,
+                    8.0 * s,
+                    1.0 * s,
+                    chip_bg,
+                    chip_bd,
+                    0.0,
+                    if is_hovered { 0.5 } else { 0.0 },
+                );
                 ui_frame.button_styled(
                     ButtonStyle::Ghost,
                     qx,
@@ -1279,7 +1309,13 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             close_y + (close_sz - x_sz) * 0.5,
             x_sz,
         );
-        a_ui.hitbox_px(close_x, close_y, close_sz, close_sz, ClickAction::AiAuthDismiss);
+        a_ui.hitbox_px(
+            close_x,
+            close_y,
+            close_sz,
+            close_sz,
+            ClickAction::AiAuthDismiss,
+        );
 
         let hint_y = title_y + auth_title_fs * 1.3 + 2.0 * s;
         a_ui.texts.push(TextItem {
@@ -1942,8 +1978,9 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                         &mut domain.drawer.output_text_boxes,
                     );
                 } else {
+                    let plain_box_id = (card_idx + 1) * 10_000;
                     domain.drawer.output_text_boxes.push(OutputTextBox {
-                        card_idx,
+                        card_idx: plain_box_id,
                         text: c.body.clone(),
                         left: body_left,
                         top: body_top,
@@ -1953,21 +1990,13 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                         clip_top,
                         clip_bottom,
                     });
-                    if let Some((sel_card, sel_a, sel_b)) = domain.drawer.output_sel
-                        && sel_card == card_idx
-                        && sel_a != sel_b
+                    if let Some((sel_s, sel_e)) = domain
+                        .drawer
+                        .output_sel
+                        .and_then(|sel| sel.range_for_box(plain_box_id, c.body.len()))
                     {
-                        let (sel_s, sel_e) = (
-                            sel_a.min(sel_b).min(c.body.len()),
-                            sel_a.max(sel_b).min(c.body.len()),
-                        );
                         let rects = measurer.measure_selection_range_rects(
-                            &c.body,
-                            body_w,
-                            100_000.0,
-                            out_fs,
-                            sel_s,
-                            sel_e,
+                            &c.body, body_w, 100_000.0, out_fs, sel_s, sel_e,
                         );
                         let sel_col = [
                             domain.theme.theme.accent[0],
@@ -1980,12 +2009,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                             let bot = (body_top + ry + rh).min(clip_bottom);
                             if bot > top {
                                 capsules.push(CapsuleInstance {
-                                    rect: [
-                                        body_left + rx - 2.0 * s,
-                                        top,
-                                        rw + 4.0 * s,
-                                        bot - top,
-                                    ],
+                                    rect: [body_left + rx - 2.0 * s, top, rw + 4.0 * s, bot - top],
                                     params: [3.0 * s, 0.0, 0.0, 0.0],
                                     bg_color: sel_col,
                                     border_color: [0.0; 4],

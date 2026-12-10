@@ -130,14 +130,21 @@ pub fn filter_key_action(
         return FilterResult::Forward;
     }
 
-    // 1. Check user-configured bindings from ~/.config/neuzot/keybinds.json first.
-    for binding in user_bindings {
-        if binding.mods.matches(modifiers) && keysym_matches(binding.key, handle) {
-            return FilterResult::Intercept(CompAction::Ipc(binding.action.clone()));
+    // 1. Check user-configured bindings from ~/.config/neuzot/keybinds.json (SSOT).
+    if !user_bindings.is_empty() {
+        for binding in user_bindings {
+            if binding.mods.matches(modifiers) && keysym_matches(binding.key, handle) {
+                return FilterResult::Intercept(CompAction::Ipc(binding.action.clone()));
+            }
         }
+        // Emergency quit escape hatch even when keybinds.json is loaded.
+        if modifiers.logo && modifiers.shift && matches!(sym, Keysym::e | Keysym::E) {
+            return FilterResult::Intercept(CompAction::Ipc(IpcCommand::Quit));
+        }
+        return FilterResult::Forward;
     }
 
-    // 2. Built-in fallback defaults.
+    // 2. Built-in fallback defaults (used ONLY when keybinds.json is missing/empty).
     if modifiers.logo {
         match sym {
             Keysym::t | Keysym::T | Keysym::Return => {

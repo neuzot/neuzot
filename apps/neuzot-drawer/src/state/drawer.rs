@@ -58,6 +58,57 @@ pub struct OutputTextBox {
     pub clip_bottom: f32,
 }
 
+/// Multi-block text selection range across rendered `OutputTextBox` items.
+/// `anchor_box` / `focus_box` use monotonically ordered `OutputTextBox::card_idx` IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputSelection {
+    pub anchor_box: usize,
+    pub anchor_byte: usize,
+    pub focus_box: usize,
+    pub focus_byte: usize,
+}
+
+impl OutputSelection {
+    pub fn is_empty(&self) -> bool {
+        self.anchor_box == self.focus_box && self.anchor_byte == self.focus_byte
+    }
+
+    pub fn normalized(&self) -> ((usize, usize), (usize, usize)) {
+        if (self.anchor_box, self.anchor_byte) <= (self.focus_box, self.focus_byte) {
+            (
+                (self.anchor_box, self.anchor_byte),
+                (self.focus_box, self.focus_byte),
+            )
+        } else {
+            (
+                (self.focus_box, self.focus_byte),
+                (self.anchor_box, self.anchor_byte),
+            )
+        }
+    }
+
+    pub fn range_for_box(&self, box_id: usize, text_len: usize) -> Option<(usize, usize)> {
+        if self.is_empty() || text_len == 0 {
+            return None;
+        }
+        let ((s_box, s_byte), (e_box, e_byte)) = self.normalized();
+        if box_id < s_box || box_id > e_box {
+            return None;
+        }
+        let start = if box_id == s_box {
+            s_byte.min(text_len)
+        } else {
+            0
+        };
+        let end = if box_id == e_box {
+            e_byte.min(text_len)
+        } else {
+            text_len
+        };
+        (start < end).then_some((start, end))
+    }
+}
+
 pub struct DrawerWindowState {
     pub width: u32,
     pub height: u32,
@@ -102,7 +153,7 @@ pub struct DrawerWindowState {
     pub mouse_selecting: bool,
     pub active_input_box: Option<(f32, f32, f32, f32, f32)>,
     pub output_text_boxes: Vec<OutputTextBox>,
-    pub output_sel: Option<(usize, usize, usize)>,
+    pub output_sel: Option<OutputSelection>,
     pub output_selecting: bool,
     pub submit_armed: bool,
     pub hitboxes: Vec<HitBox>,
@@ -397,6 +448,57 @@ impl DrawerWindowState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_selection_spans_boxes_in_both_drag_directions() {
+        // Forward drag: anchor at byte 3 of box 1, focus at byte 2 of box 3.
+        let fwd = OutputSelection {
+            anchor_box: 1,
+            anchor_byte: 3,
+            focus_box: 3,
+            focus_byte: 2,
+        };
+        assert!(!fwd.is_empty());
+        assert_eq!(fwd.normalized(), ((1, 3), (3, 2)));
+        assert_eq!(fwd.range_for_box(1, 10), Some((3, 10)));
+        assert_eq!(fwd.range_for_box(2, 10), Some((0, 10)));
+        assert_eq!(fwd.range_for_box(3, 10), Some((0, 2)));
+        assert_eq!(fwd.range_for_box(4, 10), None);
+
+        // Backward drag (focus above anchor) must normalize to the same ranges.
+        let back = OutputSelection {
+            anchor_box: 3,
+            anchor_byte: 2,
+            focus_box: 1,
+            focus_byte: 3,
+        };
+        assert_eq!(back.normalized(), fwd.normalized());
+        assert_eq!(back.range_for_box(2, 10), Some((0, 10)));
+    }
+
+    #[test]
+    fn output_selection_clamps_and_skips_empty_ranges() {
+        let sel = OutputSelection {
+            anchor_box: 0,
+            anchor_byte: 5,
+            focus_box: 0,
+            focus_byte: 12,
+        };
+        // Byte offsets are clamped to the box text length.
+        assert_eq!(sel.range_for_box(0, 8), Some((5, 8)));
+        // Collapsed range / empty text yields nothing to copy.
+        assert_eq!(sel.range_for_box(0, 5), None);
+        assert_eq!(sel.range_for_box(0, 0), None);
+        assert!(
+            OutputSelection {
+                anchor_box: 2,
+                anchor_byte: 4,
+                focus_box: 2,
+                focus_byte: 4,
+            }
+            .is_empty()
+        );
+    }
 
     #[test]
     fn width_presets_and_ipc_state_contract() {

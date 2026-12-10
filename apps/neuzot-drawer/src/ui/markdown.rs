@@ -7,6 +7,7 @@ use std::time::Instant;
 use crate::OutputTextBox;
 use crate::renderer::{CapsuleInstance, IconItem, TextAlign, TextItem, TextSpan};
 use crate::state::ai_state::{STREAM_FADE_MS, StreamChunkMark};
+use crate::state::drawer::OutputSelection;
 use crate::theme::{self, Theme};
 use crate::ui::{ClickAction, HitBox, TextMeasurer, UiFrame};
 
@@ -21,13 +22,30 @@ pub struct MdSpan {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MdBlock {
-    Heading { level: u8, spans: Vec<MdSpan> },
-    CodeBlock { lang: String, code: String },
-    BlockQuote { spans: Vec<MdSpan> },
-    ListItem { marker: String, indent: u8, spans: Vec<MdSpan> },
-    TableRow { cells: Vec<Vec<MdSpan>>, is_header: bool },
+    Heading {
+        level: u8,
+        spans: Vec<MdSpan>,
+    },
+    CodeBlock {
+        lang: String,
+        code: String,
+    },
+    BlockQuote {
+        spans: Vec<MdSpan>,
+    },
+    ListItem {
+        marker: String,
+        indent: u8,
+        spans: Vec<MdSpan>,
+    },
+    TableRow {
+        cells: Vec<Vec<MdSpan>>,
+        is_header: bool,
+    },
     Rule,
-    Paragraph { spans: Vec<MdSpan> },
+    Paragraph {
+        spans: Vec<MdSpan>,
+    },
 }
 
 pub fn spans_plain_text(spans: &[MdSpan]) -> String {
@@ -941,7 +959,7 @@ pub(crate) fn measure_markdown_height(
 #[allow(clippy::too_many_arguments)]
 fn draw_box_selection_rects(
     theme: &Theme,
-    output_sel: Option<(usize, usize, usize)>,
+    output_sel: Option<OutputSelection>,
     box_id: usize,
     text: &str,
     left: f32,
@@ -954,18 +972,12 @@ fn draw_box_selection_rects(
     measurer: &mut dyn TextMeasurer,
     capsules: &mut Vec<CapsuleInstance>,
 ) {
-    let Some((sel_id, sel_a, sel_b)) = output_sel else {
+    let Some((sel_s, sel_e)) = output_sel.and_then(|sel| sel.range_for_box(box_id, text.len()))
+    else {
         return;
     };
-    if sel_id != box_id || sel_a == sel_b || text.is_empty() {
-        return;
-    }
-    let sel_s = sel_a.min(sel_b).min(text.len());
-    let sel_e = sel_a.max(sel_b).min(text.len());
-    if sel_s >= sel_e {
-        return;
-    }
-    let rects = measurer.measure_selection_range_rects(text, width, 100_000.0, font_size, sel_s, sel_e);
+    let rects =
+        measurer.measure_selection_range_rects(text, width, 100_000.0, font_size, sel_s, sel_e);
     let sel_col = [theme.accent[0], theme.accent[1], theme.accent[2], 0.34];
     for [rx, ry, rw, rh] in rects {
         let r_top = (top + ry).max(clip_top);
@@ -999,7 +1011,7 @@ pub(crate) fn render_markdown_blocks(
     anim_copy_t: f32,
     hovered_action: Option<ClickAction>,
     anim_hover_t: f32,
-    output_sel: Option<(usize, usize, usize)>,
+    output_sel: Option<OutputSelection>,
     fade_marks: Option<&[StreamChunkMark]>,
     measurer: &mut dyn TextMeasurer,
     capsules: &mut Vec<CapsuleInstance>,
@@ -1174,7 +1186,12 @@ pub(crate) fn render_markdown_blocks(
                     let d_top = y.max(clip_top);
                     let d_bot = (y + box_h).min(clip_bottom);
                     capsules.push(CapsuleInstance {
-                        rect: [body_left + 2.0 * s, d_top, 3.0 * s, (d_bot - d_top).max(1.0)],
+                        rect: [
+                            body_left + 2.0 * s,
+                            d_top,
+                            3.0 * s,
+                            (d_bot - d_top).max(1.0),
+                        ],
                         params: [1.5 * s, 0.0, 0.0, 0.0],
                         bg_color: theme.accent,
                         border_color: [0.0; 4],

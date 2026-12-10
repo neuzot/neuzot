@@ -1,5 +1,6 @@
 use std::os::unix::io::OwnedFd;
 
+use smithay::reexports::wayland_server::Resource;
 use smithay::{
     backend::{allocator::dmabuf::Dmabuf, renderer::utils::on_commit_buffer_handler},
     delegate_alpha_modifier, delegate_compositor, delegate_cursor_shape, delegate_data_control,
@@ -48,15 +49,16 @@ use smithay::{
         pointer_constraints::{with_pointer_constraint, PointerConstraintsHandler},
         selection::{
             data_device::{
-                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+                set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
+                ServerDndGrabHandler,
             },
-            primary_selection::{PrimarySelectionHandler, PrimarySelectionState},
+            primary_selection::{
+                set_primary_focus, PrimarySelectionHandler, PrimarySelectionState,
+            },
             wlr_data_control::{DataControlHandler, DataControlState},
             SelectionHandler, SelectionSource, SelectionTarget,
         },
-        session_lock::{
-            LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
-        },
+        session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
         shell::{
             wlr_layer::{
                 Layer, LayerSurface, LayerSurfaceData, WlrLayerShellHandler, WlrLayerShellState,
@@ -225,11 +227,7 @@ impl XdgShellHandler for NeuzotCompState {
         }
     }
 
-    fn fullscreen_request(
-        &mut self,
-        surface: ToplevelSurface,
-        _output: Option<WlOutput>,
-    ) {
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
         self.set_window_fullscreen(surface.wl_surface(), true);
     }
 
@@ -295,7 +293,12 @@ impl XdgShellHandler for NeuzotCompState {
                     grab.ungrab(PopupUngrabStrategy::All);
                     return;
                 }
-                pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, smithay::input::pointer::Focus::Keep);
+                pointer.set_grab(
+                    self,
+                    PopupPointerGrab::new(&grab),
+                    serial,
+                    smithay::input::pointer::Focus::Keep,
+                );
             }
         }
     }
@@ -388,7 +391,12 @@ impl SeatHandler for NeuzotCompState {
         &mut self.seat_state
     }
 
-    fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&WlSurface>) {}
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        let dh = &self.display_handle;
+        let client = focused.and_then(|s| dh.get_client(s.id()).ok());
+        set_data_device_focus(dh, seat, client.clone());
+        set_primary_focus(dh, seat, client);
+    }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.cursor_status = image;

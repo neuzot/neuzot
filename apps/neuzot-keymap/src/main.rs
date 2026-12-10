@@ -412,8 +412,11 @@ fn render_bind_conf(spec: &Spec) -> String {
     }
 
     if !spec.workspace_keys.is_empty() {
-        lines.push("# 9. Corne V4 40% 전용 워크스페이스 직접 접근 (넘패드 물리 위치 그대로)".into());
-        lines.push("# 하단(n/m/,) = Tag 1~3 | 홈로우(h/j/k) = Tag 4~6 | 상단(y/u/i) = Tag 7~9".into());
+        lines
+            .push("# 9. Corne V4 40% 전용 워크스페이스 직접 접근 (넘패드 물리 위치 그대로)".into());
+        lines.push(
+            "# 하단(n/m/,) = Tag 1~3 | 홈로우(h/j/k) = Tag 4~6 | 상단(y/u/i) = Tag 7~9".into(),
+        );
         for wk in &spec.workspace_keys {
             lines.push(format!("bind={},{},view,{}", ws.view_mod, wk.key, wk.tag));
         }
@@ -467,7 +470,9 @@ fn map_binding_to_comp_action(dispatcher: &str, arg: &str) -> Option<String> {
     let a = arg.trim();
     match d {
         "focusdir" => match a.to_ascii_lowercase().as_str() {
-            "left" | "right" | "up" | "down" => Some(format!("focus-dir {}", a.to_ascii_lowercase())),
+            "left" | "right" | "up" | "down" => {
+                Some(format!("focus-dir {}", a.to_ascii_lowercase()))
+            }
             _ => None,
         },
         "killclient" => Some("close".to_string()),
@@ -1024,14 +1029,21 @@ dispatcher = "tagtoleft"
         let json = render_comp_keybinds_json(&spec);
 
         assert!(json.starts_with("{\n  \"bindings\": [\n"));
-        assert!(json.contains("\"mods\": [\"super\"], \"key\": \"Up\", \"action\": \"focus-dir up\""));
+        assert!(
+            json.contains("\"mods\": [\"super\"], \"key\": \"Up\", \"action\": \"focus-dir up\"")
+        );
         assert!(json.contains("\"mods\": [\"alt\"], \"key\": \"F4\", \"action\": \"close\""));
         assert!(json.contains("\"mods\": [\"super\"], \"key\": \"r\", \"action\": \"reload\""));
-        assert!(json.contains("\"mods\": [\"super\", \"shift\"], \"key\": \"Escape\", \"action\": \"quit\""));
+        assert!(json.contains(
+            "\"mods\": [\"super\", \"shift\"], \"key\": \"Escape\", \"action\": \"quit\""
+        ));
         assert!(json.contains("\"mods\": [\"super\"], \"key\": \"space\", \"action\": \"spawn neuzot-drawer ipc locus toggle\""));
-        assert!(json.contains("\"mods\": [\"super\"], \"key\": \"1\", \"action\": \"ws 2\""));
-        assert!(json.contains("\"mods\": [\"super\", \"shift\"], \"key\": \"0\", \"action\": \"move-ws 1\""));
-        assert!(json.contains("\"mods\": [\"super\"], \"key\": \"n\", \"action\": \"ws 1\""));
+        assert!(json.contains("\"mods\": [\"super\"], \"key\": \"1\", \"action\": \"ws 1\""));
+        assert!(json.contains(
+            "\"mods\": [\"super\", \"shift\"], \"key\": \"1\", \"action\": \"move-ws 1\""
+        ));
+        assert!(json.contains("\"mods\": [\"super\"], \"key\": \"9\", \"action\": \"ws 9\""));
+        assert!(!json.contains("\"key\": \"n\", \"action\": \"ws 1\""));
         // Axis bindings should be skipped
         assert!(!json.contains("workspace_wheel"));
     }
