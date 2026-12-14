@@ -24,7 +24,7 @@ use crate::services::process::copy_to_clipboard;
 use crate::services::store_client::{StoreEvent, StoreRequest};
 use crate::state::locus_state::{
     ActionPanelMode, LOCUS_HEIGHT, LOCUS_WIDTH, LocusActionId, LocusCommandId, LocusItem,
-    LocusScope, LocusState, QueryPrefix, load_mango_guide_hotkeys,
+    LocusScope, LocusState, load_mango_guide_hotkeys,
 };
 use crate::ui::{ClickAction, HitBox};
 
@@ -286,8 +286,8 @@ impl AppState {
                     self.runtime.locus_surface.dirty = true;
                 }
             }
-            StoreEvent::QueryResults { query, objects } => {
-                if query == self.domain.locus.last_queried {
+            StoreEvent::QueryResults { query, scope_space, objects } => {
+                if self.domain.locus.accepts_results(&query, scope_space.as_deref()) {
                     self.domain.locus.objects = objects;
                     if self.domain.locus.is_open {
                         self.runtime.locus_surface.dirty = true;
@@ -322,34 +322,11 @@ impl AppState {
     }
 
     pub(crate) fn sync_locus_query(&mut self) {
-        let (prefix, term) = self.domain.locus.parse_query(&self.domain.locus.input.text);
-        let query_str = match prefix {
-            QueryPrefix::Windows => {
-                self.domain.locus.selected = 0;
-                self.domain.locus.scroll = 0;
-                return;
-            }
-            QueryPrefix::None | QueryPrefix::Tag => term.to_string(),
-            QueryPrefix::Spaces
-            | QueryPrefix::Flows
-            | QueryPrefix::Clipboard
-            | QueryPrefix::Commands
-            | QueryPrefix::Shortcuts => return,
-        };
-        if query_str == self.domain.locus.last_queried {
+        let Some((query, scope_space)) = self.domain.locus.sync_query() else {
             return;
-        }
-        self.domain.locus.last_queried = query_str.clone();
-        self.domain.locus.selected = 0;
-        self.domain.locus.scroll = 0;
-        let scope_space = self
-            .domain
-            .locus
-            .scope
-            .filter_space(&self.domain.locus.active_space)
-            .map(str::to_string);
+        };
         self.runtime.store_client.send(StoreRequest::Query {
-            query: query_str,
+            query,
             scope_space,
             limit: 40,
         });
@@ -403,7 +380,6 @@ impl AppState {
             ClickAction::LocusClose => self.close_locus(),
             ClickAction::LocusToggleScope => {
                 self.domain.locus.toggle_scope();
-                self.domain.locus.last_queried.clear();
                 self.sync_locus_query();
                 self.runtime.locus_surface.dirty = true;
             }
@@ -682,7 +658,6 @@ impl AppState {
                     self.domain.locus.selected = 0;
                     self.domain.locus.scroll = 0;
                     self.domain.locus.action_panel = ActionPanelMode::Closed;
-                    self.domain.locus.last_queried.clear();
                     self.sync_locus_query();
                     self.runtime.locus_surface.dirty = true;
                 }
@@ -739,11 +714,26 @@ impl AppState {
         let ctrl = self.runtime.wl.ctrl_down;
         let shift = self.runtime.wl.shift_down;
 
+        let query = matches!(self.domain.locus.action_panel, ActionPanelMode::Closed);
+        let form = matches!(self.domain.locus.action_panel, ActionPanelMode::CreateSpace { .. });
+        let select_all = ctrl && !shift && key == 30 && query;
+        if select_all || (ctrl && key == 47 && (query || form)) {
+            if !self.runtime.wl.ime_preedit.is_empty() {
+                self.commit_ime_preedit();
+                self.sync_locus_query();
+                self.runtime.locus_surface.dirty = true;
+            }
+            if select_all {
+                self.domain.locus.select_query();
+                self.runtime.locus_surface.dirty = true;
+            } else {
+                self.request_clipboard(false, ClipboardRequestKind::PasteIntoActiveInput);
+            }
+            return;
+        }
+
         // 1. Inline Create Space form mode
-        if matches!(
-            self.domain.locus.action_panel,
-            ActionPanelMode::CreateSpace { .. }
-        ) {
+        if form {
             match key {
                 1 => {
                     // Esc
@@ -903,10 +893,6 @@ impl AppState {
                 self.domain.locus.inspector_open = !self.domain.locus.inspector_open;
                 self.runtime.locus_surface.dirty = true;
             }
-            47 if ctrl => {
-                // Ctrl+V -> Paste
-                self.request_clipboard(false, ClipboardRequestKind::PasteIntoActiveInput);
-            }
             46 if ctrl && shift => {
                 let items = self.current_locus_items();
                 if let Some(item) = items.get(self.domain.locus.selected)
@@ -950,7 +936,6 @@ impl AppState {
                 } else {
                     self.domain.locus.toggle_scope();
                 }
-                self.domain.locus.last_queried.clear();
                 self.sync_locus_query();
                 self.runtime.locus_surface.dirty = true;
             }
@@ -964,7 +949,6 @@ impl AppState {
                     && !matches!(self.domain.locus.scope, LocusScope::All)
                 {
                     self.domain.locus.scope = LocusScope::All;
-                    self.domain.locus.last_queried.clear();
                     self.sync_locus_query();
                 } else {
                     self.backspace_at_cursor();

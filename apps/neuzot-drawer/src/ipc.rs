@@ -213,13 +213,36 @@ pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
 }
 
 
-fn query_ipc<T, F>(tx: &Sender<IpcCommand>, build: F) -> Option<T>
+const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn query_with_timeout<T, F>(
+    tx: &Sender<IpcCommand>,
+    build: F,
+    timeout: Duration,
+) -> Result<T, mpsc::RecvTimeoutError>
 where
     F: FnOnce(mpsc::SyncSender<T>) -> IpcCommand,
 {
     let (rtx, rrx) = mpsc::sync_channel(1);
-    tx.send(build(rtx)).ok()?;
-    rrx.recv_timeout(std::time::Duration::from_secs(2)).ok()
+    tx.send(build(rtx)).map_err(|_| mpsc::RecvTimeoutError::Disconnected)?;
+    rrx.recv_timeout(timeout)
+}
+
+fn query_ipc<T, F>(tx: &Sender<IpcCommand>, build: F) -> Option<T>
+where
+    F: FnOnce(mpsc::SyncSender<T>) -> IpcCommand,
+{
+    query_with_timeout(tx, build, QUERY_TIMEOUT).ok()
+}
+
+// "drawer state" replies: closed, open, focused, or busy while a slow frame
+// blocks dispatch. Keep reads ordered with actions on the same UI queue.
+fn drawer_state_reply(tx: &Sender<IpcCommand>, timeout: Duration) -> Option<&'static str> {
+    match query_with_timeout(tx, IpcCommand::DrawerState, timeout) {
+        Ok(state) => Some(state),
+        Err(mpsc::RecvTimeoutError::Timeout) => Some("busy"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+    }
 }
 
 pub fn is_daemon_running() -> bool {
@@ -318,7 +341,7 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
                         }
                     }
                     ParsedIpcLine::QueryDrawerState => {
-                        if let Some(state_str) = query_ipc(&tx, IpcCommand::DrawerState) {
+                        if let Some(state_str) = drawer_state_reply(&tx, QUERY_TIMEOUT) {
                             let _ = writeln!(stream, "{state_str}");
                         }
                     }
@@ -483,6 +506,19 @@ fn request_reply(line: &str) -> Result<Option<String>, String> {
     read_reply(stream).map(Some)
 }
 
+// Retry only an explicitly busy read, never a command that may have acted.
+// If both attempts are busy, callers can poll without inferring a focus change.
+fn request_drawer_state(
+    mut request: impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<String, String> {
+    match request("drawer state")? {
+        None => Ok("closed".into()),
+        Some(state) if state == "busy" => request("drawer state")?
+            .ok_or_else(|| "drawer disconnected during state query".into()),
+        Some(state) => Ok(state),
+    }
+}
+
 fn should_pass(reply: Option<&str>, handled: &str) -> Result<bool, String> {
     match reply {
         None | Some("pass") => Ok(true),
@@ -519,7 +555,7 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
             return Ok(());
         }
         ParsedIpcLine::QueryDrawerState => {
-            println!("{}", request_reply("drawer state")?.as_deref().unwrap_or("closed"));
+            println!("{}", request_drawer_state(request_reply)?);
             return Ok(());
         }
         ParsedIpcLine::QueryDrawerSide => {
@@ -590,6 +626,48 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_drawer_state_does_not_consume_the_next_reply() {
+        use smithay_client_toolkit::reexports::calloop::channel;
+        let (tx, rx) = channel::channel();
+        // The UI has not yet dispatched the first read.
+        assert_eq!(drawer_state_reply(&tx, Duration::ZERO), Some("busy"));
+        let IpcCommand::DrawerState(late) = rx.recv().unwrap() else { panic!() };
+        assert!(late.send("closed").is_err());
+        let ui = thread::spawn(move || {
+            for expected in ["open", "focused"].into_iter().cycle().take(100) {
+                let IpcCommand::DrawerState(reply) = rx.recv().unwrap() else { panic!() };
+                reply.send(expected).unwrap();
+            }
+        });
+        for expected in ["open", "focused"].into_iter().cycle().take(100) {
+            assert_eq!(drawer_state_reply(&tx, QUERY_TIMEOUT), Some(expected));
+        }
+        ui.join().unwrap();
+        assert_eq!(drawer_state_reply(&tx, QUERY_TIMEOUT), None);
+    }
+
+    #[test]
+    fn only_busy_state_reads_retry_once() {
+        for second in [Some("focused"), Some("busy"), None] {
+            let mut replies = [Some("busy"), second].into_iter();
+            let result = request_drawer_state(|line| {
+                assert_eq!(line, "drawer state");
+                Ok(replies.next().unwrap().map(str::to_owned))
+            });
+            assert_eq!(result.ok().as_deref(), second);
+            assert!(replies.next().is_none());
+        }
+        assert_eq!(request_drawer_state(|_| Ok(None)).unwrap(), "closed");
+        let mut attempts = 0;
+        assert!(request_drawer_state(|_| {
+            attempts += 1;
+            Err("incomplete drawer reply".into())
+        }).is_err());
+        assert_eq!(attempts, 1);
+        assert!(should_pass(Some("busy"), "closed").is_err());
+    }
 
     #[test]
     fn incomplete_replies_do_not_trigger_window_actions() {

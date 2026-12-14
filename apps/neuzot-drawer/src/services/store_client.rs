@@ -87,6 +87,7 @@ pub enum StoreEvent {
     },
     QueryResults {
         query: String,
+        scope_space: Option<String>,
         objects: Vec<LocusObject>,
     },
     ActionFeedback {
@@ -212,7 +213,7 @@ fn worker_loop(req_rx: mpsc::Receiver<StoreRequest>, event_tx: channel::Sender<S
                     objects.retain(|o| o.spaces.iter().any(|s| s.eq_ignore_ascii_case(sp)));
                 }
 
-                let _ = event_tx.send(StoreEvent::QueryResults { query, objects });
+                let _ = event_tx.send(StoreEvent::QueryResults { query, scope_space, objects });
             }
             StoreRequest::SetActiveSpace(space) => {
                 match proxy.call::<_, _, String>("SetActiveSpace", &(space.as_str(),)) {

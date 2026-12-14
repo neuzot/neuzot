@@ -160,7 +160,14 @@ impl AppState {
             }
             ClipboardRequestKind::PasteIntoActiveInput => {
                 if !raw.is_empty() {
-                    if !self.domain.locus.is_open && self.is_term_cli_active() {
+                    if self.domain.locus.is_open {
+                        self.insert_at_cursor(raw);
+                        self.sync_locus_query();
+                        self.runtime.locus_surface.reset_cursor_blink();
+                        self.runtime.locus_surface.dirty = true;
+                        return;
+                    }
+                    if self.is_term_cli_active() {
                         self.domain.kbd.clear_term_selection();
                         self.runtime.term_pty.write_paste(raw);
                         self.refresh_term_snapshot();

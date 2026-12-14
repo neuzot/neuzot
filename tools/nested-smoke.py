@@ -298,15 +298,12 @@ Atspi.event_main()
         return daemon, ui
 
     def wait_initial_focus(daemon, ui, description, timeout=7):
-        # Initial software rendering may outlast a single state request.
-        # Only retry the read, never the action that opened the drawer.
+        # Cold frames may report busy. Missing or broken replies must fail.
         def ready():
-            try:
-                return ui("drawer state") == "focused"
-            except sp.CalledProcessError:
-                if daemon.poll() is not None:
-                    raise
-                return False
+            assert daemon.poll() is None, "drawer exited before focus"
+            state = ui("drawer state")
+            assert state in ("open", "closed", "focused", "busy"), state
+            return state == "focused"
         wait(ready, description, timeout=timeout)
 
     def clients():
@@ -422,12 +419,10 @@ desc = "포인터가 가리키는 단어 번역"
             app, ui = start_drawer(comp.with_name("neuzot-drawer"), profile)
             area(width - rail)
             def ready():
-                try:
-                    return ui("drawer state") == "open"
-                except sp.CalledProcessError:
-                    if app.poll() is not None:
-                        raise
-                    return False
+                assert app.poll() is None, "drawer exited during compact boot"
+                state = ui("drawer state")
+                assert state in ("open", "closed", "focused", "busy"), state
+                return state == "open"
             wait(ready, "compact boot", 24)
             assert ipc("status")["client_keyboard_focus"]
             def shot(name):
@@ -1654,13 +1649,23 @@ loop.run()
                 time.sleep(0.2)
                 gesture("mousemove", "640", "400", "sleep", "0.12", "mousemove", str(close_x), str(close_y))
                 wait(lambda: not over_drawer(), "Locus reopened over drawer")
-                gesture("type", "=alpha")
+                if shutil.which("wl-copy") and shutil.which("wl-paste"):
+                    owner = launch("wl-copy", "--foreground", "=alpha")
+                    wait(lambda: sp.run(["wl-paste", "--no-newline"], capture_output=True,
+                                        timeout=2).stdout == b"=alpha", "isolated clipboard ready")
+                    gesture("type", "=beta")
+                    gesture("key", "ctrl+a", "ctrl+v")
+                else:
+                    gesture("type", "=alpha")
                 time.sleep(0.25)
                 if shutil.which("grim"):
                     sp.run(["grim", str(Path(os.environ["NEUZOT_SMOKE_DIR"]) / "window-picker.png")],
                            check=True, timeout=4)
                 gesture("key", "Return")
                 wait(lambda: (ipc("focused") or {}).get("id") == a, "window picker")
+                if shutil.which("wl-copy") and shutil.which("wl-paste"):
+                    owner.terminate()
+                    print("PASS replace window query by paste and activate result", flush=True)
                 ipc(f"focus-id {b}")
                 ui("drawer close")
 

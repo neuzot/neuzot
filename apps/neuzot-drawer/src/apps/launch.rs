@@ -77,25 +77,11 @@ fn is_field_code(tok: &str) -> bool {
     )
 }
 
-pub fn clean_exec_legacy(raw: &str) -> String {
+fn clean_exec_legacy(raw: &str) -> String {
     raw.split_whitespace()
         .filter(|tok| !is_field_code(tok))
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// Backward-compatible helper used by desktop parsing.
-#[allow(dead_code)]
-pub fn clean_exec(raw: &str) -> String {
-    match parse_exec(raw) {
-        ExecParse::Argv(argv) => argv.join(" "),
-        ExecParse::Fallback(cmd) => cmd,
-    }
-}
-
-#[allow(dead_code)]
-pub fn launch_app(exec_cmd: &str) {
-    launch_app_with_fallback(None, Some(exec_cmd));
 }
 
 pub fn launch_app_with_fallback(exec_argv: Option<&[String]>, fallback_cmd: Option<&str>) {

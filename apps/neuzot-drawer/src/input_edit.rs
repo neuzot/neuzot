@@ -132,7 +132,7 @@ impl AppState {
         self.runtime.wl.ime_pending_commit = None;
         if let Some(ref ti) = self.runtime.wl.text_input {
             ti.disable();
-            if self.domain.drawer.drawer_focused {
+            if self.domain.drawer.drawer_focused || self.domain.locus.is_open {
                 ti.enable();
                 ti.set_content_type(ContentHint::None, ContentPurpose::Normal);
                 let [x, y, w, h] = self.runtime.wl.ime_cursor_rect;

@@ -453,7 +453,7 @@ pub struct LocusState {
     pub inspector_open: bool,
     pub action_panel: ActionPanelMode,
     pub status_flash: Option<(String, Instant)>,
-    pub last_queried: String,
+    last_filter: Option<(QueryPrefix, String, Option<String>)>,
 }
 
 impl Default for LocusState {
@@ -482,7 +482,7 @@ impl LocusState {
             inspector_open: false,
             action_panel: ActionPanelMode::Closed,
             status_flash: None,
-            last_queried: String::new(),
+            last_filter: None,
         }
     }
 
@@ -493,7 +493,7 @@ impl LocusState {
         self.selected = 0;
         self.scroll = 0;
         self.action_panel = ActionPanelMode::Closed;
-        self.last_queried.clear();
+        self.last_filter = None;
     }
 
     pub fn set_flash(&mut self, msg: impl Into<String>) {
@@ -528,6 +528,34 @@ impl LocusState {
         } else {
             (QueryPrefix::None, trimmed.trim())
         }
+    }
+
+    pub fn select_query(&mut self) {
+        self.input.cursor = self.input.text.len();
+        self.input.sel_anchor = (!self.input.text.is_empty()).then_some(0);
+    }
+
+    /// Edits reset navigation even for local filters. An empty query still
+    /// requests a fresh object list when the space changes.
+    pub fn sync_query(&mut self) -> Option<(String, Option<String>)> {
+        if !matches!(self.action_panel, ActionPanelMode::Closed) {
+            return None;
+        }
+        let (prefix, term) = self.parse_query(&self.input.text);
+        let scope = self.scope.filter_space(&self.active_space).map(str::to_owned);
+        let filter = (prefix, term.to_owned(), scope);
+        if self.last_filter.as_ref() == Some(&filter) {
+            return None;
+        }
+        self.selected = 0;
+        self.scroll = 0;
+        self.last_filter = Some(filter.clone());
+        matches!(prefix, QueryPrefix::None | QueryPrefix::Tag).then_some((filter.1, filter.2))
+    }
+
+    pub fn accepts_results(&self, query: &str, scope: Option<&str>) -> bool {
+        matches!(&self.last_filter, Some((QueryPrefix::None | QueryPrefix::Tag, term, space))
+            if term == query && space.as_deref() == scope)
     }
 
     pub fn build_rows(
@@ -1048,6 +1076,64 @@ mod tests {
             },
         ];
         st
+    }
+
+    #[test]
+    fn unchanged_filter_keeps_selection_and_rejects_unrelated_results() {
+        for prefix in ["", "=", "!"] {
+            let mut st = sample_state();
+            st.input.insert_text(&format!("{prefix}beta"));
+            st.sync_query();
+            st.selected = 2;
+            st.scroll = 1;
+            st.input.delete_forward();
+            assert_eq!(st.sync_query(), None);
+            assert_eq!((st.selected, st.scroll), (2, 1));
+            assert_eq!(st.accepts_results("beta", None), prefix.is_empty());
+            assert!(!st.accepts_results("beta", Some("Dev")));
+        }
+    }
+
+    #[test]
+    fn empty_query_refreshes_objects_when_scope_changes() {
+        let mut st = sample_state();
+        assert_eq!(st.sync_query(), Some((String::new(), None)));
+        assert_eq!(st.sync_query(), None);
+        st.toggle_scope();
+        assert_eq!(st.sync_query(), Some((String::new(), Some("Dev".into()))));
+        st.toggle_scope();
+        assert_eq!(st.sync_query(), Some((String::new(), None)));
+    }
+
+    #[test]
+    fn replacing_selected_query_refreshes_search_and_resets_navigation() {
+        let mut st = sample_state();
+        st.input.insert_text("=beta");
+        st.input.cursor = 2;
+        st.select_query();
+        st.input.insert_text("한글");
+        st.selected = 1;
+        st.scroll = 1;
+        assert_eq!(st.sync_query(), Some(("한글".into(), None)));
+        assert_eq!((st.selected, st.scroll), (0, 0));
+        assert_eq!(st.input.sel_anchor, None);
+    }
+
+    #[test]
+    fn local_filter_resets_selection_but_form_edits_leave_search_intact() {
+        let mut st = sample_state();
+        st.input.insert_text("한글");
+        assert_eq!(st.sync_query(), Some(("한글".into(), None)));
+        st.selected = 2;
+        st.scroll = 1;
+        st.open_create_space_form("");
+        assert_eq!(st.sync_query(), None);
+        assert_eq!((st.selected, st.scroll), (2, 1));
+        st.action_panel = ActionPanelMode::Closed;
+        st.select_query();
+        st.input.insert_text("!검색");
+        assert_eq!(st.sync_query(), None);
+        assert_eq!((st.selected, st.scroll), (0, 0));
     }
 
     #[test]
