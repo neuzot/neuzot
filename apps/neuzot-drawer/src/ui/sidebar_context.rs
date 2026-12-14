@@ -19,6 +19,10 @@ pub(super) fn draw(
     if h < control || w < control {
         return;
     }
+    let h = if h >= 2. * control + 48. * s {
+        super::super::dashboard::thumbnail(f, &control_state.status, lang, [x, y + h - 40. * s, w, 40. * s], s);
+        h - 48. * s
+    } else { h };
     let mut at = y;
     let bottom = y + h;
     let media_room = (h - control - gap).min(2. * line + control);

@@ -4,6 +4,7 @@ pub mod ai_history;
 pub mod clipboard_store;
 pub mod component_inspector;
 pub mod control_backend;
+pub mod sidebar_status;
 pub mod drawer_persistence;
 pub mod qmk_service;
 pub mod store_client;

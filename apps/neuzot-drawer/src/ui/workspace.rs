@@ -18,7 +18,7 @@ fn label(f: &mut UiFrame<'_>, [x, y, w, h]: [f32; 4], text: &str, size: f32, str
     aligned_label(f, [x, y, w, h], text, size, strong, TextAlign::Center);
 }
 
-fn aligned_label(
+pub(super) fn aligned_label(
     f: &mut UiFrame<'_>, [x, y, w, h]: [f32; 4], text: &str, size: f32, strong: bool, align: TextAlign,
 ) {
     let limit = ((w / size) * 3.).floor().max(1.) as usize;
@@ -52,7 +52,7 @@ fn aligned_label(
     });
 }
 
-fn button(
+pub(super) fn button(
     f: &mut UiFrame<'_>,
     area: [f32; 4],
     title: &str,

@@ -10,6 +10,7 @@ pub mod popover;
 pub mod system_tab;
 pub mod tabs;
 mod workspace;
+pub(crate) mod dashboard;
 pub mod term;
 pub mod translate_tab;
 
@@ -63,6 +64,8 @@ pub enum ClickAction {
     ToggleSidebar,
     MenuLocus,
     SidebarAlerts,
+    OpenDashboard,
+    CloseDashboard,
     CycleLayout,
     CloseDrawer,
     ToggleMenu,

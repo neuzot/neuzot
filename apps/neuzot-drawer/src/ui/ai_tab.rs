@@ -237,6 +237,14 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     let mut ui_frame = UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action)
         .with_hover_t(domain.drawer.anim_hover_t);
 
+    if domain.ai.dashboard_return.is_some() {
+        domain.drawer.active_input_box = None;
+        super::dashboard::draw(&mut ui_frame, &domain.control.status, lang, [body_x, body_y, avail_w, body_h], ui);
+        capsules.extend(ui_frame.capsules);
+        texts.extend(ui_frame.texts);
+        hitboxes.extend(ui_frame.hitboxes);
+        return;
+    }
     let ui_cfg = &domain.theme.ui_config;
     let is_light = domain.theme.theme.is_light > 0.5;
     let pal = neuzot_ui::GlassPalette::for_mode(is_light);

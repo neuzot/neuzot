@@ -237,6 +237,15 @@ Atspi.event_main()
             env["CODEX_HOME"] = str(Path.home() / "codex")
             cache = Path(env["CODEX_HOME"]) / "models_cache.json"
             cache.parent.mkdir()
+            sample = cache.parent / "sessions/2026/01/01/metrics.jsonl"
+            sample.parent.mkdir(parents=True)
+            sample.write_text("\n".join(json.dumps(event) for event in [
+                {"type": "turn_context", "payload": {"model": "test-model-1"}},
+                {"type": "event_msg", "payload": {"type": "token_count",
+                    "info": {"model_context_window": 100000, "last_token_usage": {"total_tokens": 25000}},
+                    "rate_limits": {"limit_id": "codex", "primary": {
+                        "window_minutes": 300, "used_percent": 20, "resets_at": int(time.time()) + 3600}}}},
+            ]))
             skill = cache.parent / "skills" / "probe" / "SKILL.md"
             skill.parent.mkdir(parents=True)
             skill.write_text("# probe")
@@ -1150,7 +1159,8 @@ loop.run()
                             yield node
                             for child in node.get("children", []):
                                 yield from walk(child)
-                        return {n.get("name"): n for n in walk(data["tree"]) if n.get("role") != "scrollarea"}
+                        return {(n.get("name") or n.get("value")): n for n in walk(data["tree"])
+                                if n.get("role") != "scrollarea"}
 
                     initial = snapshot("initial")
                     assert "selected" in initial["AI"]["states"]
@@ -1166,7 +1176,46 @@ loop.run()
                     sp.run(["grim", str(Path(os.environ["NEUZOT_SMOKE_DIR"]) / "sidebar-media.png")],
                            check=True, timeout=4)
                     assert "사이드바 접기" not in opened and "모양 설정" not in opened
-                    desktop("click", opened["메뉴"]["ref_id"])
+                    desktop("click", opened["에이전트 대시보드 열기"]["ref_id"])
+                    pref = Path.home() / "ai-config/rice-shell/ui.json"
+                    pref.parent.mkdir(parents=True, exist_ok=True)
+                    original_pref = json.loads(pref.read_text()) if pref.exists() else {}
+                    for lang, close, quota in (("ko", "대시보드 닫기", "5시간 잔여 80%"),
+                                               ("en", "Close dashboard", "5h left 80%"),
+                                               ("ko", "대시보드 닫기", "5시간 잔여 80%")):
+                        pref.write_text(json.dumps({**original_pref, "language": lang}))
+                        tag = "dashboard-" + lang
+                        wait(lambda: quota in snapshot(tag), tag)
+                        info = snapshot(tag)
+                        assert "Codex test-model-1" in info and "Git —" in info
+                        assert "메시지 입력" not in info and "Message input" not in info
+                        time.sleep(0.3)
+                        sp.run(["grim", str(Path(os.environ["NEUZOT_SMOKE_DIR"]) / f"{tag}.png")],
+                               check=True, timeout=4)
+                    # Build two local branches with a shared ancestor and no network.
+                    repo = Path.home() / "git"
+                    repo.mkdir()
+                    def git(*args):
+                        return sp.check_output(["git", "--git-dir", str(repo), *args], input="",
+                                               text=True, timeout=4).strip()
+                    git("init", "--bare", "--quiet")
+                    tree = git("mktree")
+                    def commit(*parents):
+                        return git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                                   "commit-tree", tree, *parents, "-m", "fixture")
+                    root = commit()
+                    for ref in ("remotes/origin/ruukr", "remotes/neuzot/main", "heads/ruukr"):
+                        git("update-ref", "refs/" + ref, root)
+                    git("update-ref", "refs/heads/proj/neuzot", commit("-p", root))
+                    wait(lambda: "Git 2 커밋" in snapshot("dashboard-git"), "Git refresh", 12)
+                    info = snapshot("dashboard-git")
+                    assert "홈 1 · ↑0 미푸시" in info and "Neuzot 2 · ↑1 미푸시" in info
+                    sp.run(["grim", str(Path(os.environ["NEUZOT_SMOKE_DIR"]) / "dashboard-git.png")],
+                           check=True, timeout=4)
+                    desktop("click", info[close]["ref_id"])
+                    wait(lambda: "메시지 입력" in snapshot("dashboard-return"), "return to composer")
+                    print("PASS dashboard ko/en, missing Git, branch counts, model and quota", flush=True)
+                    desktop("click", snapshot("dashboard-return")["메뉴"]["ref_id"])
                     time.sleep(0.4)
                     menu = snapshot("sidebar-menu")
                     assert "Omni-Locus 열기" not in opened and "Omni-Locus 열기" in menu

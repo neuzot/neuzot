@@ -366,6 +366,7 @@ impl AppState {
     }
 
     pub(crate) fn close_drawer(&mut self) {
+        self.domain.ai.dashboard_return = None;
         self.domain.control.visible = false;
         self.domain.control.return_to = None;
         self.domain.hub.visible = false;
@@ -1124,7 +1125,7 @@ fn run_daemon() {
     let mut was_osd_animating = false;
     let mut next_sidebar_refresh = None;
     while !state.domain.drawer.should_quit {
-        if state.domain.drawer.sidebar_open && state.domain.drawer.surface_mode == SurfaceMode::Drawer {
+        if (state.domain.drawer.sidebar_open || state.domain.ai.dashboard_return.is_some()) && state.domain.drawer.surface_mode == SurfaceMode::Drawer {
             let now = std::time::Instant::now();
             if next_sidebar_refresh.is_none_or(|deadline| now >= deadline) {
                 state.refresh_sidebar();

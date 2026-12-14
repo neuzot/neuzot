@@ -192,6 +192,7 @@ impl AppState {
                 | AppCommand::ControlOpen(_)
                 | AppCommand::ControlToggle(_)
                 | AppCommand::Click(ClickAction::SidebarAlerts)
+                | AppCommand::Click(ClickAction::OpenDashboard)
                 | AppCommand::OpenSystemKeyboard
                 | AppCommand::Click(
                     ClickAction::SelectTab(_)

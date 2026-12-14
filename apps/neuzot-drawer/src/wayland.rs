@@ -866,6 +866,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     }
                     return;
                 }
+                if state.domain.drawer.active_tab == TabId::Ai && state.domain.ai.dashboard_return.is_some() {
+                    return;
+                }
                 if state.domain.drawer.active_tab == TabId::Ai && state.domain.ai.history_open {
                     match key {
                         103 | 108 => {

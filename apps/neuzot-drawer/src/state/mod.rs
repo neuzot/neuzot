@@ -118,7 +118,7 @@ impl DomainState {
                 tr.manual_scroll = true;
                 tr.input_scroll = (tr.input_scroll + movement).clamp(0.0, tr.input_scroll_max);
             }
-            TabId::Ai if !self.ai.history_open => {
+            TabId::Ai if !self.ai.history_open && self.ai.dashboard_return.is_none() => {
                 let ai = &mut self.ai;
                 ai.manual_scroll_at = Some((ai.input.cursor, ai.input.text.len(), preedit));
                 ai.input_scroll = (ai.input_scroll + movement).clamp(0.0, ai.input_scroll_max);
@@ -167,6 +167,7 @@ impl DomainState {
     pub fn tab_escape_action(&self) -> Option<crate::ui::ClickAction> {
         use crate::ui::ClickAction::*;
         match self.drawer.active_tab {
+            TabId::Ai if self.ai.dashboard_return.is_some() => Some(CloseDashboard),
             TabId::Ai if self.ai.history_open => Some(AiToggleHistory),
             TabId::Ai if self.ai.is_cmd_palette_visible() => Some(AiToggleCmdPalette),
             TabId::Translate => self.translation_panel(),
@@ -203,7 +204,7 @@ impl DomainState {
             };
         }
         match self.drawer.active_tab {
-            TabId::Ai if self.ai.history_open => None,
+            TabId::Ai if self.ai.history_open || self.ai.dashboard_return.is_some() => None,
             TabId::Ai => Some(&self.ai.input),
             TabId::Translate if self.translation_panel().is_some() => None,
             TabId::Translate => Some(&self.translate.input),
@@ -225,7 +226,7 @@ impl DomainState {
             };
         }
         match self.drawer.active_tab {
-            TabId::Ai if self.ai.history_open => None,
+            TabId::Ai if self.ai.history_open || self.ai.dashboard_return.is_some() => None,
             TabId::Ai => Some(&mut self.ai.input),
             TabId::Translate if self.translation_panel().is_some() => None,
             TabId::Translate => Some(&mut self.translate.input),

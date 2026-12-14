@@ -149,7 +149,7 @@ pub enum ControlRequest {
 
 #[derive(Debug, Clone)]
 pub enum ControlEvent {
-    Sidebar(Vec<NotificationItem>, Option<MediaSnapshot>),
+    Sidebar(Vec<NotificationItem>, Option<MediaSnapshot>, Box<super::sidebar_status::Status>),
     Snapshot(Box<ControlSnapshot>),
     Audio(Vec<AudioNode>, Vec<AudioNode>),
     Feedback { message: String, refresh: bool },
@@ -212,12 +212,15 @@ fn update_audio(
 }
 
 fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender<ControlEvent>) {
+    let mut monitor = super::sidebar_status::Monitor::default();
     while let Ok(req) = req_rx.recv() {
         let lang = crate::config::UiLanguage::current();
         match req {
             ControlRequest::RefreshSidebar => {
                 let (notifications, _) = read_notifications(false);
-                let _ = event_tx.send(ControlEvent::Sidebar(notifications, probe_media()));
+                let _ = event_tx.send(ControlEvent::Sidebar(
+                    notifications, probe_media(), Box::new(monitor.sample(&crate::paths::home_dir())),
+                ));
             }
             ControlRequest::RefreshAll => {
                 let snap = collect_snapshot();

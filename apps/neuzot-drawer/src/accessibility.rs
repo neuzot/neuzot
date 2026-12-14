@@ -71,6 +71,8 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             Workspace(n) => return Some(format!("{} {n}", lang.pick("작업공간", "Workspace"))),
             BeginMove(_) if d.mango.moving.is_some() => lang.pick("창 이동 취소", "Cancel window move"),
             BeginMove(_) => lang.pick("창 이동", "Move window"),
+            OpenDashboard => lang.pick("에이전트 대시보드 열기", "Open agent dashboard"),
+            CloseDashboard => lang.pick("대시보드 닫기", "Close dashboard"),
             SidebarAlerts => {
                 let count = d.control.snapshot.notifications.len();
                 return Some(match lang {
@@ -470,6 +472,14 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
     } else {
         None
     };
+    if tab == TabId::Ai && d.ai.dashboard_return.is_some() && !modal && !drawer.compact {
+        for (i, row) in crate::ui::dashboard::rows(&d.control.status, lang).into_iter().enumerate() {
+            let name = format!("{} {}", row.key, row.value);
+            let mut node = Node::new(Role::Label);
+            node.set_value(name);
+            f.add(panel, &format!("dashboard.{i}"), node, None);
+        }
+    }
     add_editor(d, f, panel);
     if !modal && !drawer.compact {
         let s = drawer.scale.max(1) as f32;

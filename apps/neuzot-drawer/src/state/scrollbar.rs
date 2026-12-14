@@ -93,7 +93,8 @@ impl DomainState {
             }
             TabId::Apps => matches!(target, ScrollTarget::Apps(_)),
             TabId::Ai => {
-                self.ai.selector.is_none()
+                self.ai.dashboard_return.is_none()
+                    && self.ai.selector.is_none()
                     && !self.ai.effort_menu_open
                     && !self.ai.is_cmd_palette_visible()
                     && if self.ai.history_open {

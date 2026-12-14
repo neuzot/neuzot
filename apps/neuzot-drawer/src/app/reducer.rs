@@ -16,6 +16,9 @@ pub fn query_drawer_state(state: &DomainState) -> &'static str {
 
 pub fn reduce_smart_close(state: &mut DomainState) -> (bool, Vec<SideEffect>) {
     let handled = state.drawer.surface_mode != SurfaceMode::None && state.drawer.drawer_focused;
+    if handled && state.ai.dashboard_return.is_some() {
+        return (true, reduce(state, AppCommand::Click(ClickAction::CloseDashboard)));
+    }
     if handled && state.control_active() {
         (true, reduce(state, AppCommand::ControlClose))
     } else if handled {
@@ -191,6 +194,7 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                 } else if state.drawer.surface_mode == SurfaceMode::Drawer {
                     match state.drawer.active_tab {
                         TabId::Ai => {
+                            if state.ai.dashboard_return.is_some() { return effects; }
                             if state.ai.history_open {
                                 state.ai.move_history(delta.signum() as isize);
                             } else if delta < 0 {
@@ -324,7 +328,7 @@ fn open_tab(state: &mut DomainState, tab: TabId, effects: &mut Vec<SideEffect>) 
         effects.push(SideEffect::OpenDrawer(Some(tab)));
         return;
     }
-    if state.drawer.active_tab != tab {
+    if state.drawer.active_tab != tab || state.ai.dashboard_return.is_some() {
         reduce_click(state, ClickAction::SelectTab(tab.index()), effects);
         // Only an explicit request to open Translate imports the primary selection.
         if tab == TabId::Translate {
@@ -337,7 +341,7 @@ fn open_tab(state: &mut DomainState, tab: TabId, effects: &mut Vec<SideEffect>) 
 }
 
 fn submit_active_input(state: &mut DomainState, effects: &mut Vec<SideEffect>) {
-    if state.drawer.active_tab == TabId::Ai && state.ai.history_open {
+    if state.drawer.active_tab == TabId::Ai && (state.ai.history_open || state.ai.dashboard_return.is_some()) {
         return;
     }
     if state.drawer.submit_armed {
@@ -542,6 +546,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
 
     match action {
         ClickAction::SelectTab(idx) => {
+            state.ai.dashboard_return = None;
             if state.drawer.active_tab != TabId::from_index(idx) {
                 state.control.return_to = None;
             }
@@ -592,6 +597,28 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.drawer.disarm_submit();
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
+        }
+        ClickAction::OpenDashboard => {
+            let previous = state.ai.dashboard_return.unwrap_or((state.drawer.active_tab, state.drawer.compact, state.drawer.drawer_focused));
+            let control_return = state.control.return_to.take();
+            reduce_click(state, ClickAction::SelectTab(TabId::Ai.index()), effects);
+            state.control.return_to = control_return;
+            state.ai.dashboard_return = Some(previous);
+            if !state.drawer.drawer_focused || state.drawer.compact {
+                effects.push(SideEffect::SetDrawerFocus(true));
+            }
+        }
+        ClickAction::CloseDashboard => {
+            if let Some((tab, compact, focused)) = state.ai.dashboard_return.take() {
+                let control_return = state.control.return_to.take();
+                reduce_click(state, ClickAction::SelectTab(tab.index()), effects);
+                state.control.return_to = control_return;
+                if compact && !state.drawer.compact {
+                    reduce_click(state, ClickAction::ToggleCompact, effects);
+                } else if !focused {
+                    effects.push(SideEffect::SetDrawerFocus(false));
+                }
+            }
         }
         ClickAction::SidebarAlerts => open_control(state, Some(ControlSection::Notifications), effects),
         ClickAction::MenuLocus => {
@@ -1483,6 +1510,53 @@ mod tests {
             assert_eq!(st.ai.input.text, "보존할 메시지");
             assert_eq!(st.translate.force_target, crate::state::translate_state::TargetLang::Ja);
         }
+    }
+
+    #[test]
+    fn explicit_ai_request_leaves_dashboard_with_draft() {
+        let mut state = mock_domain();
+        state.drawer.surface_mode = SurfaceMode::Drawer;
+        state.ai.input.text = "draft".into();
+        reduce(&mut state, AppCommand::Click(ClickAction::OpenDashboard));
+        reduce(&mut state, AppCommand::OpenTab(TabId::Ai));
+        assert!(state.ai.dashboard_return.is_none());
+        assert!(state.active_input().is_some());
+        assert_eq!(state.ai.input.text, "draft");
+    }
+
+    #[test]
+    fn dashboard_preserves_control_return_tab() {
+        let mut state = mock_domain();
+        state.drawer.surface_mode = SurfaceMode::Drawer;
+        state.drawer.active_tab = TabId::Translate;
+        state.drawer.drawer_focused = true;
+        for action in [ClickAction::SidebarAlerts, ClickAction::OpenDashboard, ClickAction::CloseDashboard] {
+            reduce(&mut state, AppCommand::Click(action));
+        }
+        assert!(state.control_active());
+        reduce(&mut state, AppCommand::ControlClose);
+        assert_eq!(state.drawer.active_tab, TabId::Translate);
+    }
+
+    #[test]
+    fn dashboard_restores_compact_tab_and_draft() {
+        let mut state = mock_domain();
+        state.drawer.surface_mode = SurfaceMode::Drawer;
+        state.drawer.active_tab = TabId::Translate;
+        state.ai.input.text = "보존할 메시지".into();
+        state.drawer.enter_compact();
+        let effects = reduce(&mut state, AppCommand::Click(ClickAction::OpenDashboard));
+        assert!(effects.contains(&SideEffect::SetDrawerFocus(true)));
+        state.drawer.compact = false;
+        state.drawer.drawer_focused = true;
+        assert_eq!(state.drawer.active_tab, TabId::Ai);
+        assert!(state.active_input().is_none());
+        assert_eq!(state.tab_escape_action(), Some(ClickAction::CloseDashboard));
+        let (handled, effects) = reduce_smart_close(&mut state);
+        assert!(handled && !effects.contains(&SideEffect::CloseDrawer));
+        assert!(state.drawer.compact && state.drawer.sidebar_open);
+        assert_eq!(state.drawer.active_tab, TabId::Translate);
+        assert_eq!(state.ai.input.text, "보존할 메시지");
     }
 
     #[test]

@@ -42,13 +42,14 @@ impl AppState {
 
     pub(crate) fn handle_control_event(&mut self, ev: ControlEvent) {
         match ev {
-            ControlEvent::Sidebar(notes, media) => {
+            ControlEvent::Sidebar(notes, media, status) => {
                 self.domain.control.sidebar_pending = false;
                 let snap = &mut self.domain.control.snapshot;
-                if self.domain.drawer.sidebar_open && self.domain.drawer.surface_mode == SurfaceMode::Drawer
-                    && (notes != snap.notifications || media != snap.media) {
+                if (self.domain.drawer.sidebar_open || self.domain.ai.dashboard_return.is_some()) && self.domain.drawer.surface_mode == SurfaceMode::Drawer
+                    && (notes != snap.notifications || media != snap.media || self.domain.control.status != *status) {
                     snap.notifications = notes;
                     snap.media = media;
+                    self.domain.control.status = *status;
                     self.domain.drawer.dirty = true;
                 }
             }

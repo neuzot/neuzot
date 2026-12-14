@@ -212,6 +212,7 @@ pub struct AiState {
     pub sessions: Vec<AiSessionRecord>,
     pub active_session_id: Option<String>,
     pub history_open: bool,
+    pub dashboard_return: Option<(super::TabId, bool, bool)>,
     history_index: usize,
     history_offset: usize,
 }
@@ -265,6 +266,7 @@ impl AiState {
             sessions: Vec::new(),
             active_session_id: None,
             history_open: false,
+            dashboard_return: None,
             history_index: 0,
             history_offset: 0,
         }
@@ -511,7 +513,7 @@ impl AiState {
     }
 
     pub fn is_cmd_palette_visible(&self) -> bool {
-        !self.history_open && self.selector.is_none() && !self.effort_menu_open
+        self.dashboard_return.is_none() && !self.history_open && self.selector.is_none() && !self.effort_menu_open
             && (self.cmd_palette_open
                 || (self.slash_query() && self.dismissed_slash.as_ref() != Some(&self.input.text)))
             && !self.filtered_slash_commands().is_empty()
