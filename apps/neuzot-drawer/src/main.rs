@@ -21,7 +21,7 @@ use smithay_client_toolkit::{
     compositor::CompositorState,
     output::OutputState,
     reexports::{
-        calloop::{EventLoop, LoopHandle, channel},
+        calloop::{Error as CalloopError, EventLoop, LoopHandle, channel},
         calloop_wayland_source::WaylandSource,
         protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape,
     },
@@ -1133,9 +1133,7 @@ fn run_daemon() {
             state.runtime.osd.remaining_timeout(),
         );
         if let Err(err) = event_loop.dispatch(timeout, &mut state) {
-            if matches!(&err, smithay_client_toolkit::reexports::calloop::Error::IoError(io)
-                if is_disconnect(io.kind()))
-            {
+            if is_disconnect(&err) {
                 break;
             }
             panic!("EventLoop dispatch failed: {err:?}");
@@ -1226,16 +1224,33 @@ fn run_daemon() {
     kill_pid(&state.domain.translate.pid);
 }
 
-fn is_disconnect(kind: std::io::ErrorKind) -> bool {
+fn is_disconnect(err: &CalloopError) -> bool {
     use std::io::ErrorKind::*;
-    matches!(kind, BrokenPipe | ConnectionReset | ConnectionAborted | NotConnected | UnexpectedEof)
+    match err {
+        CalloopError::IoError(io) => matches!(
+            io.kind(),
+            BrokenPipe | ConnectionReset | ConnectionAborted | NotConnected | UnexpectedEof
+        ),
+        // Calloop wraps errors returned by WaylandSource in OtherError.
+        CalloopError::OtherError(source) => {
+            source.downcast_ref::<CalloopError>().is_some_and(is_disconnect)
+        }
+        _ => false,
+    }
 }
 
 #[test]
 fn dispatch_disconnects_exclude_unrelated_errors() {
     use std::io::ErrorKind::*;
-    assert!(is_disconnect(BrokenPipe));
-    assert!(is_disconnect(ConnectionReset));
-    assert!(!is_disconnect(PermissionDenied));
-    assert!(!is_disconnect(WouldBlock));
+    for (kind, expected) in [
+        (BrokenPipe, true),
+        (ConnectionReset, true),
+        (PermissionDenied, false),
+        (WouldBlock, false),
+    ] {
+        let direct = CalloopError::IoError(kind.into());
+        assert_eq!(is_disconnect(&direct), expected);
+        let wrapped = CalloopError::OtherError(Box::new(direct));
+        assert_eq!(is_disconnect(&wrapped), expected);
+    }
 }
