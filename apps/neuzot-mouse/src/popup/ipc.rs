@@ -40,23 +40,6 @@ pub fn listen(socket: UnixDatagram, tx: Sender<IpcCommand>) {
     });
 }
 
-// An older compositor remains active until logout after a live upgrade.
-// Use the extraction protocol only when the compositor advertises it.
-// Never retry an extractor rejection with a raw screenshot.
-pub(super) fn extractor_socket() -> Option<std::ffi::OsString> {
-    if let Some(path) = env::var_os("NEUZOT_TEXT_SOCKET") {
-        return (!path.is_empty()).then_some(path);
-    }
-    if crate::mango_ipc::query_comp_json("cursor")?["text_target_version"] != 1 {
-        return None;
-    }
-    Some(
-        std::path::PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?)
-            .join("neuzot-text/extractor.sock")
-            .into_os_string(),
-    )
-}
-
 pub fn start() -> Result<(), Box<dyn std::error::Error>> {
     let arg = env::args().nth(1).unwrap_or_else(|| "selection".into());
     let dir =
@@ -84,18 +67,8 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Ok(());
     }
-    if cmd == IpcCommand::Selection {
-        let selected = if extractor_socket().is_some() {
-            crate::mango_ipc::query_comp_json("text-target selection").is_some_and(|v| {
-                v["target"]["selection"].is_object()
-                    || (v.is_null() && neuzot_mouse::drawer::pty_selected())
-            })
-        } else {
-            crate::cursor_ocr::primary_revision().is_some()
-        };
-        if !selected {
-            return Ok(());
-        }
+    if cmd == IpcCommand::Selection && !crate::lookup::has_selection() {
+        return Ok(());
     }
     let socket = UnixDatagram::unbound()?;
     socket.set_write_timeout(Some(Duration::from_millis(150)))?;

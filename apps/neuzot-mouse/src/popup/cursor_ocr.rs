@@ -131,100 +131,62 @@ fn compute_crop_rect(cx: f32, cy: f32, mon: Option<MonitorRect>) -> (i32, i32, i
     (crop_x, crop_y, cw, ch, rel_x, rel_y)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scope {
-    Selection,
-    Word,
-}
-
-pub struct Extracted {
-    pub text: String,
-    pub context: Option<Box<neuzot_shell_common::services::translate_provider::BrowserContext>>,
-}
-
-pub fn extract(path: std::ffi::OsString, unit: &str, cancelled: &std::sync::atomic::AtomicBool) -> Option<Extracted> {
-    use std::{io::{Read, Write}, os::unix::net::UnixStream, time::{Duration, Instant}};
-    let mut stream = UnixStream::connect(path).ok()?;
-    stream.set_read_timeout(Some(Duration::from_millis(50))).ok()?;
-    stream.set_write_timeout(Some(Duration::from_millis(100))).ok()?;
-    let data = serde_json::to_vec(unit).ok()?;
-    stream.write_all(&(data.len() as u32).to_be_bytes()).ok()?;
-    stream.write_all(&data).ok()?;
-    let start = Instant::now();
-    let mut read = |mut buf: &mut [u8]| {
-        while !buf.is_empty() {
-            if cancelled.load(std::sync::atomic::Ordering::Acquire) || start.elapsed().as_secs() >= 4 {
-                return None;
-            }
-            match stream.read(buf) {
-                Ok(0) => return None,
-                Ok(n) => buf = &mut buf[n..],
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
-                Err(_) => return None,
-            }
-        }
-        Some(())
-    };
-    let mut header = [0; 4];
-    read(&mut header)?;
-    let size = u32::from_be_bytes(header) as usize;
-    if size > 1024 * 1024 { return None; }
-    let mut body = vec![0; size];
-    read(&mut body)?;
-    let result: serde_json::Value = serde_json::from_slice(&body).ok()?;
-    let content = &result["Ok"]["content"];
-    let text = content["text"].as_str()?;
-    if result["Ok"]["unit"] != unit || text.trim().is_empty() || text.contains('\0') {
+// Bound the v1 compatibility crop to both the managed window and its output.
+// A layer, a hidden window or a pointer outside this intersection is not a hit.
+fn window_bounds(
+    client: &serde_json::Value,
+    monitor: MonitorRect,
+    cx: f32,
+    cy: f32,
+) -> Option<MonitorRect> {
+    if client["is_visible"] != true || client["is_minimized"] != false {
         return None;
     }
-    Some(Extracted {
-        text: text.to_owned(),
-        context: neuzot_shell_common::services::translate_provider::BrowserContext::from_content(content),
-    })
-}
-
-pub(crate) fn primary_revision() -> Option<u64> {
-    crate::mango_ipc::query_comp_json("cursor")?
-        .get("primary_revision")?
-        .as_u64()
-}
-
-pub(crate) fn current_selection() -> Option<String> {
-    let revision = primary_revision()?;
-    let out = Command::new("timeout")
-        .args([
-            "-k",
-            "0.1",
-            "0.5",
-            "wl-paste",
-            "--primary",
-            "--no-newline",
-            "--type",
-            "text",
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() || primary_revision() != Some(revision) {
+    let coord = |k: &str| i32::try_from(client[k].as_i64()?).ok();
+    let (left, top) = (coord("x")?, coord("y")?);
+    let x = left.max(monitor.x);
+    let y = top.max(monitor.y);
+    let right = left.checked_add(coord("width")?)?.min(monitor.x.checked_add(monitor.w)?);
+    let bottom = top.checked_add(coord("height")?)?.min(monitor.y.checked_add(monitor.h)?);
+    if !(x as f32..right as f32).contains(&cx) || !(y as f32..bottom as f32).contains(&cy) {
         return None;
     }
-    let text = String::from_utf8(out.stdout).ok()?;
-    let text = text.trim();
-    (!text.is_empty() && !text.contains('\0')).then(|| text.to_owned())
+    Some(MonitorRect { x, y, w: right.checked_sub(x)?, h: bottom.checked_sub(y)? })
+}
+
+fn target_crop(target: &serde_json::Value) -> Option<(f32, f32, Option<MonitorRect>)> {
+    let point = &target["target"]["pointer"]["global"];
+    let cx = point["x"].as_f64()? as f32;
+    let cy = point["y"].as_f64()? as f32;
+    let id: u64 = target["identity"]["window_id"].as_str()?.parse().ok()?;
+    let windows = crate::mango_ipc::query_comp_json("clients")?;
+    let client = windows["clients"].as_array()?.iter().find(|w| w["id"] == id)?;
+    let (x, y, w, h) = crate::mango_ipc::find_monitor_rect(cx.floor() as i32, cy.floor() as i32, None)?;
+    let bounds = window_bounds(client, MonitorRect { x, y, w, h }, cx, cy)?;
+    Some((cx, cy, Some(bounds)))
 }
 
 /// Screen capture is reserved for the explicit cursor shortcut.
-pub fn resolve(
-    scope: Scope,
+pub fn word(
+    target: Option<&serde_json::Value>,
     cancelled: &std::sync::atomic::AtomicBool,
-) -> Result<Option<(String, &'static str)>, String> {
+) -> Result<Option<String>, String> {
     use std::sync::atomic::Ordering;
-    if scope != Scope::Word {
+    if cancelled.load(Ordering::Acquire) {
         return Ok(None);
     }
-    if cancelled.load(Ordering::Relaxed) {
+    let (cx, cy, mon) = if let Some(target) = target {
+        let Some(crop) = target_crop(target) else { return Ok(None) };
+        if crate::mango_ipc::query_comp_json("text-target pointer").as_ref() != Some(target) {
+            return Ok(None);
+        }
+        crop
+    } else {
+        query_cursor_and_monitor()?
+    };
+    if cancelled.load(Ordering::Acquire) {
         return Ok(None);
     }
-    let (cx, cy, mon) = query_cursor_and_monitor()?;
     let (crop_x, crop_y, cw, ch, rel_x, rel_y) = compute_crop_rect(cx, cy, mon);
     let geom = format!("{crop_x},{crop_y} {cw}x{ch}");
     // Use logical pixels even on scaled monitors. Never write screen content to disk.
@@ -232,6 +194,9 @@ pub fn resolve(
         .args(["-k", "0.2", "2", "grim", "-s", "1", "-g", &geom, "-"])
         .output()
         .map_err(|e| format!("grim 실행 실패: {e}"))?;
+    if cancelled.load(Ordering::Acquire) {
+        return Ok(None);
+    }
     if !capture.status.success() || capture.stdout.is_empty() {
         return Err("화면을 캡처할 수 없습니다".into());
     }
@@ -283,7 +248,7 @@ pub fn resolve(
             .collect();
         boxes.extend(align_words(line, &spans));
     }
-    Ok(select_text_at_cursor(&boxes, rel_x, rel_y, true).map(|text| (text, "단어")))
+    Ok(select_text_at_cursor(&boxes, rel_x, rel_y, true))
 }
 
 fn align_words(line: &str, spans: &[OcrBox]) -> Vec<OcrBox> {
@@ -542,9 +507,23 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_or_selection_requests_skip_screen_capture() {
+    fn cancelled_requests_skip_screen_capture() {
         use std::sync::atomic::AtomicBool;
-        assert_eq!(resolve(Scope::Word, &AtomicBool::new(true)).unwrap(), None);
-        assert_eq!(resolve(Scope::Selection, &AtomicBool::new(false)).unwrap(), None);
+        assert_eq!(word(None, &AtomicBool::new(true)).unwrap(), None);
+    }
+
+    #[test]
+    fn modern_crop_never_crosses_the_window_or_monitor() {
+        let mut window = serde_json::json!({
+            "x": -100, "y": 12, "width": 150, "height": 80,
+            "is_visible": true, "is_minimized": false
+        });
+        let mon = MonitorRect { x: 0, y: -32, w: 800, h: 96 };
+        let clip = window_bounds(&window, mon, 49.5, 17.0);
+        assert_eq!(compute_crop_rect(49.5, 17.0, clip), (0, 12, 50, 52, 49.5, 5.0));
+        assert_eq!(window_bounds(&window, mon, 50.0, 17.0), None);
+        assert_eq!(window_bounds(&window, mon, 1.0, 64.0), None);
+        window["is_visible"] = false.into();
+        assert_eq!(window_bounds(&window, mon, 1.0, 15.0), None);
     }
 }

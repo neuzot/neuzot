@@ -13,8 +13,8 @@
 
 | 명령 | 동작 |
 | --- | --- |
-| `neuzot-mouse-popup selection` | 현재 PRIMARY 선택만 읽는다. 선택이 없으면 클립보드나 화면을 읽지 않고 기존 팝업도 그대로 둔다. |
-| `neuzot-mouse-popup cursor` | 포인터 아래 단어를 OCR로 찾는다. |
+| `neuzot-mouse-popup selection` | Ctrl + 왼쪽 Space로 현재 선택한 글을 번역한다. 선택이 없으면 클립보드나 화면을 읽지 않고 기존 팝업도 그대로 둔다. |
+| `neuzot-mouse-popup cursor` | Ctrl + Shift + 왼쪽 Space로 포인터 아래 단어를 번역한다. |
 | `neuzot-mouse-popup close` | 현재 요청을 취소하고 팝업을 닫는다. |
 | `neuzot-mouse-popup quit` | 팝업 프로세스를 종료한다. 다음 유효한 요청 시 다시 시작한다. |
 
@@ -34,9 +34,13 @@
 ## 텍스트 추출기 연결
 
 사용자 서비스 `neuzot-text-extractor.service`가 `$XDG_RUNTIME_DIR/neuzot-text/extractor.sock`에서 요청을 받는다. 서비스 파일과 실행 파일 소스는 별도 `neuzot-text-extractor` 프로젝트에 있다.
-컴포지터의 `cursor` 응답이 `text_target_version = 1`을 제공하면 팝업이 이 소켓을 사용한다. 추출기가 거부하거나 원문이 없으면 번역하지 않는다. 이전 컴포지터가 실행 중인 세션에서는 PRIMARY 선택과 명시적인 커서 OCR 경로를 유지한다.
+컴포지터가 `text_target_version = 1`을 제공하면 브라우저 확장, 접근성 인터페이스(AT-SPI), 드로어 터미널의 텍스트를 추출기로 조회한다.
 
-테스트용 소켓 경로는 `NEUZOT_TEXT_SOCKET`으로 지정할 수 있다. 빈 문자열은 구버전 호환 경로를 강제로 테스트할 때만 사용한다.
+- XWayland 또는 같은 연결을 공유하는 여러 창 때문에 선택을 특정 창에 연결할 수 없을 때는 현재 PRIMARY 선택만 읽는다. 드로어 터미널이 활성화돼 있으면 터미널의 선택을 따른다. 읽는 도중 선택이 바뀌면 결과를 버린다.
+- 추출기가 `unsupported`를 반환하고 해당 앱에 브라우저 연결과 AT-SPI 등록이 모두 없는 경우에만 호환 경로를 사용한다. 선택 번역은 PRIMARY를 읽고, 커서 번역은 해당 창과 모니터가 겹치는 포인터 주변만 메모리에서 OCR로 읽는다. 포인터가 바뀌거나 단어를 직접 가리키지 않으면 번역하지 않는다.
+- 접근 거부, 민감한 대상, 빈 결과, 통신 오류에는 다시 읽지 않는다. 이전 컴포지터에서는 PRIMARY 선택과 명시적인 커서 OCR을 계속 지원한다.
+
+테스트용 소켓 경로를 `NEUZOT_TEXT_SOCKET`으로 지정하면 해당 추출기의 응답만 사용한다. 빈 문자열은 구버전 호환 경로를 강제로 테스트할 때만 사용한다.
 실제 분리형 키보드의 왼쪽 Space는 xremap을 통해 전달된다. 격리 테스트용 Ctrl+Space 바인딩은 일반 Space의 탭 전환과 충돌하므로 실제 키맵에 추가하지 않는다.
 
 ## 웹 문맥과 번역 캐시

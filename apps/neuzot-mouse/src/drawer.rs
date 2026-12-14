@@ -54,8 +54,19 @@ pub fn target(at: u128) -> Target {
     }
 }
 
-pub fn pty_selected() -> bool {
-    query("text-pty status").is_ok_and(|s| s.starts_with('{'))
+/// None means the terminal is inactive. An active, empty terminal must
+/// never fall through to a PRIMARY offer from another client.
+pub fn pty_selection() -> io::Result<Option<bool>> {
+    match query("text-pty status") {
+        Ok(s) if s == "null" => Ok(None),
+        Ok(s) if s == "false" => Ok(Some(false)),
+        Ok(s) if s.starts_with('{') => Ok(Some(true)),
+        Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 pub fn extract(selection: bool) {

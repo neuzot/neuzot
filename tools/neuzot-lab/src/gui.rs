@@ -139,10 +139,16 @@ const SUITES: &[Suite] = &[
     },
     Suite {
         name: "gui-extractor",
-        description: "AT-SPI selection, shortcuts and DOM cache (installed extractor pair)",
+        description: "AT-SPI, DOM, Wayland and XWayland selection and cursor (installed extractor pair)",
         bins: &["keyhub", "mouse-popup", "keymap"],
         marker: "PASS extractor shortcuts and AT-SPI",
-        frames: &["extract-word.png", "dom-cache-2.png"],
+        frames: &[
+            "extract-word.png",
+            "dom-cache-2.png",
+            "primary-wayland-1.png",
+            "primary-wayland-2.png",
+            "primary-x11-1.png",
+        ],
     },
     Suite {
         name: "gui-dialogs",

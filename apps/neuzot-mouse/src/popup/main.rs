@@ -2,6 +2,7 @@
 mod cache;
 mod cursor_ocr;
 mod ipc;
+mod lookup;
 mod tr_popup;
 mod wayland;
 
@@ -90,8 +91,8 @@ impl AppState {
             return;
         }
         match cmd {
-            IpcCommand::Selection => self.request_popup(cursor_ocr::Scope::Selection),
-            IpcCommand::Cursor => self.request_popup(cursor_ocr::Scope::Word),
+            IpcCommand::Selection => self.request_popup(lookup::Scope::Selection),
+            IpcCommand::Cursor => self.request_popup(lookup::Scope::Word),
             IpcCommand::TranslatePopupClose => {
                 self.lookup = self.lookup.wrapping_add(1);
                 self.runtime.tr_popup.close(&self.runtime.wl.conn);
@@ -141,65 +142,39 @@ impl AppState {
             _ => {}
         }
     }
-    pub(crate) fn request_popup(&mut self, scope: cursor_ocr::Scope) {
+    pub(crate) fn request_popup(&mut self, scope: lookup::Scope) {
+        use std::sync::atomic::{AtomicBool, Ordering};
         self.lookup = self.lookup.wrapping_add(1);
         let gen_id = self.lookup;
         let popup = &mut self.runtime.tr_popup;
-        if let Some(path) = ipc::extractor_socket() {
-            let selection = scope == cursor_ocr::Scope::Selection;
-            let tx = self.runtime.ai_tx.clone();
-            let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            popup
-                .lookup_cancelled
-                .store(true, std::sync::atomic::Ordering::Release);
-            popup.lookup_cancelled = cancelled.clone();
-            std::thread::spawn(move || {
-                let unit = if selection { "selection" } else { "word" };
-                if let Some(extracted) = cursor_ocr::extract(path, unit, &cancelled)
-                    && !cancelled.load(std::sync::atomic::Ordering::Acquire)
-                {
-                    let origin = if selection { "선택 영역" } else { "단어" };
-                    let _ = tx.send(AiEvent::PopupTarget {
-                        gen_id,
-                        context: extracted.context,
-                        result: Ok(Some((extracted.text, origin))),
-                    });
-                }
-            });
-            return;
+        // An empty selection must not close or cancel a visible translation.
+        // A cursor lookup must never sample the previous popup.
+        let retire = scope == lookup::Scope::Word && popup.is_open();
+        if retire {
+            popup.close(&self.runtime.wl.conn);
         }
-        // A selection shortcut with no live selection must leave even an
-        // already open popup and its in-flight translation untouched.
-        if scope == cursor_ocr::Scope::Selection {
-            let tx = self.runtime.ai_tx.clone();
-            std::thread::spawn(move || {
-                if let Some(text) = cursor_ocr::current_selection() {
-                    let _ = tx.send(AiEvent::PopupTarget {
-                        gen_id,
-                        context: None,
-                        result: Ok(Some((text, "선택 영역"))),
-                    });
-                }
-            });
-            return;
-        }
-        let was_open = popup.is_open();
-        popup.close(&self.runtime.wl.conn);
-
-        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        popup.lookup_cancelled.store(true, Ordering::Release);
+        let cancelled = Arc::new(AtomicBool::new(false));
         popup.lookup_cancelled = cancelled.clone();
         let tx = self.runtime.ai_tx.clone();
         std::thread::spawn(move || {
-            // Let the compositor retire the previous popup before sampling the screen.
-            if was_open {
-                std::thread::sleep(std::time::Duration::from_millis(35));
+            if retire {
+                std::thread::sleep(Duration::from_millis(35));
             }
-            let result = cursor_ocr::resolve(scope, &cancelled);
-            let _ = tx.send(AiEvent::PopupTarget {
-                gen_id,
-                result,
-                context: None,
-            });
+            let result = lookup::resolve(scope, &cancelled);
+            if cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            let origin = match scope {
+                lookup::Scope::Selection => "선택 영역",
+                lookup::Scope::Word => "단어",
+            };
+            let (result, context) = match result {
+                Ok(Some(hit)) => (Ok(Some((hit.text, origin))), hit.context),
+                Ok(None) => return,
+                Err(e) => (Err(e), None),
+            };
+            let _ = tx.send(AiEvent::PopupTarget { gen_id, result, context });
         });
     }
     pub(crate) fn run_popup_translate(&mut self, clean: String) {

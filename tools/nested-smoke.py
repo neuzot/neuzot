@@ -116,7 +116,7 @@ def main(comp, scope):
                 "RUST_LOG": "warn",
             }
             models = Path.home() / ".local/share/rice-shell/rusto-models"
-            if wants("gui-ocr") and all((models / file).exists() for file in (
+            if wants("gui-ocr", "gui-extractor") and all((models / file).exists() for file in (
                 "ppocrv5_mobile_det.rten", "ppocrv5_rec_korean.rten", "ppocrv5_dict_korean.txt"
             )):
                 shutil.copytree(models, Path(tmp) / ".local/share/rice-shell/rusto-models")
@@ -274,11 +274,15 @@ Atspi.event_main()
             # Keep all translation requests local to the nested session.
             if profile == "cursor":
                 env["NEUZOT_TEXT_SOCKET"] = ""  # Pre-upgrade compositor path.
+            else:
+                env["DBUS_SESSION_BUS_ADDRESS"] = ax_env["DBUS_SESSION_BUS_ADDRESS"]
             probes = Path.home() / (profile + "-probes")
             probes.mkdir()
             for name, body in {
                 "wl-paste": '[ "$1" = "--primary" ] || exec /usr/bin/wl-paste "$@"\ntouch "$HOME/selection-read"; exec /usr/bin/wl-paste "$@"',
-                "grim": 'touch "$HOME/cursor-capture"\ntest -e "$HOME/sample.png" || exit 1\nexec /usr/bin/grim "$@"',
+                "grim": 'touch "$HOME/cursor-capture"\n' +
+                        ('test -e "$HOME/sample.png" || exit 1\n' if profile == "cursor" else '') +
+                        'exec /usr/bin/grim "$@"',
                 "trans": 'echo "$3" >> "$HOME/translated"; if test -e "$HOME/long"; then seq 1 80; else echo "테스트 번역"; fi',
                 "gemini": "exit 1",
                 "agy": "exit 1",
@@ -850,9 +854,12 @@ loop.run()
                     '#!/bin/sh\necho "$*" >> "$HOME/test-prompts"\ncase "$*" in *crime*) echo "범죄를 저지르다";; *) echo "커밋하다";; esac\n')
             prompts = home / "test-prompts"
             address = home / f"neuzot-browser-{editor.pid}.sock"
-            def popup_pixels(frame):
+            def popup_pixels(name):
+                path = screenshots / (name + ".png")
+                sp.run(["grim", str(path)], check=True, timeout=4)
+                with Image.open(path) as frame:
+                    gray = frame.convert("L")
                 # Exclude the compositor border and the full GTK selection row.
-                gray = frame.convert("L")
                 return sum(sum(gray.crop(box).histogram()[:125])
                            for box in [(40, 40, 1240, 350), (40, 450, 1240, 760)])
 
@@ -875,17 +882,13 @@ loop.run()
                                     "url":"https://not-forwarded.invalid/",
                                     "bounds":{**point, "width":index+2, "height":4}}}}).encode()
                             conn.sendall(len(reply).to_bytes(4, "big") + reply)
-                    def card_visible():
-                        shot = screenshots / f"dom-cache-{index}.png"
-                        sp.run(["grim", str(shot)], check=True, timeout=4)
-                        with Image.open(shot) as frame:
-                            return popup_pixels(frame) > 25000
-                    wait(card_visible, "DOM popup paint")
+                    name = f"dom-cache-{index}"
+                    wait(lambda: popup_pixels(name) > 25000, "DOM popup paint")
                     wait(lambda: prompts.exists() and prompts.read_text().count("웹 문맥(JSON)") >= count,
                          "context provider invocation")
                     time.sleep(0.35)
-                    assert card_visible()
-                    with Image.open(screenshots / f"dom-cache-{index}.png") as shot:
+                    assert popup_pixels(name) > 25000
+                    with Image.open(screenshots / (name + ".png")) as shot:
                         pixels = shot.convert("RGB").tobytes()
                         if index == 0:
                             first_result = pixels
@@ -895,18 +898,123 @@ loop.run()
                     assert output.count("웹 문맥(JSON)") == count and "not-forwarded" not in output
                     assert before in output and "rust" in output and "now" in output
                     request("translate popup-close")
-                    def card_closed():
-                        shot = screenshots / "dom-closed.png"
-                        sp.run(["grim", str(shot)], check=True, timeout=4)
-                        with Image.open(shot) as frame:
-                            return popup_pixels(frame) < 1000
-                    wait(card_closed, "popup closed")
+                    wait(lambda: popup_pixels("dom-closed") < 1000, "popup closed")
             address.unlink()
             popup_cfg.write_bytes(previous)
             print("PASS DOM context and cache (3 requests, 2 provider calls)", flush=True)
+            editor.terminate()
+            wait(lambda: not clients(), "accessible client closed")
+
+            # Exercise the actual v1 extractor with a client that has no AT-SPI
+            # bridge. A second window shares the same Wayland connection.
+            def wait_for_translation(name):
+                wait(lambda: popup_pixels(name) > 25000, name + " painted")
+                time.sleep(0.2)
+                assert popup_pixels(name) > 25000
+
+            # Exercise the Papago command path without network access.
+            papago = home / ".local/share/rice-shell/papago"
+            papago.mkdir(parents=True)
+            node = home / "extract-probes/node"
+            node.write_text('#!/bin/sh\n[ "$PWD" = "$HOME/.local/share/rice-shell/papago" ] || exit 1\n'
+                            '[ "$1" = ./translate.js ] && [ "$2" = ko ] || exit 1\n'
+                            'echo "$4" >> "$HOME/papago-text"\necho "테스트 번역"\n')
+            node.chmod(0o755)
+            translated = home / "papago-text"
+            popup_cfg.write_text(json.dumps({"mode": "papago", "target": "ko"}))
+            for count, backend in [(1, "wayland"), (2, "wayland"), (1, "x11")]:
+                app_env = dict(os.environ, GDK_BACKEND=backend, NO_AT_BRIDGE="1")
+                if backend == "x11":
+                    app_env["DISPLAY"] = ipc("status")["xwayland_display"]
+                fixture = launch(sys.executable, "-c", """
+import sys, gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+windows = []
+for i in range(int(sys.argv[1])):
+    win = Gtk.Window(title="Unregistered " + str(i))
+    label = Gtk.Label()
+    label.set_selectable(True)
+    label.set_markup('<span size="30000">Hello amazing world ' + sys.argv[2] + str(i) + '</span>')
+    win.set_decorated(False)
+    win.add(label)
+    win.show_all()
+    windows.append(win)
+Gtk.main()
+""", str(count), "X" if backend == "x11" else "", env=app_env)
+                # A newly mapped surface may still advertise a 1x1 placeholder.
+                # Only aim at the label after the first tiled buffers arrive.
+                def tiled():
+                    windows = clients()
+                    return len(windows) == count and all(
+                        c["width"] > 400 and c["height"] > 600 and c["is_visible"] for c in windows)
+                wait(tiled, "unregistered windows tiled")
+                client = next(c for c in clients() if c["title"] == f"Unregistered {count-1}")
+                ipc(f"focus-id {client['id']}")
+                x, y = client["x"] + client["width"] // 2, client["y"] + client["height"] // 2
+                gesture("mousemove", str(x), str(y), "click", "1")
+                wait(lambda: (ipc("cursor")["x"], ipc("cursor")["y"]) == (x, y), "pointer over label")
+                wait(lambda: ipc("cursor")["primary_revision"] is None, "clear initial selection")
+                if backend == "wayland":
+                    assert ipc("text-target pointer")["identity"]["pid"] == fixture.pid
+                    assert "Unsupported" in query("word").stderr
+                for marker in (calls, translated, capture, selected):
+                    marker.unlink(missing_ok=True)
+                if backend == "wayland" and count == 1:
+                    # A connected browser can reject a restricted page even
+                    # when the process has no AT-SPI registration.
+                    blocked = home / f"neuzot-browser-{fixture.pid}.sock"
+                    with socket.socket(socket.AF_UNIX) as native:
+                        native.bind(str(blocked))
+                        native.listen()
+                        native.settimeout(4)
+                        for reason in ("forbidden", "unsupported"):
+                            request("translate cursor")
+                            with native.accept()[0] as conn:
+                                conn.settimeout(3)
+                                with conn.makefile("rb") as stream:
+                                    size = int.from_bytes(stream.read(4), "big")
+                                    assert json.loads(stream.read(size))["unit"] == "word"
+                                reply = json.dumps({"Err":reason}).encode()
+                                conn.sendall(len(reply).to_bytes(4, "big") + reply)
+                            time.sleep(0.45)
+                            assert not any(p.exists() for p in (calls, translated, capture, selected))
+                    blocked.unlink()
+                    print("PASS browser refusal skips capture and translation", flush=True)
+                gesture("key", "ctrl+a")
+                wait(lambda: ipc("cursor")["primary_revision"] is not None, "fresh selection")
+                assert (ipc("text-target selection") is None) == (count == 2 or backend == "x11")
+                gesture("key", "ctrl+space")
+                wait(lambda: translated.exists() and translated.stat().st_size,
+                     f"{backend} PRIMARY translation ({count} windows)")
+                suffix = "X0" if backend == "x11" else str(count-1)
+                assert translated.read_text().strip() == f"Hello amazing world {suffix}"
+                assert selected.exists() and not capture.exists() and not calls.exists()
+                wait_for_translation(f"primary-{backend}-{count}")
+                request("translate popup-close")
+                wait(lambda: ipc("status")["client_keyboard_focus"], "return to selection owner")
+                selected.unlink()
+                translated.unlink()
+                if backend == "wayland" and count == 1 and (home / ".local/share/rice-shell/rusto-models").exists():
+                    wait(lambda: popup_pixels("primary-closed") < 1000, "selection popup closed")
+                    gesture("click", "1")
+                    wait(lambda: ipc("cursor")["primary_revision"] is None, "plain text before OCR")
+                    gesture("key", "ctrl+shift+space")
+                    wait(capture.exists, "unregistered pointer capture")
+                    wait(lambda: translated.exists() and translated.stat().st_size, "unregistered pointer OCR", 12)
+                    assert translated.read_text().strip() == "amazing"
+                    assert capture.exists() and not selected.exists() and not calls.exists()
+                    wait_for_translation("extract-ocr")
+                    request("translate popup-close")
+                    wait(lambda: ipc("status")["client_keyboard_focus"], "return after OCR")
+                    print("PASS unregistered window OCR through v1", flush=True)
+                fixture.terminate()
+                wait(lambda: not clients(), "unregistered windows closed")
+                wait(lambda: ipc("cursor")["primary_revision"] is None, "fixture PRIMARY released")
+            popup_cfg.write_bytes(previous)
+            print("PASS single and multi-window PRIMARY and XWayland through v1 and offline Papago", flush=True)
             request("quit")
             assert probe.wait(timeout=5) == 0
-            editor.terminate()
             service.terminate()
             wait(lambda: not clients(), "test client closed")
             gesture("mousemove", "640", "400")
@@ -1063,6 +1171,12 @@ loop.run()
                     with Image.open(path) as frame:
                         diff = ImageChops.difference(background, frame.convert("RGB"))
                         return sum(diff.crop(osd_rect).convert("L").histogram()[45:]) > 250
+                if name == "shortcuts":
+                    # Focus can precede the first buffer. Check the left-hand
+                    # shortcut cards away from both the title and the drawer.
+                    with Image.open(path) as frame:
+                        cards = frame.crop((24, 140, 620, 520)).convert("L").histogram()
+                        return sum(cards[:125]) > 10000 and sum(cards[180:]) > 500
                 if modal is None:
                     return True
                 assert modal.poll() is None, f"{name} exited before first frame"
@@ -2200,8 +2314,12 @@ loop.run()
                             ("shortcuts", "cheatsheet toggle", "cheatsheet toggle"),
                             ("locus", "locus open", "locus close"),
                         ]:
+                            if name == "shortcuts":
+                                wait(lambda: ui("drawer state") == "closed" and ipc("status")["client_keyboard_focus"],
+                                     "control closed before shortcuts")
                             ui(show)
-                            time.sleep(0.75)
+                            if name != "shortcuts":
+                                time.sleep(0.75)
                             localized_frame(name, language)
                             ui(hide)
                             time.sleep(0.22)

@@ -30,6 +30,7 @@ signal-hook = "0.3"
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
 tiny-skia = "0.11"
 wayland-client = { version = "0.31", features = ["system"] }
+zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }
 eframe = {version = "0.37", default-features = false, features = ["glow","wayland","default_fonts","system_fonts"]}
 wgpu = { version = "30", default-features = false, features = ["std","vulkan","wgsl"] }
 pollster = "0.4"

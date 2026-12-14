@@ -171,7 +171,7 @@ pub fn command(stage: &str, target: &Path, out: &Path, jobs: usize) -> Result<Co
             .arg(path.canonicalize()?)
             .arg("/opt/bin/agent-desktop");
     }
-    if matches!(stage, "gui" | "gui-ocr") {
+    if matches!(stage, "gui" | "gui-ocr" | "gui-extractor") {
         for name in [
             "ppocrv5_mobile_det.rten",
             "ppocrv5_rec_korean.rten",
