@@ -123,6 +123,9 @@ impl AppState {
             self.domain.drawer.active_tab = t;
         }
 
+        if self.domain.drawer.active_tab == TabId::Memo {
+            self.domain.memo.refresh();
+        }
         if !self.domain.drawer.compact && self.domain.drawer.active_tab == TabId::Translate {
             self.maybe_autoload_primary_translate();
         }
@@ -385,6 +388,7 @@ impl AppState {
         }
         self.domain.preserve_drawer_preedit(&self.runtime.wl.ime_preedit);
         self.deactivate_text_input();
+        self.domain.memo.flush();
         self.domain.drawer.surface_mode = SurfaceMode::None;
         self.domain.drawer.drawer_focused = false;
         self.domain.drawer.configured = false;
@@ -666,7 +670,7 @@ fn main() {
         let cmd_args = &args[1..];
         if cmd_args.is_empty() {
             eprintln!(
-                "Usage: neuzot-drawer ipc <drawer toggle|tab ai|tab translate|tab apps|tab term|theme toggle|quit>"
+                "Usage: neuzot-drawer ipc <drawer toggle|tab ai|tab translate|tab apps|tab term|tab system|tab memo|theme toggle|quit>"
             );
             std::process::exit(1);
         }
@@ -751,6 +755,7 @@ fn run_daemon() {
     let persisted = load_persisted_drawer_state();
 
     let domain = DomainState {
+        memo: Default::default(),
         drawer: DrawerWindowState::new(
             persisted.font_size,
             persisted.drawer_width,
@@ -1160,6 +1165,10 @@ fn run_daemon() {
             }
             panic!("EventLoop dispatch failed: {err:?}");
         }
+        state.domain.memo.sync_search();
+        if state.domain.memo.autosave() {
+            state.domain.drawer.dirty = true;
+        }
         // Multiple PTY reads in one dispatch share the latest parsed screen.
         if state.domain.kbd.term_snapshot_pending {
             state.refresh_term_snapshot();
@@ -1194,7 +1203,7 @@ fn run_daemon() {
                 && state.domain.drawer.drawer_focused
                 && matches!(
                     state.domain.drawer.active_tab,
-                    TabId::Ai | TabId::Translate | TabId::Apps
+                    TabId::Ai | TabId::Translate | TabId::Apps | TabId::Memo
                 )
             {
                 let vis = (state.domain.drawer.cursor_blink_epoch.elapsed().as_millis() / 530)

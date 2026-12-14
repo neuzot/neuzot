@@ -69,9 +69,21 @@ pub enum AppCommand {
     Quit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoCommand {
+    Refresh,
+    Flush,
+    New,
+    Open(usize),
+    List,
+    Retry,
+}
+
 /// Declarative side-effect descriptors emitted by the pure reducer and executed by `AppState`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SideEffect {
+    Quit,
+    Memo(MemoCommand),
     OpenDrawer(Option<TabId>),
     CloseDrawer,
     SetDrawerFocus(bool),

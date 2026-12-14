@@ -10,6 +10,8 @@ pub enum ScrollTarget {
     AiHistory,
     AiFeed,
     AiInput { preedit_len: usize },
+    MemoList,
+    MemoEditor { preedit_len: usize },
     TranslateSource,
     TranslateResult,
 }
@@ -110,6 +112,10 @@ impl DomainState {
                         ScrollTarget::TranslateSource | ScrollTarget::TranslateResult
                     )
             }
+            TabId::Memo => match self.memo.view {
+                super::memo::MemoView::List => target == ScrollTarget::MemoList,
+                super::memo::MemoView::Editor => matches!(target, ScrollTarget::MemoEditor { .. }),
+            },
             TabId::Term => false,
         }
     }
@@ -117,7 +123,7 @@ impl DomainState {
     pub(super) fn over_editor_scrollbar(&self, x: f32, y: f32) -> bool {
         self.drawer.hitboxes.iter().rev().find(|hit| hit.contains(x, y)).is_some_and(|hit| {
             matches!(hit.action, ClickAction::ScrollBar(bar)
-                if matches!(bar.target, ScrollTarget::AiInput { .. } | ScrollTarget::TranslateSource)
+                if matches!(bar.target, ScrollTarget::AiInput { .. } | ScrollTarget::MemoEditor { .. } | ScrollTarget::TranslateSource)
                     && self.scroll_target_active(bar.target))
         })
     }
@@ -193,6 +199,11 @@ impl DomainState {
                 self.ai.manual_scroll_at =
                     Some((self.ai.input.cursor, self.ai.input.text.len(), preedit_len));
                 self.ai.input_scroll = offset as f32 / bar.max as f32 * self.ai.input_scroll_max;
+            }
+            ScrollTarget::MemoList => self.memo.scroll_list_to(offset),
+            ScrollTarget::MemoEditor { preedit_len } => {
+                self.memo.manual_scroll_at = Some((self.memo.editor.cursor, self.memo.editor.text.len(), preedit_len));
+                self.memo.input_scroll = offset as f32 / bar.max as f32 * self.memo.input_scroll_max;
             }
             ScrollTarget::TranslateSource => {
                 self.translate.manual_scroll = true;

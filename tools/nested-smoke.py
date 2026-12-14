@@ -212,6 +212,7 @@ Atspi.event_main()
         stub.chmod(0o755)
 
     hub_env = {}
+    memo_env = {}
 
     def start_drawer(drawer, profile="drawer"):
         env = dict(
@@ -239,6 +240,13 @@ Atspi.event_main()
             env["XDG_STATE_HOME"] = str(Path.home() / "wide-state")
             env["XDG_CONFIG_HOME"] = str(Path.home() / "wide-config")
         if profile == "codex":
+            if wants("gui-memo"):
+                entry = (Path(__file__).resolve().parents[1] /
+                         "os/rootfs/usr/share/applications/org.neuzot.Memo.desktop")
+                apps_dir = Path.home() / ".local/share/applications"
+                apps_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(entry, apps_dir / entry.name)
+                env["NEUZOT_MEMO_DIR"] = str(Path.home() / "memo-library")
             if shutil.which("agent-desktop"):
                 start_accessibility()
                 env["DBUS_SESSION_BUS_ADDRESS"] = ax_env["DBUS_SESSION_BUS_ADDRESS"]
@@ -338,6 +346,8 @@ Atspi.event_main()
             wait(lambda: list(Path.home().glob("neuzot-popup-*.sock")), "independent popup")
             print("PASS empty selection and disabled popup skip startup", flush=True)
             return daemon, popup_request
+        if profile == "codex" and wants("gui-memo"):
+            memo_env.update(env)
         daemon = launch(drawer, env=env)
         wait(lambda: Path(env["NEUZOT_DRAWER_SOCK"]).is_socket(), "drawer socket")
         def ui(command):
@@ -1181,7 +1191,7 @@ loop.run()
             assert ipc("status")["layout"] == "floating"
             print("PASS valid and interrupted config reload", flush=True)
 
-        if wants("gui-dashboard", "gui-search", "gui-ai"):
+        if wants("gui-dashboard", "gui-search", "gui-ai", "gui-memo"):
             gesture("search", "--onlyvisible", "--name", ".", "windowfocus")
             daemon, ui = start_drawer(comp.with_name("neuzot-drawer"), "codex")
             ui("drawer close")
@@ -1363,6 +1373,7 @@ loop.run()
             elif scope == "gui":
                 print("SKIP gui-dashboard requires agent-desktop", flush=True)
                 print("SKIP gui-search requires agent-desktop", flush=True)
+                print("SKIP gui-memo requires agent-desktop", flush=True)
             if wants("gui-ai"):
                 gesture("mousemove", "1020", "700", "sleep", "0.15", "click", "1")
                 gesture("type", "--delay", "40", "unsent-draft")
@@ -1414,6 +1425,86 @@ loop.run()
                 else:
                     print("SKIP AI menu accessibility checks require agent-desktop", flush=True)
                 print("PASS AI Chat Codex model selection", flush=True)
+            if ax_env and wants("gui-memo"):
+                if wants("gui-ai"):
+                    gesture("key", "Escape")
+                screenshots = Path(os.environ["NEUZOT_SMOKE_DIR"])
+                ui("tab apps")
+                wait(lambda: "앱 검색" in snapshot("memo-apps"), "app search for memo")
+                gesture("key", "ctrl+a", "BackSpace")
+                gesture("type", "--delay", "35", "neuzot-memo")
+                wait(lambda: "느좃 메모장" in snapshot("memo-launcher"), "installed memo desktop entry")
+                desktop("click", snapshot("memo-launcher")["느좃 메모장"]["ref_id"])
+                wait(lambda: "새 메모" in snapshot("memo-initial"), "open memo from Apps")
+
+                notes = Path(memo_env["NEUZOT_MEMO_DIR"])
+                first = "Field notes"
+                body = "Look for saffron"
+                second = "Shopping list"
+                for title, detail in [(first, body), (second, "Rice")]:
+                    desktop("click", snapshot("memo-new")["새 메모"]["ref_id"])
+                    wait(lambda: "메모 내용" in snapshot("memo-blank"), "new memo editor")
+                    gesture("type", "--delay", "30", title)
+                    gesture("key", "Return")
+                    gesture("type", "--delay", "30", detail)
+                    content = title + "\n" + detail
+                    wait(lambda: any(p.read_text() == content for p in notes.glob("*.md")),
+                         "portable multiline memo on disk")
+                    gesture("key", "Escape")
+                    wait(lambda: title in snapshot("memo-saved"), "return to saved memo in list")
+
+                assert len(list(notes.glob("*.md"))) == 2
+                gesture("type", "--delay", "40", "saffron")
+                def filtered():
+                    listing = snapshot("memo-filtered")
+                    return (listing.get("메모 검색", {}).get("value") == "saffron"
+                            and first in listing and second not in listing)
+                wait(filtered, "find first memo by its body")
+                sp.run(["grim", str(screenshots / "memo-list-ko.png")], check=True, timeout=4)
+                desktop("click", snapshot("memo-filtered")[first]["ref_id"])
+                content = first + "\n" + body
+                wait(lambda: snapshot("memo-opened").get("메모 내용", {}).get("value") == content,
+                     "selected memo matches file")
+                prefs = Path(memo_env["XDG_CONFIG_HOME"]) / "rice-shell/ui.json"
+                prefs.parent.mkdir(parents=True, exist_ok=True)
+                previous = json.loads(prefs.read_text()) if prefs.exists() else {}
+                prefs.write_text(json.dumps({**previous, "language": "en"}))
+                wait(lambda: snapshot("memo-en").get("Memo text", {}).get("value") == content,
+                     "switch memo language while editing")
+                sp.run(["grim", str(screenshots / "memo-editor-en.png")], check=True, timeout=4)
+
+                ui("quit")
+                assert daemon.wait(timeout=5) == 0
+                prefs.write_text(json.dumps(previous))
+                daemon = launch(comp.with_name("neuzot-drawer"), env=memo_env)
+                wait(lambda: Path(memo_env["NEUZOT_DRAWER_SOCK"]).is_socket(), "restarted drawer")
+                sp.run([comp.with_name("neuzot-memo")], env=memo_env, check=True, timeout=5)
+                wait_initial_focus(daemon, ui, "reopen memo from command")
+                def both_restored():
+                    listing = snapshot("memo-restarted")
+                    return first in listing and second in listing
+                wait(both_restored, "restore both notes from Markdown")
+                desktop("click", snapshot("memo-restarted")[second]["ref_id"])
+                wait(lambda: snapshot("memo-restored").get("메모 내용", {}).get("value") == second + "\nRice",
+                     "reopen second memo after restarting drawer")
+                # A disconnected sync folder must not discard a draft when the daemon is replaced.
+                saved_library = notes.with_suffix(".away")
+                notes.rename(saved_library)
+                notes.write_text("offline")
+                gesture("key", "ctrl+n")
+                wait(lambda: not snapshot("memo-offline-new").get("메모 내용", {"value": "missing"}).get("value"),
+                     "new offline draft")
+                gesture("type", "--delay", "35", "Offline draft")
+                wait(lambda: "다시 시도" in snapshot("memo-offline-error"), "show failed autosave")
+                refused = sp.run([comp.with_name("neuzot-drawer"), "ipc", "quit"], env=memo_env,
+                                 capture_output=True, text=True, timeout=5)
+                assert refused.returncode != 0 and daemon.poll() is None
+                notes.unlink()
+                saved_library.rename(notes)
+                gesture("key", "ctrl+s")
+                wait(lambda: any(p.read_text() == "Offline draft" for p in notes.glob("*.md")),
+                     "retry without losing draft")
+                print("PASS drawer memo launcher, search, multiline autosave and reopen", flush=True)
             ui("quit")
             assert daemon.wait(timeout=5) == 0
 

@@ -5,6 +5,7 @@ pub mod control_center;
 pub mod layout;
 pub mod locus;
 pub mod markdown;
+pub(crate) mod memo_tab;
 pub mod modals;
 pub mod popover;
 pub mod system_tab;
@@ -95,6 +96,10 @@ pub enum ClickAction {
     SettingsCompToggleBlur,
     LaunchApp(usize),
     AppsClearSearch,
+    MemoNew,
+    MemoOpen(usize),
+    MemoList,
+    MemoRetry,
     AppsSetViewMode(bool),
     AiToggleSelector(crate::state::ai_state::AiSelector),
     AiSkillsPage(isize),

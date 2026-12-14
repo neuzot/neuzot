@@ -1,4 +1,4 @@
-use crate::app::{AppCommand, SideEffect, SystemThemeOp};
+use crate::app::{AppCommand, MemoCommand, SideEffect, SystemThemeOp};
 use crate::services::ai_backend::{AiEffort, ChatMessage};
 use crate::services::qmk_service;
 use crate::services::translate_provider::TranslateRequest;
@@ -234,6 +234,13 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                             }
                             effects.push(SideEffect::Redraw);
                         }
+                        TabId::Memo => {
+                            if state.memo.view == crate::state::memo::MemoView::List {
+                                let max = state.memo.matches().len().saturating_sub(state.memo.list_capacity.max(1));
+                                state.memo.scroll_list_to(state.memo.list_offset.saturating_add_signed(delta as isize).min(max));
+                                effects.push(SideEffect::Redraw);
+                            }
+                        }
                         TabId::Term => {}
                         TabId::System if state.control_active() => {
                             state.control.move_selection(delta.signum() as isize);
@@ -273,7 +280,7 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
         }
         AppCommand::Volume(act) => effects.push(SideEffect::TriggerOsdVolume(act)),
         AppCommand::Toast(msg) => effects.push(SideEffect::TriggerOsdToast(msg)),
-        AppCommand::Quit => state.drawer.should_quit = true,
+        AppCommand::Quit => effects.push(SideEffect::Quit),
     }
     effects
 }
@@ -360,7 +367,7 @@ fn submit_active_input(state: &mut DomainState, effects: &mut Vec<SideEffect>) {
             state.translate.scroll = 0;
             prepare_drawer_translate(state, None, effects);
         }
-        TabId::Apps | TabId::Term | TabId::System => {}
+        TabId::Apps | TabId::Term | TabId::System | TabId::Memo => {}
     }
 }
 
@@ -549,8 +556,14 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.ai.dashboard_return = None;
             if state.drawer.active_tab != TabId::from_index(idx) {
                 state.control.return_to = None;
+                if state.drawer.active_tab == TabId::Memo {
+                    effects.push(SideEffect::Memo(MemoCommand::Flush));
+                }
             }
             state.drawer.active_tab = TabId::from_index(idx);
+            if state.drawer.active_tab == TabId::Memo {
+                effects.push(SideEffect::Memo(MemoCommand::Refresh));
+            }
             state.ai.close_popups();
             if state.drawer.active_tab == TabId::Ai {
                 state.drawer.anim_hero_scramble_epoch = std::time::Instant::now();
@@ -566,6 +579,10 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
         }
+        ClickAction::MemoNew => effects.push(SideEffect::Memo(MemoCommand::New)),
+        ClickAction::MemoOpen(index) => effects.push(SideEffect::Memo(MemoCommand::Open(index))),
+        ClickAction::MemoList => effects.push(SideEffect::Memo(MemoCommand::List)),
+        ClickAction::MemoRetry => effects.push(SideEffect::Memo(MemoCommand::Retry)),
         ClickAction::ToggleTheme => {
             let next = state.theme.theme.mode.toggle();
             effects.push(SideEffect::ReloadTheme(next));
@@ -1388,7 +1405,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         }
         ClickAction::MenuQuit => {
             state.drawer.menu_open = false;
-            state.drawer.should_quit = true;
+            effects.push(SideEffect::Quit);
         }
         act @ (ClickAction::ControlMediaPrev | ClickAction::ControlMediaPlayPause
         | ClickAction::ControlMediaNext) => effects.push(SideEffect::ControlClick(act)),
@@ -1468,6 +1485,7 @@ mod tests {
 
     fn mock_domain() -> DomainState {
         DomainState {
+            memo: Default::default(),
             drawer: DrawerWindowState::new(20.0, 440, 0),
             theme: ThemeState {
                 theme: Theme::from_mode(ThemeMode::Dark),
@@ -2077,6 +2095,22 @@ mod tests {
     }
 
     #[test]
+    fn delayed_clipboard_paste_belongs_to_its_original_memo() {
+        use crate::app::{clipboard::Destination, ClipboardRequestKind::PasteIntoActiveInput};
+        let mut state = mock_domain();
+        state.drawer.surface_mode = SurfaceMode::Drawer;
+        state.drawer.drawer_focused = true;
+        state.drawer.active_tab = TabId::Memo;
+        let destination = |state: &DomainState| Destination::capture(state, PasteIntoActiveInput, None);
+        let search = destination(&state);
+        assert!(state.memo.new_note());
+        let first = destination(&state);
+        assert!(first.is_some() && first != search);
+        assert!(state.memo.new_note());
+        assert!(destination(&state) != first);
+    }
+
+    #[test]
     fn scrollbar_routes_by_surface_and_preserves_selection() {
         use crate::state::scrollbar::{ScrollBar, ScrollTarget};
         use crate::ui::{HitBox, UiFrame};
@@ -2094,6 +2128,7 @@ mod tests {
             (TabId::Translate, ScrollTarget::TranslateResult),
             (TabId::System, ScrollTarget::System(SystemSubTab::Keyboard)),
             (TabId::Apps, ScrollTarget::Apps(4)),
+            (TabId::Memo, ScrollTarget::MemoList),
         ] {
             st.drawer.active_tab = tab;
             let mut f = UiFrame::new(2., &st.theme.theme, None);
@@ -2123,6 +2158,10 @@ mod tests {
                 TabId::Apps => {
                     assert_eq!(st.apps.scroll, 128);
                     assert!(!st.apps.follow_selected);
+                }
+                TabId::Memo => {
+                    assert_eq!(st.memo.list_offset, 32);
+                    assert_eq!(st.memo.highlight, 32);
                 }
                 TabId::Term => unreachable!(),
             }

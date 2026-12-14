@@ -673,3 +673,40 @@ fn control_panel_keeps_all_section_targets_inside_drawer() {
         }
     }
 }
+
+#[test]
+fn memo_list_and_editor_share_the_drawer_language_and_keep_distinct_accessible_inputs() {
+    use crate::config::UiLanguage::{Ko, En};
+    use neuzot_ui::accessibility::{Frame, Rect, Role};
+
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Memo;
+    d.drawer.width = 320;
+    d.drawer.height = 560;
+    d.drawer.sidebar_open = true;
+    for lang in [Ko, En] {
+        d.theme.ui_config.language = lang;
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        let new = scene.hitboxes.iter().find(|h| h.action == ClickAction::MemoNew).unwrap();
+        let (x, _, w, _, _) = d.drawer.active_input_box.unwrap();
+        assert!(x + w <= new.x * d.drawer.scale as f32);
+        let mut f = Frame::window("memo", Rect::ZERO);
+        crate::accessibility::build(&d, &scene, &mut f);
+        let search = f.node(f.id("memo.search").unwrap());
+        assert_eq!(search.role(), Role::SearchInput);
+        assert_eq!(search.label(), Some(lang.pick("메모 검색", "Search memos")));
+
+        assert!(d.memo.new_note());
+        let scene = build_drawer_scene(&mut d, "조합", &mut StubTextMeasurer);
+        assert!(scene.texts.iter().any(|t| t.text == "조합"));
+        assert!(scene.desired_ime_rect.is_some());
+        assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::MemoList));
+        let mut f = Frame::window("memo", Rect::ZERO);
+        crate::accessibility::build(&d, &scene, &mut f);
+        assert!(f.id("memo.search").is_none());
+        let editor = f.node(f.id(&format!("memo.editor.{:?}", d.memo.active_id())).unwrap());
+        assert_eq!(editor.role(), Role::MultilineTextInput);
+        assert_eq!(editor.label(), Some(lang.pick("메모 내용", "Memo text")));
+        d.memo = Default::default();
+    }
+}

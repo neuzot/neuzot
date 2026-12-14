@@ -5,6 +5,7 @@ pub mod drawer;
 pub mod kbd_state;
 pub mod keyhub;
 pub mod locus_state;
+pub mod memo;
 pub mod scrollbar;
 pub mod theme_state;
 pub use neuzot_shell_common::translate_state;
@@ -26,25 +27,21 @@ pub enum TabId {
     Apps = 2,
     Term = 3,
     System = 4,
+    Memo = 5,
 }
 
 impl TabId {
-    pub const ALL: [TabId; 5] = [
+    pub const ALL: [TabId; 6] = [
         TabId::Ai,
         TabId::Translate,
         TabId::Apps,
         TabId::Term,
         TabId::System,
+        TabId::Memo,
     ];
 
     pub fn from_index(idx: usize) -> Self {
-        match idx {
-            0 => Self::Ai,
-            1 => Self::Translate,
-            2 => Self::Apps,
-            3 => Self::Term,
-            _ => Self::System,
-        }
+        Self::ALL.get(idx).copied().unwrap_or(Self::System)
     }
 
     pub fn index(self) -> usize {
@@ -58,6 +55,7 @@ impl TabId {
             Self::Apps => lang.pick("앱", "Apps"),
             Self::Term => lang.pick("터미널", "Terminal"),
             Self::System => lang.pick("시스템", "System"),
+            Self::Memo => lang.pick("메모", "Memo"),
         }
     }
 
@@ -78,6 +76,7 @@ pub struct DomainState {
     pub ai: AiState,
     pub translate: TranslateState,
     pub apps: AppsState,
+    pub memo: memo::MemoState,
     pub hub: keyhub::Hub,
     pub kbd: KbdState,
     pub locus: LocusState,
@@ -113,6 +112,11 @@ impl DomainState {
         }
         let movement = delta as f32 * fs * 2.5;
         match self.drawer.active_tab {
+            TabId::Memo if self.memo.view == memo::MemoView::Editor => {
+                let memo = &mut self.memo;
+                memo.manual_scroll_at = Some((memo.editor.cursor, memo.editor.text.len(), preedit));
+                memo.input_scroll = (memo.input_scroll + movement).clamp(0.0, memo.input_scroll_max);
+            }
             TabId::Translate => {
                 let tr = &mut self.translate;
                 tr.manual_scroll = true;
@@ -127,6 +131,15 @@ impl DomainState {
         }
         self.drawer.dirty = true;
         true
+    }
+
+    pub fn input_scroll(&self) -> f32 {
+        match self.drawer.active_tab {
+            TabId::Ai => self.ai.input_scroll,
+            TabId::Translate => self.translate.input_scroll,
+            TabId::Memo => self.memo.input_scroll,
+            _ => 0.0,
+        }
     }
 
     pub fn control_active(&self) -> bool {
@@ -170,6 +183,7 @@ impl DomainState {
             TabId::Ai if self.ai.dashboard_return.is_some() => Some(CloseDashboard),
             TabId::Ai if self.ai.history_open => Some(AiToggleHistory),
             TabId::Ai if self.ai.is_cmd_palette_visible() => Some(AiToggleCmdPalette),
+            TabId::Memo if self.memo.view == memo::MemoView::Editor => Some(MemoList),
             TabId::Translate => self.translation_panel(),
             TabId::Term if self.kbd.term_search_open => Some(TermToggleSearch),
             TabId::System if self.kbd.kbd_menu_open => Some(ToggleKbdMenu),
@@ -208,6 +222,10 @@ impl DomainState {
             TabId::Ai => Some(&self.ai.input),
             TabId::Translate if self.translation_panel().is_some() => None,
             TabId::Translate => Some(&self.translate.input),
+            TabId::Memo => Some(match self.memo.view {
+                memo::MemoView::List => &self.memo.search,
+                memo::MemoView::Editor => &self.memo.editor,
+            }),
             TabId::Apps => Some(&self.apps.input),
             TabId::System if self.keyboard_search_active() => Some(&self.kbd.input),
             TabId::Term | TabId::System => None,
@@ -230,6 +248,10 @@ impl DomainState {
             TabId::Ai => Some(&mut self.ai.input),
             TabId::Translate if self.translation_panel().is_some() => None,
             TabId::Translate => Some(&mut self.translate.input),
+            TabId::Memo => Some(match self.memo.view {
+                memo::MemoView::List => &mut self.memo.search,
+                memo::MemoView::Editor => &mut self.memo.editor,
+            }),
             TabId::Apps => Some(&mut self.apps.input),
             TabId::System if self.keyboard_search_active() => Some(&mut self.kbd.input),
             TabId::Term | TabId::System => None,
@@ -249,8 +271,9 @@ mod tests {
         }
         assert_eq!(TabId::Ai.next(), TabId::Translate);
         assert_eq!(TabId::Term.next(), TabId::System);
-        assert_eq!(TabId::System.next(), TabId::Ai);
-        assert_eq!(TabId::Ai.prev(), TabId::System);
+        assert_eq!(TabId::System.next(), TabId::Memo);
+        assert_eq!(TabId::Memo.next(), TabId::Ai);
+        assert_eq!(TabId::Ai.prev(), TabId::Memo);
         assert_eq!(TabId::from_index(99), TabId::System);
     }
 }

@@ -53,7 +53,7 @@ check_installed() {
         exit 1
     }
 }
-for bin in neuzot-comp neuzot-drawer neuzot-store neuzot-portal neuzot-polkit neuzot-notify neuzot-tray neuzot-lock neuzot-keyhub neuzot-mouse-popup; do
+for bin in neuzot-comp neuzot-drawer neuzot-memo neuzot-store neuzot-portal neuzot-polkit neuzot-notify neuzot-tray neuzot-lock neuzot-keyhub neuzot-mouse-popup; do
     check_installed "$bin"
 done
 echo "PASS: Local Smithay, locked build, desktop binaries, drawer helpers and greetd"
@@ -97,6 +97,7 @@ done
 for f in \
     os/config.toml \
     os/README.md \
+    os/rootfs/usr/share/applications/org.neuzot.Memo.desktop \
     os/rootfs/etc/greetd/config.toml \
     os/rootfs/usr/share/wayland-sessions/neuzot.desktop \
     os/rootfs/usr/share/xdg-desktop-portal/neuzot-portals.conf \

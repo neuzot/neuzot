@@ -15,6 +15,7 @@ pub(crate) enum Editor {
     Locus,
     Space(bool),
     Drawer(TabId, u64),
+    Memo(Option<std::ffi::OsString>),
 }
 
 impl Destination {
@@ -59,14 +60,14 @@ impl Destination {
             {
                 return None;
             }
-            let epoch = match drawer.active_tab {
+            match drawer.active_tab {
                 TabId::Term if state.kbd.term_search_open => return None,
                 TabId::Term => return terminal.map(Self::Terminal),
-                TabId::Ai => state.ai.gen_id,
-                TabId::Translate => state.translate.gen_id,
-                _ => 0,
-            };
-            Editor::Drawer(drawer.active_tab, epoch)
+                TabId::Memo => Editor::Memo(state.memo.active_id().map(ToOwned::to_owned)),
+                TabId::Ai => Editor::Drawer(TabId::Ai, state.ai.gen_id),
+                TabId::Translate => Editor::Drawer(TabId::Translate, state.translate.gen_id),
+                tab => Editor::Drawer(tab, 0),
+            }
         };
         let input = state.active_input()?;
         Some(Self::Editor(

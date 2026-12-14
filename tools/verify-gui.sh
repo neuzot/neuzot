@@ -49,7 +49,7 @@ for exe in Xvfb xvfb-run xauth xdotool Xwayland wayland-info grim; do
 done
 python3 -c 'import gi, PIL; gi.require_version("Gtk", "4.0")'
 case "$scope" in
-    gui-dashboard|gui-search)
+    gui-dashboard|gui-search|gui-memo)
         command -v agent-desktop >/dev/null || { echo "Missing agent-desktop on the lab launcher's PATH"; exit 1; };;
     gui-extractor)
         for exe in neuzot-extractord neuzot-extract; do

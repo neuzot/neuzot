@@ -15,7 +15,7 @@ pub(crate) struct DrawerScene {
     pub desired_ime_rect: Option<[f32; 4]>,
 }
 
-/// Builds the full drawer frame (background + header + 5-tab bar + active tab + modals)
+/// Builds the full drawer frame (background + header + tab bar + active tab + modals)
 /// without depending on Wayland or wgpu handles.
 pub(crate) fn build_drawer_scene(
     domain: &mut DomainState,
@@ -255,7 +255,9 @@ pub(crate) fn build_drawer_scene(
         0.0,
     );
 
-    let tab_fs = (domain.theme.ui_config.tab_font_size.clamp(11.0, 20.0) * s * ui).min(tab_w / if lang == crate::config::UiLanguage::En { 4.95 } else { 3.9 });
+    let tab_fs = (domain.theme.ui_config.tab_font_size.clamp(11.0, 20.0) * s * ui)
+        .min(tab_w / if lang == crate::config::UiLanguage::En { 4.95 } else { 3.35 })
+        .max(11.0 * s);
     for tab in TabId::ALL {
         let i = tab.index();
         let tx = tab_x + (i as f32) * tab_w;
@@ -279,7 +281,16 @@ pub(crate) fn build_drawer_scene(
         }
         texts.push(TextItem {
             spans: Vec::new(),
-            text: tab.label(lang).to_string(),
+            text: if lang == crate::config::UiLanguage::En && tab_w < tab_fs * 4.95 {
+                match tab {
+                    TabId::Translate => "Trans.",
+                    TabId::Term => "Term",
+                    TabId::System => "Sys.",
+                    _ => tab.label(lang),
+                }
+            } else {
+                tab.label(lang)
+            }.to_string(),
             left: tx,
             top: tabs_y + (tabs_h - tab_fs * 1.25) * 0.5,
             width: tab_w,
@@ -508,6 +519,7 @@ mod tests {
             ai: AiState::new("gemini".into()),
             translate: TranslateState::new(vec![], vec![], PopupTranslateConfig::default()),
             apps: AppsState::new(vec![]),
+            memo: Default::default(),
             locus: crate::state::locus_state::LocusState::new(),
             control: crate::state::control_state::ControlState::new(),
             hub: Default::default(),

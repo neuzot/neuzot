@@ -187,7 +187,9 @@ impl AppState {
         // Commit into the current editor before the reducer changes its owner.
         if matches!(
             cmd,
-            AppCommand::CycleTab { .. }
+            AppCommand::Quit
+                | AppCommand::Click(ClickAction::MenuQuit)
+                | AppCommand::CycleTab { .. }
                 | AppCommand::OpenTab(_)
                 | AppCommand::ControlOpen(_)
                 | AppCommand::ControlToggle(_)
@@ -196,6 +198,10 @@ impl AppState {
                 | AppCommand::OpenSystemKeyboard
                 | AppCommand::Click(
                     ClickAction::SelectTab(_)
+                        | ClickAction::MemoNew
+                        | ClickAction::MemoOpen(_)
+                        | ClickAction::MemoList
+                        | ClickAction::MemoRetry
                         | ClickAction::SetSystemSubTab(_)
                         | ClickAction::MenuSettings
                         | ClickAction::AiQuickPrompt(_)
@@ -223,6 +229,35 @@ impl AppState {
     pub(crate) fn execute_effects(&mut self, effects: Vec<SideEffect>) {
         for effect in effects {
             match effect {
+                SideEffect::Quit => {
+                    if self.domain.memo.flush() {
+                        self.domain.drawer.should_quit = true;
+                    } else {
+                        self.domain.drawer.menu_open = false;
+                        self.domain.drawer.info_modal_open = false;
+                        if self.domain.locus.is_open {
+                            self.close_locus();
+                        }
+                        self.dispatch(AppCommand::OpenTab(TabId::Memo));
+                        self.domain.drawer.dirty = true;
+                    }
+                }
+                SideEffect::Memo(command) => {
+                    use super::MemoCommand;
+                    let memo = &mut self.domain.memo;
+                    match command {
+                        MemoCommand::Refresh => { memo.refresh(); }
+                        MemoCommand::Flush => { memo.flush(); }
+                        MemoCommand::New => { memo.new_note(); }
+                        MemoCommand::Open(index) => { memo.open(index); }
+                        MemoCommand::List => { memo.show_list(); }
+                        MemoCommand::Retry if !memo.is_dirty() => { memo.refresh(); }
+                        MemoCommand::Retry => { memo.flush(); }
+                    }
+                    self.domain.drawer.mouse_selecting = false;
+                    self.domain.drawer.reset_cursor_blink();
+                    self.domain.drawer.dirty = true;
+                }
                 SideEffect::OpenDrawer(tab) => self.open_drawer(tab),
                 SideEffect::CloseDrawer => self.close_drawer(),
                 SideEffect::SetDrawerFocus(focused) => self.set_drawer_focus(focused),

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::paths;
 use crate::services::wm_adapter::{AutoWmAdapter, FocusDir, WmAdapter};
-use crate::state::drawer::DrawerSide;
+use crate::state::{TabId, drawer::DrawerSide};
 
 #[derive(Debug, Clone)]
 pub enum IpcCommand {
@@ -33,7 +33,7 @@ pub enum IpcCommand {
     SmartClose(mpsc::SyncSender<bool>),
     SmartWidthCycle(mpsc::SyncSender<bool>),
     SmartWidthAdjust(i32, mpsc::SyncSender<bool>),
-    OpenTab(usize),
+    OpenTab(TabId),
     OpenSystemKeyboard,
     CycleTab { reverse: bool },
     CheatsheetToggle,
@@ -57,7 +57,7 @@ pub enum IpcCommand {
     VolumeMicMute,
     VolumeShow,
     Toast(String),
-    Quit,
+    Quit(mpsc::SyncSender<bool>),
 }
 
 /// Pure wire-protocol representation of a single IPC line for unit-testable parsing.
@@ -80,7 +80,7 @@ pub enum ParsedIpcLine {
     DrawerFocus,
     DrawerToggleSide,
     DrawerSetSide(DrawerSide),
-    OpenTab(usize),
+    OpenTab(TabId),
     OpenSystemKeyboard,
     CycleTab { reverse: bool },
     TranslatePopup,
@@ -154,15 +154,16 @@ pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
         "drawer side right" | "drawer right" => {
             Some(ParsedIpcLine::DrawerSetSide(DrawerSide::Right))
         }
-        "tab ai" | "opentab ai" => Some(ParsedIpcLine::OpenTab(0)),
-        "tab translate" | "opentab translate" => Some(ParsedIpcLine::OpenTab(1)),
-        "tab apps" | "opentab apps" => Some(ParsedIpcLine::OpenTab(2)),
+        "tab ai" | "opentab ai" => Some(ParsedIpcLine::OpenTab(TabId::Ai)),
+        "tab translate" | "opentab translate" => Some(ParsedIpcLine::OpenTab(TabId::Translate)),
+        "tab apps" | "opentab apps" => Some(ParsedIpcLine::OpenTab(TabId::Apps)),
         "tab term" | "tab terminal" | "opentab term" | "opentab terminal" => {
-            Some(ParsedIpcLine::OpenTab(3))
+            Some(ParsedIpcLine::OpenTab(TabId::Term))
         }
         "tab system" | "tab sys" | "opentab system" | "opentab sys" => {
-            Some(ParsedIpcLine::OpenTab(4))
+            Some(ParsedIpcLine::OpenTab(TabId::System))
         }
+        "tab memo" | "opentab memo" => Some(ParsedIpcLine::OpenTab(TabId::Memo)),
         "tab keyboard" | "tab kbd" | "tab keymap" | "opentab keyboard" | "opentab keymap" => {
             Some(ParsedIpcLine::OpenSystemKeyboard)
         }
@@ -270,14 +271,15 @@ fn peer_is_owner(stream: &UnixStream) -> bool {
 /// Older daemons that close without replying are treated as successful.
 pub fn request_daemon_quit() -> Result<(), String> {
     let mut stream = endpoint().connect().map_err(|e| format!("Cannot reach neuzot-drawer: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_read_timeout(Some(QUERY_TIMEOUT + Duration::from_millis(500)));
     stream
         .write_all(b"quit\n")
         .map_err(|e| format!("Failed to send quit: {e}"))?;
     let mut resp = String::new();
     match BufReader::new(stream).read_line(&mut resp) {
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(()),
+        Ok(0) => Ok(()),
+        Ok(_) if resp.trim() == "ok" => Ok(()),
+        Ok(_) => Err(format!("Drawer did not quit: {}", resp.trim())),
         Err(e) => Err(format!("Quit handshake failed: {e}")),
     }
 }
@@ -399,8 +401,8 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
                     ParsedIpcLine::DrawerSetSide(side) => {
                         let _ = tx.send(IpcCommand::DrawerSetSide(side));
                     }
-                    ParsedIpcLine::OpenTab(idx) => {
-                        let _ = tx.send(IpcCommand::OpenTab(idx));
+                    ParsedIpcLine::OpenTab(tab) => {
+                        let _ = tx.send(IpcCommand::OpenTab(tab));
                     }
                     ParsedIpcLine::OpenSystemKeyboard => {
                         let _ = tx.send(IpcCommand::OpenSystemKeyboard);
@@ -472,8 +474,12 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
                         let _ = tx.send(IpcCommand::Toast(msg));
                     }
                     ParsedIpcLine::Quit => {
-                        let _ = tx.send(IpcCommand::Quit);
-                        let _ = stream.write_all(b"ok\n");
+                        let result = match query_ipc(&tx, IpcCommand::Quit) {
+                            Some(true) => "ok",
+                            Some(false) => "memo could not be saved",
+                            None => "no response",
+                        };
+                        let _ = writeln!(stream, "{result}");
                     }
                 }
             }) {
@@ -751,10 +757,11 @@ mod tests {
     #[test]
     fn parse_tabs_theme_volume_and_toast_preserving_case() {
         assert_eq!(parse_ipc_line("drawer smart-toggle"), Some(ParsedIpcLine::DrawerSmartToggle));
-        assert_eq!(parse_ipc_line("tab ai"), Some(ParsedIpcLine::OpenTab(0)));
-        assert_eq!(parse_ipc_line("tab translate"), Some(ParsedIpcLine::OpenTab(1)));
-        assert_eq!(parse_ipc_line("tab apps"), Some(ParsedIpcLine::OpenTab(2)));
-        assert_eq!(parse_ipc_line("opentab terminal"), Some(ParsedIpcLine::OpenTab(3)));
+        assert_eq!(parse_ipc_line("tab ai"), Some(ParsedIpcLine::OpenTab(TabId::Ai)));
+        assert_eq!(parse_ipc_line("tab translate"), Some(ParsedIpcLine::OpenTab(TabId::Translate)));
+        assert_eq!(parse_ipc_line("tab apps"), Some(ParsedIpcLine::OpenTab(TabId::Apps)));
+        assert_eq!(parse_ipc_line("tab memo"), Some(ParsedIpcLine::OpenTab(TabId::Memo)));
+        assert_eq!(parse_ipc_line("opentab terminal"), Some(ParsedIpcLine::OpenTab(TabId::Term)));
         assert_eq!(parse_ipc_line("translate cursor"), Some(ParsedIpcLine::TranslateCursor));
         assert_eq!(parse_ipc_line("translate popup"), Some(ParsedIpcLine::TranslatePopup));
         assert_eq!(parse_ipc_line("translate popup-close"), Some(ParsedIpcLine::TranslatePopupClose));

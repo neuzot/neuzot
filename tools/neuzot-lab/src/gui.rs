@@ -40,6 +40,13 @@ const SUITES: &[Suite] = &[
         ],
     },
     Suite {
+        name: "gui-memo",
+        description: "Launch, write, filter and reopen portable memos (agent-desktop)",
+        bins: &["drawer", "keyhub", "memo"],
+        marker: "PASS drawer memo launcher, search, multiline autosave and reopen",
+        frames: &["memo-list-ko.png", "memo-editor-en.png"],
+    },
+    Suite {
         name: "gui-ai",
         description: "AI provider, model, permission and Skills menus",
         bins: DRAWER,
@@ -193,7 +200,7 @@ impl Suite {
                 full && !passed
                     && matches!(
                         self.name,
-                        "gui-dashboard" | "gui-search" | "gui-ocr" | "gui-extractor"
+                        "gui-dashboard" | "gui-search" | "gui-memo" | "gui-ocr" | "gui-extractor"
                     ),
                 "unexpected skip for {}",
                 self.name

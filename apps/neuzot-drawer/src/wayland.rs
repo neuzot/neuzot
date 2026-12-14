@@ -581,6 +581,17 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         state.dispatch(AppCommand::Click(action));
                         return;
                     }
+                    if state.domain.drawer.active_tab == TabId::Memo
+                        && state.domain.memo.view == crate::state::memo::MemoView::List
+                        && (!state.runtime.wl.ime_preedit.is_empty() || !state.domain.memo.search.text.is_empty())
+                    {
+                        if state.runtime.wl.ime_preedit.is_empty() {
+                            state.domain.memo.search = rice_input::InputBuffer::new();
+                        }
+                        state.reset_ime_input();
+                        state.domain.drawer.dirty = true;
+                        return;
+                    }
                     // Keep the workspace visible while dismissing a search in the tool.
                     if !state.runtime.wl.shift_down
                         && state.domain.mango.drag.is_none()
@@ -980,6 +991,21 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     }
                     return;
                 }
+                if state.domain.drawer.active_tab == TabId::Memo
+                    && state.runtime.wl.ctrl_down && !state.runtime.wl.shift_down
+                    && !state.runtime.wl.alt_down && !state.runtime.wl.super_down
+                {
+                    let action = match key {
+                        49 => Some(ClickAction::MemoNew),   // Ctrl+N
+                        33 => Some(ClickAction::MemoList),  // Ctrl+F
+                        31 => Some(ClickAction::MemoRetry), // Ctrl+S
+                        _ => None,
+                    };
+                    if let Some(action) = action {
+                        state.dispatch(AppCommand::Click(action));
+                        return;
+                    }
+                }
                 // Ctrl+G (Apps 탭): Grid / List 뷰 모드 토글
                 if state.runtime.wl.ctrl_down
                     && !state.runtime.wl.shift_down
@@ -1079,6 +1105,19 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                             }
                         }
                     }
+                    103 | 108 if state.domain.drawer.active_tab == TabId::Memo
+                        && state.domain.memo.view == crate::state::memo::MemoView::List =>
+                    {
+                        state.commit_ime_preedit();
+                        let memo = &mut state.domain.memo;
+                        memo.sync_search();
+                        let last = memo.matches().len().saturating_sub(1);
+                        let delta = if key == 103 { -1 } else { 1 };
+                        memo.highlight = memo.highlight.saturating_add_signed(delta).min(last);
+                        let first = (memo.highlight + 1).saturating_sub(memo.list_capacity.max(1));
+                        memo.list_offset = memo.list_offset.clamp(first, memo.highlight);
+                        state.domain.drawer.dirty = true;
+                    }
                     103 => match state.domain.drawer.active_tab {
                         TabId::Apps => {
                             let step = if state.domain.apps.view_mode
@@ -1117,7 +1156,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                                 state.domain.drawer.dirty = true;
                             }
                         }
-                        TabId::Ai | TabId::Translate => {
+                        TabId::Ai | TabId::Translate | TabId::Memo => {
                             state.move_cursor_vertical(-1, state.runtime.wl.shift_down);
                             state.domain.drawer.dirty = true;
                         }
@@ -1150,7 +1189,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                                 state.domain.drawer.dirty = true;
                             }
                         }
-                        TabId::Ai | TabId::Translate => {
+                        TabId::Ai | TabId::Translate | TabId::Memo => {
                             state.move_cursor_vertical(1, state.runtime.wl.shift_down);
                             state.domain.drawer.dirty = true;
                         }
@@ -1209,6 +1248,18 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         }
                     }
                     28 | 96 => match state.domain.drawer.active_tab {
+                        TabId::Memo => {
+                            state.commit_ime_preedit();
+                            if state.domain.memo.view == crate::state::memo::MemoView::Editor {
+                                state.insert_at_cursor("\n");
+                            } else {
+                                state.domain.memo.sync_search();
+                                if let Some(&index) = state.domain.memo.matches().get(state.domain.memo.highlight) {
+                                    state.dispatch(AppCommand::Click(ClickAction::MemoOpen(index)));
+                                }
+                            }
+                            state.domain.drawer.dirty = true;
+                        }
                         TabId::Ai
                             if state.domain.ai.is_cmd_palette_visible()
                                 && !state.runtime.wl.ctrl_down =>
@@ -1488,11 +1539,7 @@ impl PointerHandler for AppState {
                         if let (Some(buf_copy), Some((bx, by, bw, _bh, bfs))) =
                             (sel_buf_copy.as_ref(), self.domain.drawer.active_input_box)
                         {
-                            let in_scroll = match self.domain.drawer.active_tab {
-                                TabId::Ai => self.domain.ai.input_scroll,
-                                TabId::Translate => self.domain.translate.input_scroll,
-                                TabId::Apps | TabId::Term | TabId::System => 0.0,
-                            };
+                            let in_scroll = self.domain.input_scroll();
                             dragged_pos = Some(renderer.hit_test_cursor(
                                 buf_copy,
                                 bw,
@@ -1775,11 +1822,7 @@ impl PointerHandler for AppState {
                             .active_input_with_cursor()
                             .map(|(b, _)| b.to_string())
                             .unwrap_or_default();
-                        let in_scroll = match self.domain.drawer.active_tab {
-                            TabId::Ai => self.domain.ai.input_scroll,
-                            TabId::Translate => self.domain.translate.input_scroll,
-                            TabId::Apps | TabId::Term | TabId::System => 0.0,
-                        };
+                        let in_scroll = self.domain.input_scroll();
                         let byte_pos = self
                             .runtime
                             .renderer

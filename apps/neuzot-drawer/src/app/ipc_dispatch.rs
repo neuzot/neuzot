@@ -5,7 +5,6 @@ use crate::osd::VolumeAction;
 use crate::services::wm_adapter::{
     AutoWmAdapter, DrawerFocusState, SmartFocusAction, WmAdapter, plan_smart_focus,
 };
-use crate::state::TabId;
 use crate::theme::ThemeMode;
 
 /// Routes incoming Unix-socket IPC commands into pure reducer queries/commands and effects.
@@ -99,7 +98,7 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
             state.dispatch(AppCommand::DrawerSetFocus(false));
         }
         IpcCommand::DrawerFocus => state.dispatch(AppCommand::DrawerSetFocus(true)),
-        IpcCommand::OpenTab(idx) => state.dispatch(AppCommand::OpenTab(TabId::from_index(idx))),
+        IpcCommand::OpenTab(tab) => state.dispatch(AppCommand::OpenTab(tab)),
         IpcCommand::OpenSystemKeyboard => state.dispatch(AppCommand::OpenSystemKeyboard),
         IpcCommand::CycleTab { reverse } => state.dispatch(AppCommand::CycleTab { reverse }),
         IpcCommand::CheatsheetToggle => state.dispatch(AppCommand::CheatsheetToggle),
@@ -123,6 +122,9 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
         IpcCommand::VolumeMicMute => state.dispatch(AppCommand::Volume(VolumeAction::MicMute)),
         IpcCommand::VolumeShow => state.dispatch(AppCommand::Volume(VolumeAction::Show)),
         IpcCommand::Toast(msg) => state.dispatch(AppCommand::Toast(msg)),
-        IpcCommand::Quit => state.dispatch(AppCommand::Quit),
+        IpcCommand::Quit(reply) => {
+            state.dispatch(AppCommand::Quit);
+            let _ = reply.send(state.domain.drawer.should_quit);
+        }
     }
 }

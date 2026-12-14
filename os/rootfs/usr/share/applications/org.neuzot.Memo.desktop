@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Neuzot Memo
+Name[ko]=느좃 메모장
+Comment=Write and search notes in the drawer
+Comment[ko]=드로어에서 메모를 작성하고 검색합니다
+Exec=neuzot-memo
+Icon=accessories-text-editor
+Terminal=false
+Categories=Utility;TextEditor;
+Keywords=memo;notes;notepad;Markdown;
+Keywords[ko]=메모;메모장;노트;마크다운;

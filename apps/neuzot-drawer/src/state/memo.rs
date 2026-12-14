@@ -1,0 +1,559 @@
+use rice_input::InputBuffer;
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MemoView {
+    #[default]
+    List,
+    Editor,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MemoStatus {
+    #[default]
+    Ready,
+    Saved,
+    RecoveredCopy,
+    Error,
+}
+
+pub struct MemoNote {
+    name: OsString,
+    title: String,
+    searchable: String,
+    modified: SystemTime,
+}
+
+impl MemoNote {
+    pub fn id(&self) -> &OsStr {
+        &self.name
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+}
+
+struct Document {
+    name: OsString,
+    // None means this draft has never been written. An empty saved file is Some("").
+    original: Option<String>,
+}
+
+pub struct MemoState {
+    directory: PathBuf,
+    document: Option<Document>,
+    next_check: Instant,
+    previous_search: String,
+    pub notes: Vec<MemoNote>,
+    pub view: MemoView,
+    pub status: MemoStatus,
+    pub search: InputBuffer,
+    pub editor: InputBuffer,
+    pub highlight: usize,
+    pub list_offset: usize,
+    pub list_capacity: usize,
+    pub input_scroll: f32,
+    pub input_scroll_max: f32,
+    pub manual_scroll_at: Option<(usize, usize, usize)>,
+}
+
+impl Default for MemoState {
+    fn default() -> Self {
+        let directory = std::env::var_os("NEUZOT_MEMO_DIR")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| crate::paths::data_home().join("neuzot-memo"));
+        Self::at(directory)
+    }
+}
+
+impl MemoState {
+    fn at(directory: PathBuf) -> Self {
+        Self {
+            directory,
+            document: None,
+            next_check: Instant::now(),
+            previous_search: String::new(),
+            notes: Vec::new(),
+            view: MemoView::List,
+            status: MemoStatus::Ready,
+            search: InputBuffer::new(),
+            editor: InputBuffer::new(),
+            highlight: 0,
+            list_offset: 0,
+            list_capacity: 1,
+            input_scroll: 0.0,
+            input_scroll_max: 0.0,
+            manual_scroll_at: None,
+        }
+    }
+
+    pub fn matches(&self) -> Vec<usize> {
+        let query = self.search.text.trim().to_lowercase();
+        self.notes
+            .iter()
+            .enumerate()
+            .filter(|(_, note)| note.searchable.contains(&query))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    pub fn scroll_list_to(&mut self, offset: usize) {
+        self.list_offset = offset;
+        let last = offset.saturating_add(self.list_capacity.saturating_sub(1));
+        self.highlight = self.highlight.clamp(offset, last);
+    }
+
+    pub fn sync_search(&mut self) {
+        if self.previous_search != self.search.text {
+            self.previous_search.clone_from(&self.search.text);
+            self.highlight = 0;
+            self.list_offset = 0;
+        }
+    }
+
+    pub fn active_id(&self) -> Option<&OsStr> {
+        self.document.as_ref().map(|doc| doc.name.as_os_str())
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|doc| self.editor.text != doc.original.as_deref().unwrap_or_default())
+    }
+
+    fn enter_editor(&mut self, name: OsString, original: Option<String>) {
+        self.editor = InputBuffer::new();
+        self.editor.text = original.clone().unwrap_or_default();
+        self.editor.cursor = self.editor.text.len();
+        self.document = Some(Document { name, original });
+        self.view = MemoView::Editor;
+        self.status = MemoStatus::Ready;
+        self.input_scroll = 0.0;
+        self.input_scroll_max = 0.0;
+        self.manual_scroll_at = None;
+    }
+
+    pub fn new_note(&mut self) -> bool {
+        if !self.flush() {
+            return false;
+        }
+        match unique_id() {
+            Ok(id) => {
+                self.enter_editor(format!("{id:032x}.md").into(), None);
+                true
+            }
+            Err(error) => self.fail(error),
+        }
+    }
+
+    pub fn open(&mut self, index: usize) -> bool {
+        let Some(note) = self.notes.get(index) else {
+            return false;
+        };
+        let name = note.name.clone();
+        if !self.flush() {
+            return false;
+        }
+        match read_text(&self.directory.join(&name)) {
+            Ok(text) => {
+                self.enter_editor(name, Some(text));
+                true
+            }
+            Err(error) => self.fail(error),
+        }
+    }
+
+    pub fn show_list(&mut self) -> bool {
+        if !self.flush() {
+            return false;
+        }
+        let recovered = self.status == MemoStatus::RecoveredCopy;
+        let previous = self.document.take();
+        self.editor = InputBuffer::new();
+        self.view = MemoView::List;
+        self.refresh();
+        if recovered && self.status == MemoStatus::Ready {
+            self.status = MemoStatus::RecoveredCopy;
+        }
+        if let Some(doc) = previous
+            && let Some(row) = self
+                .matches()
+                .iter()
+                .position(|&i| self.notes[i].name == doc.name)
+        {
+            self.highlight = row;
+            let first = (row + 1).saturating_sub(self.list_capacity.max(1));
+            self.list_offset = self.list_offset.clamp(first, row);
+        }
+        true
+    }
+
+    pub fn refresh(&mut self) {
+        // A failed save leaves the editor, its undo history, and the draft intact.
+        if !self.flush() {
+            return;
+        }
+        if let Some(doc) = &self.document {
+            if doc.original.is_none() {
+                return;
+            }
+            match read_text(&self.directory.join(&doc.name)) {
+                Ok(text) if Some(&text) == doc.original.as_ref() => {
+                    if self.status == MemoStatus::Error {
+                        self.status = MemoStatus::Ready;
+                    }
+                    return;
+                }
+                Ok(text) => {
+                    self.enter_editor(doc.name.clone(), Some(text));
+                    return;
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    self.document = None;
+                    self.editor = InputBuffer::new();
+                    self.view = MemoView::List;
+                }
+                Err(error) => {
+                    self.fail(error);
+                    return;
+                }
+            }
+        }
+        match read_notes(&self.directory) {
+            Ok((notes, skipped)) => {
+                self.notes = notes;
+                self.highlight = self.highlight.min(self.matches().len().saturating_sub(1));
+                self.list_offset = self.list_offset.min(self.highlight);
+                self.status = if skipped {
+                    MemoStatus::Error
+                } else {
+                    MemoStatus::Ready
+                };
+            }
+            Err(error) => {
+                self.fail(error);
+            }
+        }
+    }
+
+    // Bound write frequency during continuous typing and retry transient I/O failures.
+    pub fn autosave(&mut self) -> bool {
+        let now = Instant::now();
+        if self.document.is_none() || now < self.next_check {
+            return false;
+        }
+        self.next_check = now + Duration::from_millis(450);
+        if !self.is_dirty() {
+            return false;
+        }
+        if !self.flush() {
+            self.next_check = now + Duration::from_secs(5);
+        }
+        true
+    }
+
+    pub fn flush(&mut self) -> bool {
+        if !self.is_dirty() {
+            return true;
+        }
+        let doc = self.document.as_mut().expect("dirty memo has a document");
+        match save(&self.directory, doc, &self.editor.text) {
+            Ok((name, recovered)) => {
+                doc.name = name;
+                doc.original = Some(self.editor.text.clone());
+                self.status = if recovered || self.status == MemoStatus::RecoveredCopy {
+                    MemoStatus::RecoveredCopy
+                } else {
+                    MemoStatus::Saved
+                };
+                true
+            }
+            Err(error) => self.fail(error),
+        }
+    }
+
+    fn fail(&mut self, error: io::Error) -> bool {
+        if self.status != MemoStatus::Error {
+            eprintln!("Memo storage: {error}");
+        }
+        self.status = MemoStatus::Error;
+        false
+    }
+}
+
+fn open_regular(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "not a regular note file",
+        ));
+    }
+    Ok(file)
+}
+
+fn read_text(path: &Path) -> io::Result<String> {
+    let mut text = String::new();
+    open_regular(path)?.read_to_string(&mut text)?;
+    Ok(text)
+}
+
+fn read_notes(directory: &Path) -> io::Result<(Vec<MemoNote>, bool)> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok((Vec::new(), false)),
+        Err(error) => return Err(error),
+    };
+    let mut notes = Vec::new();
+    let mut skipped = false;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.as_bytes().starts_with(b".")
+            || !Path::new(&name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            || !entry.file_type()?.is_file()
+        {
+            continue;
+        }
+        let text = match read_text(&entry.path()) {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(_) => {
+                skipped = true;
+                continue;
+            }
+        };
+        let first = text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("");
+        let title = first
+            .trim_start_matches('#')
+            .strip_prefix(' ')
+            .unwrap_or(first)
+            .trim()
+            .to_owned();
+        notes.push(MemoNote {
+            name,
+            title,
+            searchable: text.to_lowercase(),
+            modified: entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH),
+        });
+    }
+    notes.sort_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok((notes, skipped))
+}
+
+fn unique_id() -> io::Result<u128> {
+    let mut bytes = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(u128::from_be_bytes(bytes))
+}
+
+fn save(directory: &Path, doc: &Document, text: &str) -> io::Result<(OsString, bool)> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)?;
+    // Serialize drawer processes even across atomic file replacement. The directory
+    // itself is the lock, so a sync tool need only carry the Markdown files.
+    let dir = File::open(directory)?;
+    dir.try_lock()?;
+    let temporary = format!(".{:032x}.tmp", unique_id()?);
+    let tmp_path = directory.join(&temporary);
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp_path)?;
+    let result = (|| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+
+        let mut disk = Vec::new();
+        let exists = match open_regular(&directory.join(&doc.name)) {
+            Ok(mut current) => {
+                current.read_to_end(&mut disk)?;
+                true
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
+        let matches_original = match &doc.original {
+            Some(original) => exists && disk == original.as_bytes(),
+            None => !exists,
+        };
+        let recovered = !matches_original;
+        let name = if recovered {
+            OsString::from(format!("{:032x}.md", unique_id()?))
+        } else {
+            doc.name.clone()
+        };
+        if recovered || !exists {
+            // Linux renameat2 publishes the whole note at once, including on FAT
+            // volumes that cannot hard-link a temporary file. Never replace a new ID.
+            let from = CString::new(temporary.as_bytes())?;
+            let to = CString::new(name.as_bytes())?;
+            let fd = dir.as_raw_fd();
+            if unsafe {
+                libc::renameat2(fd, from.as_ptr(), fd, to.as_ptr(), libc::RENAME_NOREPLACE)
+            } < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        } else {
+            fs::rename(&tmp_path, directory.join(&name))?;
+        }
+        Ok((name, recovered))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp_path);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Library(PathBuf);
+
+    impl Library {
+        fn new() -> Self {
+            Self(
+                std::env::temp_dir()
+                    .join(format!("neuzot-memo-test-{:032x}", unique_id().unwrap())),
+            )
+        }
+        fn state(&self) -> MemoState {
+            MemoState::at(self.0.clone())
+        }
+    }
+
+    impl Drop for Library {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn library_round_trips_markdown_and_searches_full_text() {
+        let library = Library::new();
+        let mut memo = library.state();
+        memo.refresh();
+        assert!(!library.0.exists());
+        assert!(memo.new_note());
+        let first = memo.active_id().unwrap().to_owned();
+        memo.editor.insert_text("# 한글 제목\nMiXeD 한글 본문\n");
+        assert!(memo.show_list());
+        assert_eq!(
+            fs::read_to_string(library.0.join(&first)).unwrap(),
+            "# 한글 제목\nMiXeD 한글 본문\n"
+        );
+        fs::write(library.0.join("another.md"), "Imported\nfrom a phone").unwrap();
+        let mut reopened = library.state();
+        reopened.refresh();
+        assert_eq!(reopened.notes.len(), 2);
+        reopened.search.insert_text("mixed 한글");
+        let matching = reopened.matches();
+        assert_eq!(matching.len(), 1);
+        assert_eq!(reopened.notes[matching[0]].title(), "한글 제목");
+        assert!(reopened.open(matching[0]));
+        assert_eq!(reopened.active_id(), Some(first.as_os_str()));
+        reopened.editor.select_all();
+        reopened.editor.insert_text("New title, same ID");
+        assert!(reopened.flush());
+        assert_eq!(
+            fs::read_to_string(library.0.join(first)).unwrap(),
+            "New title, same ID"
+        );
+    }
+
+    #[test]
+    fn stale_edits_become_new_notes_after_external_change_or_deletion() {
+        for deleted in [false, true] {
+            let library = Library::new();
+            let mut memo = library.state();
+            assert!(memo.new_note());
+            memo.editor.insert_text("original");
+            assert!(memo.flush());
+            let first = memo.active_id().unwrap().to_owned();
+            let path = library.0.join(&first);
+            if deleted {
+                fs::remove_file(&path).unwrap();
+            } else {
+                fs::write(&path, "changed elsewhere").unwrap();
+            }
+            memo.editor.insert_text(" with another edit");
+            assert!(memo.flush());
+            assert_eq!(memo.status, MemoStatus::RecoveredCopy);
+            let recovered = memo.active_id().unwrap();
+            assert_ne!(recovered, first);
+            assert_eq!(
+                fs::read_to_string(library.0.join(recovered)).unwrap(),
+                "original with another edit"
+            );
+            if deleted {
+                assert!(!path.exists());
+            } else {
+                assert_eq!(fs::read_to_string(path).unwrap(), "changed elsewhere");
+            }
+        }
+    }
+
+    #[test]
+    fn failed_save_keeps_the_editor_for_a_retry() {
+        let library = Library::new();
+        let mut memo = library.state();
+        fs::write(&library.0, "unavailable directory").unwrap();
+        assert!(memo.new_note());
+        memo.editor.insert_text("unsaved");
+        assert!(!memo.show_list());
+        assert_eq!(memo.view, MemoView::Editor);
+        assert_eq!(memo.status, MemoStatus::Error);
+        assert!(memo.is_dirty());
+        assert_eq!(memo.editor.text, "unsaved");
+        fs::remove_file(&library.0).unwrap();
+        assert!(memo.show_list());
+        assert_eq!(memo.notes[0].title(), "unsaved");
+    }
+
+    #[test]
+    fn returning_to_editor_keeps_selection_and_observes_external_edits() {
+        let library = Library::new();
+        let mut memo = library.state();
+        assert!(memo.new_note());
+        memo.editor.insert_text("hello");
+        assert!(memo.flush());
+        memo.editor.select_all();
+        memo.refresh();
+        assert_eq!(memo.editor.selected_text(), Some("hello"));
+        let path = library.0.join(memo.active_id().unwrap());
+        fs::write(path, "updated from phone").unwrap();
+        memo.refresh();
+        assert_eq!(memo.editor.text, "updated from phone");
+        assert!(!memo.is_dirty());
+    }
+}

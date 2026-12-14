@@ -7,6 +7,7 @@ use crate::state::{
     DomainState, TabId,
     ai_state::{AI_SLASH_COMMANDS, AiSelector},
     drawer::SurfaceMode,
+    memo::MemoView,
 };
 use crate::ui::{ClickAction, HitBox, ai_tab::selector_items, layout::DrawerScene};
 use neuzot_ui::accessibility::{
@@ -168,6 +169,10 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
                     &app.local_name
                 }
             }
+            MemoNew => lang.pick("새 메모", "New memo"),
+            MemoList => lang.pick("메모 목록", "Memo list"),
+            MemoRetry => lang.pick("다시 시도", "Retry"),
+            MemoOpen(i) => crate::ui::memo_tab::title(d.memo.notes.get(i)?.title(), lang),
             AppsClearSearch => lang.pick("앱 검색어 지우기", "Clear app search"),
             AppsSetViewMode(true) => lang.pick("앱 그리드", "App grid"),
             AppsSetViewMode(false) => lang.pick("앱 목록", "App list"),
@@ -392,6 +397,13 @@ fn editor(d: &DomainState) -> bool {
         && !(d.drawer.active_tab == TabId::Ai && d.ai.is_waiting_auth_code())
 }
 
+fn memo_editor_key(d: &DomainState) -> String {
+    match d.memo.view {
+        MemoView::List => "memo.search".into(),
+        MemoView::Editor => format!("memo.editor.{:?}", d.memo.active_id()),
+    }
+}
+
 fn add_editor(d: &DomainState, f: &mut Frame<Target>, parent: NodeId) {
     if !editor(d) {
         return;
@@ -404,11 +416,19 @@ fn add_editor(d: &DomainState, f: &mut Frame<Target>, parent: NodeId) {
     };
     let tab = d.drawer.active_tab;
     let lang = d.theme.ui_config.language;
+    let memo_key;
     let (key, name, role) = match tab {
         TabId::Ai => ("ai.input", lang.pick("메시지 입력", "Message input"), Role::MultilineTextInput),
         TabId::Translate => ("translate.input", lang.pick("번역 원문", "Source text"), Role::MultilineTextInput),
         TabId::Apps => ("apps.input", lang.pick("앱 검색", "Search apps"), Role::SearchInput),
         TabId::System => ("keyboard.input", lang.pick("키보드 검색", "Search keyboard"), Role::SearchInput),
+        TabId::Memo => {
+            memo_key = memo_editor_key(d);
+            match d.memo.view {
+                MemoView::List => (memo_key.as_str(), lang.pick("메모 검색", "Search memos"), Role::SearchInput),
+                MemoView::Editor => (memo_key.as_str(), lang.pick("메모 내용", "Memo text"), Role::MultilineTextInput),
+            }
+        }
         TabId::Term => return,
     };
     let mut n = named(role, name);
@@ -481,6 +501,18 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
             f.add(panel, &format!("dashboard.{i}"), node, None);
         }
     }
+    let mut memo_list = None;
+    let mut memo_selected = None;
+    if tab == TabId::Memo && !modal && !drawer.compact {
+        if let Some(message) = crate::ui::memo_tab::status(&d.memo, lang) {
+            f.add(panel, "memo.status", named(Role::Status, message), None);
+        }
+        if d.memo.view == MemoView::List {
+            let matches = d.memo.matches();
+            memo_selected = matches.get(d.memo.highlight).copied();
+            memo_list = Some(f.add(panel, "memo.list", named(Role::ListBox, lang.pick("메모 목록", "Memo list")), None));
+        }
+    }
     add_editor(d, f, panel);
     if !modal && !drawer.compact {
         let s = drawer.scale.max(1) as f32;
@@ -545,7 +577,11 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
         let Some(name) = label(d, a) else { continue };
         let mut node = control(d, a, &name);
         node.set_bounds(bounds(hit));
-        let parent = if matches!(a, SelectTab(_)) {
+        let parent = if let MemoOpen(index) = a {
+            node.set_role(Role::ListBoxOption);
+            node.set_selected(memo_selected == Some(index));
+            memo_list.unwrap_or(panel)
+        } else if matches!(a, SelectTab(_)) {
             tabs
         } else if let Some(id) = sidebar.filter(|_| drawer.in_sidebar(hit.x) && !drawer.menu_open) {
             id
@@ -573,6 +609,7 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
             panel
         };
         let key = match a {
+            MemoOpen(i) => format!("memo.row.{:?}", d.memo.notes[i].id()),
             AiSelectSandbox(_) => "ai.write".into(),
             AiToggleSelector(kind) => format!("ai.{kind:?}"),
             AiSelectModel(_) | LaunchApp(_) | AiLoadSession(_) | AiDeleteSession(_) => {
@@ -627,9 +664,18 @@ impl AppState {
                 if frame.node(req.target_node).label() != label(&self.domain, action).as_deref() {
                     return;
                 }
+                if let ClickAction::MemoOpen(i) = action
+                    && self.domain.memo.notes.get(i).is_none_or(|note|
+                        frame.id(&format!("memo.row.{:?}", note.id())) != Some(req.target_node))
+                {
+                    return;
+                }
                 self.dispatch(AppCommand::Click(action));
             }
             Target::Editor(tab) if self.domain.drawer.active_tab == tab && editor(&self.domain) => {
+                if tab == TabId::Memo && frame.id(&memo_editor_key(&self.domain)) != Some(req.target_node) {
+                    return;
+                }
                 match (req.action, req.data) {
                     (Action::Focus, _) => self.set_drawer_focus(true),
                     (Action::SetValue, Some(ActionData::Value(value))) => {
@@ -644,6 +690,8 @@ impl AppState {
                         self.domain.drawer.disarm_submit();
                         if tab == TabId::Apps {
                             self.domain.apps.reset_selection();
+                        } else if tab == TabId::Memo && self.domain.memo.view == MemoView::List {
+                            self.domain.memo.sync_search();
                         }
                     }
                     (Action::SetTextSelection, Some(ActionData::SetTextSelection(sel))) => {
