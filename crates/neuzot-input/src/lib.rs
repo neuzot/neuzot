@@ -169,45 +169,36 @@ impl InputBuffer {
         self.cursor = pos + s.len();
     }
 
-    pub fn backspace(&mut self) -> bool {
-        if let Some((start, end)) = self.selection_range() {
-            self.push_undo();
-            self.sel_anchor = None;
-            self.text.drain(start..end);
-            self.cursor = start;
-            return true;
-        }
-        let c = clamp_cursor(&self.text, self.cursor);
-        if c == 0 {
+    fn delete_to(&mut self, boundary: impl FnOnce(&str, usize) -> usize) -> bool {
+        let (start, end) = self.selection_range().unwrap_or_else(|| {
+            let cursor = clamp_cursor(&self.text, self.cursor);
+            let other = boundary(&self.text, cursor);
+            (cursor.min(other), cursor.max(other))
+        });
+        if start == end {
             return false;
         }
         self.push_undo();
-        let prev = self.text[..c]
-            .char_indices()
-            .next_back()
-            .map(|(i, _)| i)
-            .unwrap_or(0);
-        self.text.drain(prev..c);
-        self.cursor = prev;
+        self.sel_anchor = None;
+        self.text.drain(start..end);
+        self.cursor = start;
         true
     }
 
+    pub fn backspace(&mut self) -> bool {
+        self.delete_to(|text, c| text[..c].char_indices().next_back().map_or(0, |(i, _)| i))
+    }
+
     pub fn delete_forward(&mut self) -> bool {
-        if let Some((start, end)) = self.selection_range() {
-            self.push_undo();
-            self.sel_anchor = None;
-            self.text.drain(start..end);
-            self.cursor = start;
-            return true;
-        }
-        let c = clamp_cursor(&self.text, self.cursor);
-        if c >= self.text.len() {
-            return false;
-        }
-        self.push_undo();
-        let next = c + self.text[c..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(0);
-        self.text.drain(c..next);
-        true
+        self.delete_to(|text, c| c + text[c..].chars().next().map_or(0, char::len_utf8))
+    }
+
+    pub fn delete_word_backward(&mut self) -> bool {
+        self.delete_to(prev_word_boundary)
+    }
+
+    pub fn delete_word_forward(&mut self) -> bool {
+        self.delete_to(next_word_boundary)
     }
 
     pub fn move_left(&mut self, extend: bool) {
@@ -275,35 +266,6 @@ impl InputBuffer {
         true
     }
 
-    pub fn delete_word_backward(&mut self) -> bool {
-        if self.selection_range().is_some() {
-            return self.backspace();
-        }
-        let c = clamp_cursor(&self.text, self.cursor);
-        if c == 0 {
-            return false;
-        }
-        self.push_undo();
-        let prev = prev_word_boundary(&self.text, c);
-        self.text.drain(prev..c);
-        self.cursor = prev;
-        true
-    }
-
-    pub fn delete_word_forward(&mut self) -> bool {
-        if self.selection_range().is_some() {
-            return self.delete_forward();
-        }
-        let c = clamp_cursor(&self.text, self.cursor);
-        if c >= self.text.len() {
-            return false;
-        }
-        self.push_undo();
-        let next = next_word_boundary(&self.text, c);
-        self.text.drain(c..next);
-        true
-    }
-
     pub fn move_word_left(&mut self, extend: bool) {
         if extend && self.sel_anchor.is_none() {
             self.sel_anchor = Some(clamp_cursor(&self.text, self.cursor));
@@ -346,6 +308,46 @@ impl InputBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collapsed_selection_does_not_replace_the_following_text() {
+        for by_word in [false, true] {
+            let mut buf = InputBuffer::new();
+            buf.insert_text("한글abc");
+            buf.cursor = "한글".len();
+            buf.move_right(true);
+            buf.move_left(true);
+            assert_eq!(buf.selected_text(), None);
+            if by_word {
+                assert!(buf.delete_word_backward());
+            } else {
+                assert!(buf.backspace());
+            }
+            assert_eq!(buf.selected_text(), None);
+            buf.insert_text("새");
+            assert_eq!(buf.text, if by_word { "새abc" } else { "한새abc" });
+            assert!(buf.undo());
+            assert!(buf.undo());
+            assert_eq!(buf.text, "한글abc");
+        }
+    }
+
+    #[test]
+    fn forward_delete_normalizes_a_stale_utf8_cursor() {
+        for by_word in [false, true] {
+            let mut buf = InputBuffer::new();
+            buf.insert_text("가 나");
+            buf.cursor = 2;
+            if by_word {
+                assert!(buf.delete_word_forward());
+            } else {
+                assert!(buf.delete_forward());
+            }
+            assert_eq!(buf.cursor, 0);
+            buf.insert_text("다");
+            assert_eq!(buf.text, if by_word { "다나" } else { "다 나" });
+        }
+    }
 
     #[test]
     fn select_all_and_replace_utf8() {
