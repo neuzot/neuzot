@@ -17,7 +17,6 @@ use crate::paths;
 
 const MAX_HISTORY_ENTRIES: usize = 100;
 const MAX_ENTRY_BYTES: usize = 64 * 1024;
-const WATCH_DELIM: &str = "__NEUZOT_CLIP_BOUNDARY_9F3A__";
 
 fn now_unix() -> i64 {
     SystemTime::now()
@@ -106,7 +105,8 @@ impl ClipboardStoreData {
         true
     }
 
-    pub fn toggle_pin(&mut self, id: u64) -> bool {
+    #[cfg(test)]
+    fn toggle_pin(&mut self, id: u64) -> bool {
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
             entry.pinned = !entry.pinned;
             let pinned = entry.pinned;
@@ -116,17 +116,17 @@ impl ClipboardStoreData {
         false
     }
 
-    #[allow(dead_code)]
-    pub fn clear_unpinned(&mut self) {
+    #[cfg(test)]
+    fn clear_unpinned(&mut self) {
         self.entries.retain(|e| e.pinned);
     }
 
     fn sort_pinned_first(&mut self) {
+        // Stable sorting keeps the most recent copy first within the same second.
         self.entries.sort_by(|a, b| {
             b.pinned
                 .cmp(&a.pinned)
                 .then_with(|| b.copied_at.cmp(&a.copied_at))
-                .then_with(|| b.id.cmp(&a.id))
         });
     }
 
@@ -201,14 +201,15 @@ pub struct ClipboardHistoryHandle {
 
 impl ClipboardHistoryHandle {
     pub fn start_watching() -> Self {
-        let data = load_store();
-        let inner = Arc::new(Mutex::new(data));
-        let bg = Arc::clone(&inner);
+        let history = Self {
+            inner: Arc::new(Mutex::new(load_store())),
+        };
+        let bg = history.clone();
         thread::Builder::new()
             .name("neuzot-clip-watch".into())
             .spawn(move || watch_loop(bg))
             .ok();
-        Self { inner }
+        history
     }
 
     pub fn snapshot(&self) -> (Vec<ClipEntry>, Vec<SnippetEntry>) {
@@ -222,18 +223,37 @@ impl ClipboardHistoryHandle {
             save_store(&guard);
         }
     }
+}
 
-    #[allow(dead_code)]
-    pub fn toggle_pin(&self, id: u64) -> bool {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let pinned = guard.toggle_pin(id);
-        save_store(&guard);
-        pinned
+// wl-paste runs one command per copy. Reserve NUL for framing and keep one
+// extra byte so oversized copies are rejected instead of silently truncated.
+// Map embedded NUL to invalid UTF-8 to reject the entire non-text record.
+fn watch_script() -> String {
+    format!(
+        r#"case "$CLIPBOARD_STATE" in sensitive|nil|clear) exit 0;; esac
+head -c {} | LC_ALL=C tr '\000' '\377'
+printf '\000'"#,
+        MAX_ENTRY_BYTES + 1
+    )
+}
+
+fn read_copies(mut reader: impl BufRead, mut record: impl FnMut(&str)) {
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        if reader.read_until(0, &mut bytes).is_err() || bytes.pop() != Some(0) {
+            break;
+        }
+        if bytes.len() <= MAX_ENTRY_BYTES
+            && let Ok(text) = std::str::from_utf8(&bytes)
+        {
+            record(text);
+        }
     }
 }
 
-fn watch_loop(store: Arc<Mutex<ClipboardStoreData>>) {
-    let script = format!("cat; printf '\\n{WATCH_DELIM}\\n'");
+fn watch_loop(history: ClipboardHistoryHandle) {
+    let script = watch_script();
     loop {
         let Ok(mut child) = Command::new("wl-paste")
             .args(["--type", "text", "--watch", "sh", "-c", &script])
@@ -247,25 +267,7 @@ fn watch_loop(store: Arc<Mutex<ClipboardStoreData>>) {
         };
 
         if let Some(stdout) = child.stdout.take() {
-            let reader = BufReader::new(stdout);
-            let mut acc = String::new();
-            for line in reader.lines().map_while(Result::ok) {
-                if line == WATCH_DELIM {
-                    let clip = acc.trim_end_matches('\n').to_string();
-                    acc.clear();
-                    if !clip.trim().is_empty() {
-                        let mut guard = store.lock().unwrap_or_else(|e| e.into_inner());
-                        if guard.push_clip(&clip) {
-                            save_store(&guard);
-                        }
-                    }
-                } else {
-                    if !acc.is_empty() {
-                        acc.push('\n');
-                    }
-                    acc.push_str(&line);
-                }
-            }
+            read_copies(BufReader::new(stdout), |text| history.record_copy(text));
         }
         let _ = child.wait();
         thread::sleep(std::time::Duration::from_secs(2));
@@ -286,6 +288,7 @@ mod tests {
         // Re-copying an existing item deduplicates instead of growing
         assert!(store.push_clip("cargo test --workspace"));
         assert_eq!(store.entries.len(), 2);
+        assert_eq!(store.entries[0].content, "cargo test --workspace");
 
         // Pinning keeps entry across clear_unpinned
         let pinned_id = store.entries[0].id;
@@ -293,6 +296,43 @@ mod tests {
         store.clear_unpinned();
         assert_eq!(store.entries.len(), 1);
         assert!(store.entries[0].pinned);
+    }
+
+    #[test]
+    fn watcher_ignores_sensitive_data_and_preserves_whitespace() {
+        use std::io::Write;
+        for (state, expected) in [("data", "\n한글\r\n\0"), ("sensitive", ""), ("nil", "")] {
+            let mut child = Command::new("sh")
+                .args(["-c", &watch_script()])
+                .env("CLIPBOARD_STATE", state)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            if state == "data" {
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all("\n한글\r\n".as_bytes())
+                    .unwrap();
+            }
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, expected.as_bytes());
+        }
+    }
+
+    #[test]
+    fn copy_frames_preserve_lines_and_recover_after_invalid_data() {
+        let original = "\n한글\r\n__NEUZOT_CLIP_BOUNDARY_9F3A__\n\n";
+        let mut stream = vec![b'x'; MAX_ENTRY_BYTES + 1];
+        stream.extend_from_slice(b"\0\xff\0");
+        stream.extend_from_slice(original.as_bytes());
+        stream.extend_from_slice(b"\0next\0incomplete");
+        let mut copies = Vec::new();
+        read_copies(stream.as_slice(), |s| copies.push(s.to_owned()));
+        assert_eq!(copies, [original, "next"]);
     }
 
     #[test]
