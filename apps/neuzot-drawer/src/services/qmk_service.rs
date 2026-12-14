@@ -86,7 +86,6 @@ struct KbdSpec {
     #[serde(default)]
     split_gap: f32,
     #[serde(default)]
-    #[allow(dead_code)]
     flash: String,
     #[serde(default)]
     rows: Vec<RowSpec>,
@@ -175,16 +174,6 @@ pub fn load_keyboard_keymap(id: &str) -> KbdKeymapData {
         choose_active(&specs, &connected, load_persisted_active().as_deref())
     };
     build_keymap(&specs, &active, &connected)
-}
-
-pub fn resolve_keymap_path(id: &str) -> Option<PathBuf> {
-    let specs = load_manifest();
-    let spec = specs
-        .iter()
-        .find(|s| s.id == id)
-        .or_else(|| specs.first())?;
-    let path = paths::kbd_config_dir().join(&spec.keymap);
-    path.exists().then_some(path)
 }
 
 fn choose_active(specs: &[KbdSpec], connected: &[String], persisted: Option<&str>) -> String {

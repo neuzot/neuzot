@@ -64,6 +64,19 @@ fn partial_gui_cannot_pass_full_gate() -> Result<()> {
     assert!(!evidence("quick", tmp.path(), log));
     fs::write(dir.join("clients.png"), b"\x89PNG\r\n\x1a\n")?;
     assert!(evidence("quick", tmp.path(), log));
+    assert!(!evidence("drawer-stress", tmp.path(), log));
+    let stress =
+        "1280x800 pid=10\n5120x2160 pid=20\nPASS private idle lock\nPASS drawer IPC stress";
+    assert!(!evidence("drawer-stress", tmp.path(), stress));
+    for (width, height) in [(1280u32, 800u32), (5120, 2160)] {
+        let mut header = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
+        header.extend(width.to_be_bytes());
+        header.extend(height.to_be_bytes());
+        fs::write(dir.join(format!("drawer-{width}.png")), header)?;
+    }
+    assert!(!evidence("drawer-stress", tmp.path(), stress));
+    fs::copy(dir.join("drawer-5120.png"), dir.join("idle-lock.png"))?;
+    assert!(evidence("drawer-stress", tmp.path(), stress));
     assert!(!evidence("gui", tmp.path(), log));
     let lifecycle = "PASS drawer, Locus and embedded control lifecycle";
     assert!(!evidence("gui", tmp.path(), lifecycle));
@@ -72,5 +85,24 @@ fn partial_gui_cannot_pass_full_gate() -> Result<()> {
     fs::write(dir.join("exit-code"), "1")?;
     assert!(!evidence("gui", tmp.path(), &complete));
     assert!(!evidence("quick", tmp.path(), log));
+    Ok(())
+}
+
+#[test]
+fn drawer_stress_is_an_independent_stage() -> Result<()> {
+    let Action::Run { stages, .. } = Cli::try_parse_from(["lab", "run", "drawer-stress"])?.action
+    else {
+        panic!()
+    };
+    assert_eq!(stages, ["drawer-stress"]);
+    validate(&stages[0])?;
+    assert!(validate("drawer-stress-extra").is_err());
+    let flags = Cli::try_parse_from(["lab", "clients", "--drawer-stress"])?;
+    assert!(matches!(
+        flags.action,
+        Action::Clients {
+            drawer_stress: true
+        }
+    ));
     Ok(())
 }

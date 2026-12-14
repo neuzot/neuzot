@@ -46,6 +46,7 @@ pub(crate) struct WaylandHandles {
     pub(crate) conn: Connection,
     pub(crate) qh: QueueHandle<AppState>,
     pub(crate) layer_surface: Option<LayerSurface>,
+    pub(crate) drawer_pacing: crate::frame_pacing::FramePacing,
     pub(crate) pointer: Option<wl_pointer::WlPointer>,
     pub(crate) cursor_shape_manager: Option<CursorShapeManager>,
     pub(crate) cursor_shape_device: Option<WpCursorShapeDeviceV1>,
@@ -120,7 +121,11 @@ impl CompositorHandler for AppState {
         _: wl_output::Transform,
     ) {
     }
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
+        if self.runtime.wl.matches_drawer(surface) {
+            self.runtime.wl.drawer_pacing = Default::default();
+        }
+    }
     fn surface_enter(
         &mut self,
         _: &Connection,
@@ -456,7 +461,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     if state.domain.drawer.compact {
                         return;
                     }
-                    state.domain.drawer.drawer_focused = true;
+                    if !state.domain.drawer.drawer_focused {
+                        state.domain.drawer.drawer_focused = true;
+                        state.spawn_drawer_outside_click_watcher();
+                    }
                     state.domain.drawer.dirty = true;
                 }
                 if let Some(ref ti) = state.runtime.wl.text_input {
@@ -482,6 +490,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     state.runtime.wl.alt_down = false;
                     state.domain.preserve_drawer_preedit(&state.runtime.wl.ime_preedit);
                     state.domain.drawer.drawer_focused = false;
+                    state.runtime
+                        .drawer_watch_active
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
                     state.domain.drawer.dirty = true;
                 }
                 state.deactivate_text_input();
@@ -512,18 +523,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                 if state.domain.drawer.surface_mode == SurfaceMode::Cheatsheet {
                     match key {
                         1 => state.close_drawer(),
-                        103 => {
-                            if state.domain.kbd.cheatsheet_scroll > 0 {
-                                state.domain.kbd.cheatsheet_scroll -= 1;
-                                state.domain.drawer.dirty = true;
-                            }
-                        }
-                        108 if state.domain.kbd.cheatsheet_scroll + 1
-                            < state.domain.kbd.cheatsheet_sections.len() =>
-                        {
-                            state.domain.kbd.cheatsheet_scroll += 1;
-                            state.domain.drawer.dirty = true;
-                        }
+                        103 | 108 => state.dispatch(AppCommand::ScrollWheel {
+                            delta: if key == 103 { -1 } else { 1 },
+                        }),
                         _ => {}
                     }
                     return;
@@ -1276,6 +1278,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
 impl AppState {
     fn is_over_selectable_text(&self, px: f32, py: f32, has_hitbox: bool) -> bool {
         if has_hitbox
+            || self.domain.drawer.surface_mode != SurfaceMode::Drawer
             || self.domain.drawer.menu_open
             || self.domain.drawer.info_modal_open
         {
@@ -1297,6 +1300,31 @@ impl AppState {
             let vis_bot = b.bottom.min(b.clip_bottom);
             x >= b.left - 4.0 * s && x <= b.left + b.width + 4.0 * s && y >= vis_top && y <= vis_bot
         })
+    }
+
+    fn update_drawer_hover(&mut self, px: f32, py: f32, is_enter: bool) {
+        let next_hover = self.domain.drawer.hitboxes.iter().rev()
+            .find(|hb| hb.contains(px, py)).map(|hb| hb.action);
+        if next_hover != self.domain.drawer.hovered_action {
+            self.domain.drawer.hovered_action = next_hover;
+            if next_hover.is_some() {
+                self.domain.drawer.anim_hover_t = 0.0;
+            }
+            self.domain.drawer.anim_last_tick = std::time::Instant::now();
+            self.domain.drawer.dirty = true;
+        }
+        let desired_shape = if self.domain.drawer.mouse_selecting
+            || self.domain.drawer.output_selecting
+            || self.is_over_selectable_text(px, py, next_hover.is_some())
+        {
+            Shape::Text
+        } else if matches!(next_hover, Some(act) if act != ClickAction::ModalCard)
+        {
+            Shape::Pointer
+        } else {
+            Shape::Default
+        };
+        self.update_cursor_shape(desired_shape, is_enter);
     }
 
     fn update_cursor_shape(&mut self, shape: Shape, force: bool) {
@@ -1415,6 +1443,10 @@ impl PointerHandler for AppState {
                     };
                     let (px, py) = (event.position.0 as f32, event.position.1 as f32);
                     self.runtime.inspector.set_pointer(Some([px, py]));
+                    if self.domain.drag_scrollbar(py) {
+                        self.update_cursor_shape(Shape::Pointer, is_enter);
+                        continue;
+                    }
                     let s = self.domain.drawer.scale.max(1) as f32;
                     if let Some(last) = self.domain.kbd.term_app_drag
                         && self.is_term_cli_active()
@@ -1547,61 +1579,7 @@ impl PointerHandler for AppState {
                         self.domain.kbd.drag_term_selection(anchor, cell);
                         self.domain.drawer.dirty = true;
                     }
-                    if self.domain.drawer.active_tab == TabId::Apps
-                        && self.domain.apps.scrollbar_dragging
-                        && self.domain.apps.set_scroll_from_pointer_y(py * s)
-                    {
-                        self.domain.drawer.dirty = true;
-                    }
-                    let sb_hovered = self.domain.drawer.active_tab == TabId::Apps
-                        && !self.domain.drawer.menu_open
-                        && !self.domain.drawer.info_modal_open
-                        && self
-                            .domain
-                            .apps
-                            .scrollbar_rect
-                            .is_some_and(|[sx, sy, sw, sh]| {
-                                let pxs = px * s;
-                                let pys = py * s;
-                                pxs >= sx && pxs <= sx + sw && pys >= sy && pys <= sy + sh
-                            });
-                    if sb_hovered != self.domain.apps.scrollbar_hovered {
-                        self.domain.apps.scrollbar_hovered = sb_hovered;
-                        self.domain.drawer.dirty = true;
-                    }
-                    let next_hover = if sb_hovered || self.domain.apps.scrollbar_dragging {
-                        None
-                    } else {
-                        self.domain
-                            .drawer
-                            .hitboxes
-                            .iter()
-                            .rev()
-                            .find(|hb| hb.contains(px, py))
-                            .map(|hb| hb.action)
-                    };
-                    if next_hover != self.domain.drawer.hovered_action {
-                        self.domain.drawer.hovered_action = next_hover;
-                        if next_hover.is_some() {
-                            self.domain.drawer.anim_hover_t = 0.0;
-                        }
-                        self.domain.drawer.anim_last_tick = std::time::Instant::now();
-                        self.domain.drawer.dirty = true;
-                    }
-                    let desired_shape = if self.domain.drawer.mouse_selecting
-                        || self.domain.drawer.output_selecting
-                        || self.is_over_selectable_text(px, py, next_hover.is_some())
-                    {
-                        Shape::Text
-                    } else if sb_hovered
-                        || self.domain.apps.scrollbar_dragging
-                        || matches!(next_hover, Some(act) if act != ClickAction::ModalCard)
-                    {
-                        Shape::Pointer
-                    } else {
-                        Shape::Default
-                    };
-                    self.update_cursor_shape(desired_shape, is_enter);
+                    self.update_drawer_hover(px, py, is_enter);
                 }
                 PointerEventKind::Leave { .. } => {
                     self.domain.mango.drag = None;
@@ -1612,10 +1590,7 @@ impl PointerHandler for AppState {
                         renderer.pointer_pos = [-1000.0, -1000.0];
                         self.domain.drawer.dirty = true;
                     }
-                    if self.domain.apps.scrollbar_hovered {
-                        self.domain.apps.scrollbar_hovered = false;
-                        self.domain.drawer.dirty = true;
-                    }
+                    self.domain.drawer.scroll_drag = None;
                     if self.domain.drawer.hovered_action.is_some() {
                         self.domain.drawer.hovered_action = None;
                         self.domain.drawer.anim_hover_t = 0.0;
@@ -1634,6 +1609,10 @@ impl PointerHandler for AppState {
                         0
                     };
                     if delta != 0 {
+                        if self.domain.drawer.surface_mode == SurfaceMode::Cheatsheet {
+                            self.dispatch(AppCommand::ScrollWheel { delta });
+                            continue;
+                        }
                         let (x, y) = (event.position.0 as f32, event.position.1 as f32);
                         let s = self.domain.drawer.scale.max(1) as f32;
                         if self.domain.drawer.in_sidebar(x) {
@@ -1713,6 +1692,10 @@ impl PointerHandler for AppState {
                     }
                     let (px, py) = (event.position.0 as f32, event.position.1 as f32);
                     let s = self.domain.drawer.scale.max(1) as f32;
+                    if self.domain.press_scrollbar(px, py) {
+                        self.update_cursor_shape(Shape::Pointer, false);
+                        continue;
+                    }
                     let has_hitbox = self
                         .domain
                         .drawer
@@ -1741,21 +1724,6 @@ impl PointerHandler for AppState {
                             || self.domain.ai.effort_menu_open)
                     {
                         self.dispatch(AppCommand::DismissOverlays);
-                        continue;
-                    }
-                    if has_hitbox.is_none()
-                        && !self.domain.drawer.menu_open
-                        && !self.domain.drawer.info_modal_open
-                        && self.domain.drawer.active_tab == TabId::Apps
-                        && let Some([sx, sy, sw, sh]) = self.domain.apps.scrollbar_rect
-                        && px * s >= sx
-                        && px * s <= sx + sw
-                        && py * s >= sy
-                        && py * s <= sy + sh
-                    {
-                        self.domain.apps.scrollbar_dragging = true;
-                        self.domain.apps.set_scroll_from_pointer_y(py * s);
-                        self.domain.drawer.dirty = true;
                         continue;
                     }
                     if has_hitbox.is_none()
@@ -1919,6 +1887,16 @@ impl PointerHandler for AppState {
                     }
                 }
                 PointerEventKind::Release { button: 272, .. } => {
+                    if self.domain.drawer.scroll_drag.take().is_some() {
+                        let (px, py) = (event.position.0 as f32, event.position.1 as f32);
+                        let s = self.domain.drawer.scale.max(1) as f32;
+                        if let Some(ref mut renderer) = self.runtime.renderer {
+                            renderer.pointer_pos = [px * s, py * s];
+                        }
+                        self.update_drawer_hover(px, py, false);
+                        self.domain.drawer.dirty = true;
+                        continue;
+                    }
                     if let Some((id,sx,sy)) = self.domain.mango.drag.take() {
                         let (x,y) = (event.position.0 as f32,event.position.1 as f32);
                         self.domain.drawer.dirty = true;
@@ -1971,10 +1949,6 @@ impl PointerHandler for AppState {
                         if self.domain.kbd.normalized_term_sel().is_none() {
                             self.domain.kbd.term_sel = None;
                         }
-                        self.domain.drawer.dirty = true;
-                    }
-                    if self.domain.apps.scrollbar_dragging {
-                        self.domain.apps.scrollbar_dragging = false;
                         self.domain.drawer.dirty = true;
                     }
                     if self.domain.drawer.mouse_selecting {

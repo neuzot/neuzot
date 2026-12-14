@@ -20,7 +20,7 @@ const CONTROL_PATH: &str = "/org/neuzot/Tray";
 
 type AnyError = Box<dyn Error + Send + Sync>;
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), AnyError> {
     match env::args().nth(1).as_deref() {
         None => run_daemon().await,

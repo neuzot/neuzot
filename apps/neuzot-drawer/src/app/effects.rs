@@ -11,8 +11,8 @@ use crate::services::{
     drawer_persistence::{
         PersistedDrawerState, detect_system_font_size, save_persisted_drawer_state,
     },
-    process::{copy_to_clipboard, kill_pid},
-    qmk_service::{load_kbd_keymap, resolve_keymap_path},
+    process::{copy_to_clipboard, kill_pid, launch_detached},
+    qmk_service::load_kbd_keymap,
     translate_provider::spawn_translate,
     translate_store::save_glossary,
 };
@@ -351,12 +351,7 @@ impl AppState {
                     self.request_clipboard(false, ClipboardRequestKind::InjectAiAuth);
                 }
                 SideEffect::OpenUrl(url) => {
-                    let _ = std::process::Command::new("xdg-open")
-                        .arg(&url)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn();
+                    let _ = launch_detached(std::process::Command::new("xdg-open").arg(&url));
                 }
                 SideEffect::OpenAiAuthTerminal(backend) => {
                     ai_backend::spawn_auth_terminal(&backend);
@@ -460,21 +455,6 @@ impl AppState {
                     self.refresh_term_snapshot();
                     self.domain.drawer.dirty = true;
                 }
-                SideEffect::OpenKbdKeymapEditor => {
-                    let keymap_path = if self.domain.kbd.keymap.keymap_path.as_os_str().is_empty() {
-                        resolve_keymap_path(&self.domain.kbd.keymap.keyboard_id)
-                            .unwrap_or_else(|| paths::kbd_config_dir().join("corne47/keymap.c"))
-                    } else {
-                        self.domain.kbd.keymap.keymap_path.clone()
-                    };
-                    let p = keymap_path.to_string_lossy();
-                    launch_app_with_fallback(
-                        None,
-                        Some(&format!(
-                            "sh -c 'command -v zed >/dev/null && exec zed \"{p}\" || exec kitty -e ${{EDITOR:-nvim}} \"{p}\"'"
-                        )),
-                    );
-                }
                 SideEffect::OpenMangoConfigEditor => {
                     let cfg_path = paths::mango_config_dir().join("config.conf");
                     let p = cfg_path.to_string_lossy();
@@ -485,13 +465,11 @@ impl AppState {
                         )),
                     );
                 }
-                SideEffect::TriggerOsdVolume(act) => self.runtime.osd.trigger(
-                    act,
-                    &self.runtime.wl.compositor_state,
-                    &self.runtime.wl.layer_shell,
-                    &self.runtime.wl.qh,
-                    &self.runtime.wl.conn,
-                ),
+                SideEffect::TriggerOsdVolume(act) => {
+                    if let Err(update) = self.runtime.osd.request_volume(act) {
+                        self.show_volume(update);
+                    }
+                }
                 SideEffect::TriggerOsdToast(msg) => self.runtime.osd.trigger_toast(
                     &msg,
                     &self.runtime.wl.compositor_state,
@@ -501,6 +479,17 @@ impl AppState {
                 ),
             }
         }
+    }
+
+    pub(crate) fn show_volume(&mut self, update: crate::services::volume::Update) {
+        let wl = &self.runtime.wl;
+        self.runtime.osd.show_volume(
+            update,
+            &wl.compositor_state,
+            &wl.layer_shell,
+            &wl.qh,
+            &wl.conn,
+        );
     }
 
     pub(crate) fn hot_reload_theme_configs(&mut self) -> bool {

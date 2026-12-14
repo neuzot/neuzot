@@ -24,7 +24,10 @@ use smithay::{
     reexports::{
         calloop::EventLoop,
         wayland_server::{Display, ListeningSocket},
-        winit::platform::pump_events::PumpStatus,
+        winit::{
+            platform::pump_events::PumpStatus,
+            raw_window_handle::{HasWindowHandle, RawWindowHandle},
+        },
     },
     utils::{DeviceFd, Point, Rectangle, Size, Transform, SERIAL_COUNTER},
 
@@ -140,6 +143,9 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
     adapter = super::clipboard_adapter::ClipboardAdapter::start(&socket_name);
 
     let mut callbacks = super::CallbackClock::default();
+    let x11_host = backend.window().window_handle().is_ok_and(|handle| {
+        matches!(handle.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
+    });
     let mut previous_wheel = None;
     loop {
         adapter.reap();
@@ -158,6 +164,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             }
             WinitEvent::Input(event) => match event {
                 InputEvent::Keyboard { event } => {
+                    previous_wheel = None;
                     state.notify_activity();
                     let serial = SERIAL_COUNTER.next_serial();
                     let time = event.time_msec();
@@ -218,6 +225,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                     pointer.frame(&mut state);
                 }
                 InputEvent::PointerButton { event } => {
+                    previous_wheel = None;
                     state.notify_activity();
                     let serial = SERIAL_COUNTER.next_serial();
                     let super_pressed = keyboard.modifier_state().logo;
@@ -246,11 +254,9 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 InputEvent::PointerAxis { event } => {
                     state.notify_activity();
-                    // X11 can deliver a wheel detent through both XI2 and legacy events.
-                    // Never coalesce continuous trackpad motion or partial detents.
-                    if duplicate_detent(
+                    if x11_host && duplicate_detent(
                         &mut previous_wheel,
-                        event.time_msec(),
+                        event.time(),
                         event.amount_v120(Axis::Vertical),
                         event.amount_v120(Axis::Horizontal),
                     ) {
@@ -424,9 +430,13 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+// Winit on X11 maps a discrete wheel press and release to identical
+// axis events. Smithay timestamps delivery, not the original XI2 input.
+// Allow for scheduling jitter, and consume at most one matching partner.
+// Continuous trackpad motion and partial detents must always pass through.
 fn duplicate_detent(
-    previous: &mut Option<(u32, f64)>,
-    time: u32,
+    previous: &mut Option<(u64, f64)>,
+    time: u64,
     vertical: Option<f64>,
     horizontal: Option<f64>,
 ) -> bool {
@@ -436,7 +446,7 @@ fn duplicate_detent(
         *previous = None;
         return false;
     };
-    if previous.is_some_and(|(t, d)| time.wrapping_sub(t) <= 1 && d == delta) {
+    if previous.is_some_and(|(t, d)| time.wrapping_sub(t) <= 4_000 && d == delta) {
         *previous = None;
         return true;
     }
@@ -451,9 +461,12 @@ fn one_wheel_step_per_x11_event_pair() {
         (100, 120., false),
         (100, 120., true),
         (110, 120., false),
-        (111, -120., false),
-        (112, 60., false),
-        (112, 60., false),
+        (1862, 120., true),
+        (1900, 120., false),
+        (6000, 120., false),
+        (6001, -120., false),
+        (6002, 60., false),
+        (6002, 60., false),
     ] {
         assert_eq!(
             duplicate_detent(&mut last, time, Some(value), None),

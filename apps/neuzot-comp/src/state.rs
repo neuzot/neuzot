@@ -78,6 +78,8 @@ use crate::{
 pub const WORKSPACE_COUNT: usize = 9;
 const MIN_WINDOW_W: i32 = 160;
 const MIN_WINDOW_H: i32 = 120;
+mod resize;
+pub(crate) use resize::ResizeAxis;
 
 #[derive(Default)]
 pub struct ClientState {
@@ -99,6 +101,7 @@ pub struct ManagedWindow {
     pub maximized: bool,
     pub floating_geo: Option<Rectangle<i32, Logical>>,
     scroll_width: Option<i32>,
+    row_weight: f64,
     pub last_geo: Rectangle<i32, Logical>,
 }
 
@@ -265,6 +268,7 @@ pub struct NeuzotCompState {
 
     pub overview: bool,
     pub locked: bool,
+    pub(crate) drawer_focus: Option<WlSurface>,
     pub(crate) pending_browser: Option<(u64, neuzot_proto::browser::BrowserCommand, Instant)>,
     pub lock_surface: Option<LockSurface>,
 
@@ -292,6 +296,7 @@ pub struct NeuzotCompState {
     pub workspaces: [Vec<ManagedWindow>; WORKSPACE_COUNT],
     pub active_ws: usize,
     scroll_offsets: [i32; WORKSPACE_COUNT],
+    column_ratios: [Option<f32>; WORKSPACE_COUNT],
     pub focused_idx: [Option<usize>; WORKSPACE_COUNT],
     pub next_window_id: u64,
     pub pointer_location: Point<f64, Logical>,
@@ -509,6 +514,7 @@ impl NeuzotCompState {
             popups: PopupManager::default(),
             overview: false,
             locked: false,
+            drawer_focus: None,
             pending_browser: None,
             lock_surface: None,
             seat,
@@ -529,6 +535,7 @@ impl NeuzotCompState {
             workspaces: std::array::from_fn(|_| Vec::new()),
             active_ws: 0,
             scroll_offsets: [0; WORKSPACE_COUNT],
+            column_ratios: [None; WORKSPACE_COUNT],
             focused_idx: [None; WORKSPACE_COUNT],
             next_window_id: 1,
             pointer_history: Default::default(),
@@ -697,6 +704,9 @@ impl NeuzotCompState {
         if self.settings.default_layout != new_settings.default_layout {
             self.apply_layout(to_layout_mode(new_settings.default_layout));
         }
+        if self.settings.master_ratio != new_settings.master_ratio {
+            self.column_ratios.fill(None);
+        }
         self.settings = new_settings;
         self.layout_config = to_layout_config(&self.settings);
 
@@ -776,6 +786,7 @@ impl NeuzotCompState {
             maximized: false,
             floating_geo: Some(crate::layout::fit_float(initial, zone)),
             scroll_width: None,
+            row_weight: 1.0,
             last_geo: Rectangle::default(),
         });
         self.focused_idx[ws] = Some(self.workspaces[ws].len() - 1);
@@ -1279,15 +1290,24 @@ impl NeuzotCompState {
             })
             .collect();
 
-        let rects = compute_workspace_layout(
+        let mut config = self.layout_config;
+        if let Some(ratio) = self.column_ratios[ws] {
+            config.master_ratio = ratio;
+        }
+        let mut rects = compute_workspace_layout(
             self.layout_mode,
             zone,
             output_rect,
             &specs,
             self.focused_idx[ws],
             &mut self.scroll_offsets[ws],
-            self.layout_config,
+            config,
         );
+        if self.workspaces[ws].iter().any(|e| e.row_weight != 1.0) {
+            resize::fit_rows(self.workspaces[ws].iter().zip(&mut rects)
+                .filter(|(e, _)| !e.floating && !e.maximized && !e.fullscreen)
+                .map(|(e, rect)| (e.row_weight, rect)));
+        }
 
         let focused = self.focused_idx[ws];
         for (i, (entry, &rect)) in self.workspaces[ws].iter_mut().zip(rects.iter()).enumerate() {
@@ -1369,12 +1389,17 @@ impl NeuzotCompState {
         None
     }
 
+    fn layer_keyboard_target(&self) -> Option<WlSurface> {
+        self.exclusive_layer_keyboard_target()
+            .or_else(|| self.drawer_focus.as_ref().filter(|s| s.is_alive()).cloned())
+    }
+
     pub fn sync_keyboard_focus(&mut self, serial: Serial) {
         let target: Option<WlSurface> = if self.locked {
             self.lock_surface.as_ref().map(|l| l.wl_surface().clone())
         } else {
             let ws = self.active_ws;
-            self.exclusive_layer_keyboard_target().or_else(|| {
+            self.layer_keyboard_target().or_else(|| {
                 self.focused_idx[ws]
                     .and_then(|i| self.workspaces[ws].get(i))
                     .and_then(|e| e.window.wl_surface())
@@ -1405,7 +1430,7 @@ impl NeuzotCompState {
                     layer.surface_under(pos - origin.to_f64(), WindowSurfaceType::ALL)
                 {
                     return Some(LayerHit {
-                        drawer: layer.namespace() == "rice-shell-drawer",
+                        drawer: kind == Layer::Bottom && layer.namespace() == "rice-shell-drawer",
                         pointer: (surface, (origin + offset).to_f64()),
                         keyboard: layer
                             .can_receive_keyboard_focus()
@@ -1505,7 +1530,7 @@ impl NeuzotCompState {
         if self.locked || !self.workspaces[self.active_ws].iter().any(|e| e.id == id) {
             return "blocked";
         }
-        if self.exclusive_layer_keyboard_target().is_some() {
+        if self.layer_keyboard_target().is_some() {
             return "exclusive";
         }
         if self.focused_entry().is_some_and(|e| e.id == id) {
@@ -1547,12 +1572,24 @@ impl NeuzotCompState {
                     None
                 }
             });
+        // Keep the grant across transient exclusive overlays. Only a press
+        // changes it; hover, animation commits and retiling must not.
+        let exclusive = self.exclusive_layer_keyboard_target();
+        let had_drawer = self.drawer_focus.is_some();
+        if exclusive.is_none() {
+            self.drawer_focus = layer_hit
+                .as_ref()
+                .filter(|hit| hit.drawer)
+                .and_then(|hit| hit.keyboard.clone());
+        }
+        let released = had_drawer && self.drawer_focus.is_none();
         if let Some(hit) = layer_hit {
-            if let (Some(surf), Some(keyboard)) = (
-                self.exclusive_layer_keyboard_target().or(hit.keyboard),
-                self.seat.get_keyboard(),
-            ) {
+            if let (Some(surf), Some(keyboard)) =
+                (exclusive.or(hit.keyboard), self.seat.get_keyboard())
+            {
                 keyboard.set_focus(self, Some(surf), serial);
+            } else if released {
+                self.sync_keyboard_focus(serial);
             }
             return;
         }
@@ -1567,6 +1604,8 @@ impl NeuzotCompState {
                     self.sync_keyboard_focus(serial);
                 }
             }
+        } else if released {
+            self.sync_keyboard_focus(serial);
         }
     }
 
@@ -1633,6 +1672,12 @@ impl NeuzotCompState {
     }
 
     fn apply_layout(&mut self, mode: LayoutMode) {
+        if mode != self.layout_mode {
+            self.column_ratios.fill(None);
+            for entry in self.workspaces.iter_mut().flatten() {
+                entry.row_weight = 1.0;
+            }
+        }
         if (mode == LayoutMode::Floating) != (self.layout_mode == LayoutMode::Floating) {
             for entry in self.workspaces.iter_mut().flatten() {
                 entry.floating = mode == LayoutMode::Floating;

@@ -227,7 +227,17 @@ impl CompositorHandler for NeuzotCompState {
                 let previous = layer.user_data().get_or_insert(|| {
                     std::cell::Cell::new((layer.layer(), KeyboardInteractivity::None))
                 });
-                Some(previous.replace(mode) != mode)
+                let changed = previous.replace(mode) != mode;
+                if changed {
+                    if mode == (Layer::Bottom, KeyboardInteractivity::OnDemand)
+                        && layer.namespace() == "rice-shell-drawer"
+                    {
+                        self.drawer_focus = Some(surface.clone());
+                    } else if self.drawer_focus.as_ref() == Some(surface) {
+                        self.drawer_focus = None;
+                    }
+                }
+                Some(changed)
             } else {
                 None
             }
@@ -462,6 +472,9 @@ impl WlrLayerShellHandler for NeuzotCompState {
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
+        if self.drawer_focus.as_ref() == Some(surface.wl_surface()) {
+            self.drawer_focus = None;
+        }
         {
             let mut map = layer_map_for_output(&self.output);
             let found = map

@@ -9,8 +9,6 @@ pub struct AppEntry {
     pub id: AppId,
     #[allow(dead_code)]
     pub desktop_file: PathBuf,
-    #[allow(dead_code)]
-    pub source_root: PathBuf,
     pub name: String,
     pub local_name: String,
     pub generic_name: String,

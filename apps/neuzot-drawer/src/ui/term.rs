@@ -1,3 +1,4 @@
+use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 use crate::cheatsheet::KeybindSection;
 use crate::renderer::{TextAlign, TextItem};
 use crate::services::qmk_service::{KbdKeymapData, PhysicalKey};
@@ -234,10 +235,12 @@ pub(crate) fn draw_term_tab(
 
         let layer_bar_gap_top = km_cfg.layer_bar_top_gap.clamp(0.0, 240.0) * s;
         let layer_bar_h = if layer_count > 0 { 22.0 * s * ui } else { 0.0 };
+        let note_fs = (10.5 * ui).max(10.0) * s;
+        let note_h = note_fs * 1.5;
         let kbd_card_h = if layer_count > 0 {
             plate_h + layer_bar_gap_top + layer_bar_h
         } else {
-            28.0 * s * ui
+            2.0 * note_h + 8.0 * s
         };
         let kbd_sy = body_y + cur_y - scroll;
 
@@ -674,23 +677,33 @@ pub(crate) fn draw_term_tab(
                         }
                     }
                 }
-            } else if clip.intersects(kbd_sy + inner_pad, 24.0 * s * ui) {
-                ui_frame.texts.push(TextItem {
-                    spans: Vec::new(),
-                    text: format!(
-                        "{} · {}", lang.pick("키맵 파일을 찾을 수 없습니다", "Keymap file not found"),
-                        kbd_keymap.keymap_path.display()
-                    ),
-                    left: body_x + inner_pad,
-                    top: kbd_sy + inner_pad,
-                    width: inner_w,
-                    height: 22.0 * s * ui,
-                    font_size: 10.5 * s * ui,
-                    color: theme.text_secondary,
-                    bold: false,
-                    align: TextAlign::Left,
-                    clip_y: Some([clip.top, clip.bottom]),
-                });
+            } else {
+                // The board's horizontal margin can exceed the entire warning
+                // height. Give each line its own row and keep the filename visible.
+                let note_w = avail_w - 8.0 * s;
+                let message = lang.pick("키맵을 불러오지 못했습니다", "Could not load keymap");
+                let path = kbd_keymap.keymap_path.to_string_lossy();
+                let reversed = path.chars().rev().collect::<String>();
+                let suffix = super::popover::fit_label(&reversed, note_w, note_fs)
+                    .chars().rev().collect::<String>();
+                for (row, text) in [message.to_owned(), suffix].into_iter().enumerate() {
+                    let top = kbd_sy + 4.0 * s + row as f32 * note_h;
+                    if let Some((y, height)) = clip.clamp_rect(top, note_h) {
+                        ui_frame.texts.push(TextItem {
+                            spans: Vec::new(),
+                            text,
+                            left: body_x + 4.0 * s,
+                            top,
+                            width: note_w,
+                            height: note_h,
+                            font_size: note_fs,
+                            color: theme.text_secondary,
+                            bold: false,
+                            align: TextAlign::Left,
+                            clip_y: Some([y, y + height]),
+                        });
+                    }
+                }
             }
         }
         cur_y += kbd_card_h + (km_cfg.margin_bottom.clamp(0.0, 80.0) * s);
@@ -1012,18 +1025,15 @@ pub(crate) fn draw_term_tab(
 
                     // 2줄: 키맵 (내용 — 키캡 배지 + 선택적 QMK 물리 키 힌트)
                     let badge_y = ry + (22.0 * s * ui);
-                    let max_badge_w = if item.qmk_hint.is_some() {
-                        (inner_w * 0.62).max(80.0 * s)
+                    let hint = item.qmk_hint.as_deref()
+                        .filter(|hint| !hint.is_empty() && !hint.eq_ignore_ascii_case(&item.combo));
+                    let reserve = if hint.is_some() && inner_w >= 148.0 * s {
+                        (inner_w * 0.34).clamp(45.0 * s, 104.0 * s) + 8.0 * s
                     } else {
-                        inner_w
+                        0.0
                     };
-                    let combo_txt = truncate_to_width(
-                        &item.combo,
-                        (max_badge_w - 14.0 * s).max(28.0 * s),
-                        combo_fs,
-                    );
-                    let est_combo_w = estimate_text_px(&combo_txt, combo_fs) + (16.0 * s);
-                    let badge_w = est_combo_w.clamp(38.0 * s, max_badge_w);
+                    let (combo_txt, combo_fs, badge_w) =
+                        super::cheatsheet::keycap(&item.combo, inner_w - reserve, combo_fs, s);
 
                     if let Some((rcy, rch)) = clip.clamp_rect(badge_y, badge_h) {
                         ui_frame.surface(
@@ -1053,9 +1063,7 @@ pub(crate) fn draw_term_tab(
                         clip_y: Some([clip.top, clip.bottom]),
                     });
 
-                    if let Some(hint) = item.qmk_hint.as_deref()
-                        && !hint.eq_ignore_ascii_case(&item.combo)
-                    {
+                    if let Some(hint) = hint {
                         let hint_x = inner_x + badge_w + (8.0 * s);
                         let hint_w = (inner_x + inner_w - hint_x).max(0.0);
                         if hint_w >= 44.0 * s {
@@ -1099,9 +1107,8 @@ pub(crate) fn draw_term_tab(
             body_x + avail_w + (12.0 * s),
             body_y,
             body_h,
-            total,
-            visible,
-            offset,
+            ScrollBar::new(ScrollTarget::System(crate::state::kbd_state::SystemSubTab::Keyboard),
+                total.saturating_sub(visible), visible, offset),
         );
     }
     kbd_menu_anchor
@@ -1160,14 +1167,6 @@ fn detect_split_halves(geom: &[PhysicalKey]) -> Option<(f32, f32, f32, f32, f32)
         }
     }
     best.map(|(_, sx, lmin, lmax, rmin, rmax)| (sx, lmin, lmax, rmin, rmax))
-}
-
-fn estimate_text_px(s: &str, font_size: f32) -> f32 {
-    let avg_ascii = font_size * 0.56;
-    let avg_wide = font_size * 0.96;
-    s.chars()
-        .map(|ch| if ch.is_ascii() { avg_ascii } else { avg_wide })
-        .sum()
 }
 
 fn truncate_to_width(s: &str, max_px: f32, font_size: f32) -> String {

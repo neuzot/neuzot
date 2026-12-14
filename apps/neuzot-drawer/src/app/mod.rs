@@ -138,8 +138,6 @@ pub enum SideEffect {
     TermNewSession,
     TermSelectSession(usize),
     TermCloseSession(usize),
-    #[allow(dead_code)]
-    OpenKbdKeymapEditor,
     OpenMangoConfigEditor,
     TriggerOsdVolume(VolumeAction),
     TriggerOsdToast(String),

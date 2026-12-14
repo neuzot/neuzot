@@ -50,7 +50,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Run doctor followed by crate names, quick, gui, services or os
+    /// Run doctor followed by crate names, quick, drawer-stress, gui, services or os
     Run {
         stages: Vec<String>,
         #[arg(long, default_value = "")]
@@ -67,7 +67,10 @@ enum Action {
         namespaces: Vec<PathBuf>,
     },
     #[command(hide = true)]
-    Clients,
+    Clients {
+        #[arg(long)]
+        drawer_stress: bool,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -134,10 +137,12 @@ fn fingerprint() -> Result<String> {
 
 fn validate(stage: &str) -> Result<()> {
     ensure!(
-        matches!(stage, "doctor" | "quick" | "gui" | "services" | "os")
-            || stage.strip_prefix("neuzot-").is_some_and(|s| !s.is_empty()
-                && s.bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')),
+        matches!(
+            stage,
+            "doctor" | "quick" | "drawer-stress" | "gui" | "services" | "os"
+        ) || stage.strip_prefix("neuzot-").is_some_and(|s| !s.is_empty()
+            && s.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')),
         "unknown stage: {stage}"
     );
     Ok(())
@@ -252,7 +257,8 @@ impl State {
             let status = reason.unwrap_or_else(|| {
                 if code != 0 {
                     classify(stage, &text)
-                } else if matches!(stage.as_str(), "gui" | "quick") && !evidence(stage, &out, &text)
+                } else if matches!(stage.as_str(), "gui" | "quick" | "drawer-stress")
+                    && !evidence(stage, &out, &text)
                 {
                     "missing-evidence"
                 } else {
@@ -338,10 +344,10 @@ fn classify(stage: &str, log: &str) -> &'static str {
 }
 
 fn evidence(stage: &str, out: &Path, log: &str) -> bool {
-    let marker = if stage == "quick" {
-        "PASS quick Wayland"
-    } else {
-        "PASS drawer, Locus and embedded control lifecycle"
+    let marker = match stage {
+        "quick" => "PASS quick Wayland",
+        "drawer-stress" => "PASS drawer IPC stress",
+        _ => "PASS drawer, Locus and embedded control lifecycle",
     };
     if !log.contains(marker) || (stage == "gui" && !log.contains("PASS XWayland")) {
         return false;
@@ -357,6 +363,26 @@ fn evidence(stage: &str, out: &Path, log: &str) -> bool {
         return false;
     };
     let dir = entry.path();
+    if stage == "drawer-stress"
+        && ![
+            ("drawer-1280.png", "1280x800 pid=", 1280u32, 800u32),
+            ("drawer-5120.png", "5120x2160 pid=", 5120, 2160),
+            ("idle-lock.png", "PASS private idle lock", 5120, 2160),
+        ]
+        .into_iter()
+        .all(|(file, marker, width, height)| {
+            let mut header = [0; 24];
+            log.contains(marker)
+                && File::open(dir.join(file))
+                    .and_then(|mut f| f.read_exact(&mut header))
+                    .is_ok()
+                && header[..8] == *b"\x89PNG\r\n\x1a\n"
+                && header[16..20] == width.to_be_bytes()
+                && header[20..24] == height.to_be_bytes()
+        })
+    {
+        return false;
+    }
     dir.join("run.log").is_file()
         && fs::read_to_string(dir.join("exit-code")).is_ok_and(|s| s.trim() == "0")
         && fs::read_dir(dir).is_ok_and(|files| {
@@ -404,8 +430,8 @@ fn main() -> Result<ExitCode> {
             sandbox::probe(namespaces)?;
             return Ok(ExitCode::SUCCESS);
         }
-        Action::Clients => {
-            quick::clients()?;
+        Action::Clients { drawer_stress } => {
+            quick::clients(*drawer_stress)?;
             return Ok(ExitCode::SUCCESS);
         }
         _ => {}

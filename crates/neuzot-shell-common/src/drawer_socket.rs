@@ -21,16 +21,8 @@ pub fn endpoint() -> Endpoint {
 }
 
 fn resolve(dir: &Path, current: Option<OsString>, old: Option<OsString>) -> Endpoint {
-    if let Some(path) = [current, old].into_iter().flatten().find(|s| !s.is_empty()) {
-        return Endpoint {
-            primary: path.into(),
-            legacy: None,
-        };
-    }
-    Endpoint {
-        primary: dir.join("neuzot-drawer.sock"),
-        legacy: Some(dir.join("rice-shell.sock")),
-    }
+    let (primary, legacy) = neuzot_proto::drawer::socket_paths(dir, current, old);
+    Endpoint { primary, legacy }
 }
 
 impl Endpoint {

@@ -1,4 +1,5 @@
 use crate::output;
+mod drawer_stress;
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
 use std::{
@@ -66,12 +67,12 @@ fn window(title: &str, socket: &str, x11: Option<&str>) -> Result<(Process, u64)
     Ok((client, id))
 }
 
-pub fn clients() -> Result<()> {
+pub fn clients(drawer_stress: bool) -> Result<()> {
     ensure!(
         env::current_exe()? == Path::new("/opt/lab")
             && env::var("NEUZOT_LAB")? == "1"
             && env::var_os("WAYLAND_DISPLAY").is_none(),
-        "quick requires the lab sandbox"
+        "client checks require the lab sandbox"
     );
     let sock = env::var("NEUZOT_COMP_SOCK")?;
     let mut server = Process(Command::new(COMP).args(["--backend", "winit"]).spawn()?);
@@ -88,6 +89,13 @@ pub fn clients() -> Result<()> {
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("missing Wayland socket"))?;
     ensure!(ipc(&["focused"])?.is_null(), "unexpected initial focus");
+    if drawer_stress {
+        drawer_stress::run(socket)?;
+        ipc(&["quit"])?;
+        ensure!(wait("compositor exit", || Ok(server.0.try_wait()?))?.success());
+        println!("PASS drawer IPC stress");
+        return Ok(());
+    }
     let info = output(
         Command::new("timeout")
             .args(["5", "wayland-info"])

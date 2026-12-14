@@ -13,7 +13,8 @@ cleanup() {
     wait
 }
 trap cleanup EXIT
-for name in store notify tray portal; do
+services=(store notify tray portal)
+for name in "${services[@]}"; do
     "$bin/neuzot-$name" &
     pids+=("$!")
 done
@@ -23,18 +24,98 @@ done
 call() {
     gdbus call --session --timeout 4 --dest "$1" --object-path "$2" --method "$3" "${@:4}"
 }
+threads() {
+    local i key value n
+    for i in "${!services[@]}"; do
+        n=
+        while read -r key value; do
+            if [[ $key == Threads: ]]; then n=$value; break; fi
+        done <"/proc/${pids[i]}/status"
+        [[ $n =~ ^[1-9][0-9]*$ ]]
+        printf 'service=%s phase=%s threads=%s\n' "${services[i]}" "$1" "$n"
+    done
+}
+threads ready
 store=(org.neuzot.Store /org/neuzot/Store)
 call "${store[@]}" org.neuzot.Store.CreateSpace DesktopTest demo >/dev/null
 call "${store[@]}" org.neuzot.Store.ListSpaces | grep -q DesktopTest
-[[ "$("$bin/neuzot-tray" count)" == 0 ]]
-"$bin/neuzot-notify" dnd on
-call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications.Notify \
-    Harness 0 '' TestSummary body '[]' '{}' 100 >/dev/null
-"$bin/neuzot-notify" history | grep -q TestSummary
-if "$bin/neuzot-notify" history invalid 2>/dev/null; then exit 1; fi
-"$bin/neuzot-notify" clear | grep -q cleared
-history_after_clear=$("$bin/neuzot-notify" history)
+[[ "$(timeout 5 "$bin/neuzot-tray" count)" == 0 ]]
+bus=org.freedesktop.Notifications
+path=/org/freedesktop/Notifications
+notify_cli() { timeout 5 "$bin/neuzot-notify" "$@"; }
+notify() {
+    local result
+    result=$(call "$bus" "$path" "$bus.Notify" Harness "$1" '' "$2" body '[]' '{}' "$3") || return 1
+    [[ $result =~ ^\(uint32\ ([1-9][0-9]*),\)$ ]] || { echo "Invalid Notify reply: $result" >&2; return 1; }
+    printf '%s\n' "${BASH_REMATCH[1]}"
+}
+close_notification() { call "$bus" "$path" "$bus.CloseNotification" "$1" >/dev/null; }
+signals="$HOME/notifications.log"
+: >"$signals"
+stdbuf -oL gdbus monitor --session --dest "$bus" --object-path "$path" >"$signals" &
+monitor=$!
+pids+=("$monitor")
+wait_signal() {
+    local deadline=$((SECONDS + 6))
+    until grep -Fq -- "$1" "$signals"; do
+        if ! kill -0 "$monitor" 2>/dev/null || (( SECONDS >= deadline )); then
+            echo "Missing notification event: $1" >&2
+            cat "$signals" >&2
+            return 1
+        fi
+        sleep 0.05
+    done
+}
+wait_signal "$bus is owned by"
+[[ $(notify_cli dnd status) == 'dnd: off' ]]
+notify_cli dnd on
+[[ $(notify_cli dnd status) == 'dnd: on' ]]
+first=$(notify 0 TestSummary 0)
+replacement=$(notify "$first" Replacement 200)
+[[ $replacement == "$first" ]]
+# Observe actual expiry before reusing the ID. Polling Notify itself would reset its timer.
+wait_signal "NotificationClosed (uint32 $first, uint32 1)"
+second=$(notify "$first" AfterExpiry 0)
+[[ $second != "$first" ]]
+close_notification "$second"
+wait_signal "NotificationClosed (uint32 $second, uint32 3)"
+close_notification "$second"
+third=$(notify "$second" AfterClose 0)
+[[ $third != "$second" && $third != "$first" ]]
+close_notification "$third"
+# The next ordered close signal is a barrier for checking duplicate closes.
+wait_signal "NotificationClosed (uint32 $third, uint32 3)"
+[[ $(grep -Fc 'NotificationClosed (' "$signals") == 3 ]]
+notify_cli history | grep -q TestSummary
+echo 'PASS notification replacement, expiry, ID renewal and idempotent close'
+
+query_tray() {
+    [[ $(call org.neuzot.Tray /org/neuzot/Tray org.neuzot.Tray.Count) == '(uint32 0,)' ]]
+}
+query_portal() {
+    call org.freedesktop.impl.portal.desktop.neuzot /org/freedesktop/portal/desktop \
+        org.freedesktop.impl.portal.Settings.ReadAll "['org.freedesktop.appearance']" | grep -q color-scheme
+}
+query_notify() {
+    [[ $(call "$bus" "$path" org.neuzot.Notifications.GetDnd) == '(true,)' ]]
+}
+jobs=()
+for query in query_tray query_portal query_notify; do
+    (
+        for ((i = 0; i < 8; i++)); do
+            "$query" || { echo "$query failed on attempt $((i + 1))" >&2; exit 1; }
+        done
+    ) &
+    jobs+=("$!")
+done
+for pid in "${jobs[@]}"; do wait "$pid"; done
+threads after_queries
+notify_cli dnd off
+[[ $(notify_cli dnd status) == 'dnd: off' ]]
+echo 'PASS concurrent Tray, Portal and Notifications queries (8 each) and DND transitions'
+if notify_cli history invalid 2>/dev/null; then exit 1; else [[ $? == 1 ]]; fi
+notify_cli clear | grep -q cleared
+history_after_clear=$(notify_cli history)
 [[ -z "$history_after_clear" ]]
-call org.freedesktop.impl.portal.desktop.neuzot /org/freedesktop/portal/desktop org.freedesktop.impl.portal.Settings.ReadAll "['org.freedesktop.appearance']" | grep -q color-scheme
 echo 'PASS Store, Clipboard registration, Tray, Notifications and Portal settings'
 TEST

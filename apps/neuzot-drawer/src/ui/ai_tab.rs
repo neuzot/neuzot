@@ -1,3 +1,4 @@
+use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 use crate::OutputTextBox;
 use crate::renderer::{CapsuleInstance, IconItem, TextAlign, TextItem};
 use crate::services::ai_backend::{AI_BACKENDS, AgyModel, AiEffort, backend_display_name};
@@ -322,9 +323,8 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 body_x + avail_w,
                 body_y,
                 row_h * max_rows as f32,
-                domain.ai.sessions.len(),
-                max_rows,
-                start,
+                ScrollBar::new(ScrollTarget::AiHistory,
+                    domain.ai.sessions.len().saturating_sub(max_rows), max_rows, start),
             );
             for (idx, sess) in domain
                 .ai
@@ -337,7 +337,8 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 let ry = body_y + ((idx - start) as f32) * row_h;
                 let selected = domain.ai.history_selection() == Some(idx);
                 let del_w = 28.0 * s * ui;
-                let load_w = (avail_w - del_w - 14.0 * s).max(100.0 * s);
+                let gutter = if domain.ai.sessions.len() > max_rows { 22.0 } else { 14.0 };
+                let load_w = (avail_w - del_w - gutter * s).max(100.0 * s);
                 let is_active_sess =
                     domain.ai.active_session_id.as_deref() == Some(sess.id.as_str());
                 let is_hov = domain.drawer.hovered_action == Some(ClickAction::AiLoadSession(idx));
@@ -559,6 +560,17 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         pos
     };
     let in_scroll = domain.ai.input_scroll;
+    ui_frame.scroll_indicator(
+        input_x + input_w,
+        input_text_top,
+        input_text_h,
+        ScrollBar::new(
+            ScrollTarget::AiInput { preedit_len: ime_preedit.len() },
+            domain.ai.input_scroll_max.ceil() as usize,
+            input_text_h as usize,
+            in_scroll.round() as usize,
+        ),
+    );
     *desired_ime_rect_ref = Some([
         input_text_left + cx.max(0.0),
         (input_text_top + cy - in_scroll).clamp(input_text_top, input_text_top + input_text_h),
@@ -1820,16 +1832,13 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             }
         }
 
-        let total_steps = ((total_content_h / line_h).ceil() as usize).max(1);
         let vis_steps = ((view_h / line_h).floor() as usize).max(1);
         let top_offset = max_scroll_steps.saturating_sub(clamped_scroll);
         card_ui.scroll_indicator(
             body_x + avail_w,
             feed_y,
             feed_h,
-            total_steps,
-            vis_steps,
-            top_offset,
+            ScrollBar::new(ScrollTarget::AiFeed, max_scroll_steps, vis_steps, top_offset),
         );
         capsules.extend(card_ui.capsules);
         icons.extend(card_ui.icons);

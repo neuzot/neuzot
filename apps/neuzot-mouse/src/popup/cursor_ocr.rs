@@ -112,18 +112,19 @@ fn query_cursor_and_monitor() -> Result<(f32, f32, Option<MonitorRect>), String>
 }
 
 fn compute_crop_rect(cx: f32, cy: f32, mon: Option<MonitorRect>) -> (i32, i32, i32, i32, f32, f32) {
-    let (min_x, min_y, max_x, max_y) = match mon {
-        Some(m) => (m.x, m.y, m.x + m.w, m.y + m.h),
-        None => (0, 0, i32::MAX / 2, i32::MAX / 2),
+    let (min_x, min_y, width, height) = match mon {
+        Some(m) => (m.x, m.y, m.w, m.h),
+        None => (0, 0, i32::MAX, i32::MAX),
     };
-    let cw = CROP_WIDTH.min((max_x - min_x).max(64));
-    let ch = CROP_HEIGHT.min((max_y - min_y).max(48));
+    // Stay inside the selected output even for small nested displays.
+    let cw = width.clamp(1, CROP_WIDTH);
+    let ch = height.clamp(1, CROP_HEIGHT);
 
-    let desired_x = (cx.round() as i32) - cw / 2;
-    let desired_y = (cy.round() as i32) - ch / 2;
+    let desired_x = (cx.round() as i32).saturating_sub(cw / 2);
+    let desired_y = (cy.round() as i32).saturating_sub(ch / 2);
 
-    let crop_x = desired_x.clamp(min_x, (max_x - cw).max(min_x));
-    let crop_y = desired_y.clamp(min_y, (max_y - ch).max(min_y));
+    let crop_x = desired_x.clamp(min_x, min_x.saturating_add(width.max(cw) - cw));
+    let crop_y = desired_y.clamp(min_y, min_y.saturating_add(height.max(ch) - ch));
 
     let rel_x = (cx - crop_x as f32).clamp(0.0, cw as f32);
     let rel_y = (cy - crop_y as f32).clamp(0.0, ch as f32);
@@ -519,55 +520,31 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
-    fn live_cursor_ocr_smoke_test() {
-        let t0 = std::time::Instant::now();
-        let _ = get_ocr_engine().expect("rusto-rs engine init failed");
-        let init_ms = t0.elapsed().as_millis();
-        println!("[live] engine init (incl. model download if first run): {init_ms} ms");
+    fn crop_rect_preserves_negative_monitor_origins() {
+        let mon = MonitorRect { x: -1920, y: -200, w: 1920, h: 1080 };
+        assert_eq!(
+            compute_crop_rect(-1918., -197., Some(mon)),
+            (-1920, -200, CROP_WIDTH, CROP_HEIGHT, 2., 3.)
+        );
+        assert_eq!(
+            compute_crop_rect(-2., 879., Some(mon)),
+            (-CROP_WIDTH, 880 - CROP_HEIGHT, CROP_WIDTH, CROP_HEIGHT, 1118., 159.)
+        );
+    }
 
-        // 1. Live cursor position
-        let t1 = std::time::Instant::now();
-        let res_cursor = resolve(Scope::Word, &std::sync::atomic::AtomicBool::new(false));
-        let cur_ms = t1.elapsed().as_millis();
-        println!("[live] cursor OCR ({cur_ms} ms): {res_cursor:?}");
+    #[test]
+    fn crop_never_crosses_a_small_output_boundary() {
+        let mon = MonitorRect { x: 12, y: -32, w: 48, h: 32 };
+        assert_eq!(
+            compute_crop_rect(59., -1., Some(mon)),
+            (12, -32, 48, 32, 47., 31.)
+        );
+    }
 
-        // 2. Active client center crop (captures actual terminal/app text)
-        let tmp = std::env::temp_dir().join("rice-shell-live-center-ocr.png");
-        let geom = Command::new("mmsg")
-            .args(["get", "focusing-client"])
-            .output()
-            .ok()
-            .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
-            .and_then(|v| {
-                let x = v.get("x")?.as_i64()? as i32;
-                let y = v.get("y")?.as_i64()? as i32;
-                let w = v.get("width")?.as_i64()? as i32;
-                let h = v.get("height")?.as_i64()? as i32;
-                let cx = (x + w / 2 - CROP_WIDTH / 2).max(0);
-                let cy = (y + h / 2 - CROP_HEIGHT / 2).max(0);
-                Some(format!("{cx},{cy} {CROP_WIDTH}x{CROP_HEIGHT}"))
-            })
-            .unwrap_or_else(|| "400,400 720x160".to_string());
-        let status = Command::new("grim")
-            .args(["-g", &geom])
-            .arg(&tmp)
-            .status()
-            .expect("grim failed");
-        assert!(status.success());
-
-        let t2 = std::time::Instant::now();
-        let engine_lock = get_ocr_engine().unwrap();
-        let detected = {
-            let mut eng = engine_lock.lock().unwrap();
-            eng.detect_text(
-                &rusto::ImageSource::Path(tmp.clone()),
-                &OcrRunOptions::default(),
-            )
-            .expect("detect_text failed")
-        };
-        let inf_ms = t2.elapsed().as_millis();
-        let _ = fs::remove_file(&tmp);
-        println!("[live] warm inference ({inf_ms} ms, geom={geom}): {detected:?}");
+    #[test]
+    fn cancelled_or_selection_requests_skip_screen_capture() {
+        use std::sync::atomic::AtomicBool;
+        assert_eq!(resolve(Scope::Word, &AtomicBool::new(true)).unwrap(), None);
+        assert_eq!(resolve(Scope::Selection, &AtomicBool::new(false)).unwrap(), None);
     }
 }

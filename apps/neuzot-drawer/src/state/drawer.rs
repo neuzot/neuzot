@@ -150,6 +150,7 @@ pub struct DrawerWindowState {
 
     // Selection & layout interaction state
     pub mouse_selecting: bool,
+    pub scroll_drag: Option<super::scrollbar::ScrollDrag>,
     pub active_input_box: Option<(f32, f32, f32, f32, f32)>,
     pub output_text_boxes: Vec<OutputTextBox>,
     pub output_sel: Option<OutputSelection>,
@@ -221,6 +222,7 @@ impl DrawerWindowState {
             cursor_blink_epoch: now,
             cursor_visible: true,
             mouse_selecting: false,
+            scroll_drag: None,
             active_input_box: None,
             output_text_boxes: Vec::new(),
             output_sel: None,
@@ -243,6 +245,7 @@ impl DrawerWindowState {
         self.sidebar_open = true;
         self.drawer_focused = false;
         self.active_input_box = None;
+        self.scroll_drag = None;
         self.hitboxes.clear();
         self.disarm_submit();
     }
@@ -278,6 +281,14 @@ impl DrawerWindowState {
             2 => 1400,
             _ => self.drawer_width,
         }
+    }
+
+    pub fn ai_scroll_pixels(&self, steps: usize, output_font_size: f32) -> f32 {
+        let width = if self.compact { self.expanded_width() } else { self.width };
+        let sidebar = neuzot_ui::shell::ShellLayout::sidebar_width(width, self.sidebar_open);
+        let ui = neuzot_ui::shell::ShellMetrics::content_scale(width - sidebar, self.font_size);
+        let line_height = output_font_size * self.scale.max(1) as f32 * ui * 1.25;
+        steps as f32 * line_height
     }
 
     pub fn ipc_state_str(&self) -> &'static str {
@@ -489,10 +500,7 @@ impl DrawerWindowState {
             self.anim_focus_t = target_focus;
         }
 
-        let s = self.scale.max(1) as f32;
-        let ui = (self.font_size / 13.0).clamp(0.8, 1.8);
-        let line_h = output_font_size * s * ui * 1.25;
-        let target_ai_scroll_px = (ai_scroll as f32) * line_h;
+        let target_ai_scroll_px = self.ai_scroll_pixels(ai_scroll, output_font_size);
         let scroll_diff = target_ai_scroll_px - self.anim_ai_scroll_px;
         if scroll_diff.abs() > 0.5 {
             self.anim_ai_scroll_px += scroll_diff * scroll_alpha;

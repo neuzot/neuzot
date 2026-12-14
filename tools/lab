@@ -2,4 +2,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 umask 077
-exec cargo run --quiet --locked --offline --manifest-path tools/neuzot-lab/Cargo.toml -- "$@"
+# Different worktrees may use different lab code. Do not replace a running
+# checkout's executable between sandbox stages when Cargo shares its target.
+checkout=$(printf '%s' "$(pwd -P)" | sha256sum | cut -c1-12)
+exec cargo run --quiet --locked --offline --manifest-path tools/neuzot-lab/Cargo.toml \
+    --target-dir "$HOME/.cache/neuzot-test/$checkout/runner" -- "$@"

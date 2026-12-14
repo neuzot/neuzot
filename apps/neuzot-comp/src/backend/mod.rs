@@ -337,10 +337,11 @@ pub fn handle_pointer_button_grab(
     if state.overview && !state.locked {
         if btn_state == ButtonState::Pressed {
             state.overview = false;
-            if button == BTN_LEFT {
-                if let Some(id) = state.overview_hit() {
-                    state.focus_by_id(id);
-                }
+            if let (BTN_LEFT, Some(id)) = (button, state.overview_hit()) {
+                // Overview consumes the click before normal pointer focus
+                // handling. Only an actual selection dismisses the drawer.
+                state.drawer_focus = None;
+                state.focus_by_id(id);
             }
             state.sync_keyboard_focus(serial);
         }

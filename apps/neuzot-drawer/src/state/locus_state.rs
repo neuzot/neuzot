@@ -293,7 +293,7 @@ fn infer_keybind_category(action: &str, lang: crate::config::UiLanguage) -> &'st
         lang.pick("작업 공간", "Workspace")
     } else if a.starts_with("focus") {
         lang.pick("포커스", "Focus")
-    } else if a.starts_with("toggle-") || a.starts_with("layout") || a == "close" {
+    } else if a.starts_with("toggle-") || a.starts_with("layout") || a.starts_with("resize-focused ") || a == "close" {
         lang.pick("창", "Window")
     } else if a == "reload" || a == "quit" {
         lang.pick("시스템", "System")
@@ -329,6 +329,12 @@ pub fn parse_keybinds_json_hotkeys(raw: &str, lang: crate::config::UiLanguage) -
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
+                // The previous generator described a tile action that never
+                // existed. Refresh only its exact default, keeping custom text.
+                .filter(|s| {
+                    b.action.trim() != "spawn neuzot-drawer ipc smart-width-cycle"
+                        || *s != "타일/드로어 너비 프리셋 순환"
+                })
                 .map(str::to_owned)
                 .unwrap_or_else(|| crate::cheatsheet::binding_label(b.action.trim(), lang));
             GuideHotkey {
@@ -1232,6 +1238,24 @@ mod tests {
         assert_eq!(st.space_for_tag(2).map(|s| s.name.as_str()), Some("Dev"));
         assert_eq!(st.space_for_tag(0), None);
         assert_eq!(st.space_for_tag(9), None);
+    }
+
+    #[test]
+    fn drawer_width_help_updates_only_the_obsolete_default() {
+        use crate::config::UiLanguage::{En, Ko};
+        let raw = r#"{"bindings":[
+            {"key":"a","action":"spawn neuzot-drawer ipc smart-width-cycle","desc":"타일/드로어 너비 프리셋 순환"},
+            {"key":"b","action":"spawn neuzot-drawer ipc smart-width-cycle","desc":"내 단축키"},
+            {"key":"Up","action":"resize-focused height 50"}
+        ]}"#;
+        let ko = parse_keybinds_json_hotkeys(raw, Ko);
+        let en = parse_keybinds_json_hotkeys(raw, En);
+        assert_eq!(ko[0].desc, "드로어 너비 순환");
+        assert_eq!(en[0].desc, "Cycle drawer width");
+        assert_eq!(ko[1].desc, "내 단축키");
+        assert_eq!(en[1].desc, ko[1].desc);
+        assert_eq!(en[2].category, "Window");
+        assert_eq!(ko[2].category, "창");
     }
 
     #[test]

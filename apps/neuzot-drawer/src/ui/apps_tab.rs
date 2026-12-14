@@ -1,3 +1,4 @@
+use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 use crate::apps::AppEntry;
 use crate::renderer::{IconItem, TextAlign, TextItem};
 use crate::state::DomainState;
@@ -244,19 +245,6 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
         avail_w
     };
     let tile_w = (content_w - grid_gap * ((grid_cols - 1) as f32)) / (grid_cols as f32);
-    if has_scrollbar {
-        domain.apps.scrollbar_rect =
-            Some([body_x + content_w, list_y, sb_gutter + 4.0 * s, list_h]);
-        domain.apps.scrollbar_max_scroll = max_scroll_idx;
-        domain.apps.scrollbar_step = if is_grid { grid_cols } else { 1 };
-    } else {
-        domain.apps.scrollbar_rect = None;
-        domain.apps.scrollbar_max_scroll = 0;
-        domain.apps.scrollbar_step = 1;
-        domain.apps.scrollbar_dragging = false;
-        domain.apps.scrollbar_hovered = false;
-    }
-
     let query_is_empty = domain.apps.input.text.is_empty() && ime_preedit.is_empty();
     let search_icon_sz = ctx.metrics.icon.min(search_h * 0.5);
     let search_text_top = body_y + (search_h - search_fs * 1.25) * 0.5;
@@ -781,96 +769,15 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
     texts.append(&mut ui_frame.texts);
     hitboxes.append(&mut ui_frame.hitboxes);
 
-    // 전용 우측 거터 위 최상단 Z-order 스크롤바 (List/Grid 공용, 호버·드래그 확장 피드백)
-    if has_scrollbar && list_h >= 24.0 * s {
-        let active_sb = domain.apps.scrollbar_hovered || domain.apps.scrollbar_dragging;
-        let bar_w = if active_sb {
-            (6.0 * s).max(5.0)
-        } else {
-            (4.0 * s).max(3.0)
-        };
-        let track_x = body_x + avail_w - bar_w - 1.0 * s;
-        let track_y = list_y + 2.0 * s;
-        let track_h = (list_h - 4.0 * s).max(20.0 * s);
-
-        let (total_units, vis_units, offset_units, max_units) = if is_grid {
-            let total_rows = total_filtered.div_ceil(grid_cols);
-            let max_rows = total_rows.saturating_sub(grid_vis_rows).max(1);
-            (
-                total_rows,
-                grid_vis_rows,
-                domain.apps.scroll / grid_cols,
-                max_rows,
-            )
-        } else {
-            (
-                total_filtered,
-                max_list_rows,
-                domain.apps.scroll,
-                max_scroll_idx.max(1),
-            )
-        };
-        let ratio = (vis_units as f32 / total_units.max(1) as f32).clamp(0.08, 1.0);
-        let thumb_h = (track_h * ratio).clamp(28.0 * s, track_h);
-        let progress = (offset_units.min(max_units) as f32) / (max_units as f32);
-        let thumb_y = track_y + (track_h - thumb_h) * progress;
-
-        let track_col = if is_light {
-            [0.0, 0.0, 0.0, if active_sb { 0.10 } else { 0.05 }]
-        } else {
-            [1.0, 1.0, 1.0, if active_sb { 0.11 } else { 0.06 }]
-        };
-        let thumb_col = if domain.apps.scrollbar_dragging {
-            [
-                domain.theme.theme.accent[0],
-                domain.theme.theme.accent[1],
-                domain.theme.theme.accent[2],
-                0.92,
-            ]
-        } else if domain.apps.scrollbar_hovered {
-            [
-                domain.theme.theme.accent[0],
-                domain.theme.theme.accent[1],
-                domain.theme.theme.accent[2],
-                0.70,
-            ]
-        } else if is_light {
-            [0.12, 0.12, 0.14, 0.36]
-        } else {
-            [
-                domain.theme.theme.accent[0],
-                domain.theme.theme.accent[1],
-                domain.theme.theme.accent[2],
-                0.48,
-            ]
-        };
-
-        let mut sb_ui = UiFrame::new(s, &domain.theme.theme, None);
-        sb_ui.surface(
-            track_x,
-            track_y,
-            bar_w,
-            track_h,
-            bar_w * 0.5,
-            0.0,
-            track_col,
-            [0.0; 4],
-            0.0,
-            0.0,
+    if has_scrollbar {
+        let step = if is_grid { grid_cols } else { 1 };
+        let visible = if is_grid { grid_vis_rows } else { max_list_rows };
+        ui_frame.scroll_indicator(
+            body_x + avail_w + 4.0 * s, list_y, list_h,
+            ScrollBar::new(ScrollTarget::Apps(step), max_scroll_idx / step, visible, scroll_idx / step),
         );
-        sb_ui.surface(
-            track_x,
-            thumb_y,
-            bar_w,
-            thumb_h,
-            bar_w * 0.5,
-            0.0,
-            thumb_col,
-            [0.0; 4],
-            0.0,
-            0.0,
-        );
-        capsules.extend(sb_ui.capsules);
+        capsules.extend(ui_frame.capsules);
+        hitboxes.extend(ui_frame.hitboxes);
     }
 }
 

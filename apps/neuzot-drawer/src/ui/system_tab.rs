@@ -1,3 +1,4 @@
+use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 mod keyhub;
 use crate::config::{UiColorField, UiLanguage, UiNumField};
 use crate::renderer::{TextAlign, TextItem};
@@ -1324,9 +1325,8 @@ fn draw_appearance_panel(
             body_x + avail_w + (6.0 * s),
             body_y,
             body_h,
-            total,
-            visible,
-            offset,
+            ScrollBar::new(ScrollTarget::System(kbd.system_tab),
+                total.saturating_sub(visible), visible, offset),
         );
     }
 }

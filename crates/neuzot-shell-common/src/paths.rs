@@ -92,11 +92,6 @@ pub fn kbd_config_dir() -> PathBuf {
     home_dir().join(".local/src/KBD")
 }
 
-/// Returns `$HOME/.local/bin/<name>`.
-pub fn bin_tool(name: &str) -> PathBuf {
-    home_dir().join(".local/bin").join(name)
-}
-
 /// Atomically serializes `value` as pretty JSON via a `.json.tmp` sibling file.
 pub fn atomic_write_json<T: serde::Serialize + ?Sized>(path: &Path, value: &T) {
     if let Some(parent) = path.parent() {

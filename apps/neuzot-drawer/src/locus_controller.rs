@@ -5,7 +5,7 @@
 
 use std::ffi::c_void;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Instant;
 
 use smithay_client_toolkit::{
@@ -20,7 +20,7 @@ use crate::AppState;
 use crate::app::{AppCommand, ClipboardRequestKind};
 use crate::apps::{load_app_frecency, load_desktop_apps};
 use crate::renderer::GlassRenderer;
-use crate::services::process::copy_to_clipboard;
+use crate::services::process::{copy_to_clipboard, launch_detached};
 use crate::services::store_client::{StoreEvent, StoreRequest};
 use crate::state::locus_state::{
     ActionPanelMode, LOCUS_HEIGHT, LOCUS_WIDTH, LocusActionId, LocusCommandId, LocusItem,
@@ -487,12 +487,8 @@ impl AppState {
                 for cmd in &flow.commands {
                     let trimmed = cmd.trim();
                     if !trimmed.is_empty() {
-                        let _ = Command::new("sh")
-                            .args(["-c", trimmed])
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .spawn();
+                        let _ = launch_detached(Command::new("sh")
+                            .args(["-c", trimmed]));
                     }
                 }
                 self.domain.locus.action_panel = ActionPanelMode::Closed;
@@ -538,12 +534,8 @@ impl AppState {
                 self.runtime
                     .store_client
                     .send(StoreRequest::TouchObject(obj.id));
-                let _ = Command::new("xdg-open")
-                    .arg(&obj.backing_path)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn();
+                let _ = launch_detached(Command::new("xdg-open")
+                    .arg(&obj.backing_path));
                 self.close_locus();
             }
             LocusItem::App { app_idx, .. } => {
@@ -640,13 +632,9 @@ impl AppState {
                     let dir = Path::new(&obj.backing_path)
                         .parent()
                         .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "/home/han".to_string());
-                    let _ = Command::new("kitty")
-                        .args(["--directory", &dir])
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn();
+                        .unwrap_or_else(|| crate::paths::home_dir().to_string_lossy().into_owned());
+                    let _ = launch_detached(Command::new("kitty")
+                        .args(["--directory", &dir]));
                     self.close_locus();
                 }
             }

@@ -74,7 +74,6 @@ mod tests {
         AppEntry {
             id: id.into(),
             desktop_file: PathBuf::from(format!("/tmp/{id}.desktop")),
-            source_root: PathBuf::from("/tmp"),
             name: name.into(),
             local_name: String::new(),
             generic_name: String::new(),

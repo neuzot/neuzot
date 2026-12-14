@@ -1,6 +1,8 @@
 # Neuzot 0S — Immutable `bootc` OS Image Pipeline
 
-Builds a bootable, immutable **Neuzot 0S** image (`quay.io/fedora/fedora-bootc`) embedding all 8 Rust workspace binaries (`neuzot-comp`, `neuzot-drawer`, `neuzot-store`, `neuzot-portal`, `neuzot-polkit`, `neuzot-notify`, `neuzot-tray`, `neuzot-lock`), Zero GTK/Qt Wayland desktop runtime, `greetd`/`tuigreet`, and system-wide `systemd --user` session units (`neuzot-session.target`).
+The Fedora bootc image builds the workspace with its local Smithay patch. It ships the compositor, the desktop services in `neuzot-session.target`, and two helpers alongside the drawer in `/usr/local/bin`. The drawer starts `neuzot-keyhub` and `neuzot-mouse-popup` on demand. Popup text extraction on the current compositor also needs the separate `neuzot-text-extractor.service`, which is outside this image.
+
+New accounts use the compositor's built-in shortcuts. Super+Enter opens Foot, Super+Q closes a window and Super+Shift+E ends the session. Run `neuzot-ctl locus` to toggle Locus. An account's nonempty `~/.config/neuzot/keybinds.json` replaces the built-in bindings. The image leaves that file alone because the development keymap calls personal scripts absent from the image.
 
 ## Quickstart
 

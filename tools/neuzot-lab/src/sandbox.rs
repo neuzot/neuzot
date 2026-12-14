@@ -140,7 +140,7 @@ pub fn command(stage: &str, target: &Path, out: &Path, jobs: usize) -> Result<Co
             .arg(format!("/workspace/{name}"));
     }
     cmd.args(["--tmpfs", "/workspace/os/out"]);
-    if matches!(stage, "quick" | "gui") {
+    if matches!(stage, "quick" | "drawer-stress" | "gui") {
         // Xwayland may drop the parent's EGL environment. Limit discovery at mount level.
         for driver in [
             "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
@@ -155,6 +155,12 @@ pub fn command(stage: &str, target: &Path, out: &Path, jobs: usize) -> Result<Co
             .arg("/home/agent/.cache/neuzot-test/xvfb");
     }
     if stage == "gui" {
+        // The text extractor ships separately. Mount only the executables.
+        for name in ["neuzot-extractord", "neuzot-extract"] {
+            cmd.arg("--ro-bind-try")
+                .arg(home.join(".local/bin").join(name))
+                .arg(format!("/opt/bin/{name}"));
+        }
         if let Some(path) = env::split_paths(&env::var_os("PATH").unwrap_or_default())
             .map(|p| p.join("agent-desktop"))
             .find(|p| p.is_file())
@@ -196,6 +202,7 @@ pub fn command(stage: &str, target: &Path, out: &Path, jobs: usize) -> Result<Co
         "services"=>cmd.args(["bash","-ec","cargo build --locked -p neuzot-store -p neuzot-notify -p neuzot-portal -p neuzot-tray && tools/services-smoke.sh /target/debug"]),
         "os"=>cmd.args(["bash","os/scripts/verify-os.sh"]),
         "quick"=>cmd.args(["tools/verify-gui.sh","--quick"]),
+        "drawer-stress"=>cmd.args(["tools/verify-gui.sh","--drawer-stress"]),
         "gui"=>cmd.arg("tools/verify-gui.sh"),
         name=>cmd.args(["tools/verify.sh",name]),
     };

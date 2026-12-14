@@ -70,9 +70,7 @@ pub struct KbdState {
     pub cheatsheet_scroll: usize,
     pub keymap: KbdKeymapData,
     pub layer: usize,
-    pub hangul: bool,
     pub kbd_menu_open: bool,
-    pub active_im: String,
     pub input: rice_input::InputBuffer,
     pub term_scroll: f32,
     pub term_max_scroll: f32,
@@ -98,16 +96,13 @@ pub struct KbdState {
 }
 
 impl KbdState {
-    pub fn new(keymap: KbdKeymapData, active_im: String) -> Self {
-        let hangul = active_im == "hangul";
+    pub fn new(keymap: KbdKeymapData) -> Self {
         Self {
             cheatsheet_sections: Vec::new(),
             cheatsheet_scroll: 0,
             keymap,
             layer: 0,
-            hangul,
             kbd_menu_open: false,
-            active_im,
             input: rice_input::InputBuffer::new(),
             term_scroll: 0.0,
             term_max_scroll: 0.0,

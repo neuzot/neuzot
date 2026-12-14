@@ -9,4 +9,5 @@ pub mod qmk_service;
 pub mod store_client;
 pub mod term_pty;
 pub mod via_hid;
+pub mod volume;
 pub mod wm_adapter;

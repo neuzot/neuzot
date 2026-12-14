@@ -129,11 +129,8 @@ pub fn dispatch(cmd: &str) {
         }
         return;
     }
-    let _ = mmsg_command()
-        .args(["dispatch", cmd])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let _ = crate::services::process::launch_detached(mmsg_command()
+        .args(["dispatch", cmd]));
 }
 
 /// Queries the current cursor position `(x, y, optional_monitor_name)` from `neuzot-comp`
@@ -270,9 +267,7 @@ pub struct MangoState {
     pub move_failed: bool,
     pub windows: Vec<OpenWindow>,
     pub active_tag: usize,
-    pub tag_counts: [u32; 9],
     pub layout: String,
-    pub focused_title: String,
 }
 
 impl Default for MangoState {
@@ -283,9 +278,7 @@ impl Default for MangoState {
             move_failed: false,
             windows: Vec::new(),
             active_tag: 1,
-            tag_counts: [0; 9],
             layout: "T".to_string(),
-            focused_title: String::new(),
         }
     }
 }
@@ -295,90 +288,62 @@ pub enum MangoEvent {
     WindowsChanged(Vec<OpenWindow>),
     TagsUpdated {
         active_tag: usize,
-        tag_counts: [u32; 9],
         layout: String,
-    },
-    FocusUpdated {
-        title: String,
     },
 }
 
 pub fn spawn_watchers(tx: Sender<MangoEvent>) {
-    let tx_tags = tx.clone();
     thread::spawn(move || loop {
-        watch_all_tags(&tx_tags);
+        watch_all_tags(&tx);
         thread::sleep(Duration::from_secs(2));
     });
+}
 
-    thread::spawn(move || loop {
-        watch_focus(&tx);
-        thread::sleep(Duration::from_secs(2));
+#[derive(Deserialize)]
+struct Workspace {
+    workspace: usize,
+    layout: String,
+}
+
+// A single snapshot keeps the map and active workspace in sync. An older
+// compositor serving only the client list still needs the separate query.
+// A malformed window must not hide the rest or freeze workspace changes.
+fn desktop_snapshot(
+    mut request: impl FnMut(&str) -> Option<String>,
+) -> Option<(Workspace, Option<Vec<OpenWindow>>)> {
+    let list = request("clients").and_then(|data| serde_json::from_str::<Value>(&data).ok());
+    let workspace = list.as_ref().and_then(|v| Workspace::deserialize(v).ok())
+        .or_else(|| serde_json::from_str(&request("status")?).ok())?;
+    let windows = list.as_ref().and_then(|v| v.get("clients")?.as_array()).map(|clients| {
+        let mut items: Vec<_> = clients.iter()
+            .filter_map(|entry| OpenWindow::deserialize(entry).ok())
+            .collect();
+        items.sort_by_key(|w| (!w.is_visible, w.workspace));
+        items
     });
+    Some((workspace, windows))
 }
 
 fn watch_all_tags_comp(tx: &Sender<MangoEvent>) {
     let mut last_windows = None;
-    let mut last_state: Option<(usize, [u32; 9], String)> = None;
+    let mut last_state = None;
     while is_neuzot_comp_available() {
-        if let Some(status) = query_comp_json("status") {
-            let active_tag = status
-                .get("workspace")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(1)
-                .clamp(1, 9) as usize;
-            let layout = status
-                .get("layout")
-                .and_then(|v| v.as_str())
-                .unwrap_or("center_tile")
-                .to_string();
-
-            let mut counts = [0u32; 9];
-            if let Some(clients_val) = query_comp_json("clients")
-                && let Some(arr) = clients_val.get("clients").and_then(|v| v.as_array())
+        if let Some((state, windows)) = desktop_snapshot(send_comp_ipc) {
+            if let Some(windows) = windows
+                && last_windows.as_ref() != Some(&windows)
             {
-                let mut windows: Vec<OpenWindow> = arr.iter()
-                    .filter_map(|client| OpenWindow::deserialize(client).ok())
-                    .collect();
-                windows.sort_by_key(|w| (!w.is_visible, w.workspace));
-                if last_windows.as_ref() != Some(&windows) {
-                    last_windows = Some(windows.clone());
-                    let _ = tx.send(MangoEvent::WindowsChanged(windows));
-                }
-                for c in arr {
-                    if let Some(ws) = c.get("workspace").and_then(|v| v.as_u64())
-                        && (1..=9).contains(&ws)
-                    {
-                        counts[(ws - 1) as usize] += 1;
-                    }
+                last_windows = Some(windows.clone());
+                if tx.send(MangoEvent::WindowsChanged(windows)).is_err() {
+                    return;
                 }
             }
-
-            let cur = (active_tag, counts, layout.clone());
-            if last_state.as_ref() != Some(&cur) {
-                last_state = Some(cur);
-                let _ = tx.send(MangoEvent::TagsUpdated {
-                    active_tag,
-                    tag_counts: counts,
-                    layout,
-                });
-            }
-        }
-        thread::sleep(Duration::from_millis(250));
-    }
-}
-
-fn watch_focus_comp(tx: &Sender<MangoEvent>) {
-    let mut last_title: Option<String> = None;
-    while is_neuzot_comp_available() {
-        if let Some(val) = query_comp_json("focused") {
-            let title = val
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            if last_title.as_ref() != Some(&title) {
-                last_title = Some(title.clone());
-                let _ = tx.send(MangoEvent::FocusUpdated { title });
+            let active_tag = state.workspace.clamp(1, 9);
+            let layout = state.layout;
+            if last_state.as_ref().is_none_or(|(tag, name)| *tag != active_tag || *name != layout) {
+                last_state = Some((active_tag, layout.clone()));
+                if tx.send(MangoEvent::TagsUpdated { active_tag, layout }).is_err() {
+                    return;
+                }
             }
         }
         thread::sleep(Duration::from_millis(250));
@@ -416,15 +381,10 @@ fn watch_all_tags(tx: &Sender<MangoEvent>) {
                     .and_then(|t| t.as_array())
             {
                 let mut active_tag = 1usize;
-                let mut counts = [0u32; 9];
                 let mut layout = String::from("T");
 
                 for t in tags {
                     let idx = t.get("index").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
-                    let cnt = t.get("client_count").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                    if (1..=9).contains(&idx) {
-                        counts[idx - 1] = cnt;
-                    }
                     if t.get("is_active").and_then(|v| v.as_bool()).unwrap_or(false) {
                         active_tag = idx.clamp(1, 9);
                         if let Some(l) = t.get("layout").and_then(|v| v.as_str()) {
@@ -435,45 +395,8 @@ fn watch_all_tags(tx: &Sender<MangoEvent>) {
 
                 let _ = tx.send(MangoEvent::TagsUpdated {
                     active_tag,
-                    tag_counts: counts,
                     layout,
                 });
-            }
-        }
-    }
-
-    let _ = child.wait();
-}
-
-fn watch_focus(tx: &Sender<MangoEvent>) {
-    if is_neuzot_comp_available() {
-        watch_focus_comp(tx);
-        return;
-    }
-
-    let Ok(mut child) = mmsg_command()
-        .args(["watch", "focusing-client"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return;
-    };
-
-    if let Some(stdout) = child.stdout.take() {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines().map_while(Result::ok) {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                let title = val
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let _ = tx.send(MangoEvent::FocusUpdated { title });
             }
         }
     }
@@ -487,11 +410,8 @@ pub fn switch_tag(tag_1_based: usize) {
         return;
     }
     let arg = format!("view,{tag_1_based}");
-    let _ = mmsg_command()
-        .args(["dispatch", &arg])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let _ = crate::services::process::launch_detached(mmsg_command()
+        .args(["dispatch", &arg]));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -531,11 +451,8 @@ pub fn cycle_layout() {
         let _ = send_comp_ipc("layout next");
         return;
     }
-    let _ = mmsg_command()
-        .args(["dispatch", "switch_layout"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let _ = crate::services::process::launch_detached(mmsg_command()
+        .args(["dispatch", "switch_layout"]));
 }
 
 #[cfg(test)]
@@ -616,6 +533,47 @@ mod tests {
             Some("quit")
         );
         assert_eq!(map_mango_dispatch_to_comp("unknown_verb"), None);
+    }
+
+    #[test]
+    fn desktop_snapshot_uses_one_request_and_supports_older_compositors() {
+        for legacy in [false, true] {
+            let mut calls = Vec::new();
+            let (state, windows) = desktop_snapshot(|command| {
+                calls.push(command.to_owned());
+                match command {
+                    "clients" if legacy => Some(r#"{"clients":[]}"#.into()),
+                    "clients" => Some(r#"{"clients":[],"workspace":3,"layout":"floating"}"#.into()),
+                    "status" if legacy => Some(r#"{"workspace":3,"layout":"floating"}"#.into()),
+                    _ => panic!("unexpected request"),
+                }
+            }).unwrap();
+            assert_eq!(calls.len(), if legacy { 2 } else { 1 });
+            assert_eq!(state.workspace, 3);
+            assert_eq!(state.layout, "floating");
+            assert!(windows.unwrap().is_empty());
+        }
+        assert!(desktop_snapshot(|_| None).is_none());
+        assert!(desktop_snapshot(|_| Some("{}".into())).is_none());
+    }
+
+    #[test]
+    fn bad_client_or_missing_list_does_not_block_workspace_updates() {
+        let (workspace, windows) = desktop_snapshot(|cmd| {
+            assert_eq!(cmd, "clients");
+            Some(r#"{"workspace":2,"layout":"tile","clients":[null,{"x":0,"y":0,
+                "width":5,"height":5,"is_focused":false,"id":3,"app_id":"a",
+                "title":"valid","workspace":2,"is_visible":true}]}"#.into())
+        }).unwrap();
+        assert_eq!(workspace.workspace, 2);
+        let windows = windows.unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].id, 3);
+        let (workspace, windows) = desktop_snapshot(|cmd| {
+            (cmd == "status").then(|| r#"{"workspace":4,"layout":"tile"}"#.into())
+        }).unwrap();
+        assert_eq!(workspace.workspace, 4);
+        assert!(windows.is_none()); // Preserve the previous window map on a transient failure.
     }
 
     #[test]

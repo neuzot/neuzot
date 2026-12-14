@@ -20,14 +20,39 @@ for sh in os/scripts/*.sh os/rootfs/usr/local/bin/neuzot-session os/rootfs/usr/l
     echo "PASS: bash -n $sh"
 done
 
-# 3. Containerfile required directives
-for token in "AS builder" "fedora-bootc" "neuzot-comp" "neuzot-drawer" "neuzot-store" "neuzot-portal" "neuzot-polkit" "neuzot-notify" "neuzot-tray" "neuzot-lock" "systemctl enable greetd.service"; do
-    if ! grep -Fq "$token" os/Containerfile; then
-        echo "FAIL: os/Containerfile missing '$token'" >&2
-        exit 1
-    fi
+# 3. Check actual build inputs and installed paths, not binary names in comments.
+for input in Cargo.toml Cargo.lock smithay/Cargo.toml smithay/build.rs smithay/src/lib.rs apps/neuzot-comp/Cargo.toml crates/neuzot-ui/Cargo.toml; do
+    [[ -s "$input" ]] || { echo "FAIL: Missing builder input $input" >&2; exit 1; }
 done
-echo "PASS: os/Containerfile contains builder, fedora-bootc, all 8 neuzot-* binaries, and greetd enablement"
+awk '
+    $1 == "FROM" { builder = ($3 == "AS" && $4 == "builder"); runtime = ($2 ~ /fedora-bootc:/) }
+    builder && $1 == "COPY" && $2 == "Cargo.toml" && $3 == "Cargo.lock" && $4 == "./" { manifest = 1 }
+    builder && $1 == "COPY" && $2 == "smithay" && $3 == "./smithay" { patch = 1 }
+    builder && $1 == "COPY" && $2 == "crates" && $3 == "./crates" { crates = 1 }
+    builder && $1 == "COPY" && $2 == "apps" && $3 == "./apps" { apps = 1 }
+    builder && /^RUN cargo build --release --locked --workspace$/ { built = manifest && patch && crates && apps }
+    runtime && /^RUN systemctl enable greetd.service / { enabled = 1 }
+    END { exit !(built && enabled) }
+' os/Containerfile || {
+    echo "FAIL: Expected all workspace inputs before the locked build and greetd in the runtime" >&2
+    exit 1
+}
+check_installed() {
+    local bin=$1
+    awk -v bin="$bin" '
+        $1 == "FROM" { runtime = ($2 ~ /fedora-bootc:/) }
+        runtime && $1 == "COPY" && $2 == "--from=builder" &&
+            $3 == "/src/target/release/" bin && $4 == "/usr/local/bin/" bin { found = 1 }
+        END { exit !found }
+    ' os/Containerfile || {
+        echo "FAIL: Missing runtime installation for $bin" >&2
+        exit 1
+    }
+}
+for bin in neuzot-comp neuzot-drawer neuzot-store neuzot-portal neuzot-polkit neuzot-notify neuzot-tray neuzot-lock neuzot-keyhub neuzot-mouse-popup; do
+    check_installed "$bin"
+done
+echo "PASS: Local Smithay, locked build, desktop binaries, drawer helpers and greetd"
 
 # 3b. Zero MangoWC / mmsg references under os/
 if grep -rn -i "mango\|mmsg" os/ --exclude-dir=out --exclude="verify-os.sh" >/dev/null 2>&1; then
@@ -45,10 +70,11 @@ for unit in os/rootfs/usr/lib/systemd/user/*.service; do
     }
     exec_bin="$(awk -F= '/^ExecStart=/{print $2}' "$unit" | awk '{print $1}')"
     bin_name="$(basename "$exec_bin")"
-    if [[ ! -d "apps/$bin_name" ]]; then
-        echo "FAIL: $unit references unknown workspace binary '$bin_name'" >&2
+    if [[ ! -d "apps/$bin_name" || "$exec_bin" != "/usr/local/bin/$bin_name" ]]; then
+        echo "FAIL: $unit references an unknown workspace binary or path '$exec_bin'" >&2
         exit 1
     fi
+    check_installed "$bin_name"
     echo "PASS: $unit -> apps/$bin_name"
 done
 

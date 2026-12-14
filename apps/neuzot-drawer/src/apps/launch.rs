@@ -1,4 +1,5 @@
-use std::process::{Command, Stdio};
+use crate::services::process::launch_detached;
+use std::process::Command;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecParse {
@@ -92,10 +93,7 @@ pub fn launch_app_with_fallback(exec_argv: Option<&[String]>, fallback_cmd: Opti
         if argv.len() > 1 {
             cmd.args(&argv[1..]);
         }
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        match cmd.spawn() {
+        match launch_detached(&mut cmd) {
             Ok(_) => return,
             Err(e) => {
                 eprintln!("[apps] argv launch failed ({:?}): {e}", argv.first());
@@ -108,12 +106,8 @@ pub fn launch_app_with_fallback(exec_argv: Option<&[String]>, fallback_cmd: Opti
     let Some(raw) = fallback_cmd.map(str::trim).filter(|s| !s.is_empty()) else {
         return;
     };
-    let _ = Command::new("bash")
-        .args(["-c", &format!("nohup {raw} >/dev/null 2>&1 &")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let _ = launch_detached(Command::new("bash")
+        .args(["-c", &format!("nohup {raw} >/dev/null 2>&1 &")]));
 }
 
 #[cfg(test)]

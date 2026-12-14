@@ -60,6 +60,15 @@ impl AppState {
                     self.domain.drawer.dirty = true;
                 }
             }
+            ControlEvent::Audio(sinks, sources) => {
+                let snapshot = &mut self.domain.control.snapshot;
+                snapshot.sinks = sinks;
+                snapshot.sources = sources;
+                self.domain.control.clamp_selection();
+                if self.domain.control_active() || self.domain.drawer.sidebar_open {
+                    self.domain.drawer.dirty = true;
+                }
+            }
             ControlEvent::Feedback { message, refresh } => {
                 self.domain.control.set_flash(message);
                 if refresh {

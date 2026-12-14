@@ -5,6 +5,7 @@ pub mod drawer;
 pub mod kbd_state;
 pub mod keyhub;
 pub mod locus_state;
+pub mod scrollbar;
 pub mod theme_state;
 pub use neuzot_shell_common::translate_state;
 
@@ -90,7 +91,8 @@ impl DomainState {
         if self.drawer.info_modal_open
             || self.drawer.menu_open
             || (self.drawer.active_tab == TabId::Ai
-                && (self.ai.selector.is_some() || self.ai.effort_menu_open))
+                && (self.ai.selector.is_some() || self.ai.effort_menu_open || self.ai.is_cmd_palette_visible()))
+            || (self.drawer.active_tab == TabId::System && self.kbd.kbd_menu_open)
         {
             return true;
         }
@@ -104,7 +106,9 @@ impl DomainState {
             return false;
         };
         let s = self.drawer.scale.max(1) as f32;
-        if x * s < l || x * s >= l + w || y * s < t || y * s >= t + h {
+        if (x * s < l || x * s >= l + w || y * s < t || y * s >= t + h)
+            && !self.over_editor_scrollbar(x, y)
+        {
             return false;
         }
         let movement = delta as f32 * fs * 2.5;

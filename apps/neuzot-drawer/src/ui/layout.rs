@@ -511,7 +511,7 @@ mod tests {
             locus: crate::state::locus_state::LocusState::new(),
             control: crate::state::control_state::ControlState::new(),
             hub: Default::default(),
-            kbd: KbdState::new(KbdKeymapData::default(), "keyboard-us".into()),
+            kbd: KbdState::new(KbdKeymapData::default()),
         }
     }
 
@@ -820,6 +820,40 @@ mod tests {
                     assert!(hit.w >= 24.0 && hit.h >= 24.0);
                     assert!((hit.x + hit.w) * scale as f32 <= before.0 + 0.01);
                     assert_eq!(d.drawer.active_input_box.unwrap(), before);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn missing_keymap_notice_keeps_filename_and_clears_shortcut_search() {
+        use crate::config::UiLanguage::{En, Ko};
+        let mut d = test_domain();
+        d.drawer.active_tab = TabId::System;
+        d.kbd.system_tab = crate::state::kbd_state::SystemSubTab::Keyboard;
+        d.drawer.height = 800;
+        d.drawer.sidebar_open = true;
+        d.kbd.keymap.layers.clear();
+        d.kbd.keymap.keymap_path = format!("/{}/Corne/keymap.c", "긴 경로/".repeat(45)).into();
+        d.theme.ui_config.keymap.margin_x = 200.0;
+        for (lang, message, title) in [
+            (Ko, "키맵을 불러오지 못했습니다", "단축키"),
+            (En, "Could not load keymap", "Shortcuts"),
+        ] {
+            d.theme.ui_config.language = lang;
+            for width in [320, 440, 900, 1400] {
+                d.drawer.width = width;
+                for scale in [1, 2] {
+                    d.drawer.scale = scale;
+                    let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                    let note = scene.texts.iter().find(|t| t.text == message).unwrap();
+                    let path = scene.texts.iter().find(|t| t.text.ends_with("keymap.c")).unwrap();
+                    let search = scene.texts.iter().find(|t| t.text == title).unwrap();
+                    assert!(path.text.starts_with('…'));
+                    assert!(note.top + note.height <= path.top + 0.01);
+                    assert!(path.top + path.height <= search.top);
+                    assert!(path.top + path.height <= d.drawer.active_input_box.unwrap().1);
+                    assert!(path.left + path.width <= (width * scale as u32) as f32);
                 }
             }
         }

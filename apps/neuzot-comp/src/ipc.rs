@@ -12,7 +12,7 @@ use tracing::warn;
 
 use crate::{
     layout::{FocusDirection, LayoutMode},
-    state::{ManagedWindow, NeuzotCompState},
+    state::{ManagedWindow, NeuzotCompState, ResizeAxis},
 };
 
 pub fn default_ipc_socket_path() -> PathBuf {
@@ -47,6 +47,7 @@ pub enum IpcCommand {
         carry: bool,
     },
     MoveTile(FocusDirection),
+    ResizeFocused(ResizeAxis, i32),
     MoveToWorkspace(usize),
     MoveFocusedId(u64, usize),
     MapDrop(u64, usize, Option<u64>),
@@ -112,6 +113,17 @@ pub fn parse_ipc_command(line: &str) -> Result<IpcCommand, String> {
         ["text-target", "selection"] => Ok(IpcCommand::TextTarget(true)),
         ["text-target", "pointer"] => Ok(IpcCommand::TextTarget(false)),
         ["cursor"] => Ok(IpcCommand::Cursor),
+        ["resize-focused", axis, step] => {
+            let axis = match *axis {
+                "width" => ResizeAxis::Width,
+                "height" => ResizeAxis::Height,
+                _ => return Err("expected width or height".into()),
+            };
+            let step = step.parse::<i32>().ok()
+                .filter(|v| (1..=4096).contains(&v.unsigned_abs()))
+                .ok_or("expected a nonzero resize step within 4096 pixels")?;
+            Ok(IpcCommand::ResizeFocused(axis, step))
+        }
         ["move-tile", dir] => FocusDirection::from_arg(dir)
             .map(IpcCommand::MoveTile)
             .ok_or_else(|| format!("invalid direction: {dir}")),
@@ -356,6 +368,13 @@ pub fn execute_ipc_command(cmd: IpcCommand, state: &mut NeuzotCompState) -> Stri
         IpcCommand::Focused => format_focused_json(state),
         IpcCommand::TextTarget(selection) => text_target(state, selection),
         IpcCommand::Cursor => format_cursor_json(state),
+        IpcCommand::ResizeFocused(axis, step) => {
+            if state.resize_focused(axis, step) {
+                "ok".into()
+            } else {
+                serde_json::json!({"ok": false, "error": "Focused window size unchanged"}).to_string()
+            }
+        }
         IpcCommand::MoveTile(dir) => {
             state.move_tile(dir);
             "ok".into()
@@ -464,11 +483,14 @@ pub fn format_status_json(state: &NeuzotCompState) -> String {
         "layout": state.layout_mode.as_str(),
         "workarea": [zone.loc.x, zone.loc.y, zone.size.w, zone.size.h],
         "client_keyboard_focus": state.has_client_keyboard_focus(),
+        "locked": state.locked,
+        "lock_surface": state.lock_surface.is_some(),
         "windows": state.active_windows().len(),
         "focused_id": state.focused_entry().map(|e| e.id),
         "x11_display": x11,
         "xwayland_display": x11,
         "native_wallpaper": true,
+        "native_drawer_focus": true,
     })
     .to_string()
 }
@@ -543,7 +565,11 @@ pub fn format_clients_json(state: &NeuzotCompState) -> String {
             clients.push(client_json(state, ws_idx, entry));
         }
     }
-    serde_json::json!({ "clients": clients }).to_string()
+    serde_json::json!({
+        "clients": clients,
+        "workspace": state.active_ws + 1,
+        "layout": state.layout_mode.as_str(),
+    }).to_string()
 }
 
 pub fn format_focused_json(state: &NeuzotCompState) -> String {
@@ -663,6 +689,13 @@ mod tests {
         assert_eq!(parse_ipc_command("status").unwrap(), IpcCommand::Status);
         assert_eq!(parse_ipc_command("monitors").unwrap(), IpcCommand::Monitors);
         assert_eq!(parse_ipc_command("clients").unwrap(), IpcCommand::Clients);
+        assert_eq!(
+            parse_ipc_command("resize-focused width -40").unwrap(),
+            IpcCommand::ResizeFocused(ResizeAxis::Width, -40)
+        );
+        for bad in ["width 0", "height 4097", "height -2147483648", "depth 10", "width"] {
+            assert!(parse_ipc_command(&format!("resize-focused {bad}")).is_err());
+        }
         assert_eq!(
             parse_ipc_command("dial-target 123").unwrap(),
             IpcCommand::DialTarget(123)

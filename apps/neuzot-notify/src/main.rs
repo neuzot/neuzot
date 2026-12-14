@@ -8,13 +8,13 @@ use tokio::signal::unix::{SignalKind, signal};
 use zbus::Connection;
 
 use service::{NeuzotNotifyControl, NotificationsService, SharedState};
-use sink::RiceShellToastSink;
+use sink::DrawerToastSink;
 use store::NotificationRecord;
 
 const BUS_NAME: &str = "org.freedesktop.Notifications";
 const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
 
-#[tokio::main]
+#[tokio::main(worker_threads = 2)]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(cmd) = args.first().map(String::as_str) {
@@ -35,7 +35,7 @@ async fn main() -> ExitCode {
 }
 
 async fn serve_daemon() -> zbus::Result<()> {
-    let sink = Arc::new(RiceShellToastSink::new());
+    let sink = Arc::new(DrawerToastSink::new());
     let shared = Arc::new(SharedState::new(sink));
 
     let _conn = zbus::connection::Builder::session()?

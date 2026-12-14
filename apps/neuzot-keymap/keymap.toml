@@ -266,7 +266,7 @@ physical = "Meta + A (왼손 새끼 홈로우)"
 wire = "SUPER,a"
 dispatcher = "spawn"
 arg = "neuzot-drawer ipc smart-width-cycle"
-desc = "타일/드로어 너비 프리셋 순환"
+desc = "드로어 너비 프리셋 순환"
 
 [[bindings]]
 category = "window_state"

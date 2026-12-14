@@ -298,6 +298,13 @@ impl AiState {
             .then_some(self.history_index)
     }
 
+    pub fn seek_history(&mut self, offset: usize, rows: usize) {
+        let rows = rows.max(1);
+        self.history_offset = offset.min(self.sessions.len().saturating_sub(rows));
+        let end = (self.history_offset + rows).min(self.sessions.len());
+        self.history_index = self.history_index.clamp(self.history_offset, end.saturating_sub(1));
+    }
+
     pub fn history_viewport(&mut self, rows: usize) -> usize {
         self.move_history(0);
         let count = rows.max(1);
@@ -845,6 +852,14 @@ mod tests {
         assert_eq!(ai.history_viewport(3), 6);
         ai.move_history(-100);
         assert_eq!(ai.history_viewport(3), 0);
+        ai.seek_history(6, 3);
+        assert_eq!(ai.history_viewport(3), 6);
+        assert_eq!(ai.history_selection(), Some(6));
+        ai.seek_history(5, 3);
+        assert_eq!(ai.history_selection(), Some(6));
+        ai.seek_history(0, 3);
+        assert_eq!(ai.history_selection(), Some(2));
+        assert_eq!(ai.active_session_id.as_deref(), Some("8"));
         ai.toggle_history();
         assert_eq!(ai.history_selection(), None);
         assert_eq!(ai.scroll, 13);

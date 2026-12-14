@@ -1,6 +1,6 @@
 use crate::renderer::{CapsuleInstance, GlassRenderer, TextAlign, TextItem};
 use crate::theme::Theme;
-use smithay_client_toolkit::compositor::CompositorState;
+use smithay_client_toolkit::compositor::{CompositorState, Region};
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle};
 use smithay_client_toolkit::shell::WaylandSurface;
@@ -8,7 +8,7 @@ use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, KeyboardInteractivity, Layer, LayerShell, LayerSurface, LayerSurfaceConfigure,
 };
 use std::ffi::c_void;
-use std::process::Command;
+use crate::services::volume::{Update, Worker};
 use std::time::{Duration, Instant};
 
 pub const OSD_WIDTH: u32 = 320;
@@ -56,11 +56,15 @@ pub struct VolumeOsd {
     pub toast_text: String,
     pub hide_at: Option<Instant>,
     pub last_tick: Instant,
+    worker: Worker,
+    feedback_id: u64,
 }
 
 impl VolumeOsd {
-    pub fn new() -> Self {
+    pub fn new(worker: Worker) -> Self {
         Self {
+            worker,
+            feedback_id: 0,
             renderer: None,
             layer_surface: None,
             configured: false,
@@ -149,6 +153,10 @@ impl VolumeOsd {
         }
 
         let surface = compositor.create_surface(qh);
+        // Transient feedback must not intercept clicks on the window below it.
+        if let Ok(empty) = Region::new(compositor) {
+            surface.set_input_region(Some(empty.wl_region()));
+        }
         let layer_surface = layer_shell.create_layer_surface(
             qh,
             surface,
@@ -180,15 +188,23 @@ impl VolumeOsd {
         let _ = conn.flush();
     }
 
-    pub fn trigger(
+    pub fn request_volume(&mut self, action: VolumeAction) -> Result<(), Update> {
+        self.feedback_id = self.feedback_id.wrapping_add(1);
+        self.worker.queue(self.feedback_id, action)
+    }
+
+    pub fn show_volume(
         &mut self,
-        action: VolumeAction,
+        update: Update,
         compositor: &CompositorState,
         layer_shell: &LayerShell,
         qh: &QueueHandle<crate::AppState>,
         conn: &Connection,
     ) {
-        let info = apply_volume_action(action);
+        if update.id != self.feedback_id {
+            return;
+        }
+        let info = update.info;
         let was_open = self.layer_surface.is_some();
 
         self.kind = info.kind;
@@ -213,6 +229,8 @@ impl VolumeOsd {
         qh: &QueueHandle<crate::AppState>,
         conn: &Connection,
     ) {
+        // A slow audio request must not replace a newer notification.
+        self.feedback_id = self.feedback_id.wrapping_add(1);
         self.kind = OsdKind::Toast;
         self.toast_text = if msg.trim().is_empty() {
             crate::config::UiLanguage::current().pick("복사됨", "Copied!").to_string()
@@ -398,7 +416,7 @@ impl VolumeOsd {
         }
 
         let bar_x = 50.0 * s;
-        let right_label_w = 56.0 * s;
+        let right_label_w = if self.unavailable { w - bar_x - 8.0 * s } else { 56.0 * s };
         let bar_w = (w - bar_x - right_label_w - 10.0 * s).max(60.0 * s);
         let bar_h = 9.0 * s;
         let bar_y = (h - bar_h) * 0.5;
@@ -429,13 +447,15 @@ impl VolumeOsd {
             border_color: rim_border,
             accent_color: theme.accent,
         });
-        capsules.push(CapsuleInstance {
-            rect: [bar_x, bar_y, bar_w, bar_h],
-            params: [bar_h * 0.5, 0.0, 0.0, 0.0],
-            bg_color: track_color,
-            border_color: [0.0; 4],
-            accent_color: theme.accent,
-        });
+        if !self.unavailable {
+            capsules.push(CapsuleInstance {
+                rect: [bar_x, bar_y, bar_w, bar_h],
+                params: [bar_h * 0.5, 0.0, 0.0, 0.0],
+                bg_color: track_color,
+                border_color: [0.0; 4],
+                accent_color: theme.accent,
+            });
+        }
         if fill_w >= 2.0 * s {
             capsules.push(CapsuleInstance {
                 rect: [bar_x, bar_y, fill_w, bar_h],
@@ -447,8 +467,9 @@ impl VolumeOsd {
         }
 
         let icon = match self.kind {
+            _ if self.unavailable => "?",
             OsdKind::Sink => {
-                if self.muted || self.unavailable {
+                if self.muted {
                     "󰖁"
                 } else if self.target_level <= 0.01 {
                     "󰕿"
@@ -459,7 +480,7 @@ impl VolumeOsd {
                 }
             }
             OsdKind::Source | OsdKind::Toast => {
-                if self.muted || self.unavailable {
+                if self.muted {
                     "󰍭"
                 } else {
                     "󰍬"
@@ -468,7 +489,11 @@ impl VolumeOsd {
         };
 
         let label = if self.unavailable {
-            "--".to_string()
+            if self.kind == OsdKind::Source {
+                lang.pick("마이크 상태 확인 불가", "Microphone state unknown")
+            } else {
+                lang.pick("음량 확인 불가", "Volume unavailable")
+            }.to_string()
         } else if self.muted {
             lang.pick("음소거", "MUTE").to_string()
         } else {
@@ -519,76 +544,5 @@ impl VolumeOsd {
             }
         }
         self.renderer = Some(renderer);
-    }
-}
-
-fn apply_volume_action(action: VolumeAction) -> VolumeInfo {
-    let kind = match action {
-        VolumeAction::Up => {
-            let _ = Command::new("wpctl")
-                .args(["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"])
-                .status();
-            OsdKind::Sink
-        }
-        VolumeAction::Down => {
-            let _ = Command::new("wpctl")
-                .args(["set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"])
-                .status();
-            OsdKind::Sink
-        }
-        VolumeAction::Mute => {
-            let _ = Command::new("wpctl")
-                .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
-                .status();
-            OsdKind::Sink
-        }
-        VolumeAction::MicMute => {
-            let _ = Command::new("wpctl")
-                .args(["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
-                .status();
-            OsdKind::Source
-        }
-        VolumeAction::Show => OsdKind::Sink,
-    };
-
-    query_volume(kind)
-}
-
-fn query_volume(kind: OsdKind) -> VolumeInfo {
-    let target = match kind {
-        OsdKind::Sink => "@DEFAULT_AUDIO_SINK@",
-        OsdKind::Source | OsdKind::Toast => "@DEFAULT_AUDIO_SOURCE@",
-    };
-    let Ok(out) = Command::new("wpctl").args(["get-volume", target]).output() else {
-        return VolumeInfo {
-            kind,
-            level: 0.0,
-            muted: false,
-            unavailable: true,
-        };
-    };
-    if !out.status.success() {
-        return VolumeInfo {
-            kind,
-            level: 0.0,
-            muted: false,
-            unavailable: true,
-        };
-    }
-
-    let text = String::from_utf8_lossy(&out.stdout);
-    let muted = text.contains("[MUTED]");
-    let level = text
-        .split_whitespace()
-        .nth(1)
-        .and_then(|v| v.parse::<f32>().ok())
-        .unwrap_or(0.0)
-        .clamp(0.0, 1.5);
-
-    VolumeInfo {
-        kind,
-        level,
-        muted,
-        unavailable: false,
     }
 }

@@ -1,3 +1,4 @@
+use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 use crate::renderer::{CapsuleInstance, TextAlign, TextItem};
 use crate::state::DomainState;
 use crate::state::translate_state::{TargetLang, TranslateMode, TranslateTone};
@@ -418,14 +419,13 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                     line_h,
                 ]);
             }
-            ui_frame.scroll_indicator(
-                right,
-                src_text_top,
-                src_text_h,
-                input_lines,
-                (src_text_h / line_h).floor().max(1.0) as usize,
-                (tr_in_scroll / line_h).round() as usize,
-            );
+            if !panel_open {
+                ui_frame.scroll_indicator(
+                    right, src_text_top, src_text_h,
+                    ScrollBar::new(ScrollTarget::TranslateSource, max_scroll.ceil() as usize,
+                        src_text_h as usize, tr_in_scroll.round() as usize),
+                );
+            }
             if !src_is_empty
                 && let Some((sel_s, sel_e)) =
                     selection_range_for_display(&domain.translate.input, ime_preedit)
@@ -652,14 +652,12 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
             if !panel_open {
                 domain.translate.scroll = result_scroll;
             }
-            ui_frame.scroll_indicator(
-                body_x + avail_w,
-                res_body_top,
-                res_body_h,
-                res_lines,
-                res_vis_lines,
-                result_scroll,
-            );
+            if !panel_open {
+                ui_frame.scroll_indicator(
+                    body_x + avail_w, res_body_top, res_body_h,
+                    ScrollBar::new(ScrollTarget::TranslateResult, max_tr_scroll, res_vis_lines, result_scroll),
+                );
+            }
             capsules.append(&mut ui_frame.capsules);
 
             texts.push(TextItem {

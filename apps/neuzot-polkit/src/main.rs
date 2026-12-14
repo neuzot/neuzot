@@ -13,8 +13,7 @@ use agent::{AGENT_OBJECT_PATH, NeuzotPolkitAgent, register_agent, unregister_age
 use session::resolve_session_id;
 use ui::{AuthUiBackend, KittyPromptBackend, NeuzotUiAuthBackend};
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     if let Some(sub @ ("prompt" | "gui-prompt")) = args.first().map(String::as_str) {
@@ -41,6 +40,13 @@ async fn main() -> ExitCode {
         }
     }
 
+    run_agent()
+}
+
+// Only the session agent needs an async runtime. The helper prompt runs its
+// own UI loop and exits when the user answers or cancels.
+#[tokio::main]
+async fn run_agent() -> ExitCode {
     if let Err(e) = serve_agent().await {
         eprintln!("[neuzot-polkit] fatal: {e}");
         return ExitCode::from(1);

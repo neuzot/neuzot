@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 use std::pin::Pin;
 use tokio::io::AsyncWriteExt;
@@ -6,11 +7,7 @@ use tokio::net::UnixStream;
 
 use crate::store::NotificationRecord;
 
-/// Strategy trait for presenting notifications on screen.
-///
-/// Phase 1: `RiceShellToastSink` sends single-line `toast ...` commands over
-/// `$XDG_RUNTIME_DIR/rice-shell.sock` for zero-latency Liquid Glass OSD rendering.
-/// Phase 2/3: swap in native `neuzot-ui` notification stack cards.
+/// Presentation is independent of history and notification lifetime.
 pub trait NotificationSink: Send + Sync {
     fn show<'a>(
         &'a self,
@@ -18,20 +15,33 @@ pub trait NotificationSink: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 }
 
-pub struct RiceShellToastSink {
-    socket_path: PathBuf,
+pub struct DrawerToastSink {
+    primary: PathBuf,
+    legacy: Option<PathBuf>,
 }
 
-impl RiceShellToastSink {
+impl DrawerToastSink {
     pub fn new() -> Self {
         let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|dir| !dir.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        Self {
-            socket_path: std::env::var_os("RICE_SHELL_SOCK")
-                .filter(|path| !path.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| runtime_dir.join("rice-shell.sock")),
+        let (primary, legacy) = neuzot_proto::drawer::socket_paths(
+            &runtime_dir,
+            std::env::var_os("NEUZOT_DRAWER_SOCK"),
+            std::env::var_os("RICE_SHELL_SOCK"),
+        );
+        Self { primary, legacy }
+    }
+
+    async fn connect(&self) -> io::Result<UnixStream> {
+        match UnixStream::connect(&self.primary).await {
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)
+                && let Some(path) = &self.legacy =>
+            {
+                UnixStream::connect(path).await
+            }
+            result => result,
         }
     }
 }
@@ -70,7 +80,7 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
-impl NotificationSink for RiceShellToastSink {
+impl NotificationSink for DrawerToastSink {
     fn show<'a>(
         &'a self,
         record: &'a NotificationRecord,
@@ -79,7 +89,7 @@ impl NotificationSink for RiceShellToastSink {
             let line = format!("toast {}\n", format_toast_line(record, neuzot_ui::UiLanguage::current()));
             // Notification expiry and D-Bus replies must not depend on a busy drawer.
             let _ = tokio::time::timeout(std::time::Duration::from_millis(250), async {
-                let mut stream = UnixStream::connect(&self.socket_path).await?;
+                let mut stream = self.connect().await?;
                 stream.write_all(line.as_bytes()).await?;
                 stream.shutdown().await
             })
@@ -91,6 +101,37 @@ impl NotificationSink for RiceShellToastSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn explicit_drawer_never_falls_back_to_desktop() -> io::Result<()> {
+        use neuzot_proto::drawer::socket_paths;
+        use tokio::io::AsyncBufReadExt;
+        use tokio::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("notify-socket-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let (primary, legacy) = socket_paths(&dir, None, None);
+        let sink = DrawerToastSink { primary, legacy };
+        let old = UnixListener::bind(dir.join("rice-shell.sock"))?;
+        let (primary, legacy) = socket_paths(&dir, Some(dir.join("private").into()), None);
+        let isolated = DrawerToastSink { primary, legacy };
+        assert!(isolated.connect().await.is_err());
+        let rec = NotificationRecord::new(1, "App".into(), "Previous".into(), "".into(), 1);
+        sink.show(&rec).await;
+        let mut line = String::new();
+        let receive = async {
+            let (stream, _) = old.accept().await?;
+            tokio::io::BufReader::new(stream).read_line(&mut line).await
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(1), receive).await??;
+        assert_eq!(line, "toast Previous\n");
+        let current = UnixListener::bind(&sink.primary)?;
+        let conn = sink.connect().await?;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), current.accept()).await??;
+        drop(conn);
+        std::fs::remove_file(&sink.primary)?;
+        std::fs::remove_file(dir.join("rice-shell.sock"))?;
+        std::fs::remove_dir(dir)
+    }
 
     #[test]
     fn only_empty_notification_uses_shell_language() {

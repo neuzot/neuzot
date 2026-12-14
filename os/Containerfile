@@ -43,6 +43,7 @@ WORKDIR /src
 
 # Keep dependency resolution reproducible and cache-friendly.
 COPY Cargo.toml Cargo.lock ./
+COPY smithay ./smithay
 COPY crates ./crates
 COPY apps ./apps
 
@@ -113,6 +114,9 @@ COPY --from=builder /src/target/release/neuzot-polkit /usr/local/bin/neuzot-polk
 COPY --from=builder /src/target/release/neuzot-notify /usr/local/bin/neuzot-notify
 COPY --from=builder /src/target/release/neuzot-tray   /usr/local/bin/neuzot-tray
 COPY --from=builder /src/target/release/neuzot-lock   /usr/local/bin/neuzot-lock
+# The drawer resolves these helpers next to its own executable.
+COPY --from=builder /src/target/release/neuzot-keyhub /usr/local/bin/neuzot-keyhub
+COPY --from=builder /src/target/release/neuzot-mouse-popup /usr/local/bin/neuzot-mouse-popup
 
 # Boot into greetd / the Neuzot Wayland session.
 RUN systemctl enable greetd.service \

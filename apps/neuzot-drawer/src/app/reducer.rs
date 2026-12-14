@@ -181,12 +181,13 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
         AppCommand::ScrollWheel { delta } => {
             if delta != 0 {
                 if state.drawer.surface_mode == SurfaceMode::Cheatsheet {
-                    if delta < 0 {
-                        state.kbd.cheatsheet_scroll = state.kbd.cheatsheet_scroll.saturating_sub(1);
-                    } else {
-                        state.kbd.cheatsheet_scroll = state.kbd.cheatsheet_scroll.saturating_add(1);
+                    let last = crate::ui::cheatsheet::scroll_limit(state);
+                    let current = state.kbd.cheatsheet_scroll.min(last);
+                    let next = current.saturating_add_signed(delta.signum() as isize).min(last);
+                    if state.kbd.cheatsheet_scroll != next {
+                        state.kbd.cheatsheet_scroll = next;
+                        effects.push(SideEffect::Redraw);
                     }
-                    effects.push(SideEffect::Redraw);
                 } else if state.drawer.surface_mode == SurfaceMode::Drawer {
                     match state.drawer.active_tab {
                         TabId::Ai => {
@@ -496,6 +497,7 @@ pub(crate) fn apply_backend(state: &mut DomainState, backend: &str, effects: &mu
 }
 
 fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<SideEffect>) {
+    state.drawer.scroll_drag = None;
     let mut closed_overlay = false;
     let moving = state.mango.moving.take();
     state.mango.move_failed = false;
@@ -555,8 +557,6 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.drawer.clear_output_selection();
             // The selection belongs to the tab's input buffer, the drag to its old surface.
             state.drawer.mouse_selecting = false;
-            state.apps.scrollbar_dragging = false;
-            state.apps.scrollbar_hovered = false;
             state.drawer.reset_cursor_blink();
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
@@ -662,7 +662,6 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             };
             state.apps.scroll = 0;
             state.apps.follow_selected = true;
-            state.apps.scrollbar_dragging = false;
             effects.push(SideEffect::SaveAppConfig);
             effects.push(SideEffect::Redraw);
         }
@@ -1234,7 +1233,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.drawer.info_modal_open = false;
             effects.push(SideEffect::Redraw);
         }
-        ClickAction::ModalCard => {}
+        ClickAction::ModalCard | ClickAction::ScrollBar(_) => {}
         ClickAction::SettingsToggleColorScheme => {
             let mode = state.theme.theme.mode;
             effects.push(SideEffect::DisableCustomColors);
@@ -1466,7 +1465,6 @@ mod tests {
                     }],
                     ..KbdKeymapData::default()
                 },
-                "keyboard-us".into(),
             ),
         }
     }
@@ -1657,12 +1655,18 @@ mod tests {
         st.apps.input.sel_anchor = Some(0);
         st.apps.selected = 5;
         st.apps.scroll = 3;
-        st.apps.scrollbar_dragging = true;
+        use crate::state::scrollbar::{ScrollBar, ScrollTarget};
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        st.drawer.hitboxes.push(crate::ui::HitBox {
+            x: 400., y: 0., w: 15., h: 200.,
+            action: ClickAction::ScrollBar(ScrollBar::new(ScrollTarget::Apps(1), 10, 5, 3)),
+        });
+        assert!(st.press_scrollbar(407., 48.));
         reduce(&mut st, AppCommand::CycleTab { reverse: true });
         reduce(&mut st, AppCommand::Click(ClickAction::SelectTab(TabId::Apps.index())));
         assert_eq!(st.apps.input.selection_range(), Some((0, "편집기".len())));
         assert_eq!((st.apps.selected, st.apps.scroll), (5, 3));
-        assert!(!st.apps.scrollbar_dragging);
+        assert!(st.drawer.scroll_drag.is_none());
         let fx = reduce(&mut st, AppCommand::Click(ClickAction::AppsClearSearch));
         assert!(fx.contains(&SideEffect::ResetImeInput));
         assert!(st.apps.input.text.is_empty() && st.apps.input.sel_anchor.is_none());
@@ -1942,9 +1946,165 @@ mod tests {
     }
 
     #[test]
+    fn every_shortcut_is_reachable_and_overscroll_reverses_immediately() {
+        use crate::ui::cheatsheet::{build_cheatsheet_frame, scroll_limit};
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Cheatsheet;
+        let mut group = crate::cheatsheet::drawer_shortcuts(st.theme.ui_config.language);
+        group.items = (0..53).map(|i| {
+            let mut item = group.items[0].clone();
+            item.combo = "Super + Ctrl + Shift + Right".into();
+            item.desc = format!("Action {i}");
+            item
+        }).collect();
+        st.kbd.cheatsheet_sections = vec![group];
+        for (w, h) in [(440, 400), (1280, 780), (1360, 780)] {
+            st.drawer.width = w;
+            st.drawer.height = h;
+            st.kbd.cheatsheet_scroll = 0;
+            let last = scroll_limit(&st);
+            assert!(last >= 2);
+            let mut seen = std::collections::HashSet::new();
+            for _ in 0..last + 8 {
+                let frame = build_cheatsheet_frame(&st);
+                if w >= 1280 {
+                    assert!(frame.texts.iter().any(|t| t.text.ends_with(" / 53")));
+                }
+                for text in frame.texts {
+                    if text.text.starts_with("Action ") {
+                        seen.insert(text.text);
+                    } else if text.text.starts_with("Super") {
+                        assert_eq!(text.text.replace(' ', ""), "Super+Ctrl+Shift+Right");
+                        assert!(text.left + text.width <= w as f32);
+                    }
+                }
+                reduce(&mut st, AppCommand::ScrollWheel { delta: 1 });
+            }
+            assert_eq!(seen.len(), 53);
+            assert_eq!(st.kbd.cheatsheet_scroll, last);
+            reduce(&mut st, AppCommand::ScrollWheel { delta: -1 });
+            assert_eq!(st.kbd.cheatsheet_scroll, last - 1);
+            let frame = build_cheatsheet_frame(&st);
+            st.drawer.hitboxes = frame.hitboxes;
+            let hit = st.drawer.hitboxes.iter()
+                .find(|h| matches!(h.action, ClickAction::ScrollBar(_))).unwrap();
+            let (x, bottom) = (hit.x + hit.w * 0.5, hit.y + hit.h);
+            assert!(st.press_scrollbar(x, bottom));
+            assert_eq!(st.kbd.cheatsheet_scroll, last);
+            assert!(st.drag_scrollbar(-100.));
+            assert_eq!(st.kbd.cheatsheet_scroll, 0);
+            st.drawer.scroll_drag = None;
+        }
+    }
+
+    #[test]
+    fn scrollbar_routes_by_surface_and_preserves_selection() {
+        use crate::state::scrollbar::{ScrollBar, ScrollTarget};
+        use crate::ui::{HitBox, UiFrame};
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        st.kbd.term_max_scroll = 320.5;
+        st.kbd.system_tab = SystemSubTab::Keyboard;
+        st.translate.input_scroll_max = 425.;
+        st.translate.input.text = "selected text".into();
+        st.translate.input.cursor = 8;
+        st.translate.input.sel_anchor = Some(0);
+        for (tab, target) in [
+            (TabId::Ai, ScrollTarget::AiFeed),
+            (TabId::Translate, ScrollTarget::TranslateSource),
+            (TabId::Translate, ScrollTarget::TranslateResult),
+            (TabId::System, ScrollTarget::System(SystemSubTab::Keyboard)),
+            (TabId::Apps, ScrollTarget::Apps(4)),
+        ] {
+            st.drawer.active_tab = tab;
+            let mut f = UiFrame::new(2., &st.theme.theme, None);
+            f.scroll_indicator(800., 100., 600., ScrollBar::new(target, 32, 8, 0));
+            st.drawer.hitboxes = f.hitboxes;
+            assert!(!st.press_scrollbar(365., 180.));
+            assert!(st.press_scrollbar(392., 180.));
+            assert!(st.drag_scrollbar(600.));
+            match tab {
+                TabId::Ai => {
+                    assert_eq!(st.ai.scroll, 0);
+                    st.drag_scrollbar(0.);
+                    assert_eq!(st.ai.scroll, 32);
+                    assert_eq!(st.drawer.anim_ai_scroll_px,
+                        st.drawer.ai_scroll_pixels(32, st.theme.ui_config.output_font_size));
+                    st.drag_scrollbar(600.);
+                    assert_eq!(st.drawer.anim_ai_scroll_px, 0.0);
+                }
+                TabId::Translate if target == ScrollTarget::TranslateSource => {
+                    assert_eq!(st.translate.input_scroll, 425.);
+                    assert!(st.translate.manual_scroll);
+                    assert_eq!(st.translate.input.selection_range(), Some((0, 8)));
+                    assert_eq!(st.translate.scroll, 0);
+                }
+                TabId::Translate => assert_eq!(st.translate.scroll, 32),
+                TabId::System => assert_eq!(st.kbd.term_scroll, 320.5),
+                TabId::Apps => {
+                    assert_eq!(st.apps.scroll, 128);
+                    assert!(!st.apps.follow_selected);
+                }
+                TabId::Term => unreachable!(),
+            }
+            st.drawer.info_modal_open = true;
+            assert!(st.drag_scrollbar(0.));
+            assert!(st.drawer.scroll_drag.is_none());
+            assert!(!st.press_scrollbar(392., 180.));
+            st.drawer.info_modal_open = false;
+            st.drawer.hitboxes.push(HitBox {
+                x: 380., y: 160., w: 20., h: 40., action: ClickAction::ModalCard,
+            });
+            assert!(!st.press_scrollbar(392., 180.));
+        }
+    }
+
+    #[test]
+    fn scrolling_an_editor_track_keeps_the_reader_and_draft_independent() {
+        use crate::state::scrollbar::{ScrollBar, ScrollTarget};
+        use crate::ui::UiFrame;
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        st.drawer.active_input_box = Some((20., 100., 340., 120., 14.));
+        st.ai.input.text = "draft".into();
+        st.ai.input.cursor = 3;
+        st.ai.input_scroll_max = 252.5;
+        st.ai.scroll = 9;
+        st.translate.input_scroll_max = 242.;
+        st.translate.scroll = 5;
+        for (tab, target) in [
+            (TabId::Ai, ScrollTarget::AiInput { preedit_len: 3 }),
+            (TabId::Translate, ScrollTarget::TranslateSource),
+        ] {
+            st.drawer.active_tab = tab;
+            let mut f = UiFrame::new(1., &st.theme.theme, None);
+            f.scroll_indicator(378., 100., 120., ScrollBar::new(target, 253, 120, 0));
+            st.drawer.hitboxes = f.hitboxes;
+            assert!(st.press_scrollbar(370., 213.));
+            st.drawer.scroll_drag = None;
+            let before = if tab == TabId::Ai { st.ai.input_scroll } else { st.translate.input_scroll };
+            assert!(before > 240.);
+            assert!(st.route_editor_wheel(370., 150., -1, 3));
+            if tab == TabId::Ai {
+                assert_eq!(st.ai.manual_scroll_at, Some((3, 5, 3)));
+                assert_eq!(st.ai.input_scroll, before - 35.);
+            } else {
+                assert_eq!(st.translate.input_scroll, before - 35.);
+            }
+            assert_eq!(st.ai.scroll, 9);
+            assert_eq!(st.translate.scroll, 5);
+            assert_eq!(st.ai.input.text, "draft");
+            assert!(!st.route_editor_wheel(370., 90., 1, 3));
+        }
+    }
+
+    #[test]
     fn width_zoom_emits_expected_effects() {
         let mut st = mock_domain();
         st.drawer.surface_mode = SurfaceMode::Drawer;
+        st.drawer.drawer_focused = false;
+        assert_eq!(reduce_smart_width_cycle(&mut st), (false, vec![]));
+        assert_eq!(st.drawer.width_preset, 0);
         st.drawer.drawer_focused = true;
 
         let (handled, effs) = reduce_smart_width_cycle(&mut st);

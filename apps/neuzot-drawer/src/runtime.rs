@@ -35,6 +35,7 @@ pub(crate) struct ShellRuntime {
     pub(crate) locus_surface: LocusSurface,
     pub(crate) wl: WaylandHandles,
     pub(crate) pending_drawer_close: bool,
+    pub(crate) native_drawer_focus: bool,
     pub(crate) drawer_watch_active: Arc<AtomicBool>,
     pub(crate) hub_tx: channel::Sender<crate::state::keyhub::Reply>,
     pub(crate) ai_tx: channel::Sender<AiEvent>,

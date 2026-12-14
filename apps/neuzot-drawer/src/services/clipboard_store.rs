@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -252,15 +253,34 @@ fn read_copies(mut reader: impl BufRead, mut record: impl FnMut(&str)) {
     }
 }
 
+// The session service lets user-launched apps outlive the drawer. Its private
+// clipboard watcher, however, must not survive a restart until the next copy.
+fn watch_child(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+    let parent = std::process::id() as libc::pid_t;
+    // SAFETY: after fork this closure only uses syscall wrappers and errno.
+    // Checking the parent after prctl covers death between fork and prctl.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ECHILD));
+            }
+            Ok(())
+        });
+    }
+    cmd.spawn()
+}
+
 fn watch_loop(history: ClipboardHistoryHandle) {
     let script = watch_script();
     loop {
-        let Ok(mut child) = Command::new("wl-paste")
+        let Ok(mut child) = watch_child(Command::new("wl-paste")
             .args(["--type", "text", "--watch", "sh", "-c", &script])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null()))
         else {
             thread::sleep(std::time::Duration::from_secs(5));
             continue;
@@ -277,6 +297,24 @@ fn watch_loop(history: ClipboardHistoryHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watcher_stops_when_its_owner_thread_exits() {
+        use std::os::unix::process::ExitStatusExt;
+        // On Linux the death signal is tied to the thread that called fork.
+        let mut child = thread::spawn(|| watch_child(Command::new("sleep").arg("10")).unwrap())
+            .join().unwrap();
+        for _ in 0..100 {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert_eq!(status.signal(), Some(libc::SIGTERM));
+                return;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("watcher survived its owner");
+    }
 
     #[test]
     fn dedup_pin_and_clear_unpinned_behave_deterministically() {

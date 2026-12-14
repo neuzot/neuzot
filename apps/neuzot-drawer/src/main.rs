@@ -5,6 +5,7 @@ mod app;
 mod apps;
 mod cheatsheet;
 mod control_controller;
+mod frame_pacing;
 mod input_edit;
 mod ipc;
 mod locus_controller;
@@ -18,7 +19,7 @@ mod wayland;
 mod zoom;
 
 use smithay_client_toolkit::{
-    compositor::CompositorState,
+    compositor::{CompositorState, FrameCallbackData},
     output::OutputState,
     reexports::{
         calloop::{Error as CalloopError, EventLoop, LoopHandle, channel},
@@ -163,11 +164,8 @@ impl AppState {
         layer_surface.set_anchor(self.drawer_anchor());
         layer_surface.set_size(dw, 0);
         layer_surface.set_exclusive_zone(dw as i32);
-        layer_surface.set_keyboard_interactivity(if self.domain.drawer.compact {
-            KeyboardInteractivity::None
-        } else {
-            KeyboardInteractivity::Exclusive
-        });
+        layer_surface
+            .set_keyboard_interactivity(self.drawer_keyboard_mode(!self.domain.drawer.compact));
         layer_surface.commit();
 
         self.runtime.wl.layer_surface = Some(layer_surface);
@@ -179,11 +177,24 @@ impl AppState {
         self.domain.drawer.drawer_focused = false;
         self.domain.drawer.anim_hero_scramble_epoch = std::time::Instant::now();
         self.domain.drawer.dirty = true;
-        self.spawn_drawer_outside_click_watcher();
+    }
+
+    fn drawer_keyboard_mode(&self, focused: bool) -> KeyboardInteractivity {
+        if !focused {
+            KeyboardInteractivity::None
+        } else if self.runtime.native_drawer_focus {
+            KeyboardInteractivity::OnDemand
+        } else {
+            KeyboardInteractivity::Exclusive
+        }
     }
 
     pub(crate) fn spawn_drawer_outside_click_watcher(&mut self) {
-        if self.domain.drawer.compact || std::env::var_os("NEUZOT_TEST_CHILD").is_some() {
+        if self.runtime.native_drawer_focus
+            || !self.domain.drawer.drawer_focused
+            || self.domain.drawer.compact
+            || std::env::var_os("NEUZOT_TEST_CHILD").is_some()
+        {
             return;
         }
         use std::fs::OpenOptions;
@@ -275,8 +286,7 @@ impl AppState {
                         crate::state::drawer::DrawerSide::Right => cx < mx + mw - drawer_w,
                         crate::state::drawer::DrawerSide::Left => cx > mx + drawer_w,
                     };
-                    if clicked_outside {
-                        flag.store(false, Ordering::SeqCst);
+                    if clicked_outside && flag.swap(false, Ordering::SeqCst) {
                         let _ = ipc_tx.send(IpcCommand::DrawerUnfocus);
                         return;
                     }
@@ -290,7 +300,8 @@ impl AppState {
         if self.domain.drawer.surface_mode != SurfaceMode::Drawer {
             return;
         }
-        if focused && self.domain.drawer.compact {
+        let expanding = focused && self.domain.drawer.compact;
+        if expanding {
             self.domain.drawer.compact = false;
             self.sync_drawer_size();
         }
@@ -300,16 +311,20 @@ impl AppState {
             self.domain.drawer.drawer_focused = false;
         }
         if let Some(ref layer) = self.runtime.wl.layer_surface {
-            layer.set_keyboard_interactivity(if focused {
-                KeyboardInteractivity::Exclusive
-            } else {
-                KeyboardInteractivity::None
-            });
+            // After an outside press the layer is still OnDemand. Renew
+            // its grant with a mode transition on an explicit request.
+            if focused
+                && self.runtime.native_drawer_focus
+                && !expanding
+                && !self.domain.drawer.drawer_focused
+            {
+                layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                layer.commit();
+            }
+            layer.set_keyboard_interactivity(self.drawer_keyboard_mode(focused));
             layer.commit();
         }
-        if focused {
-            self.spawn_drawer_outside_click_watcher();
-        } else {
+        if !focused {
             self.runtime
                 .drawer_watch_active
                 .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -377,8 +392,7 @@ impl AppState {
         self.domain.drawer.mouse_selecting = false;
         self.domain.drawer.clear_output_selection();
         self.domain.drawer.disarm_submit();
-        self.domain.apps.scrollbar_dragging = false;
-        self.domain.apps.scrollbar_hovered = false;
+        self.domain.drawer.scroll_drag = None;
         self.domain.ai.close_popups();
         self.domain.kbd.kbd_menu_open = false;
         self.domain.drawer.menu_open = false;
@@ -388,6 +402,7 @@ impl AppState {
         self.runtime.inspector.set_pointer(None);
         self.runtime.wl.alt_down = false;
         self.runtime.wl.layer_surface = None;
+        self.runtime.wl.drawer_pacing = Default::default();
         let _ = self.runtime.wl.conn.flush();
     }
 
@@ -580,6 +595,15 @@ impl AppState {
         {
             self.update_ime_cursor_rect(ix, iy, iw, ih, self.domain.drawer.scale);
         }
+        // Queue before wgpu commits the buffer. Keep serving events while
+        // the compositor displays it and draw the latest dirty state on frame.
+        let wl = &mut self.runtime.wl;
+        if let Some(layer) = &wl.layer_surface
+            && wl.drawer_pacing.request()
+        {
+            let surface = layer.wl_surface();
+            surface.frame(&wl.qh, FrameCallbackData(surface.clone()));
+        }
         match renderer.render_with_overlay(
             &self.domain.theme.theme,
             &scene.capsules,
@@ -590,6 +614,7 @@ impl AppState {
             &scene.overlay_texts,
         ) {
             Ok(true) => {
+                self.runtime.wl.drawer_pacing.presented(std::time::Instant::now());
                 if let Some(window) = self.runtime.accessibility.as_mut() {
                     let d = &self.domain.drawer;
                     let bounds = neuzot_ui::accessibility::Rect::new(0., 0., d.width.into(), d.height.into());
@@ -640,7 +665,7 @@ fn main() {
         let cmd_args = &args[1..];
         if cmd_args.is_empty() {
             eprintln!(
-                "Usage: rice-shell ipc <drawer toggle|tab ai|tab translate|tab apps|tab term|theme toggle|quit>"
+                "Usage: neuzot-drawer ipc <drawer toggle|tab ai|tab translate|tab apps|tab term|theme toggle|quit>"
             );
             std::process::exit(1);
         }
@@ -654,15 +679,15 @@ fn main() {
     let replace = args.iter().any(|a| a == "--replace");
     if ipc::is_daemon_running() {
         if !replace {
-            eprintln!("rice-shell is already running. Use --replace to restart.");
+            eprintln!("neuzot-drawer is already running. Use --replace to restart.");
             std::process::exit(0);
         }
         if let Err(e) = ipc::request_daemon_quit() {
-            eprintln!("Failed to stop the running rice-shell: {e}");
+            eprintln!("Failed to stop the running neuzot-drawer: {e}");
             std::process::exit(1);
         }
         if !ipc::wait_for_daemon_exit(Duration::from_secs(2)) {
-            eprintln!("Timed out waiting for the running rice-shell to exit.");
+            eprintln!("Timed out waiting for the running neuzot-drawer to exit.");
             std::process::exit(1);
         }
     }
@@ -710,9 +735,9 @@ fn run_daemon() {
     let cursor_shape_manager = CursorShapeManager::bind(&globals, &qh).ok();
     let text_input_manager: Option<ZwpTextInputManagerV3> = globals.bind(&qh, 1..=1, ()).ok();
 
+    let (volume_tx, volume_rx) = channel::channel();
     let (hub_tx, hub_rx) = channel::channel::<state::keyhub::Reply>();
     let (ai_tx, ai_rx) = channel::channel::<AiEvent>();
-    let (im_tx, im_rx) = channel::channel::<String>();
 
     let (ipc_tx, ipc_rx) = channel::channel::<IpcCommand>();
     let (store_tx, store_rx) = channel::channel::<StoreEvent>();
@@ -769,7 +794,7 @@ fn run_daemon() {
                 .with_view_mode(app_config.apps.view_mode.into())
         },
         hub: Default::default(),
-        kbd: KbdState::new(load_kbd_keymap(), String::new()),
+        kbd: KbdState::new(load_kbd_keymap()),
         locus: LocusState::new(),
         control: ControlState::new(),
     };
@@ -783,6 +808,7 @@ fn run_daemon() {
         conn: conn.clone(),
         qh,
         layer_surface: None,
+        drawer_pacing: Default::default(),
         pointer: None,
         cursor_shape_manager,
         cursor_shape_device: None,
@@ -809,10 +835,14 @@ fn run_daemon() {
             accessibility: None,
             inspector: Default::default(),
             renderer: None,
-            osd: osd::VolumeOsd::new(),
+            osd: osd::VolumeOsd::new(services::volume::Worker::spawn(volume_tx)),
             locus_surface: locus_controller::LocusSurface::new(),
             wl,
             pending_drawer_close: false,
+            native_drawer_focus: mango_ipc::query_comp_json("status").is_some_and(|status| {
+                status["native_drawer_focus"] == true
+                    && std::env::var("WAYLAND_DISPLAY").is_ok_and(|name| status["socket"] == name)
+            }),
             drawer_watch_active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             hub_tx,
             ai_tx,
@@ -869,12 +899,10 @@ fn run_daemon() {
                     }
                     MangoEvent::TagsUpdated {
                         active_tag,
-                        tag_counts,
                         layout,
                     } => {
                         let prev_tag = state.domain.mango.active_tag;
                         state.domain.mango.active_tag = active_tag;
-                        state.domain.mango.tag_counts = tag_counts;
                         state.domain.mango.layout = layout;
                         if prev_tag != active_tag
                             && let Some(sp) = state.domain.locus.space_for_tag(active_tag)
@@ -894,15 +922,18 @@ fn run_daemon() {
                             state.domain.drawer.dirty = true;
                         }
                     }
-                    MangoEvent::FocusUpdated { title } => {
-                        state.domain.mango.focused_title = title;
-                    }
                 }
             }
         })
         .expect("Failed to insert mango_rx");
 
-    cheatsheet::spawn_im_watcher(im_tx);
+    loop_handle
+        .insert_source(volume_rx, |event, _, state| {
+            if let channel::Event::Msg(update) = event {
+                state.show_volume(update);
+            }
+        })
+        .expect("Failed to insert volume_rx");
     loop_handle
         .insert_source(term_rx, |event, _, state| {
             if let channel::Event::Msg(term_event) = event {
@@ -923,20 +954,6 @@ fn run_daemon() {
             }
         })
         .expect("Failed to insert term_rx");
-    loop_handle
-        .insert_source(im_rx, |event, _, state| {
-            if let channel::Event::Msg(im) = event {
-                state.domain.kbd.hangul = im == "hangul";
-                state.domain.kbd.active_im = im;
-                if state.domain.drawer.surface_mode == SurfaceMode::Drawer
-                    && state.domain.drawer.active_tab == TabId::Term
-                {
-                    state.domain.drawer.dirty = true;
-                }
-            }
-        })
-        .expect("Failed to insert im_rx");
-
     loop_handle
         .insert_source(store_rx, |event, _, state| {
             if let channel::Event::Msg(ev) = event {
@@ -1126,12 +1143,16 @@ fn run_daemon() {
         ]
         .iter()
         .any(|(dirty, r)| *dirty && r.as_ref().is_some_and(|r| r.needs_frame_retry()));
+        let frame_wait = state.runtime.wl.drawer_pacing.remaining(std::time::Instant::now());
         let timeout = dispatch_timeout(
-            was_animating || was_osd_animating,
+            (was_animating && frame_wait.is_none()) || was_osd_animating,
             retry_frame,
             state.domain.drawer.surface_mode != SurfaceMode::None || state.domain.locus.is_open,
             state.runtime.osd.remaining_timeout(),
-        );
+        )
+        .into_iter()
+        .chain(frame_wait.filter(|_| state.domain.drawer.dirty || was_animating))
+        .min();
         if let Err(err) = event_loop.dispatch(timeout, &mut state) {
             if is_disconnect(&err) {
                 break;
@@ -1203,7 +1224,10 @@ fn run_daemon() {
             }
         }
         was_osd_animating = state.runtime.osd.step(&state.runtime.wl.conn);
-        if state.domain.drawer.dirty {
+        // Configure events still draw the new size immediately.
+        if state.domain.drawer.dirty
+            && state.runtime.wl.drawer_pacing.remaining(std::time::Instant::now()).is_none()
+        {
             state.update_layout_and_draw();
         }
         if state.runtime.locus_surface.dirty {

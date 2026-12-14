@@ -53,7 +53,7 @@ pub(super) fn load_desktop_apps_from_roots(roots: &[PathBuf]) -> Vec<AppEntry> {
             if !seen_ids.insert(file_id) {
                 continue;
             }
-            if let Some(app) = parse_desktop_file(&p, root) {
+            if let Some(app) = parse_desktop_file(&p) {
                 apps.push(app);
             }
         }
@@ -63,7 +63,7 @@ pub(super) fn load_desktop_apps_from_roots(roots: &[PathBuf]) -> Vec<AppEntry> {
     apps
 }
 
-fn parse_desktop_file(path: &Path, source_root: &Path) -> Option<AppEntry> {
+fn parse_desktop_file(path: &Path) -> Option<AppEntry> {
     let content = fs::read_to_string(path).ok()?;
     let mut in_desktop_entry = false;
     let mut name = None;
@@ -174,7 +174,6 @@ fn parse_desktop_file(path: &Path, source_root: &Path) -> Option<AppEntry> {
     Some(AppEntry {
         id,
         desktop_file: path.to_path_buf(),
-        source_root: source_root.to_path_buf(),
         name,
         local_name,
         generic_name,

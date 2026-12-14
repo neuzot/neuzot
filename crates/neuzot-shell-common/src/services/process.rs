@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::os::fd::OwnedFd as StdOwnedFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicU32, Ordering},
@@ -14,6 +14,66 @@ use std::sync::{
 use std::thread;
 
 use crate::paths;
+
+/// Launch without blocking the UI. Only collect children that were explicitly
+/// handed over, never a PTY or a provider whose caller owns its exit status.
+pub fn launch_detached(command: &mut Command) -> std::io::Result<()> {
+    static REAPER: OnceLock<mpsc::Sender<Child>> = OnceLock::new();
+    let tx = REAPER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || reap_children(rx));
+        tx
+    });
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    tx.send(child).map_err(|_| std::io::Error::other("child collector stopped"))
+}
+
+fn reap_children(rx: mpsc::Receiver<Child>) {
+    use std::time::Duration;
+    let mut pending = Vec::new();
+    while let Ok(first) = rx.recv() {
+        pending.push(first);
+        loop {
+            pending.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+            if pending.is_empty() {
+                break;
+            }
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(child) => pending.push(child),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    for mut child in pending {
+                        let _ = child.wait();
+                    }
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn detached_children_are_reaped_without_consuming_unrelated_exit_status() {
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || reap_children(rx));
+    let mut owned = Command::new("false").spawn().unwrap();
+    let mut ids = Vec::new();
+    for _ in 0..12 {
+        let child = Command::new("true").spawn().unwrap();
+        ids.push(child.id());
+        tx.send(child).unwrap();
+    }
+    drop(tx);
+    worker.join().unwrap();
+    assert_eq!(owned.wait().unwrap().code(), Some(1));
+    for id in ids {
+        assert!(!Path::new(&format!("/proc/{id}")).exists());
+    }
+}
 
 /// Declarative subprocess invocation built by service providers (`AiBackend`, `TranslateProvider`).
 #[derive(Debug, Clone, PartialEq, Eq)]

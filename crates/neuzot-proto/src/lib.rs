@@ -1,4 +1,5 @@
 pub mod browser;
+pub mod drawer;
 use serde::{Deserialize, Serialize};
 
 pub const BUS_STORE: &str = "org.neuzot.Store";

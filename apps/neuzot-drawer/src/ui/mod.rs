@@ -50,6 +50,7 @@ impl HitBox {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClickAction {
+    ScrollBar(crate::state::scrollbar::ScrollBar),
     SelectTab(usize),
     ToggleTheme,
     ToggleDrawerSide,
@@ -601,31 +602,33 @@ impl<'a> UiFrame<'a> {
         self.hitbox_px(x, y, size, size, action);
     }
 
-    /// Draws a minimal pill-shaped scroll indicator when content exceeds the viewport.
+    /// Keep a generous pointer target around the slim visual track.
     pub fn scroll_indicator(
         &mut self,
         x: f32,
         y: f32,
         h: f32,
-        total_items: usize,
-        visible_items: usize,
-        offset: usize,
+        bar: crate::state::scrollbar::ScrollBar,
     ) {
-        if total_items <= visible_items || visible_items == 0 || h < 24.0 * self.scale {
+        if bar.max == 0 || h < 24.0 * self.scale {
             return;
         }
-        let bar_w = (4.0 * self.scale).max(3.0);
+        let hovered = matches!(self.hovered, Some(ClickAction::ScrollBar(b)) if b.target == bar.target);
+        let bar_w = (if hovered { 6.0 } else { 4.0 }) * self.scale;
         let pad = 6.0 * self.scale;
-        let track_h = (h - pad * 2.0).max(16.0 * self.scale);
-        let ratio = (visible_items as f32 / total_items as f32).clamp(0.12, 1.0);
-        let thumb_h = (track_h * ratio).max(18.0 * self.scale);
-        let max_scroll = total_items.saturating_sub(visible_items).max(1);
-        let progress = (offset.min(max_scroll) as f32) / (max_scroll as f32);
-        let thumb_y = y + pad + (track_h - thumb_h) * progress;
+        let inset = pad.min(h * 0.08);
+        let track_h = h - inset * 2.0;
+        let (top, height) = bar.thumb(track_h / self.scale);
+        let thumb_h = height * self.scale;
+        let thumb_y = y + inset + top * self.scale;
+        self.hitbox_px(
+            x - 15.0 * self.scale, y + inset, 15.0 * self.scale, track_h,
+            ClickAction::ScrollBar(bar),
+        );
 
         // Subtle track
         self.capsules.push(CapsuleInstance {
-            rect: [x - bar_w - pad, y + pad, bar_w, track_h],
+            rect: [x - bar_w - pad, y + inset, bar_w, track_h],
             params: [bar_w * 0.5, 0.0, 0.0, 0.0],
             bg_color: [
                 self.theme.hairline_border[0],
@@ -645,7 +648,7 @@ impl<'a> UiFrame<'a> {
                 self.theme.accent[0],
                 self.theme.accent[1],
                 self.theme.accent[2],
-                0.55,
+                if hovered { 0.88 } else { 0.55 },
             ],
             border_color: [0.0, 0.0, 0.0, 0.0],
             accent_color: self.theme.accent,

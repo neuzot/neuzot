@@ -1,7 +1,7 @@
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::env;
 use neuzot_shell_common::drawer_socket::{endpoint, SocketGuard};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -295,36 +295,36 @@ pub fn wait_for_daemon_exit(timeout: Duration) -> bool {
 
 const MAX_IPC_LINE_BYTES: u64 = 4096;
 
+fn read_command(input: impl Read) -> Option<ParsedIpcLine> {
+    let mut line = String::new();
+    BufReader::new(input).take(MAX_IPC_LINE_BYTES).read_line(&mut line).ok()?;
+    // Never turn a truncated request into a different, valid action.
+    if !line.ends_with('\n') {
+        return None;
+    }
+    parse_ipc_line(&line)
+}
+
 pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
     let (listener, guard) = endpoint().bind().map_err(|e| format!("Cannot bind neuzot-drawer IPC socket: {e}"))?;
 
     thread::spawn(move || {
-        for mut accepted in listener.incoming().flatten() {
-            if !peer_is_owner(&accepted) {
-                let _ = accepted.write_all(b"denied\n");
+        for mut stream in listener.incoming().flatten() {
+            if !peer_is_owner(&stream) {
+                let _ = stream.write_all(b"denied\n");
                 continue;
             }
-            let Ok(mut stream) = accepted.try_clone() else {
-                continue;
-            };
-            let Ok(reader_stream) = accepted.try_clone() else {
-                continue;
-            };
             let tx = tx.clone();
-            thread::spawn(move || {
-                let _ = reader_stream.set_read_timeout(Some(Duration::from_millis(500)));
+            if let Err(error) = thread::Builder::new().spawn(move || {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                 let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-                let mut reader = BufReader::new(reader_stream).take(MAX_IPC_LINE_BYTES);
-                let mut line = String::new();
-                if reader.read_line(&mut line).is_ok()
-                    && let Some(parsed) = parse_ipc_line(&line)
-                {
-                    match parsed {
-                        ParsedIpcLine::TranslatePopup | ParsedIpcLine::TranslateCursor | ParsedIpcLine::TranslatePopupClose => {
-                            if let Err(err) = forward_popup(parsed) {
-                                eprintln!("popup launch failed: {err}");
-                            }
+                let Some(parsed) = read_command(&stream) else { return };
+                match parsed {
+                    ParsedIpcLine::TranslatePopup | ParsedIpcLine::TranslateCursor | ParsedIpcLine::TranslatePopupClose => {
+                        if let Err(err) = forward_popup(parsed) {
+                            eprintln!("popup launch failed: {err}");
                         }
+                    }
                     ParsedIpcLine::QueryGestureTarget(at) => {
                         if let Some(target) = query_ipc(&tx, |reply| IpcCommand::GestureTarget(at, reply)) {
                             let _ = writeln!(stream, "{target}");
@@ -476,8 +476,9 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
                         let _ = stream.write_all(b"ok\n");
                     }
                 }
+            }) {
+                eprintln!("Could not start a drawer IPC handler: {error}");
             }
-            });
         }
     });
     Ok(guard)
@@ -495,7 +496,6 @@ fn read_reply(stream: UnixStream) -> Result<String, String> {
 
 // Once connected, a missing reply may mean the drawer already acted.
 fn request_reply(line: &str) -> Result<Option<String>, String> {
-    use std::io::ErrorKind;
     let mut stream = match endpoint().connect() {
         Ok(stream) => stream,
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(None),
@@ -511,11 +511,15 @@ fn request_reply(line: &str) -> Result<Option<String>, String> {
 fn request_drawer_state(
     mut request: impl FnMut(&str) -> Result<Option<String>, String>,
 ) -> Result<String, String> {
-    match request("drawer state")? {
-        None => Ok("closed".into()),
+    let state = match request("drawer state")? {
+        None => return Ok("closed".into()),
         Some(state) if state == "busy" => request("drawer state")?
-            .ok_or_else(|| "drawer disconnected during state query".into()),
-        Some(state) => Ok(state),
+            .ok_or("drawer disconnected during state query")?,
+        Some(state) => state,
+    };
+    match state.as_str() {
+        "open" | "closed" | "focused" | "busy" => Ok(state),
+        _ => Err("invalid drawer state".into()),
     }
 }
 
@@ -544,6 +548,9 @@ fn forward_popup(cmd: ParsedIpcLine) -> Result<(), String> {
 
 pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
     let msg_body = args.join(" ");
+    if msg_body.len() >= MAX_IPC_LINE_BYTES as usize || msg_body.contains('\n') {
+        return Err("invalid drawer command length or separator".into());
+    }
     match parse_ipc_line(&msg_body).ok_or("invalid drawer command")? {
         ParsedIpcLine::QueryTextPty(_) => return Err("socket only".into()),
         ParsedIpcLine::QueryGestureTarget(_) => {
@@ -575,13 +582,23 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
             return Ok(());
         }
         ParsedIpcLine::QuerySmartWidthCycle => {
-            if should_pass(request_reply("smart-width-cycle")?.as_deref(), "handled")? {
-                Command::new(paths::bin_tool("smart-fullscreen-or-center")).spawn().map_err(|e| e.to_string())?;
-            }
-            return Ok(());
+            // Super+A cycles drawer widths only. Full screen has its own binding.
+            return match request_reply("smart-width-cycle")?.as_deref() {
+                None | Some("handled" | "pass") => Ok(()),
+                _ => Err("unexpected drawer reply".into()),
+            };
         }
         ParsedIpcLine::QuerySmartWidthAdjust(delta) => {
             if should_pass(request_reply(&format!("smart-width-adjust {delta}"))?.as_deref(), "handled")? {
+                if crate::mango_ipc::is_neuzot_comp_available() {
+                    let command = format!("resize-focused width {delta}");
+                    return match crate::mango_ipc::send_comp_ipc(&command).as_deref() {
+                        Some("ok") => Ok(()),
+                        Some(reply) if serde_json::from_str::<serde_json::Value>(reply)
+                            .is_ok_and(|value| value["ok"] == false) => Err("Compositor rejected window resize".into()),
+                        _ => Err("Window resize was not confirmed by neuzot-comp".into()),
+                    };
+                }
                 Command::new(paths::mango_script("smart_window_adjust.sh"))
                     .arg(if delta < 0 { "left" } else { "right" })
                     .spawn().map_err(|e| e.to_string())?;
@@ -596,7 +613,7 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
     let sock = endpoint();
     let mut stream = match sock.connect() {
         Ok(s) => s,
-        Err(_) => {
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
             let exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("neuzot-drawer"));
             Command::new(&exe)
                 .stdin(Stdio::null())
@@ -615,7 +632,9 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
             }
             connected.ok_or_else(|| format!("Timed out waiting for {}", sock.path().display()))?
         }
+        Err(e) => return Err(format!("Cannot reach neuzot-drawer: {e}")),
     };
+    stream.set_write_timeout(Some(Duration::from_millis(500))).map_err(|e| e.to_string())?;
     let msg = format!("{msg_body}\n");
     stream
         .write_all(msg.as_bytes())
@@ -626,6 +645,14 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncated_commands_never_trigger_an_action() {
+        assert!(read_command("quit".as_bytes()).is_none());
+        let padded = format!("quit{:4092}\n", "");
+        assert!(read_command(padded.as_bytes()).is_none());
+        assert!(matches!(read_command("quit\n".as_bytes()), Some(ParsedIpcLine::Quit)));
+    }
 
     #[test]
     fn delayed_drawer_state_does_not_consume_the_next_reply() {
@@ -667,6 +694,16 @@ mod tests {
         }).is_err());
         assert_eq!(attempts, 1);
         assert!(should_pass(Some("busy"), "closed").is_err());
+    }
+
+    #[test]
+    fn malformed_state_is_never_accepted_or_retried() {
+        for replies in [vec!["foc"], vec!["busy", "ok"]] {
+            let mut replies = replies.into_iter();
+            let result = request_drawer_state(|_| Ok(Some(replies.next().unwrap().into())));
+            assert_eq!(result.unwrap_err(), "invalid drawer state");
+            assert!(replies.next().is_none());
+        }
     }
 
     #[test]

@@ -109,12 +109,9 @@ impl MangoWmAdapter {
     }
 
     fn dispatch(args: &[&str]) {
-        let _ = crate::mango_ipc::mmsg_command()
+        let _ = crate::services::process::launch_detached(crate::mango_ipc::mmsg_command()
             .arg("dispatch")
-            .args(args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+            .args(args));
     }
 }
 

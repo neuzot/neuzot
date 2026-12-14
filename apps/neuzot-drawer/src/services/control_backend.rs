@@ -5,6 +5,7 @@
 //! displays (`wlr-randr`) on a dedicated worker thread so the `calloop`
 //! event loop never stalls.
 
+use super::volume::wpctl;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -150,6 +151,7 @@ pub enum ControlRequest {
 pub enum ControlEvent {
     Sidebar(Vec<NotificationItem>, Option<MediaSnapshot>),
     Snapshot(Box<ControlSnapshot>),
+    Audio(Vec<AudioNode>, Vec<AudioNode>),
     Feedback { message: String, refresh: bool },
 }
 
@@ -173,7 +175,8 @@ impl ControlClientHandle {
 }
 
 fn run_capture(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program)
+    let out = Command::new("timeout")
+        .args(["-k", "0.2s", "2s", program])
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -182,6 +185,29 @@ fn run_capture(program: &str, args: &[&str]) -> Option<String> {
         Some(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         None
+    }
+}
+
+// A volume step should not rescan Bluetooth, displays, media or networks.
+// Only replace the last audio snapshot when the service answers.
+fn update_audio(
+    tx: &channel::Sender<ControlEvent>,
+    command: &[&str],
+    lang: crate::config::UiLanguage,
+) {
+    let changed = wpctl(command).is_some();
+    let status = wpctl(&["status"]);
+    if !changed || status.is_none() {
+        let message = if !changed {
+            lang.pick("오디오 설정 변경 실패", "Audio change failed")
+        } else {
+            lang.pick("오디오 상태 확인 불가", "Audio state unknown")
+        };
+        let _ = tx.send(ControlEvent::Feedback { message: message.into(), refresh: false });
+    }
+    if let Some(raw) = status {
+        let (sinks, sources) = parse_wpctl_status(&raw);
+        let _ = tx.send(ControlEvent::Audio(sinks, sources));
     }
 }
 
@@ -198,10 +224,7 @@ fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender
                 let _ = event_tx.send(ControlEvent::Snapshot(Box::new(snap)));
             }
             ControlRequest::SetDefaultAudio(id) => {
-                let ok = Command::new("wpctl")
-                    .args(["set-default", &id.to_string()])
-                    .status()
-                    .is_ok_and(|s| s.success());
+                let ok = wpctl(&["set-default", &id.to_string()]).is_some();
                 let _ = event_tx.send(ControlEvent::Feedback {
                     message: if ok {
                         format!("{} (#{id})", lang.pick("기본 오디오 장치 변경", "Default audio device changed"))
@@ -217,18 +240,10 @@ fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender
                 } else {
                     format!("{}%-", -delta_pct)
                 };
-                let _ = Command::new("wpctl")
-                    .args(["set-volume", "-l", "1.25", &id.to_string(), &step])
-                    .status();
-                let snap = collect_snapshot();
-                let _ = event_tx.send(ControlEvent::Snapshot(Box::new(snap)));
+                update_audio(&event_tx, &["set-volume", "-l", "1.25", &id.to_string(), &step], lang);
             }
             ControlRequest::ToggleAudioMute(id) => {
-                let _ = Command::new("wpctl")
-                    .args(["set-mute", &id.to_string(), "toggle"])
-                    .status();
-                let snap = collect_snapshot();
-                let _ = event_tx.send(ControlEvent::Snapshot(Box::new(snap)));
+                update_audio(&event_tx, &["set-mute", &id.to_string(), "toggle"], lang);
             }
             ControlRequest::ToggleWifiRadio(enable) => {
                 let arg = if enable { "on" } else { "off" };
@@ -430,7 +445,7 @@ fn probe_media() -> Option<MediaSnapshot> {
 }
 
 fn collect_snapshot() -> ControlSnapshot {
-    let (sinks, sources) = run_capture("wpctl", &["status"])
+    let (sinks, sources) = wpctl(&["status"])
         .map(|raw| parse_wpctl_status(&raw))
         .unwrap_or_default();
 

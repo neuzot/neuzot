@@ -1,6 +1,4 @@
 use std::fs;
-use zbus::blocking::{Proxy, fdo::DBusProxy};
-use std::time::Duration;
 
 use crate::paths;
 
@@ -517,6 +515,8 @@ pub(crate) fn binding_label(raw: &str, lang: crate::config::UiLanguage) -> Strin
         ("focus-dir", _) => humanize_action("focusdir", arg, lang),
         ("focus", "prev" | "next") => humanize_action("focusstack", arg, lang),
         ("move-tile", _) => humanize_action("move_client", arg, lang),
+        ("resize-focused", "height 50") => lang.pick("창 높이 확대", "Increase height").into(),
+        ("resize-focused", "height -50") => lang.pick("창 높이 축소", "Decrease height").into(),
         ("close", "") => humanize_action("killclient", "", lang),
         ("toggle-floating", "") => humanize_action("togglefloating", "", lang),
         ("toggle-fullscreen", "") => humanize_action("togglefullscreen", "", lang),
@@ -705,7 +705,7 @@ fn humanize_spawn(full_arg: &str, short_arg: &str, lang: crate::config::UiLangua
         return lang.pick("터미널 열기 (사이드)", "Open side terminal").to_string();
     }
     if full_arg.contains("smart-fullscreen-or-center") {
-        return lang.pick("센터 승격 / 전체화면", "Center or maximize").to_string();
+        return lang.pick("센터 승격 / 전체화면", "Center or toggle full screen").to_string();
     }
     if full_arg.contains("voice-stt") {
         return lang.pick("음성 받아쓰기 토글", "Toggle voice input").to_string();
@@ -740,73 +740,23 @@ fn humanize_spawn(full_arg: &str, short_arg: &str, lang: crate::config::UiLangua
     if lang == crate::config::UiLanguage::En { format!("Run: {short_arg}") } else { format!("실행: {short_arg}") }
 }
 
-type ImSender = smithay_client_toolkit::reexports::calloop::channel::Sender<String>;
-
-fn watch_im(tx: &ImSender) -> zbus::Result<()> {
-    let conn = zbus::blocking::connection::Builder::session()?
-        .method_timeout(Duration::from_secs(2))
-        .build()?;
-    let bus = DBusProxy::new(&conn)?;
-    let controller = Proxy::new(
-        &conn,
-        "org.fcitx.Fcitx5",
-        "/controller",
-        "org.fcitx.Fcitx.Controller1",
-    )?;
-    // Fcitx's tray item can use a separate connection from its controller.
-    let rule = zbus::MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .interface("org.kde.StatusNotifierItem")?
-        .path("/StatusNotifierItem")?
-        .member("NewIcon")?
-        .build();
-    let signals = zbus::blocking::MessageIterator::for_match_rule(rule, &conn, Some(32))?;
-    let mut last = String::new();
-    let mut refresh = || -> zbus::Result<bool> {
-        let im: String = controller.call("CurrentInputMethod", &())?;
-        if !im.is_empty() && im != last {
-            last = im;
-            return Ok(tx.send(last.clone()).is_ok());
-        }
-        Ok(true)
-    };
-    if !refresh()? {
-        return Ok(());
-    }
-    let mut tray = None;
-    for message in signals {
-        let message = message?;
-        let header = message.header();
-        let Some(sender) = header.sender() else { continue };
-        if tray.as_ref() != Some(sender) {
-            let Ok(pid) = bus.get_connection_unix_process_id(sender.clone().into()) else {
-                continue;
-            };
-            if pid != bus.get_connection_unix_process_id(controller.destination().clone())? {
-                continue;
-            }
-            tray = Some(sender.to_owned());
-        }
-        if !refresh()? {
-            return Ok(());
-        }
-    }
-    Err(zbus::Error::Failure("session bus disconnected".into()))
-}
-
-pub fn spawn_im_watcher(tx: ImSender) {
-    std::thread::spawn(move || {
-        while watch_im(&tx).is_err() {
-            std::thread::sleep(Duration::from_secs(2));
-        }
-    });
-}
-
-
 #[cfg(test)]
 mod language_tests {
     use super::*;
     use crate::config::UiLanguage::{En, Ko};
+
+    #[test]
+    fn generated_window_controls_follow_the_selected_language() {
+        for (action, ko, en) in [
+            ("resize-focused height 50", "창 높이 확대", "Increase height"),
+            ("resize-focused height -50", "창 높이 축소", "Decrease height"),
+            ("spawn neuzot-drawer ipc smart-width-cycle", "드로어 너비 순환", "Cycle drawer width"),
+        ] {
+            assert_eq!(binding_label(action, Ko), ko);
+            assert_eq!(binding_label(action, En), en);
+        }
+        assert_eq!(binding_label("resize-focused height 75", Ko), "resize-focused height 75");
+    }
 
     #[test]
     fn only_generated_descriptions_and_ranges_follow_language() {

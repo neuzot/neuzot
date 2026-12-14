@@ -35,11 +35,6 @@ pub struct AppsState {
     pub selected: usize,
     pub scroll: usize,
     pub follow_selected: bool,
-    pub scrollbar_rect: Option<[f32; 4]>,
-    pub scrollbar_max_scroll: usize,
-    pub scrollbar_step: usize,
-    pub scrollbar_dragging: bool,
-    pub scrollbar_hovered: bool,
     pub view_mode: AppsViewMode,
     pub last_grid_cols: usize,
     pub input: rice_input::InputBuffer,
@@ -87,11 +82,6 @@ impl AppsState {
             selected: 0,
             scroll: 0,
             follow_selected: true,
-            scrollbar_rect: None,
-            scrollbar_max_scroll: 0,
-            scrollbar_step: 1,
-            scrollbar_dragging: false,
-            scrollbar_hovered: false,
             view_mode: AppsViewMode::List,
             last_grid_cols: 4,
             input: rice_input::InputBuffer::new(),
@@ -126,34 +116,12 @@ impl AppsState {
             AppsViewMode::Grid => AppsViewMode::List,
         };
         self.follow_selected = true;
-        self.scrollbar_dragging = false;
     }
 
     pub fn reset_selection(&mut self) {
         self.selected = 0;
         self.scroll = 0;
         self.follow_selected = true;
-        self.scrollbar_dragging = false;
-    }
-
-    pub fn set_scroll_from_pointer_y(&mut self, py_phys: f32) -> bool {
-        let Some([_, sy, _, sh]) = self.scrollbar_rect else {
-            return false;
-        };
-        if sh <= 1.0 || self.scrollbar_max_scroll == 0 {
-            return false;
-        }
-        let t = ((py_phys - sy) / sh).clamp(0.0, 1.0);
-        let step = self.scrollbar_step.max(1);
-        let max_steps = self.scrollbar_max_scroll / step;
-        let next = ((t * (max_steps as f32)).round() as usize).min(max_steps) * step;
-        self.follow_selected = false;
-        if next != self.scroll {
-            self.scroll = next;
-            true
-        } else {
-            false
-        }
     }
 
     pub fn filtered(&self, preedit: &str) -> Vec<(usize, &AppEntry)> {
@@ -609,7 +577,6 @@ mod tests {
         AppEntry {
             id: name.to_lowercase().replace(' ', "-"),
             desktop_file: std::path::PathBuf::from(format!("/tmp/{name}.desktop")),
-            source_root: std::path::PathBuf::from("/tmp"),
             name: name.into(),
             local_name: local_name.into(),
             generic_name: generic_name.into(),

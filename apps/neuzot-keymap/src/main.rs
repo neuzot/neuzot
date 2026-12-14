@@ -519,6 +519,14 @@ fn map_binding_to_comp_action(dispatcher: &str, arg: &str) -> Option<String> {
             .filter(|n| (1..=9).contains(n))
             .map(|n| format!("move-ws {n}")),
         "spawn" if !a.is_empty() => Some(format!("spawn {a}")),
+        // The shared keymap also generates Mango bindings. Only Neuzot can
+        // handle these height shortcuts directly in the compositor.
+        "spawn_shell" if a == "$HOME/.config/mango/scripts/smart_window_adjust.sh up" => {
+            Some("resize-focused height 50".into())
+        }
+        "spawn_shell" if a == "$HOME/.config/mango/scripts/smart_window_adjust.sh down" => {
+            Some("resize-focused height -50".into())
+        }
         "spawn_shell" if !a.is_empty() => Some(format!("spawn {a}")),
         _ => None,
     }
@@ -1075,5 +1083,8 @@ dispatcher = "tagtoleft"
             Some("spawn echo hello")
         );
         assert!(json.contains("WheelUp") && json.contains("WheelDown"));
+        assert!(json.contains("\"key\": \"Up\", \"action\": \"resize-focused height 50\""));
+        assert!(json.contains("\"key\": \"Down\", \"action\": \"resize-focused height -50\""));
+        assert!(!json.contains("smart_window_adjust.sh"));
     }
 }

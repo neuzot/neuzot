@@ -92,7 +92,6 @@ impl PopoverItem {
         self
     }
 
-    #[allow(dead_code)]
     pub fn icon(mut self, icon: &'static str) -> Self {
         self.icon = Some(icon);
         self
