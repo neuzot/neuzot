@@ -18,7 +18,22 @@ use crate::paths;
 /// Launch without blocking the UI. Only collect children that were explicitly
 /// handed over, never a PTY or a provider whose caller owns its exit status.
 pub fn launch_detached(command: &mut Command) -> std::io::Result<()> {
-    static REAPER: OnceLock<mpsc::Sender<Child>> = OnceLock::new();
+    launch_detached_with_status(command, |_| {})
+}
+
+struct DetachedChild {
+    child: Child,
+    done: Option<Box<dyn FnOnce(bool) + Send>>,
+}
+
+/// Some launchers (including xdg-open) stay alive as long as the application.
+/// Report their exit without tying up an I/O worker. The callback runs on the
+/// shared collector and must not block.
+pub fn launch_detached_with_status(
+    command: &mut Command,
+    done: impl FnOnce(bool) + Send + 'static,
+) -> std::io::Result<()> {
+    static REAPER: OnceLock<mpsc::Sender<DetachedChild>> = OnceLock::new();
     let tx = REAPER.get_or_init(|| {
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || reap_children(rx));
@@ -29,16 +44,25 @@ pub fn launch_detached(command: &mut Command) -> std::io::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
-    tx.send(child).map_err(|_| std::io::Error::other("child collector stopped"))
+    tx.send(DetachedChild { child, done: Some(Box::new(done)) })
+        .map_err(|_| std::io::Error::other("child collector stopped"))
 }
 
-fn reap_children(rx: mpsc::Receiver<Child>) {
+fn reap_children(rx: mpsc::Receiver<DetachedChild>) {
     use std::time::Duration;
     let mut pending = Vec::new();
     while let Ok(first) = rx.recv() {
         pending.push(first);
         loop {
-            pending.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+            pending.retain_mut(|job| match job.child.try_wait() {
+                Ok(None) => true,
+                result => {
+                    if let Some(done) = job.done.take() {
+                        done(matches!(result, Ok(Some(status)) if status.success()));
+                    }
+                    false
+                }
+            });
             if pending.is_empty() {
                 break;
             }
@@ -46,8 +70,11 @@ fn reap_children(rx: mpsc::Receiver<Child>) {
                 Ok(child) => pending.push(child),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    for mut child in pending {
-                        let _ = child.wait();
+                    for mut job in pending {
+                        let ok = job.child.wait().is_ok_and(|status| status.success());
+                        if let Some(done) = job.done {
+                            done(ok);
+                        }
                     }
                     return;
                 }
@@ -65,13 +92,25 @@ fn detached_children_are_reaped_without_consuming_unrelated_exit_status() {
     for _ in 0..12 {
         let child = Command::new("true").spawn().unwrap();
         ids.push(child.id());
-        tx.send(child).unwrap();
+        tx.send(DetachedChild { child, done: None }).unwrap();
     }
     drop(tx);
     worker.join().unwrap();
     assert_eq!(owned.wait().unwrap().code(), Some(1));
     for id in ids {
         assert!(!Path::new(&format!("/proc/{id}")).exists());
+    }
+}
+
+#[test]
+fn detached_launch_reports_success_and_late_failure() {
+    let (tx, rx) = mpsc::channel();
+    for (program, expected) in [("false", false), ("true", true)] {
+        let tx = tx.clone();
+        launch_detached_with_status(&mut Command::new(program), move |ok| {
+            let _ = tx.send(ok);
+        }).unwrap();
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap(), expected);
     }
 }
 
@@ -290,23 +329,28 @@ const WL_COPY_TEXT_ARGS: [&str; 2] = ["--type", "text/plain;charset=utf-8"];
 /// call while it owns the selection, so never block the Wayland event loop on
 /// it. Errors are intentionally ignored (best effort, same as before).
 pub fn copy_to_clipboard(text: &str) {
-    let text = text.to_string();
+    copy_to_clipboard_with_status(text.to_string(), |_| {});
+}
+
+/// Report successful publication to Wayland. An internal clipboard entry
+/// alone does not make the selection available to other applications.
+pub fn copy_to_clipboard_with_status(text: String, done: impl FnOnce(bool) + Send + 'static) {
     thread::spawn(move || {
         // Keep Neuzot's internal clipboard in sync, but always publish through
         // the Wayland clipboard so external apps (for example Firefox) see it.
         let _ = set_neuzot_clipboard(&text);
-        if let Ok(mut child) = Command::new("wl-copy")
+        let Ok(mut child) = Command::new("wl-copy")
             .args(WL_COPY_TEXT_ARGS)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(text.as_bytes());
-            }
-            let _ = child.wait();
-        }
+            .spawn() else {
+            done(false);
+            return;
+        };
+        let wrote = child.stdin.take().is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
+        let exited = child.wait().is_ok_and(|status| status.success());
+        done(wrote && exited);
     });
 }
 

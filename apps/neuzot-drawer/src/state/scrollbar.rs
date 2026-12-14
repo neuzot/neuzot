@@ -7,6 +7,7 @@ pub enum ScrollTarget {
     Shortcuts,
     System(SystemSubTab),
     Apps(usize),
+    Files,
     AiHistory,
     AiFeed,
     AiInput { preedit_len: usize },
@@ -94,6 +95,7 @@ impl DomainState {
                 !self.kbd.kbd_menu_open && target == ScrollTarget::System(self.kbd.system_tab)
             }
             TabId::Apps => matches!(target, ScrollTarget::Apps(_)),
+            TabId::Files => self.files.editing.is_none() && target == ScrollTarget::Files,
             TabId::Ai => {
                 self.ai.dashboard_return.is_none()
                     && self.ai.selector.is_none()
@@ -187,6 +189,7 @@ impl DomainState {
                 self.apps.follow_selected = false;
                 self.apps.scroll = offset.saturating_mul(step);
             }
+            ScrollTarget::Files => self.files.page.scroll_to(offset),
             ScrollTarget::AiHistory => self.ai.seek_history(offset, bar.visible),
             ScrollTarget::AiFeed => {
                 self.ai.scroll = bar.max - offset;

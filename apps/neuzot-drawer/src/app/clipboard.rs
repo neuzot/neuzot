@@ -65,6 +65,7 @@ impl Destination {
                 TabId::Term => return terminal.map(Self::Terminal),
                 TabId::Memo => Editor::Memo(state.memo.active_id().map(ToOwned::to_owned)),
                 TabId::Ai => Editor::Drawer(TabId::Ai, state.ai.gen_id),
+                TabId::Files => Editor::Drawer(TabId::Files, state.files.input_epoch),
                 TabId::Translate => Editor::Drawer(TabId::Translate, state.translate.gen_id),
                 tab => Editor::Drawer(tab, 0),
             }

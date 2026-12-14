@@ -1,6 +1,6 @@
 pub use neuzot_shell_common::services::ai_backend::*;
 use crate::state::ai_state::AiAttachment;
-use std::{fs::File,io::Read,path::Path};
+use std::{fs::File,io::Read,os::unix::fs::OpenOptionsExt,path::Path};
 
 /// Reads a selected file for AI prompt attachment:
 /// - UTF-8 text/code files <= 64KB: stores full file text as attachment content.
@@ -14,7 +14,13 @@ pub fn load_file_attachment(path: &Path) -> Result<AiAttachment, String> {
         .unwrap_or("file")
         .to_string();
 
-    let file = File::open(path).map_err(|e| format!("파일 열기 실패 ({label}): {e}"))?;
+    // A path can be replaced by a FIFO after selection. Never wait for its writer.
+    let file = File::options().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path).map_err(|e| format!("파일 열기 실패 ({label}): {e}"))?;
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(crate::config::UiLanguage::current()
+            .pick("일반 파일만 첨부할 수 있습니다", "Only regular files can be attached").into());
+    }
     let mut buf = Vec::new();
     file.take((MAX_TEXT_ATTACHMENT_BYTES + 1) as u64)
         .read_to_end(&mut buf)

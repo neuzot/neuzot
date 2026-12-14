@@ -162,7 +162,7 @@ pub fn command(stage: &str, target: &Path, out: &Path, jobs: usize) -> Result<Co
                 .arg(format!("/opt/bin/{name}"));
         }
     }
-    if matches!(stage, "gui" | "gui-dashboard" | "gui-search" | "gui-memo" | "gui-ai")
+    if matches!(stage, "gui" | "gui-dashboard" | "gui-search" | "gui-memo" | "gui-files" | "gui-ai")
         && let Some(path) = env::split_paths(&env::var_os("PATH").unwrap_or_default())
             .map(|p| p.join("agent-desktop"))
             .find(|p| p.is_file())

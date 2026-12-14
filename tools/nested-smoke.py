@@ -247,6 +247,20 @@ Atspi.event_main()
                 apps_dir.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(entry, apps_dir / entry.name)
                 env["NEUZOT_MEMO_DIR"] = str(Path.home() / "memo-library")
+            if wants("gui-files"):
+                # Trace the exact arguments on this private display, never run
+                # a desktop application or a real shell from a test document.
+                probes = Path.home() / "ai-probes"
+                for name, body in {
+                    "xdg-open": 'test ! -e "$HOME/files-fail" && test "$#" = 1 && printf %s "$1" > "$HOME/files-open"',
+                    "wl-copy": 'test ! -e "$HOME/files-fail" && exec /usr/bin/wl-copy "$@"',
+                    "gio": 'test "$1" != trash || test ! -e "$HOME/files-fail" || exit 1\nexec /usr/bin/gio "$@"',
+                    "files-shell": 'pwd > "$HOME/files-cwd"\nexec cat',
+                }.items():
+                    probe = probes / name
+                    probe.write_text("#!/bin/sh\n" + body + "\n")
+                    probe.chmod(0o755)
+                env["SHELL"] = str(probes / "files-shell")
             if shutil.which("agent-desktop"):
                 start_accessibility()
                 env["DBUS_SESSION_BUS_ADDRESS"] = ax_env["DBUS_SESSION_BUS_ADDRESS"]
@@ -1305,8 +1319,14 @@ Gtk.main()
             assert ipc("status")["layout"] == "floating"
             print("PASS valid and interrupted config reload", flush=True)
 
-        if wants("gui-dashboard", "gui-search", "gui-ai", "gui-memo"):
+        if wants("gui-dashboard", "gui-search", "gui-ai", "gui-memo", "gui-files"):
             gesture("search", "--onlyvisible", "--name", ".", "windowfocus")
+            # The combined run exercises the default dark drawer. Use the
+            # narrowest saved width and the light palette in the focused run.
+            if scope == "gui-files":
+                layout = Path(os.environ["XDG_STATE_HOME"]) / "rice-shell/drawer.state"
+                layout.parent.mkdir(parents=True, exist_ok=True)
+                layout.write_text("20 360 0 light none right\n")
             daemon, ui = start_drawer(comp.with_name("neuzot-drawer"), "codex")
             ui("drawer close")
             ui("tab ai")
@@ -1488,6 +1508,7 @@ Gtk.main()
                 print("SKIP gui-dashboard requires agent-desktop", flush=True)
                 print("SKIP gui-search requires agent-desktop", flush=True)
                 print("SKIP gui-memo requires agent-desktop", flush=True)
+                print("SKIP gui-files requires agent-desktop", flush=True)
             if wants("gui-ai"):
                 gesture("mousemove", "1020", "700", "sleep", "0.15", "click", "1")
                 gesture("type", "--delay", "40", "unsent-draft")
@@ -1619,6 +1640,233 @@ Gtk.main()
                 wait(lambda: any(p.read_text() == "Offline draft" for p in notes.glob("*.md")),
                      "retry without losing draft")
                 print("PASS drawer memo launcher, search, multiline autosave and reopen", flush=True)
+            if ax_env and wants("gui-files"):
+                # Everything, including the trash and the Store database, lives
+                # under this Xvfb run's private HOME. The probes never open an app.
+                library = home / "00-Documents"
+                library.mkdir()
+                (library / "Projects").mkdir()
+                note = library / "Notes & plans.txt"
+                note.write_text("Keep this file\n")
+                (library / ".hidden").write_text("dotfile")
+                (library / "여행 일정과 준비물 · 버스 및 열차 예약 내역.md").write_text("서울\n")
+                for i in range(28):
+                    (library / f"report-{i:02}.csv").write_text("sample,42\n")
+
+                def files_tree(key, tag="files-latest"):
+                    return key in snapshot(tag)
+
+                def files_click(key):
+                    wait(lambda: files_tree(key), "file control " + key)
+                    desktop("click", snapshot("files-click")[key]["ref_id"])
+
+                def files_shot(name):
+                    time.sleep(0.32)
+                    sp.run(["grim", str(screenshots / (name + ".png"))], check=True, timeout=5)
+                    snapshot(name)
+
+                def files_type(value):
+                    gesture("type", "--delay", "32", value)
+
+                ui("tab ai")
+                wait(lambda: files_tree("메시지 입력"), "file attachment draft")
+                gesture("key", "ctrl+a", "BackSpace")
+                files_type("draft for files")
+                ui("tab apps")
+                wait(lambda: files_tree("앱 검색"), "apps before files")
+                gesture("key", "ctrl+Tab")
+                wait(lambda: files_tree("00-Documents"), "cycle from Apps into Files")
+                files_click("열기 · 00-Documents")
+                wait(lambda: files_tree(note.name), "browse a local directory")
+                assert ".hidden" not in snapshot("files-no-hidden")
+                gesture("key", "ctrl+h")
+                wait(lambda: files_tree(".hidden"), "toggle hidden files")
+                files_shot("files-local-ko")
+                files_click(note.name)
+                wait(lambda: "selected" in snapshot("files-selected")[note.name]["states"],
+                     "a single click selects without launching")
+                assert not (home / "files-open").exists()
+                # Real pointer events on the first selected directory row.
+                gesture("mousemove", "1040", "265", "click", "--repeat", "2", "--delay", "95", "1")
+                wait(lambda: files_tree("빈 폴더입니다"), "double-click opens folder")
+                gesture("key", "BackSpace")
+                wait(lambda: files_tree(".hidden"), "backspace returns to parent without a search")
+                gesture("key", "ctrl+h")
+                wait(lambda: not files_tree(".hidden"), "hide dotfiles")
+                gesture("key", "Next")
+                wait(lambda: not files_tree("Projects"), "keyboard scroll through local entries")
+                gesture("key", "Prior")
+                wait(lambda: files_tree("Projects"), "return to start of directory")
+                files_type("notes")
+                wait(lambda: "Projects" not in snapshot("files-filter") and files_tree(note.name),
+                     "filter case-insensitively")
+                files_click("열기")
+                wait(lambda: (home / "files-open").exists() and (home / "files-open").read_text() == str(note),
+                     "default opener receives exactly one absolute path")
+                fail_actions = home / "files-fail"
+                fail_actions.touch()
+                files_click("열기")
+                wait(lambda: files_tree("파일을 열 수 없습니다"), "default application failed after launch")
+                files_click("경로 복사")
+                wait(lambda: files_tree("경로를 복사할 수 없습니다"), "clipboard publish failed")
+                fail_actions.unlink()
+                files_click("경로 복사")
+                wait(lambda: files_tree("경로를 복사했습니다"), "clipboard published")
+                assert sp.check_output(["wl-paste", "--no-newline"], text=True, timeout=3) == str(note)
+                files_click("터미널에서 열기")
+                wait(lambda: (home / "files-cwd").exists() and (home / "files-cwd").read_text().strip() == str(library),
+                     "new PTY starts in file's directory")
+                wait(lambda: files_tree("터미널 화면"), "show new terminal")
+                gesture("key", "ctrl+shift+Tab")
+                wait(lambda: snapshot("files-back").get("파일 검색", {}).get("value") == "notes",
+                     "return from terminal without losing search")
+                files_click("AI에 첨부")
+                wait(lambda: "첨부 제거 · " + note.name in snapshot("files-attachment"), "attach file to AI")
+                assert snapshot("files-draft")["메시지 입력"]["value"] == "draft for files"
+                files_shot("files-attached")
+                ui("tab files")
+                wait(lambda: files_tree(note.name), "return from AI")
+                gesture("key", "Escape")
+                wait(lambda: files_tree("Projects"), "clear file search")
+                # An external change must show up on refresh, with its native
+                # name preserved even though the editor uses replacement text.
+                raw_name = library / os.fsdecode(b"raw-\xff.dat")
+                raw_name.write_bytes(b"raw")
+                gesture("key", "F5")
+                wait(lambda: files_tree("raw-\ufffd.dat"), "refresh after an external change")
+                files_type("raw-")
+                wait(lambda: snapshot("files-raw").get("파일 검색", {}).get("value") == "raw-"
+                     and files_tree("raw-\ufffd.dat"), "filter a non-UTF-8 filename")
+                gesture("key", "F2")
+                wait(lambda: files_tree("이름"), "edit the display name")
+                gesture("key", "Return")
+                wait(lambda: files_tree("파일 검색"), "unchanged rename returns to search")
+                assert raw_name.read_bytes() == b"raw" and not (library / "raw-\ufffd.dat").exists()
+                gesture("key", "Escape")
+                wait(lambda: files_tree("Projects"), "clear raw filename filter")
+                gesture("key", "ctrl+shift+n")
+                wait(lambda: files_tree("이름"), "create folder editor")
+                files_type("work")
+                gesture("key", "Return")
+                folder = library / "work"
+                wait(lambda: folder.is_dir() and files_tree("work"), "create folder")
+                gesture("key", "Return")
+                wait(lambda: files_tree("빈 폴더입니다"), "enter new empty folder")
+                gesture("key", "ctrl+n")
+                wait(lambda: files_tree("이름"), "new file editor")
+                files_type("first.txt")
+                gesture("key", "Return")
+                first = folder / "first.txt"
+                wait(lambda: first.exists() and files_tree(first.name), "create file")
+                (folder / "taken.txt").write_text("original")
+                gesture("key", "F2")
+                wait(lambda: files_tree("이름"), "rename editor")
+                files_type("taken.txt")
+                gesture("key", "Return")
+                wait(lambda: files_tree("이미 있는 이름입니다"), "reject overwrite")
+                assert first.exists() and (folder / "taken.txt").read_text() == "original"
+                assert snapshot("files-duplicate")["이름"]["value"] == "taken.txt"
+                files_shot("files-conflict")
+                gesture("key", "ctrl+a")
+                files_type("renamed.txt")
+                gesture("key", "Return")
+                changed = folder / "renamed.txt"
+                wait(lambda: changed.exists() and not first.exists() and files_tree(changed.name), "retry rename")
+                gesture("key", "Delete")
+                wait(lambda: files_tree("휴지통으로 이동 · renamed.txt"), "confirm before moving to trash")
+                assert "이 파일을 휴지통으로 옮길까요? · renamed.txt" in snapshot("files-trash-target")
+                files_shot("files-trash")
+                gesture("key", "Escape")
+                wait(lambda: files_tree(changed.name), "cancel trash")
+                assert changed.exists()
+                files_click("휴지통으로 이동")
+                fail_actions.touch()
+                files_click("휴지통으로 이동 · renamed.txt")
+                wait(lambda: files_tree("휴지통으로 옮길 수 없습니다"), "trash offline")
+                assert changed.exists()
+                fail_actions.unlink()
+                files_click("휴지통으로 이동 · renamed.txt")
+                wait(lambda: not changed.exists() and files_tree("taken.txt"), "trash confirmed item only")
+                assert (home / ".local/share/Trash/files/renamed.txt").exists()
+                gesture("key", "alt+Up")
+                wait(lambda: files_tree("work"), "go up")
+                files_click("저장소")
+                wait(lambda: files_tree("저장소에 연결할 수 없습니다"), "Store offline")
+                files_shot("files-offline")
+                store = comp.with_name("neuzot-store")
+                sp.run([store, "space", "create", "FilesLab", "Test browsing"], env=ax_env, check=True, timeout=5)
+                sp.run([store, "ingest", folder, "--space", "FilesLab"], env=ax_env, check=True, timeout=5)
+                archive = home / "Archive"
+                archive.mkdir()
+                for i in range(205):
+                    (archive / f"item-{i:03}.log").write_text("entry\n")
+                sp.run([store, "space", "create", "Archive"], env=ax_env, check=True, timeout=5)
+                sp.run([store, "ingest", archive, "--space", "Archive"], env=ax_env, check=True, timeout=12)
+                server_store = launch(store, "serve", env=ax_env)
+                sp.run(["gdbus", "wait", "--session", "--timeout", "5", "org.neuzot.Store"], env=ax_env, check=True)
+                files_click("다시 시도")
+                wait(lambda: files_tree("FilesLab"), "retry Store connection")
+                files_click("열기 · Archive")
+                files_click("더 보기")
+                def archive_loaded():
+                    nodes = snapshot("files-archive")
+                    return ("더 보기" not in nodes and "불러오는 중…" not in nodes and
+                            any(name and name.startswith("item-") for name in nodes))
+                wait(archive_loaded, "expand a space with over 200 objects")
+                files_type("item-204")
+                wait(lambda: files_tree("item-204.log"), "filter all loaded objects")
+                gesture("key", "alt+Up")
+                files_click("열기 · FilesLab")
+                wait(lambda: files_tree("taken.txt"), "list objects in selected Space")
+                assert "이름 변경" not in snapshot("files-object")
+                assert "Inbox" in sp.check_output(["gdbus", "call", "--session", "--dest", "org.neuzot.Store",
+                    "--object-path", "/org/neuzot/Store", "--method", "org.neuzot.Store.GetActiveSpace"],
+                    env=ax_env, text=True, timeout=5)
+                files_shot("files-store")
+                gesture("key", "ctrl+shift+c")
+                wait(lambda: files_tree("경로를 복사했습니다"), "copy the object's real backing path")
+                assert sp.check_output(["wl-paste", "--no-newline"], text=True, timeout=3) == str(folder / "taken.txt")
+                files_type("taken")
+                wait(lambda: snapshot("files-query").get("객체 검색", {}).get("value") == "taken",
+                     "Store search")
+                gesture("key", "Tab")
+                wait(lambda: files_tree("Projects"), "return to local location")
+                files_type("notes")
+                gesture("key", "Tab")
+                wait(lambda: snapshot("files-resumed").get("객체 검색", {}).get("value") == "taken"
+                     and files_tree("taken.txt"), "Store remembers space and filter")
+                gesture("key", "Tab")
+                wait(lambda: files_tree(note.name), "local search still points to the note")
+                # Other suites can leave the workspace sidebar expanded.
+                if "사이드바 열기" in snapshot("files-before-sidebar"):
+                    files_click("사이드바 열기")
+                wait(lambda: files_tree("작업공간"), "workspace sidebar is expanded")
+                prefs = home / "ai-config/rice-shell/ui.json"
+                prefs.parent.mkdir(parents=True, exist_ok=True)
+                previous = json.loads(prefs.read_text()) if prefs.exists() else {}
+                prefs.write_text(json.dumps({**previous, "language": "en"}))
+                wait(lambda: snapshot("files-en").get("Search files", {}).get("value") == "notes", "English filter")
+                assert "Workspaces" in snapshot("files-sidebar-en")
+                files_shot("files-narrow-en")
+                gesture("key", "F2")
+                wait(lambda: snapshot("files-edit-en").get("Name", {}).get("value") == note.name,
+                     "English rename editor keeps the original name")
+                files_shot("files-edit-en")
+                gesture("key", "Escape")
+                wait(lambda: snapshot("files-cancel-en").get("Search files", {}).get("value") == "notes",
+                     "cancel inline rename without losing search")
+                gesture("key", "Escape")
+                wait(lambda: files_tree("Projects"), "clear filter before paging")
+                gesture("key", "Next", "Next", "Next", "Next")
+                wait(lambda: files_tree("여행 일정과 준비물 · 버스 및 열차 예약 내역.md"), "Korean file in English UI")
+                files_shot("files-long-en")
+                prefs.write_text(json.dumps(previous))
+                wait(lambda: files_tree("파일 검색"), "restore Korean")
+                files_click("홈")
+                wait(lambda: files_tree("00-Documents"), "return home")
+                server_store.terminate()
+                server_store.wait(timeout=8)
+                print("PASS Files local changes, trash, quick actions, Store recovery and drafts", flush=True)
             ui("quit")
             assert daemon.wait(timeout=5) == 0
 
@@ -1897,7 +2145,10 @@ Gtk.main()
                 wait_initial_focus(wide, wide_ui, "right drawer focus", timeout=12)
                 assert wide_ui("drawer side") == "right"
                 gesture("type", "--delay", "60", "probe")
-                for tab in ("apps", "keyboard"):
+                for tab in ("apps", "files", "keyboard"):
+                    if tab == "files":
+                        wide_ui("tab files")
+                        time.sleep(0.35)
                     if tab == "keyboard":
                         wide_ui("tab keyboard")
                         time.sleep(0.35)
@@ -1975,7 +2226,7 @@ Gtk.main()
                 wait(lambda: row_ids(3) == [a], "restore workspace order")
                 print("PASS sidebar minimap cross-workspace drag", flush=True)
                 # Compare each tab's controls with the same reduced content width.
-                for tab in ("translate", "apps", "system", "term", "ai"):
+                for tab in ("translate", "apps", "files", "system", "term", "ai"):
                     ui(f"tab {tab}")
                     time.sleep(0.35)
                     sp.run(["grim", str(Path(os.environ["NEUZOT_SMOKE_DIR"]) / f"sidebar-{tab}.png")],
@@ -2087,7 +2338,7 @@ Gtk.main()
                                        (home / "config/rice-shell").glob("*.json"))
                         sp.run(["grim", str(screenshots / "sidebar-keyhub-saved.png")], check=True, timeout=4)
                         print("PASS KeyHub masked entry saves only to the private vault", flush=True)
-                        for page in ("ai", "translate", "apps", "term"):
+                        for page in ("ai", "translate", "apps", "files", "term"):
                             ui(f"tab {page}")
                             time.sleep(0.35)
                             sp.run(["grim", str(screenshots / f"sidebar-{page}-en.png")],
@@ -2154,7 +2405,7 @@ Gtk.main()
                 wait(lambda: ipc("status")["workspace"] == original, "sidebar workspace return")
                 gesture("type", "unsent-draft")
                 gesture("key", "ctrl+Tab", "ctrl+shift+Tab")
-                for tab in ("translate", "apps", "system", "term"):
+                for tab in ("translate", "apps", "files", "system", "term"):
                     ui(f"tab {tab}")
                     time.sleep(0.35)
                     sp.run(["grim", str(Path(os.environ["NEUZOT_SMOKE_DIR"]) / f"drawer-{tab}.png")],

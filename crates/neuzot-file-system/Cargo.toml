@@ -1,0 +1,11 @@
+[package]
+name = "neuzot-file-system"
+version = "0.1.0"
+edition = "2024"
+description = "Local directory browsing and non-overwriting file operations for Neuzot"
+
+[dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[dev-dependencies]
+tempfile = "3"

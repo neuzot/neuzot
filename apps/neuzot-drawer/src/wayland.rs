@@ -489,6 +489,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                 {
                     state.runtime.wl.alt_down = false;
                     state.domain.preserve_drawer_preedit(&state.runtime.wl.ime_preedit);
+                    state.domain.files.leave();
                     state.domain.drawer.drawer_focused = false;
                     state.runtime
                         .drawer_watch_active
@@ -561,6 +562,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         return;
                     }
                     state.dispatch(AppCommand::CycleTab { reverse: state.runtime.wl.shift_down });
+                    return;
+                }
+                if state.domain.drawer.active_tab == TabId::Files && state.handle_file_key(key) {
                     return;
                 }
                 if state.domain.control_active() && !state.runtime.wl.ctrl_down
@@ -1156,7 +1160,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                                 state.domain.drawer.dirty = true;
                             }
                         }
-                        TabId::Ai | TabId::Translate | TabId::Memo => {
+                        TabId::Ai | TabId::Translate | TabId::Files | TabId::Memo => {
                             state.move_cursor_vertical(-1, state.runtime.wl.shift_down);
                             state.domain.drawer.dirty = true;
                         }
@@ -1189,7 +1193,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                                 state.domain.drawer.dirty = true;
                             }
                         }
-                        TabId::Ai | TabId::Translate | TabId::Memo => {
+                        TabId::Ai | TabId::Translate | TabId::Files | TabId::Memo => {
                             state.move_cursor_vertical(1, state.runtime.wl.shift_down);
                             state.domain.drawer.dirty = true;
                         }
@@ -1285,7 +1289,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                             state.disarm_submit();
                             state.launch_selected_app();
                         }
-                        TabId::Term | TabId::System => {
+                        TabId::Files | TabId::Term | TabId::System => {
                             state.disarm_submit();
                         }
                     },
@@ -1900,6 +1904,12 @@ impl PointerHandler for AppState {
                         self.domain.drawer.dirty = true;
                     }
                     if let Some(action) = has_hitbox {
+                        let action = match action {
+                            ClickAction::Files(crate::state::files::Action::Select(i)) => {
+                                ClickAction::Files(self.domain.files.click(i, time))
+                            }
+                            other => other,
+                        };
                         self.dispatch(AppCommand::Click(action));
                     }
                 }

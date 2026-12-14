@@ -126,6 +126,11 @@ impl AppState {
         if self.domain.drawer.active_tab == TabId::Memo {
             self.domain.memo.refresh();
         }
+        if !self.domain.drawer.compact && self.domain.drawer.active_tab == TabId::Files {
+            let mut effects = Vec::new();
+            self.domain.files_action(state::files::Action::Refresh, &mut effects);
+            self.execute_effects(effects);
+        }
         if !self.domain.drawer.compact && self.domain.drawer.active_tab == TabId::Translate {
             self.maybe_autoload_primary_translate();
         }
@@ -311,6 +316,7 @@ impl AppState {
         // Do not show focused state optimistically: keyboard focus is confirmed
         // by the matching wl_keyboard::Enter event.
         if !focused {
+            self.domain.files.leave();
             self.domain.drawer.drawer_focused = false;
         }
         if let Some(ref layer) = self.runtime.wl.layer_surface {
@@ -369,6 +375,7 @@ impl AppState {
     }
 
     pub(crate) fn close_drawer(&mut self) {
+        self.domain.files.leave();
         self.domain.ai.dashboard_return = None;
         self.domain.control.visible = false;
         self.domain.control.return_to = None;
@@ -670,7 +677,7 @@ fn main() {
         let cmd_args = &args[1..];
         if cmd_args.is_empty() {
             eprintln!(
-                "Usage: neuzot-drawer ipc <drawer toggle|tab ai|tab translate|tab apps|tab term|tab system|tab memo|theme toggle|quit>"
+                "Usage: neuzot-drawer ipc <drawer toggle|tab ai|tab translate|tab apps|tab files|tab term|tab system|tab memo|theme toggle|quit>"
             );
             std::process::exit(1);
         }
@@ -742,6 +749,8 @@ fn run_daemon() {
 
     let (volume_tx, volume_rx) = channel::channel();
     let (hub_tx, hub_rx) = channel::channel::<state::keyhub::Reply>();
+    let (files_tx, files_rx) = channel::channel();
+    let files_tx = services::files::spawn(files_tx);
     let (ai_tx, ai_rx) = channel::channel::<AiEvent>();
 
     let (ipc_tx, ipc_rx) = channel::channel::<IpcCommand>();
@@ -799,6 +808,7 @@ fn run_daemon() {
                 .with_frecency(frecency)
                 .with_view_mode(app_config.apps.view_mode.into())
         },
+        files: state::files::FilesState::new(paths::home_dir()),
         hub: Default::default(),
         kbd: KbdState::new(load_kbd_keymap()),
         locus: LocusState::new(),
@@ -851,6 +861,7 @@ fn run_daemon() {
             }),
             drawer_watch_active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             hub_tx,
+            files_tx,
             ai_tx,
             ai_stdin_tx: None,
             ipc_tx,
@@ -991,6 +1002,15 @@ fn run_daemon() {
             }
         })
         .expect("Failed to insert hub_rx");
+
+    loop_handle
+        .insert_source(files_rx, |event, _, state| {
+            if let channel::Event::Msg(reply) = event {
+                let effects = state.domain.finish_files(reply);
+                state.execute_effects(effects);
+            }
+        })
+        .expect("Failed to insert files_rx");
 
     loop_handle
         .insert_source(ai_rx, |event, _, state| {
@@ -1191,6 +1211,9 @@ fn run_daemon() {
                 && std::time::Instant::now() >= until
             {
                 state.domain.drawer.copied_feedback_until = None;
+                if state.domain.files.notice == Some(state::files::Notice::Copied) {
+                    state.domain.files.notice = None;
+                }
                 state.domain.drawer.copied_msg_idx = None;
                 state.domain.drawer.copied_code_block = None;
                 state.domain.drawer.dirty = true;
@@ -1203,7 +1226,7 @@ fn run_daemon() {
                 && state.domain.drawer.drawer_focused
                 && matches!(
                     state.domain.drawer.active_tab,
-                    TabId::Ai | TabId::Translate | TabId::Apps | TabId::Memo
+                    TabId::Ai | TabId::Translate | TabId::Apps | TabId::Files | TabId::Memo
                 )
             {
                 let vis = (state.domain.drawer.cursor_blink_epoch.elapsed().as_millis() / 530)

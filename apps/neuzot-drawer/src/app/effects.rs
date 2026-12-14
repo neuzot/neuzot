@@ -17,6 +17,7 @@ use crate::services::{
     translate_store::save_glossary,
 };
 use crate::state::TabId;
+use crate::state::files::Notice as FileNotice;
 use crate::theme;
 use crate::ui::ClickAction;
 
@@ -198,6 +199,7 @@ impl AppState {
                 | AppCommand::OpenSystemKeyboard
                 | AppCommand::Click(
                     ClickAction::SelectTab(_)
+                        | ClickAction::Files(_)
                         | ClickAction::MemoNew
                         | ClickAction::MemoOpen(_)
                         | ClickAction::MemoList
@@ -386,6 +388,29 @@ impl AppState {
                 SideEffect::InjectAiAuthFromClipboard => {
                     self.request_clipboard(false, ClipboardRequestKind::InjectAiAuth);
                 }
+                SideEffect::FileRequest(request) => {
+                    if let Err(err) = self.runtime.files_tx.send(*request) {
+                        let effects = self.domain.finish_files(crate::services::files::Reply {
+                            serial: err.0.serial,
+                            result: Err(FileNotice::Local(neuzot_file_system::Error::Io(
+                                std::io::ErrorKind::BrokenPipe,
+                            ))),
+                        });
+                        self.execute_effects(effects);
+                    }
+                }
+                SideEffect::TerminalAt(path) => {
+                    let (cols, rows) = self.domain.kbd.desired_term_grid;
+                    if self.runtime.term_pty.new_session(cols, rows, Some(path)) {
+                        self.domain.kbd.clear_term_selection();
+                        self.domain.kbd.term_search_open = false;
+                        self.refresh_term_snapshot();
+                        self.dispatch(AppCommand::OpenTab(TabId::Term));
+                    } else {
+                        self.domain.files.notice = Some(FileNotice::TermFailed);
+                        self.domain.drawer.dirty = true;
+                    }
+                }
                 SideEffect::OpenUrl(url) => {
                     let _ = launch_detached(std::process::Command::new("xdg-open").arg(&url));
                 }
@@ -475,7 +500,7 @@ impl AppState {
                 }
                 SideEffect::TermNewSession => {
                     let (cols, rows) = self.domain.kbd.desired_term_grid;
-                    self.runtime.term_pty.new_session(cols, rows);
+                    self.runtime.term_pty.new_session(cols, rows, None);
                     self.refresh_term_snapshot();
                     self.domain.drawer.dirty = true;
                 }

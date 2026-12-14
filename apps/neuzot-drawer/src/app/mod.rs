@@ -1,5 +1,6 @@
 pub(crate) mod clipboard;
 pub mod effects;
+mod files;
 pub mod ipc_dispatch;
 pub mod reducer;
 
@@ -125,6 +126,8 @@ pub enum SideEffect {
     SendAiStdin(String),
     InjectAiAuthFromClipboard,
     OpenUrl(String),
+    FileRequest(Box<crate::services::files::Request>),
+    TerminalAt(std::path::PathBuf),
     OpenAiAuthTerminal(String),
     KillAiProcess,
     SpawnTranslate {

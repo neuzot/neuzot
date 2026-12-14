@@ -12,6 +12,7 @@ During development, run `tools/lab suites` to see the available stages and their
 tools/lab suites
 tools/lab run gui-dashboard --goal "Check Git counts and language switching"
 tools/lab run neuzot-drawer gui-locus gui-terminal --goal "Check focus and terminal input"
+tools/lab run neuzot-file-system neuzot-drawer gui-files --goal "Check local navigation, trash, quick actions and Store recovery"
 tools/lab run neuzot-lab --goal "Check the lab runner and evidence rules"
 ```
 
@@ -39,6 +40,7 @@ Use the run directory basename as RUN_ID. Omitting it selects the most recently 
 | doctor (always first) | Compares host and child namespaces, checks device and environment separation, exercises Unix bind/connect/data and a private session bus. |
 | One or more crate names | Calls `tools/verify.sh` with GUI deferred. Invariants, locked check, Clippy and tests. Use `neuzot-lab` for the runner's separate manifest. See `out/{invariants,check,clippy,test}.log`. |
 | `gui-*` | Individual feature checks listed by `tools/lab suites`. Each has its own `out/neuzot-gui-*/` directory with PNGs, `run.log`, `xvfb.log` and `exit-code`. |
+| `gui-files` | Uses agent-desktop, gio, wl-copy and wl-paste inside Xvfb. Checks a private home, trash and Store daemon. The opener and shell are probes that record the path and working directory. |
 | quick | Rust and Zenity, real nested compositor, native and X11 client mapping, focus, capture, close and exit. Partial GUI coverage only. |
 | drawer-stress | Optional private Xvfb check. Simulates delayed, lost and busy replies, rejects duplicate actions and recovers a stale socket after terminating a test child. At 1280×800 and 5120×2160, checks 20 focus switches, 100 sequential reads (median, p95, max), 8 clients × 10 concurrent reads, and 12 full close/open cycles. Checks IPC while a mock microphone command waits, then verifies the real idle daemon creates a lock surface on the private 5K display without submitting credentials. Tracks RSS, FDs, threads and the exact clipboard watcher lifetime. More than two additional FDs or threads after warmup or a surviving watcher fails the check. RSS is reported for comparison because renderer allocations vary. Requires xdotool and grim. |
 | gui | Full `tools/verify-gui.sh` including PTY, input, rendering and shell. Inspect `out/neuzot-gui-*/{run.log,xvfb.log,exit-code}` and relevant PNGs. Check PASS markers for optional OCR and AT-SPI cases. With cached models, the popup runs cold and warm OCR against a synthetic wallpaper via real grim on the private display. |

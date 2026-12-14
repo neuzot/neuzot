@@ -7,8 +7,30 @@
 
 use glyphon::Color;
 
+// Simple line icons share the same stroke, tint and view box as the bundled set.
+macro_rules! outline {
+    ($body:literal) => {
+        Some(concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">"#,
+            $body,
+            "</svg>"
+        ))
+    };
+}
+
 pub fn svg_source(name: &str) -> Option<&'static str> {
     match name {
+        "home" => outline!(r#"<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-8H9v8H4a1 1 0 0 1-1-1Z"/>"#),
+        "folder" => outline!(r#"<path d="M2 7V6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/>"#),
+        "file" => outline!(r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6"/>"#),
+        "folder-plus" => outline!(r#"<path d="M2 7V6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM9 13h6m-3-3v6"/>"#),
+        "file-plus" => outline!(r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6M9 14h6m-3-3v6"/>"#),
+        "link" => outline!(r#"<path d="m9 15 6-6m-3-3 2-2a4.25 4.25 0 0 1 6 6l-3 3m-5 5-2 2a4.25 4.25 0 0 1-6-6l3-3"/>"#),
+        "pencil" => outline!(r#"<path d="m3 21 1-5L17 3a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L8 20Zm12-16 4 4"/>"#),
+        "refresh-cw" => outline!(r#"<path d="M21 4v6h-6m6 0a9 9 0 0 0-17-2M3 20v-6h6m-6 0a9 9 0 0 0 17 2"/>"#),
+        "eye" => outline!(r#"<path d="M2 12C7 2 17 2 22 12 17 22 7 22 2 12Z"/><circle cx="12" cy="12" r="3"/>"#),
+        "chevron-right" => outline!(r#"<path d="m9 6 6 6-6 6"/>"#),
+        "external-link" => outline!(r#"<path d="M14 3h7v7m0-7L11 13m-1-8H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>"#),
         "arrow-up" => Some(include_str!("../assets/icons/lucide/arrow-up.svg")),
         "check" => Some(include_str!("../assets/icons/lucide/check.svg")),
         "chevron-up" => Some(

@@ -35,6 +35,7 @@ pub(crate) fn draw_tab_body(domain: &mut DomainState, mut ctx: TabDrawCtx<'_>) {
         TabId::Translate => ui::translate_tab::draw_translate_tab(domain, &mut ctx),
         TabId::Memo => ui::memo_tab::draw(domain, &mut ctx),
         TabId::Apps => ui::apps_tab::draw_apps_tab(domain, &mut ctx),
+        TabId::Files => ui::files_tab::draw_files_tab(domain, &mut ctx),
         TabId::Term => draw_term_tab_body(domain, &mut ctx),
         TabId::System => ui::system_tab::draw_system_tab(domain, &mut ctx),
     }

@@ -157,6 +157,7 @@ pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
         "tab ai" | "opentab ai" => Some(ParsedIpcLine::OpenTab(TabId::Ai)),
         "tab translate" | "opentab translate" => Some(ParsedIpcLine::OpenTab(TabId::Translate)),
         "tab apps" | "opentab apps" => Some(ParsedIpcLine::OpenTab(TabId::Apps)),
+        "tab files" | "opentab files" => Some(ParsedIpcLine::OpenTab(TabId::Files)),
         "tab term" | "tab terminal" | "opentab term" | "opentab terminal" => {
             Some(ParsedIpcLine::OpenTab(TabId::Term))
         }
@@ -760,6 +761,9 @@ mod tests {
         assert_eq!(parse_ipc_line("tab ai"), Some(ParsedIpcLine::OpenTab(TabId::Ai)));
         assert_eq!(parse_ipc_line("tab translate"), Some(ParsedIpcLine::OpenTab(TabId::Translate)));
         assert_eq!(parse_ipc_line("tab apps"), Some(ParsedIpcLine::OpenTab(TabId::Apps)));
+        assert_eq!(parse_ipc_line("tab files"), Some(ParsedIpcLine::OpenTab(TabId::Files)));
+        assert_eq!(parse_ipc_line("opentab files"), Some(ParsedIpcLine::OpenTab(TabId::Files)));
+        assert_eq!(parse_ipc_line("tab system"), Some(ParsedIpcLine::OpenTab(TabId::System)));
         assert_eq!(parse_ipc_line("tab memo"), Some(ParsedIpcLine::OpenTab(TabId::Memo)));
         assert_eq!(parse_ipc_line("opentab terminal"), Some(ParsedIpcLine::OpenTab(TabId::Term)));
         assert_eq!(parse_ipc_line("translate cursor"), Some(ParsedIpcLine::TranslateCursor));

@@ -372,6 +372,25 @@ fn unique_id() -> io::Result<u128> {
     Ok(u128::from_be_bytes(bytes))
 }
 
+// The drawer can start a child process on another thread during autosave.
+// A duplicate descriptor (including one inherited between fork and exec) keeps
+// a flock alive after close. Explicitly unlock at the end of the write.
+struct SaveLock(File);
+
+impl SaveLock {
+    fn acquire(directory: &Path) -> io::Result<Self> {
+        let dir = File::open(directory)?;
+        dir.try_lock()?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for SaveLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 fn save(directory: &Path, doc: &Document, text: &str) -> io::Result<(OsString, bool)> {
     DirBuilder::new()
         .recursive(true)
@@ -379,8 +398,7 @@ fn save(directory: &Path, doc: &Document, text: &str) -> io::Result<(OsString, b
         .create(directory)?;
     // Serialize drawer processes even across atomic file replacement. The directory
     // itself is the lock, so a sync tool need only carry the Markdown files.
-    let dir = File::open(directory)?;
-    dir.try_lock()?;
+    let lock = SaveLock::acquire(directory)?;
     let temporary = format!(".{:032x}.tmp", unique_id()?);
     let tmp_path = directory.join(&temporary);
     let mut file = OpenOptions::new()
@@ -416,7 +434,7 @@ fn save(directory: &Path, doc: &Document, text: &str) -> io::Result<(OsString, b
             // volumes that cannot hard-link a temporary file. Never replace a new ID.
             let from = CString::new(temporary.as_bytes())?;
             let to = CString::new(name.as_bytes())?;
-            let fd = dir.as_raw_fd();
+            let fd = lock.0.as_raw_fd();
             if unsafe {
                 libc::renameat2(fd, from.as_ptr(), fd, to.as_ptr(), libc::RENAME_NOREPLACE)
             } < 0
@@ -489,6 +507,23 @@ mod tests {
             fs::read_to_string(library.0.join(first)).unwrap(),
             "New title, same ID"
         );
+    }
+
+    #[test]
+    fn a_child_descriptor_cannot_extend_the_previous_save_lock() {
+        let library = Library::new();
+        fs::create_dir(&library.0).unwrap();
+        let mut memo = library.state();
+        assert!(memo.new_note());
+        memo.editor.insert_text("pending");
+        let lock = SaveLock::acquire(&library.0).unwrap();
+        let child_copy = lock.0.try_clone().unwrap();
+        assert!(!memo.flush());
+        assert!(memo.is_dirty());
+        drop(lock);
+        assert!(memo.flush());
+        assert!(!memo.is_dirty());
+        drop(child_copy);
     }
 
     #[test]

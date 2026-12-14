@@ -519,6 +519,7 @@ mod tests {
             ai: AiState::new("gemini".into()),
             translate: TranslateState::new(vec![], vec![], PopupTranslateConfig::default()),
             apps: AppsState::new(vec![]),
+            files: crate::state::files::FilesState::new("/home/fixture".into()),
             memo: Default::default(),
             locus: crate::state::locus_state::LocusState::new(),
             control: crate::state::control_state::ControlState::new(),
@@ -1012,18 +1013,10 @@ mod tests {
                     .iter()
                     .any(|h| h.action == if domain.drawer.sidebar_open { ClickAction::ToggleMenu } else { ClickAction::ToggleSidebar })
             );
-            assert!(
-                scene
-                    .hitboxes
-                    .iter()
-                    .any(|h| h.action == ClickAction::SelectTab(0))
-            );
-            assert!(
-                scene
-                    .hitboxes
-                    .iter()
-                    .any(|h| h.action == ClickAction::SelectTab(3))
-            );
+            for target in TabId::ALL {
+                assert!(scene.hitboxes.iter().any(|h|
+                    h.action == ClickAction::SelectTab(target.index())));
+            }
             assert!(!scene.capsules.is_empty());
         }
 
@@ -1040,7 +1033,7 @@ mod tests {
             !modal_scene
                 .hitboxes
                 .iter()
-                .any(|h| h.action == ClickAction::SelectTab(0))
+                .any(|h| matches!(h.action, ClickAction::SelectTab(_)))
         );
         assert!(!modal_scene.overlay_capsules.is_empty());
         assert!(!modal_scene.overlay_texts.is_empty());

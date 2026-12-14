@@ -6,6 +6,7 @@
 //! screen contents change.
 
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -85,6 +86,7 @@ struct ActivePty {
 
 struct TermSession {
     title: String,
+    cwd: Option<PathBuf>,
     parser: Arc<Mutex<vt100::Parser>>,
     active: Option<ActivePty>,
 }
@@ -93,6 +95,7 @@ impl TermSession {
     fn new(title: String, rows: u16, cols: u16) -> Self {
         Self {
             title,
+            cwd: None,
             parser: Arc::new(Mutex::new(vt100::Parser::new(rows, cols, 2000))),
             active: None,
         }
@@ -161,17 +164,31 @@ impl TermPtyService {
         self.spawn_shell_in(idx, cols, rows);
     }
 
-    pub fn new_session(&mut self, cols: u16, rows: u16) {
+    pub fn new_session(&mut self, cols: u16, rows: u16, cwd: Option<PathBuf>) -> bool {
         if self.sessions.len() >= MAX_TERM_SESSIONS {
-            return;
+            return false;
         }
-        let title = format!("PS {}", self.next_id);
-        self.next_id += 1;
-        let cols = cols.clamp(20, 240);
-        let rows = rows.clamp(6, 120);
-        self.sessions.push(TermSession::new(title, rows, cols));
-        self.active_idx = self.sessions.len() - 1;
+        // The initial slot is lazy. Never send a shell command into a live PTY.
+        let previous = self.active_idx;
+        let reuse = cwd.is_some() && self.sessions.len() == 1 && self.current().active.is_none();
+        if !reuse {
+            let title = format!("PS {}", self.next_id);
+            self.next_id += 1;
+            self.sessions.push(TermSession::new(title, rows.clamp(6, 120), cols.clamp(20, 240)));
+            self.active_idx = self.sessions.len() - 1;
+        }
+        self.current_mut().cwd = cwd;
         self.spawn_shell_in(self.active_idx, cols, rows);
+        if self.current().active.is_some() {
+            return true;
+        }
+        if reuse {
+            self.current_mut().cwd = None;
+        } else {
+            self.sessions.pop();
+            self.active_idx = previous;
+        }
+        false
     }
 
     pub fn select_session(&mut self, idx: usize, cols: u16, rows: u16) {
@@ -231,7 +248,14 @@ impl TermPtyService {
                  set_color normal; end",
             );
         }
-        if let Ok(home) = std::env::var("HOME") {
+        if let Some(dir) = &self.sessions[idx].cwd {
+            // CommandBuilder would silently substitute HOME for a missing directory.
+            if !dir.is_dir() {
+                return;
+            }
+            cmd.cwd(dir);
+            cmd.env("PWD", dir);
+        } else if let Ok(home) = std::env::var("HOME") {
             cmd.cwd(home);
         }
         cmd.env("TERM", "xterm-256color");
@@ -961,6 +985,20 @@ impl PtyQueryScanner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_a_directory_never_replaces_a_full_terminal_session_set() {
+        let (tx, _rx) = channel::channel();
+        let mut service = TermPtyService::new(tx);
+        for i in 1..MAX_TERM_SESSIONS {
+            service.sessions.push(TermSession::new(format!("PS {i}"), 24, 80));
+        }
+        service.active_idx = 2;
+        assert!(!service.new_session(80, 24, Some("/tmp".into())));
+        assert_eq!(service.sessions.len(), MAX_TERM_SESSIONS);
+        assert_eq!(service.active_idx, 2);
+        assert!(service.sessions.iter().all(|s| s.cwd.is_none()));
+    }
 
     #[test]
     fn evdev_ctrl_c_and_arrows_encode_ansi() {

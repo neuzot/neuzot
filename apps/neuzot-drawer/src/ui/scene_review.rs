@@ -6,7 +6,7 @@ fn drawer_scene_review() {
         for light in [false, true] {
             for font in [13, 17] {
                 for case in [
-                    "empty", "short", "long", "settings", "history", "ai", "apps", "term", "system",
+                    "empty", "short", "long", "settings", "history", "ai", "apps", "files", "term", "system",
                 ] {
                     let mut d = test_domain();
                     d.drawer.width = width;
@@ -22,6 +22,7 @@ fn drawer_scene_review() {
                     d.drawer.active_tab = match case {
                         "ai" => TabId::Ai,
                         "apps" => TabId::Apps,
+                        "files" => TabId::Files,
                         "term" => TabId::Term,
                         "system" => TabId::System,
                         _ => TabId::Translate,
@@ -708,5 +709,73 @@ fn memo_list_and_editor_share_the_drawer_language_and_keep_distinct_accessible_i
         assert_eq!(editor.role(), Role::MultilineTextInput);
         assert_eq!(editor.label(), Some(lang.pick("메모 내용", "Memo text")));
         d.memo = Default::default();
+    }
+}
+
+#[test]
+fn file_controls_fit_both_languages_and_keep_their_accessible_names() {
+    use crate::config::UiLanguage::{Ko, En};
+    use crate::state::files::{Action, Row};
+    use neuzot_file_system::Directory;
+    use neuzot_ui::accessibility::{Frame, Rect, Role};
+
+    // Use this crate's fixed source files rather than the user's home directory.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (directory, entries) = Directory::read(root).unwrap();
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Files;
+    d.drawer.anim_tab_pos = TabId::Files.index() as f32;
+    d.drawer.sidebar_open = true;
+    d.drawer.height = 560;
+    d.drawer.drawer_focused = true;
+    d.files.page.install(Some(directory), entries.into_iter().map(Row::Local).collect(), None);
+    d.files.page.input.insert_text("Cargo.toml");
+
+    for lang in [Ko, En] {
+        d.theme.ui_config.language = lang;
+        for width in [320, 360, 440, 600, 900, 1400] {
+            d.drawer.width = width;
+            for scale in [1, 2] {
+                d.drawer.scale = scale;
+                for edit in [None, Some(Action::NewFolder), Some(Action::Rename), Some(Action::Trash)] {
+                    d.files.editing = edit;
+                    d.files.switch_input();
+                    let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                    let mut frame = Frame::window("Files", Rect::ZERO);
+                    crate::accessibility::build(&d, &scene, &mut frame);
+                    let input = frame.id(&format!("files.input.{}", d.files.input_epoch));
+                    assert_eq!(frame.id("files.context").is_some(), edit.is_some());
+                    if edit == Some(Action::Trash) {
+                        assert!(input.is_none() && d.drawer.active_input_box.is_none());
+                    } else {
+                        let node = frame.node(input.unwrap());
+                        assert_eq!(node.label(), Some(d.files.input_label(lang)));
+                        assert_eq!(node.role(), if edit.is_some() { Role::TextInput } else { Role::SearchInput });
+                        assert!(scene.desired_ime_rect.is_some());
+                    }
+                    let hits: Vec<_> = scene.hitboxes.iter()
+                        .filter(|h| matches!(h.action, ClickAction::Files(_))).collect();
+                    let wanted = if edit.is_some() {
+                        &[Action::Confirm, Action::Cancel][..]
+                    } else {
+                        &[Action::NewFile, Action::NewFolder, Action::Open, Action::Terminal,
+                          Action::CopyPath, Action::Attach, Action::Rename, Action::Trash][..]
+                    };
+                    for action in wanted {
+                        assert!(hits.iter().any(|h| h.action == ClickAction::Files(*action)), "{action:?}");
+                    }
+                    for (i, hit) in hits.iter().enumerate() {
+                        assert!(hit.w > 0. && hit.h > 0. && hit.x >= d.drawer.sidebar_width() as f32
+                            && hit.x + hit.w <= width as f32 + 0.1 && hit.y >= 0. && hit.y + hit.h <= 560.1,
+                            "{width} {scale} {hit:?}");
+                        for other in &hits[..i] {
+                            assert!(hit.x + hit.w <= other.x + 0.1 || other.x + other.w <= hit.x + 0.1
+                                || hit.y + hit.h <= other.y + 0.1 || other.y + other.h <= hit.y + 0.1,
+                                "{width} {scale} {hit:?} overlaps {other:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

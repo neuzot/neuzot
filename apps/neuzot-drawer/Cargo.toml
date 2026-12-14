@@ -6,6 +6,7 @@ default-run = "neuzot-drawer"
 description = "Lightweight Rust + sctk + wgpu Wayland desktop shell with Liquid Glass theme"
 
 [dependencies]
+neuzot-file-system = { path = "../../crates/neuzot-file-system" }
 neuzot-shell-common = { path = "../../crates/neuzot-shell-common" }
 bytemuck = { version = "1.21", features = ["derive"] }
 glyphon = "0.12"

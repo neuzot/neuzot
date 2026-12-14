@@ -47,6 +47,23 @@ const SUITES: &[Suite] = &[
         frames: &["memo-list-ko.png", "memo-editor-en.png"],
     },
     Suite {
+        name: "gui-files",
+        description: "Local files, trash, quick actions and private Store browsing (agent-desktop)",
+        bins: &["drawer", "keyhub", "store"],
+        marker: "PASS Files local changes, trash, quick actions, Store recovery and drafts",
+        frames: &[
+            "files-local-ko.png",
+            "files-narrow-en.png",
+            "files-long-en.png",
+            "files-edit-en.png",
+            "files-conflict.png",
+            "files-offline.png",
+            "files-attached.png",
+            "files-store.png",
+            "files-trash.png",
+        ],
+    },
+    Suite {
         name: "gui-ai",
         description: "AI provider, model, permission and Skills menus",
         bins: DRAWER,
@@ -74,6 +91,7 @@ const SUITES: &[Suite] = &[
             "sidebar-wide-map.png",
             "sidebar-wide-cleared.png",
             "sidebar-wide-right-apps.png",
+            "sidebar-wide-right-files.png",
         ],
     },
     Suite {
@@ -206,7 +224,7 @@ impl Suite {
                 full && !passed
                     && matches!(
                         self.name,
-                        "gui-dashboard" | "gui-search" | "gui-memo" | "gui-ocr" | "gui-extractor"
+                        "gui-dashboard" | "gui-search" | "gui-memo" | "gui-files" | "gui-ocr" | "gui-extractor"
                     ),
                 "unexpected skip for {}",
                 self.name

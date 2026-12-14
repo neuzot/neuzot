@@ -7,6 +7,7 @@ use crate::state::{
     DomainState, TabId,
     ai_state::{AI_SLASH_COMMANDS, AiSelector},
     drawer::SurfaceMode,
+    files::Action as FileAction,
     memo::MemoView,
 };
 use crate::ui::{ClickAction, HitBox, ai_tab::selector_items, layout::DrawerScene};
@@ -56,6 +57,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
     Some(
         match a {
             SelectTab(i) => TabId::ALL.get(i)?.label(lang),
+            Files(action) => return d.files.action_name(action, lang),
             ToggleCompact if d.drawer.compact => lang.pick("본문 펼치기", "Expand drawer"),
             ToggleCompact => lang.pick("본문 접기", "Collapse drawer"),
             ToggleSidebar => {
@@ -309,6 +311,22 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
     };
     match a {
         SelectTab(i) => select(d.drawer.active_tab.index() == i),
+        Files(action) => {
+            match action {
+                FileAction::Local => n.set_toggled(d.files.page.local().into()),
+                FileAction::Store => n.set_toggled((!d.files.page.local()).into()),
+                FileAction::ToggleHidden => n.set_toggled(d.files.show_hidden.into()),
+                FileAction::Select(index) => {
+                    n.set_role(Role::ListBoxOption);
+                    n.set_selected(d.files.page.selected_index() == Some(index));
+                }
+                _ => {}
+            }
+            let shortcut = d.files.shortcut(action);
+            if !shortcut.is_empty() {
+                n.set_keyboard_shortcut(shortcut);
+            }
+        }
         KeyHub(action) => {
             use crate::state::keyhub::Action as HubAction;
             if !d.hub.available(action) {
@@ -404,6 +422,14 @@ fn memo_editor_key(d: &DomainState) -> String {
     }
 }
 
+fn file_editor_key(d: &DomainState) -> String {
+    format!("files.input.{}", d.files.input_epoch)
+}
+
+fn file_control_key(d: &DomainState, action: FileAction) -> String {
+    format!("files.{}.{}.{action:?}", d.files.serial, d.files.input_epoch)
+}
+
 fn add_editor(d: &DomainState, f: &mut Frame<Target>, parent: NodeId) {
     if !editor(d) {
         return;
@@ -417,10 +443,16 @@ fn add_editor(d: &DomainState, f: &mut Frame<Target>, parent: NodeId) {
     let tab = d.drawer.active_tab;
     let lang = d.theme.ui_config.language;
     let memo_key;
+    let file_key;
     let (key, name, role) = match tab {
         TabId::Ai => ("ai.input", lang.pick("메시지 입력", "Message input"), Role::MultilineTextInput),
         TabId::Translate => ("translate.input", lang.pick("번역 원문", "Source text"), Role::MultilineTextInput),
         TabId::Apps => ("apps.input", lang.pick("앱 검색", "Search apps"), Role::SearchInput),
+        TabId::Files => {
+            file_key = file_editor_key(d);
+            let role = if d.files.editing.is_some() { Role::TextInput } else { Role::SearchInput };
+            (file_key.as_str(), d.files.input_label(lang), role)
+        }
         TabId::System => ("keyboard.input", lang.pick("키보드 검색", "Search keyboard"), Role::SearchInput),
         TabId::Memo => {
             memo_key = memo_editor_key(d);
@@ -501,6 +533,27 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
             f.add(panel, &format!("dashboard.{i}"), node, None);
         }
     }
+    let mut file_list = None;
+    if tab == TabId::Files && !modal && !drawer.compact {
+        let files = &d.files;
+        if let Some(message) = files.status(lang) {
+            f.add(panel, "files.status", named(Role::Status, message), None);
+        }
+        if let Some(action) = files.editing {
+            let detail = files.edit_detail(action, lang);
+            let context = if action == FileAction::Trash {
+                files.trash_question(lang)
+            } else {
+                action.label(lang)
+            };
+            f.add(panel, "files.context", named(Role::Heading, &format!("{context} · {detail}")), None);
+        } else {
+            file_list = Some(f.add(panel, "files.list", named(Role::ListBox, &files.location_name(lang)), None));
+            if files.page.filtered.is_empty() && !files.empty_label(lang).is_empty() {
+                f.add(panel, "files.empty", named(Role::Status, files.empty_label(lang)), None);
+            }
+        }
+    }
     let mut memo_list = None;
     let mut memo_selected = None;
     if tab == TabId::Memo && !modal && !drawer.compact {
@@ -577,7 +630,9 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
         let Some(name) = label(d, a) else { continue };
         let mut node = control(d, a, &name);
         node.set_bounds(bounds(hit));
-        let parent = if let MemoOpen(index) = a {
+        let parent = if let Files(FileAction::Select(_)) = a {
+            file_list.unwrap_or(panel)
+        } else if let MemoOpen(index) = a {
             node.set_role(Role::ListBoxOption);
             node.set_selected(memo_selected == Some(index));
             memo_list.unwrap_or(panel)
@@ -609,6 +664,7 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
             panel
         };
         let key = match a {
+            Files(action) => file_control_key(d, action),
             MemoOpen(i) => format!("memo.row.{:?}", d.memo.notes[i].id()),
             AiSelectSandbox(_) => "ai.write".into(),
             AiToggleSelector(kind) => format!("ai.{kind:?}"),
@@ -664,6 +720,11 @@ impl AppState {
                 if frame.node(req.target_node).label() != label(&self.domain, action).as_deref() {
                     return;
                 }
+                if let ClickAction::Files(file_action) = action
+                    && frame.id(&file_control_key(&self.domain, file_action)) != Some(req.target_node)
+                {
+                    return;
+                }
                 if let ClickAction::MemoOpen(i) = action
                     && self.domain.memo.notes.get(i).is_none_or(|note|
                         frame.id(&format!("memo.row.{:?}", note.id())) != Some(req.target_node))
@@ -673,6 +734,9 @@ impl AppState {
                 self.dispatch(AppCommand::Click(action));
             }
             Target::Editor(tab) if self.domain.drawer.active_tab == tab && editor(&self.domain) => {
+                if tab == TabId::Files && frame.id(&file_editor_key(&self.domain)) != Some(req.target_node) {
+                    return;
+                }
                 if tab == TabId::Memo && frame.id(&memo_editor_key(&self.domain)) != Some(req.target_node) {
                     return;
                 }

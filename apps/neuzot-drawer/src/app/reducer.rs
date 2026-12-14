@@ -241,6 +241,13 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                                 effects.push(SideEffect::Redraw);
                             }
                         }
+                        TabId::Files => {
+                            if state.files.editing.is_none() {
+                                let page = &mut state.files.page;
+                                page.scroll_to(page.scroll.saturating_add_signed(delta.signum() as isize * 3));
+                                effects.push(SideEffect::Redraw);
+                            }
+                        }
                         TabId::Term => {}
                         TabId::System if state.control_active() => {
                             state.control.move_selection(delta.signum() as isize);
@@ -367,6 +374,7 @@ fn submit_active_input(state: &mut DomainState, effects: &mut Vec<SideEffect>) {
             state.translate.scroll = 0;
             prepare_drawer_translate(state, None, effects);
         }
+        TabId::Files => state.files_action(crate::state::files::Action::Open, effects),
         TabId::Apps | TabId::Term | TabId::System | TabId::Memo => {}
     }
 }
@@ -556,11 +564,17 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.ai.dashboard_return = None;
             if state.drawer.active_tab != TabId::from_index(idx) {
                 state.control.return_to = None;
+                if state.drawer.active_tab == TabId::Files {
+                    state.files.leave();
+                }
                 if state.drawer.active_tab == TabId::Memo {
                     effects.push(SideEffect::Memo(MemoCommand::Flush));
                 }
             }
             state.drawer.active_tab = TabId::from_index(idx);
+            if state.drawer.active_tab == TabId::Files {
+                state.files_action(crate::state::files::Action::Refresh, effects);
+            }
             if state.drawer.active_tab == TabId::Memo {
                 effects.push(SideEffect::Memo(MemoCommand::Refresh));
             }
@@ -579,6 +593,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
         }
+        ClickAction::Files(action) => state.files_action(action, effects),
         ClickAction::MemoNew => effects.push(SideEffect::Memo(MemoCommand::New)),
         ClickAction::MemoOpen(index) => effects.push(SideEffect::Memo(MemoCommand::Open(index))),
         ClickAction::MemoList => effects.push(SideEffect::Memo(MemoCommand::List)),
@@ -1501,6 +1516,7 @@ mod tests {
             ai: AiState::new("gemini".into()),
             translate: TranslateState::new(vec![], vec![], PopupTranslateConfig::default()),
             apps: AppsState::new(vec![]),
+            files: crate::state::files::FilesState::new("/home/fixture".into()),
             locus: crate::state::locus_state::LocusState::new(),
             control: crate::state::control_state::ControlState::new(),
             hub: Default::default(),
@@ -2111,6 +2127,83 @@ mod tests {
     }
 
     #[test]
+    fn files_ignore_late_results_and_scope_clipboard_reads_to_one_editor() {
+        use crate::app::{clipboard::Destination, ClipboardRequestKind::PasteIntoActiveInput};
+        use crate::services::files::{Reply, ResultData};
+        use crate::state::files::{Action, Busy, Location, Notice};
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        st.drawer.drawer_focused = true;
+        let capture = |s: &DomainState| Destination::capture(s, PasteIntoActiveInput, None);
+        reduce(&mut st, AppCommand::OpenTab(TabId::Files));
+        let editor = capture(&st);
+        let first = st.files.serial;
+        reduce(&mut st, AppCommand::Click(ClickAction::Files(Action::Store)));
+        assert!(editor.is_some() && editor != capture(&st));
+        assert!(st.finish_files(Reply { serial: first, result: Err(Notice::InvalidPath) }).is_empty());
+        assert_eq!(st.files.busy, Some(Busy::Reading));
+        assert_eq!(st.files.page.location, Location::Spaces);
+        assert!(st.files.notice.is_none());
+        st.finish_files(Reply { serial: st.files.serial, result: Ok(ResultData::Listing(None, vec![])) });
+        assert!(st.files.busy.is_none());
+        assert!(!st.files.allowed(Action::NewFolder));
+        assert!(!st.files.allowed(Action::Trash));
+        reduce(&mut st, AppCommand::Click(ClickAction::Files(Action::Local)));
+        assert!(editor != capture(&st));
+    }
+
+    #[test]
+    fn files_keep_the_list_capacity_when_a_parent_reply_beats_the_first_frame() {
+        use crate::services::{files::{Reply, ResultData}, store_client::LocusSpace};
+        use crate::state::files::{Action, Location, Page, Row};
+        let mut st = mock_domain();
+        st.drawer.active_tab = TabId::Files;
+        st.files.page = Page::new(Location::Objects("Work".into()));
+        st.files.page.set_capacity(11);
+        reduce(&mut st, AppCommand::Click(ClickAction::Files(Action::Up)));
+        let rows = (0..20).map(|id| Row::Space(LocusSpace {
+            id, name: if id == 1 { "Work".into() } else { format!("Project {id}") },
+            intent: String::new(), created_at: 0,
+        })).collect();
+        st.finish_files(Reply { serial: st.files.serial, result: Ok(ResultData::Listing(None, rows)) });
+        let page = &mut st.files.page;
+        assert_eq!(page.selected, 1);
+        assert_eq!(page.scroll, 0);
+        assert!(page.visible(0) && page.visible(1));
+        page.move_by(7);
+        page.set_capacity(4);
+        assert!(page.visible(8));
+        page.scroll_to(15);
+        page.set_capacity(5);
+        assert_eq!(page.scroll, 15);
+    }
+
+    #[test]
+    fn an_attachment_cannot_switch_to_another_chat_or_steal_focus() {
+        use crate::services::files::{Reply, ResultData};
+        use crate::state::{ai_state::AiAttachment, files::Busy};
+        for (focused, session, generation) in [(false, None, 1), (true, Some("new"), 1), (true, None, 2), (true, None, 1)] {
+            let mut st = mock_domain();
+            st.drawer.surface_mode = SurfaceMode::Drawer;
+            st.drawer.active_tab = TabId::Files;
+            st.drawer.drawer_focused = focused;
+            st.files.busy = Some(Busy::Attaching);
+            st.ai.active_session_id = session.map(str::to_owned);
+            st.ai.gen_id = generation;
+            st.ai.input.insert_text("draft");
+            let item = AiAttachment { label: "file".into(), content: "sample".into() };
+            st.finish_files(Reply {
+                serial: st.files.serial,
+                result: Ok(ResultData::Attachment(item, 1, None)),
+            });
+            let accepted = focused && session.is_none() && generation == 1;
+            assert_eq!(st.ai.attachments.len(), usize::from(accepted));
+            assert_eq!(st.drawer.active_tab == TabId::Ai, accepted);
+            assert_eq!(st.ai.input.text, "draft");
+        }
+    }
+
+    #[test]
     fn scrollbar_routes_by_surface_and_preserves_selection() {
         use crate::state::scrollbar::{ScrollBar, ScrollTarget};
         use crate::ui::{HitBox, UiFrame};
@@ -2122,12 +2215,15 @@ mod tests {
         st.translate.input.text = "selected text".into();
         st.translate.input.cursor = 8;
         st.translate.input.sel_anchor = Some(0);
+        st.files.page.filtered = (0..40).collect();
+        st.files.page.capacity = 8;
         for (tab, target) in [
             (TabId::Ai, ScrollTarget::AiFeed),
             (TabId::Translate, ScrollTarget::TranslateSource),
             (TabId::Translate, ScrollTarget::TranslateResult),
             (TabId::System, ScrollTarget::System(SystemSubTab::Keyboard)),
             (TabId::Apps, ScrollTarget::Apps(4)),
+            (TabId::Files, ScrollTarget::Files),
             (TabId::Memo, ScrollTarget::MemoList),
         ] {
             st.drawer.active_tab = tab;
@@ -2158,6 +2254,10 @@ mod tests {
                 TabId::Apps => {
                     assert_eq!(st.apps.scroll, 128);
                     assert!(!st.apps.follow_selected);
+                }
+                TabId::Files => {
+                    assert_eq!(st.files.page.scroll, 32);
+                    assert_eq!(st.files.page.selected, 0);
                 }
                 TabId::Memo => {
                     assert_eq!(st.memo.list_offset, 32);

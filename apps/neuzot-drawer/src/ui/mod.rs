@@ -1,5 +1,6 @@
 pub mod ai_tab;
 pub mod apps_tab;
+pub mod files_tab;
 pub mod cheatsheet;
 pub mod control_center;
 pub mod layout;
@@ -54,6 +55,7 @@ impl HitBox {
 pub enum ClickAction {
     ScrollBar(crate::state::scrollbar::ScrollBar),
     SelectTab(usize),
+    Files(crate::state::files::Action),
     ToggleTheme,
     ToggleDrawerSide,
     CycleTag,

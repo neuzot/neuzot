@@ -31,7 +31,7 @@ if [[ ${1:-} == --quick || ${1:-} == --drawer-stress ]]; then
 fi
 scope=gui
 clients=(-p neuzot-drawer -p neuzot-keymap -p neuzot-notify -p neuzot-keyhub
-         -p neuzot-portal -p neuzot-polkit -p neuzot-mouse)
+         -p neuzot-portal -p neuzot-polkit -p neuzot-mouse -p neuzot-store)
 bins=()
 if (( $# )); then
     if [[ $1 != gui-* || ${NEUZOT_LAB:-} != 1 || $# -lt 2 ]]; then
@@ -49,7 +49,7 @@ for exe in Xvfb xvfb-run xauth xdotool Xwayland wayland-info grim; do
 done
 python3 -c 'import gi, PIL; gi.require_version("Gtk", "4.0")'
 case "$scope" in
-    gui-dashboard|gui-search|gui-memo)
+    gui-dashboard|gui-search|gui-memo|gui-files)
         command -v agent-desktop >/dev/null || { echo "Missing agent-desktop on the lab launcher's PATH"; exit 1; };;
     gui-extractor)
         for exe in neuzot-extractord neuzot-extract; do
