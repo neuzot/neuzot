@@ -1,11 +1,10 @@
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::env;
-use std::fs;
+use neuzot_shell_common::drawer_socket::{endpoint, SocketGuard};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -213,12 +212,6 @@ pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
     }
 }
 
-pub fn socket_path() -> PathBuf {
-    if let Some(p) = std::env::var_os("RICE_SHELL_SOCK").filter(|p| !p.is_empty()) {
-        return PathBuf::from(p);
-    }
-    paths::runtime_dir().join("rice-shell.sock")
-}
 
 fn query_ipc<T, F>(tx: &Sender<IpcCommand>, build: F) -> Option<T>
 where
@@ -230,12 +223,7 @@ where
 }
 
 pub fn is_daemon_running() -> bool {
-    UnixStream::connect(socket_path()).is_ok()
-}
-
-fn socket_identity(path: &Path) -> Option<(u64, u64)> {
-    let meta = fs::metadata(path).ok()?;
-    Some((meta.dev(), meta.ino()))
+    endpoint().connect().is_ok()
 }
 
 fn peer_is_owner(stream: &UnixStream) -> bool {
@@ -255,27 +243,10 @@ fn peer_is_owner(stream: &UnixStream) -> bool {
         && cred.uid == unsafe { libc::getuid() }
 }
 
-/// Owns the currently bound socket path. Unlinking is identity-checked so a
-/// shutting-down daemon cannot remove the socket of its replacement.
-pub struct SocketGuard {
-    path: PathBuf,
-    identity: (u64, u64),
-}
-
-impl Drop for SocketGuard {
-    fn drop(&mut self) {
-        if socket_identity(&self.path) == Some(self.identity) {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
-
 /// Requests a clean shutdown and waits for the daemon's acknowledgement.
 /// Older daemons that close without replying are treated as successful.
 pub fn request_daemon_quit() -> Result<(), String> {
-    let sock = socket_path();
-    let mut stream = UnixStream::connect(&sock)
-        .map_err(|e| format!("Cannot reach rice-shell at {}: {e}", sock.display()))?;
+    let mut stream = endpoint().connect().map_err(|e| format!("Cannot reach neuzot-drawer: {e}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     stream
         .write_all(b"quit\n")
@@ -302,30 +273,7 @@ pub fn wait_for_daemon_exit(timeout: Duration) -> bool {
 const MAX_IPC_LINE_BYTES: u64 = 4096;
 
 pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
-    let sock = socket_path();
-    if sock.exists() {
-        if UnixStream::connect(&sock).is_ok() {
-            return Err(format!("rice-shell is already running ({})", sock.display()));
-        }
-        let _ = fs::remove_file(&sock);
-    }
-
-    let listener = UnixListener::bind(&sock)
-        .map_err(|e| format!("Failed to bind IPC socket at {}: {e}", sock.display()))?;
-    if let Err(e) = fs::set_permissions(&sock, fs::Permissions::from_mode(0o600)) {
-        drop(listener);
-        let _ = fs::remove_file(&sock);
-        return Err(format!("Failed to secure IPC socket {}: {e}", sock.display()));
-    }
-    let Some(identity) = socket_identity(&sock) else {
-        drop(listener);
-        let _ = fs::remove_file(&sock);
-        return Err(format!("Cannot stat IPC socket {}", sock.display()));
-    };
-    let guard = SocketGuard {
-        path: sock,
-        identity,
-    };
+    let (listener, guard) = endpoint().bind().map_err(|e| format!("Cannot bind neuzot-drawer IPC socket: {e}"))?;
 
     thread::spawn(move || {
         for mut accepted in listener.incoming().flatten() {
@@ -525,7 +473,7 @@ fn read_reply(stream: UnixStream) -> Result<String, String> {
 // Once connected, a missing reply may mean the drawer already acted.
 fn request_reply(line: &str) -> Result<Option<String>, String> {
     use std::io::ErrorKind;
-    let mut stream = match UnixStream::connect(socket_path()) {
+    let mut stream = match endpoint().connect() {
         Ok(stream) => stream,
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(None),
         Err(e) => return Err(e.to_string()),
@@ -609,11 +557,11 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
         _ => {}
     }
 
-    let sock = socket_path();
-    let mut stream = match UnixStream::connect(&sock) {
+    let sock = endpoint();
+    let mut stream = match sock.connect() {
         Ok(s) => s,
         Err(_) => {
-            let exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("rice-shell"));
+            let exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("neuzot-drawer"));
             Command::new(&exe)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -623,13 +571,13 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
 
             let mut connected = None;
             for _ in 0..40 {
-                if let Ok(s) = UnixStream::connect(&sock) {
+                if let Ok(s) = sock.connect() {
                     connected = Some(s);
                     break;
                 }
                 thread::sleep(Duration::from_millis(25));
             }
-            connected.ok_or_else(|| format!("Timed out waiting for {}", sock.display()))?
+            connected.ok_or_else(|| format!("Timed out waiting for {}", sock.path().display()))?
         }
     };
     let msg = format!("{msg_body}\n");

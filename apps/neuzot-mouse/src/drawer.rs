@@ -1,7 +1,6 @@
 use std::{
     io::{self, BufRead, BufReader, Write},
     os::unix::net::UnixStream,
-    path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -13,24 +12,7 @@ pub fn now() -> u128 {
 }
 
 fn connect() -> io::Result<UnixStream> {
-    let path = std::env::var_os("RICE_SHELL_SOCK")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute() && p.is_dir())
-                .or_else(|| {
-                    use std::os::unix::fs::MetadataExt;
-                    std::fs::metadata("/proc/self")
-                        .ok()
-                        .map(|m| PathBuf::from(format!("/run/user/{}", m.uid())))
-                        .filter(|p| p.is_dir())
-                })
-                .unwrap_or_else(std::env::temp_dir);
-            runtime.join("rice-shell.sock")
-        });
-    let stream = UnixStream::connect(path)?;
+    let stream = neuzot_shell_common::drawer_socket::endpoint().connect()?;
     let timeout = Some(Duration::from_millis(120));
     stream.set_read_timeout(timeout)?;
     stream.set_write_timeout(timeout)?;

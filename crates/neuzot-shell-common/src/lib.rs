@@ -1,5 +1,6 @@
 //! Shared shell preferences, compositor client and translation services.
 pub mod config;
+pub mod drawer_socket;
 pub mod keyboard;
 pub mod keyhub;
 pub mod mango_ipc;

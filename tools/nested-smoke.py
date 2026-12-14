@@ -199,7 +199,7 @@ Atspi.event_main()
     def start_drawer(drawer, profile="drawer"):
         env = dict(
             os.environ,
-            RICE_SHELL_SOCK=str(Path.home() / f"{profile}.sock"),
+            NEUZOT_DRAWER_SOCK=str(Path.home() / f"{profile}.sock"),
             NEUZOT_KEYHUB_SOCKET=str(Path.home() / f"{profile}-hub.sock"),
             PATH=str(hub_probes) + os.pathsep + os.environ["PATH"],
             SHELL=str(Path(__file__).resolve().with_name("terminal-probe.py")),
@@ -278,7 +278,7 @@ Atspi.event_main()
                 sp.run([drawer, "ipc", "translate", "popup"], env=env, check=True, timeout=4)
                 wait(lambda: calls.exists() and calls.read_text().strip() == "Cold selection",
                      "legacy popup launcher")
-                assert not Path(env["RICE_SHELL_SOCK"]).exists()
+                assert not Path(env["NEUZOT_DRAWER_SOCK"]).exists()
                 popup_request("quit")
                 wait(lambda: not list(Path.home().glob("neuzot-popup-*.sock")), "cold popup quit")
                 owner.terminate()
@@ -290,7 +290,7 @@ Atspi.event_main()
             print("PASS empty selection and disabled popup skip startup", flush=True)
             return daemon, popup_request
         daemon = launch(drawer, env=env)
-        wait(lambda: Path(env["RICE_SHELL_SOCK"]).is_socket(), "drawer socket")
+        wait(lambda: Path(env["NEUZOT_DRAWER_SOCK"]).is_socket(), "drawer socket")
         def ui(command):
             return sp.check_output(
                 [drawer, "ipc", *command.split()], env=env, timeout=5, text=True
