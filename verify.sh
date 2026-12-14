@@ -20,10 +20,15 @@ run() {
   fi
 }
 
+target=(-p "$crate")
+if [[ $crate == neuzot-lab ]]; then
+  # The isolated runner has a separate workspace and lockfile.
+  target=(--manifest-path tools/neuzot-lab/Cargo.toml --all-targets)
+fi
 run invariants bash check-invariants.sh
-run check      cargo check  --locked -p "$crate" --message-format short
-run clippy     cargo clippy --locked -p "$crate" --message-format short -- -D warnings
-run test       cargo test   --locked -p "$crate" -q
+run check      cargo check  --locked "${target[@]}" --message-format short
+run clippy     cargo clippy --locked "${target[@]}" --message-format short -- -D warnings
+run test       cargo test   --locked "${target[@]}" -q
 if [[ ${NEUZOT_LAB:-0} != 1 ]]; then
   git diff --stat -- . ':!Cargo.lock' | tail -n 15
 fi

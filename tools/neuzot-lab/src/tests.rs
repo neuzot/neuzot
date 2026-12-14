@@ -81,7 +81,8 @@ fn partial_gui_cannot_pass_full_gate() -> Result<()> {
     let lifecycle = "PASS drawer, Locus and embedded control lifecycle";
     assert!(!evidence("gui", tmp.path(), lifecycle));
     let complete = format!("PASS XWayland\n{lifecycle}");
-    assert!(evidence("gui", tmp.path(), &complete));
+    // Legacy lifecycle lines alone no longer prove the full desktop ran.
+    assert!(!evidence("gui", tmp.path(), &complete));
     fs::write(dir.join("exit-code"), "1")?;
     assert!(!evidence("gui", tmp.path(), &complete));
     assert!(!evidence("quick", tmp.path(), log));
@@ -105,4 +106,62 @@ fn drawer_stress_is_an_independent_stage() -> Result<()> {
         }
     ));
     Ok(())
+}
+
+#[test]
+fn selected_suites_resume_independently() -> Result<()> {
+    let Action::Run { stages, .. } = Cli::try_parse_from([
+        "lab",
+        "run",
+        "neuzot-drawer",
+        "gui-dashboard",
+        "gui-terminal",
+    ])?
+    .action
+    else {
+        panic!()
+    };
+    for stage in &stages {
+        validate(stage)?;
+    }
+    for bad in [
+        "gui-",
+        "gui-unknown",
+        "gui-dashboard/..",
+        "gui;echo",
+        "gui-terminal-extra",
+    ] {
+        assert!(validate(bad).is_err());
+    }
+    let mut run = state();
+    run.stages = vec![
+        "doctor".into(),
+        "gui-dashboard".into(),
+        "gui-terminal".into(),
+    ];
+    run.attempts[1].stage = "gui-dashboard".into();
+    run.attempts[2].stage = "gui-terminal".into();
+    run.prepare_resume("v1")?;
+    assert_eq!(run.latest("gui-dashboard"), Some("pass"));
+    assert_eq!(run.latest("gui-terminal"), Some("interrupted"));
+    assert_eq!(run.latest("gui"), None);
+    assert!(!run.finished());
+    Ok(())
+}
+
+#[test]
+fn python_crash_reporter_does_not_hide_the_gui_failure() {
+    let log = "AssertionError: focus\nCan't open '/etc/abrt/plugins/python3.conf': No such file or directory";
+    assert_eq!(classify("gui-locus", log), "verification");
+    assert_eq!(
+        classify("gui-search", "Missing agent-desktop"),
+        "dependency"
+    );
+    assert_eq!(
+        classify(
+            "gui-terminal",
+            "FileNotFoundError: No such file or directory"
+        ),
+        "dependency"
+    );
 }

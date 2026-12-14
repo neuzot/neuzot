@@ -1,3 +1,4 @@
+mod gui;
 mod quick;
 mod sandbox;
 #[cfg(test)]
@@ -50,7 +51,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Run doctor followed by crate names, quick, drawer-stress, gui, services or os
+    /// List full and feature-specific GUI checks
+    Suites,
+    /// Run doctor followed by crates, GUI stages (see suites), services or os
     Run {
         stages: Vec<String>,
         #[arg(long, default_value = "")]
@@ -137,13 +140,12 @@ fn fingerprint() -> Result<String> {
 
 fn validate(stage: &str) -> Result<()> {
     ensure!(
-        matches!(
-            stage,
-            "doctor" | "quick" | "drawer-stress" | "gui" | "services" | "os"
-        ) || stage.strip_prefix("neuzot-").is_some_and(|s| !s.is_empty()
-            && s.bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')),
-        "unknown stage: {stage}"
+        gui::graphical(stage)
+            || matches!(stage, "doctor" | "services" | "os")
+            || stage.strip_prefix("neuzot-").is_some_and(|s| !s.is_empty()
+                && s.bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')),
+        "unknown stage: {stage}; see tools/lab suites"
     );
     Ok(())
 }
@@ -257,9 +259,7 @@ impl State {
             let status = reason.unwrap_or_else(|| {
                 if code != 0 {
                     classify(stage, &text)
-                } else if matches!(stage.as_str(), "gui" | "quick" | "drawer-stress")
-                    && !evidence(stage, &out, &text)
-                {
+                } else if gui::graphical(stage) && !evidence(stage, &out, &text) {
                     "missing-evidence"
                 } else {
                     "pass"
@@ -272,7 +272,20 @@ impl State {
             row.exit = Some(code);
             row.bytes = Some(data.len() as u64);
             self.save(dir)?;
-            println!("{stage} {status} {seconds:.3} s");
+            let scope = if gui::find(stage).is_some() {
+                " (partial)"
+            } else {
+                ""
+            };
+            println!("{stage} {status} {seconds:.3} s{scope}");
+            if gui::graphical(stage) {
+                for line in text
+                    .lines()
+                    .filter(|line| line.starts_with("SKIP ") || line.starts_with("Missing "))
+                {
+                    println!("  {line}");
+                }
+            }
             if status != "pass" {
                 eprintln!("{}", log.display());
                 if stage == "doctor"
@@ -332,7 +345,13 @@ fn classify(stage: &str, log: &str) -> &'static str {
     let has = |terms: &[&str]| terms.iter().any(|t| log.contains(t));
     if stage == "doctor" || has(&["bwrap:", "Operation not permitted"]) {
         "isolation"
-    } else if has(&["Missing ", "offline mode", "No such file or directory"]) {
+    } else if has(&["Missing ", "offline mode"])
+        || log.lines().any(|line| {
+            // Fedora's exception hook also reports its missing config in the sandbox.
+            line.contains("No such file or directory")
+                && !line.starts_with("Can't open '/etc/abrt/")
+        })
+    {
         "dependency"
     } else if has(&["panicked", "SIGABRT", "SIGSEGV"]) {
         "crash/panic"
@@ -344,14 +363,6 @@ fn classify(stage: &str, log: &str) -> &'static str {
 }
 
 fn evidence(stage: &str, out: &Path, log: &str) -> bool {
-    let marker = match stage {
-        "quick" => "PASS quick Wayland",
-        "drawer-stress" => "PASS drawer IPC stress",
-        _ => "PASS drawer, Locus and embedded control lifecycle",
-    };
-    if !log.contains(marker) || (stage == "gui" && !log.contains("PASS XWayland")) {
-        return false;
-    }
     let Ok(entries) = fs::read_dir(out) else {
         return false;
     };
@@ -363,6 +374,26 @@ fn evidence(stage: &str, out: &Path, log: &str) -> bool {
         return false;
     };
     let dir = entry.path();
+    if !fs::read_to_string(dir.join("exit-code")).is_ok_and(|s| s.trim() == "0") {
+        return false;
+    }
+    if stage == "gui" || gui::find(stage).is_some() {
+        return match gui::check(stage, &dir) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("{}: {error:#}", dir.display());
+                false
+            }
+        };
+    }
+    let marker = match stage {
+        "quick" => "PASS quick Wayland",
+        "drawer-stress" => "PASS drawer IPC stress",
+        _ => return false,
+    };
+    if !log.contains(marker) {
+        return false;
+    }
     if stage == "drawer-stress"
         && ![
             ("drawer-1280.png", "1280x800 pid=", 1280u32, 800u32),
@@ -384,7 +415,6 @@ fn evidence(stage: &str, out: &Path, log: &str) -> bool {
         return false;
     }
     dir.join("run.log").is_file()
-        && fs::read_to_string(dir.join("exit-code")).is_ok_and(|s| s.trim() == "0")
         && fs::read_dir(dir).is_ok_and(|files| {
             files.flatten().any(|file| {
                 let path = file.path();
@@ -426,6 +456,10 @@ fn checkpoint(runs: &Path, id: Option<String>) -> Result<PathBuf> {
 fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
     match &cli.action {
+        Action::Suites => {
+            gui::list();
+            return Ok(ExitCode::SUCCESS);
+        }
         Action::Probe { namespaces } => {
             sandbox::probe(namespaces)?;
             return Ok(ExitCode::SUCCESS);

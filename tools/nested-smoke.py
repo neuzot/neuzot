@@ -84,11 +84,15 @@ def terminal_test(ui, gesture, wait, artifacts):
     wait(lambda: ui("drawer state") == "closed", "terminal closed")
 
 
-def main(comp):
+def main(comp, scope):
+    # Select one suite per sandbox. Full runs share the desktop so that they
+    # still exercise transitions between features.
+    def wants(*names):
+        return scope == "gui" or scope in names
+
     if not __debug__:
         raise RuntimeError("smoke assertions require normal Python mode")
     if "NEUZOT_TEST_CHILD" not in os.environ:
-        sp.run(["cargo", "build", "--locked", "-p", "neuzot-mouse", "--bins"], check=True)
         artifacts = os.environ.get("NEUZOT_SMOKE_DIR") or tempfile.mkdtemp(prefix="nz-gui-")
         print("Screenshots:", artifacts, flush=True)
         with tempfile.TemporaryDirectory(prefix="nz-smoke-") as tmp:
@@ -112,7 +116,7 @@ def main(comp):
                 "RUST_LOG": "warn",
             }
             models = Path.home() / ".local/share/rice-shell/rusto-models"
-            if all((models / file).exists() for file in (
+            if wants("gui-ocr") and all((models / file).exists() for file in (
                 "ppocrv5_mobile_det.rten", "ppocrv5_rec_korean.rten", "ppocrv5_dict_korean.txt"
             )):
                 shutil.copytree(models, Path(tmp) / ".local/share/rice-shell/rusto-models")
@@ -129,6 +133,7 @@ def main(comp):
                     sys.executable,
                     __file__,
                     str(comp),
+                    scope,
                 ],
                 env=env,
                 check=True,
@@ -147,6 +152,8 @@ def main(comp):
         r = sp.check_output([comp, "ipc", *cmd.split()], text=True, timeout=4).strip()
         if r == "ok":
             return r
+        if r.startswith("error:"):
+            raise RuntimeError(f"compositor IPC {cmd!r}: {r}")
         return json.loads(r)
 
     def wait(predicate, reason, timeout=7):
@@ -220,6 +227,10 @@ Atspi.event_main()
             env["NEUZOT_DRAWER_SOCK"] = str(Path.home() / "neuzot-drawer.sock")
         if profile in ("wide", "codex"):
             probes = Path.home() / "ai-probes"
+            probes.mkdir(exist_ok=True)
+            player = probes / "playerctl"
+            player.write_text("#!/bin/sh\n[ \"$1\" = metadata ] || exit 1\nprintf 'Playing\\tprobe\\tSample track\\tArtist\\n'\n")
+            player.chmod(0o755)
             env["PATH"] = str(probes) + os.pathsep + env["PATH"]
         if profile == "wide":
             env["DBUS_SESSION_BUS_ADDRESS"] = marker_env["DBUS_SESSION_BUS_ADDRESS"]
@@ -229,10 +240,6 @@ Atspi.event_main()
             if shutil.which("agent-desktop"):
                 start_accessibility()
                 env["DBUS_SESSION_BUS_ADDRESS"] = ax_env["DBUS_SESSION_BUS_ADDRESS"]
-            probes.mkdir()
-            player = probes / "playerctl"
-            player.write_text("#!/bin/sh\n[ \"$1\" = metadata ] || exit 1\nprintf 'Playing\\tprobe\\tSample track\\tArtist\\n'\n")
-            player.chmod(0o755)
             env["XDG_CONFIG_HOME"] = str(Path.home() / "ai-config")
             env["CODEX_HOME"] = str(Path.home() / "codex")
             cache = Path(env["CODEX_HOME"]) / "models_cache.json"
@@ -361,14 +368,13 @@ loop.run()"""
         assert ipc("focused") is None
         info = sp.check_output(["wayland-info"], text=True, timeout=5)
         assert "xdg_wm_base" in info
-        # Check a single detent before the OCR popup scroll initializes X11 smooth scrolling.
-        if shutil.which("xdotool"):
-            # Events go only to the outer private Xvfb display.
-            input_env = dict(os.environ, DISPLAY=outer_display)
+        # Events go only to the outer private Xvfb display.
+        input_env = dict(os.environ, DISPLAY=outer_display)
 
-            def gesture(*args):
-                sp.run(["xdotool", *args], check=True, timeout=3, env=input_env)
+        def gesture(*args):
+            sp.run(["xdotool", *args], check=True, timeout=3, env=input_env)
 
+        if wants("gui-compositor", "gui-dock", "gui-dock-5k", "gui-extractor", "gui-osd"):
             spec = (
                 Path(__file__).resolve().parents[1] / "apps/neuzot-keymap/keymap.toml"
             )
@@ -399,7 +405,9 @@ desc = "포인터가 가리키는 단어 번역"
                 check=True,
             )
             ipc("reload")
-            gesture("search", "--onlyvisible", "--name", ".", "windowfocus")
+        gesture("search", "--onlyvisible", "--name", ".", "windowfocus")
+        if wants("gui-compositor"):
+            # Check a single detent before the OCR popup scroll initializes X11 smooth scrolling.
             gesture("mousemove", "200", "220", "key", "Super_L+2")
             wait(lambda: ipc("status")["workspace"] == 2, "Super+2")
             gesture("key", "Super_L+Alt_L+Up")
@@ -410,8 +418,8 @@ desc = "포인터가 가리키는 단어 번역"
             gesture("keydown", "Super_L", "sleep", "0.08", "click", "4", "sleep", "0.08", "keyup", "Super_L")
             wait(lambda: ipc("status")["workspace"] == 1, "reverse workspace wheel")
             print("PASS generated shortcuts and wheel input", flush=True)
-            gesture("mousemove", "640", "400")
-            wait(lambda: ipc("cursor")["x"] == 640 and ipc("cursor")["y"] == 400, "restore OCR cursor")
+        gesture("mousemove", "640", "400")
+        wait(lambda: ipc("cursor")["x"] == 640 and ipc("cursor")["y"] == 400, "restore OCR cursor")
         from PIL import Image, ImageDraw, ImageFont
         home = Path.home()
         screenshots = Path(os.environ["NEUZOT_SMOKE_DIR"])
@@ -712,16 +720,18 @@ desc = "포인터가 가리키는 단어 번역"
             state_path.unlink(missing_ok=True)
             print("PASS", profile, "compact, move, resize, overlap, tile, snap, draft, maximize", flush=True)
 
-        dock_test(1280, 800, 0, 120, 440)
-        dock_test(5120, 2160, 2, 360, 1400)
-        gesture("windowsize", host, "1280", "800", "mousemove", "640", "400")
+        if wants("gui-dock"):
+            dock_test(1280, 800, 0, 120, 440)
+        if wants("gui-dock-5k"):
+            dock_test(5120, 2160, 2, 360, 1400)
+            gesture("windowsize", host, "1280", "800", "mousemove", "640", "400")
         sample = home / "sample.png"
         calls = home / "translated"
         selected = home / "selection-read"
         capture = home / "cursor-capture"
         extractord = shutil.which("neuzot-extractord") or comp.with_name("extractord")
         extract = shutil.which("neuzot-extract") or comp.with_name("extract")
-        if Path(extractord).is_file() and Path(extract).is_file():
+        if wants("gui-extractor") and Path(extractord).is_file() and Path(extract).is_file():
             # The popup pixel probe needs an uninterrupted light GTK backdrop.
             ipc("layout tile")
             start_accessibility()
@@ -873,139 +883,144 @@ loop.run()
             calls.unlink(missing_ok=True)
             ipc("layout floating")
             print("PASS extractor shortcuts and AT-SPI", flush=True)
-        else:
-            print("SKIP text extraction requires neuzot-extractord and neuzot-extract", flush=True)
-        probe, request = start_drawer(comp.with_name("neuzot-drawer"), "cursor")
-        def expect_no_selection():
-            for marker in (calls, capture, selected):
-                marker.unlink(missing_ok=True)
-            request("translate popup")
-            time.sleep(0.55)
-            assert not any(path.exists() for path in (calls, capture, selected)), "unexpected lookup"
-            sp.run(["grim", str(screenshots / "no-selection.png")], check=True, timeout=4)
-            print("PASS empty selection skips clipboard, capture and translation", flush=True)
+        elif wants("gui-extractor"):
+            print("SKIP gui-extractor requires neuzot-extractord and neuzot-extract", flush=True)
 
-        expect_no_selection()
-        if (home / ".local/share/rice-shell/rusto-models").exists():
-            font = ImageFont.truetype(sp.check_output(["fc-match", "-f", "%{file}", "sans"], text=True), 34)
-            import io
-            selection = Path(os.environ["XDG_CONFIG_HOME"]) / "mango/current_wallpaper"
-            selection.parent.mkdir(parents=True, exist_ok=True)
-            # Capture the actual compositor output. The fixture and the display
-            # are private, and the popup must calculate its own cursor crop.
-            def ocr_wallpaper(text):
-                bitmap = Image.new("RGB", (1280, 800), "#0b0e14")
-                bitmap.paste("white", (0, 312, 1280, 488))
-                draw = ImageDraw.Draw(bitmap)
-                draw.text((640, 400), text, anchor="mm", font=font, fill="black")
-                bitmap.save(sample)
-                selection.write_text(str(sample) + "\n")
-                ipc("reload")
-                def ready():
-                    data = sp.check_output(["grim", "-g", "600,380 80x40", "-"], timeout=4)
-                    with Image.open(io.BytesIO(data)) as image:
-                        lo, hi = image.convert("L").getextrema()
-                        return hi > 200 and (lo < 60 if text else lo > 200)
-                wait(ready, "synthetic OCR wallpaper")
-            ocr_wallpaper("Hello amazing world")
-            def check_translation(cmd, expected, name):
-                calls.unlink(missing_ok=True)
-                request(cmd)
-                wait(lambda: calls.exists() and calls.stat().st_size, name)
-                actual = calls.read_text().strip()
-                print("Popup probe", name, repr(actual), flush=True)
-                assert actual == expected, (name, actual)
-                def rendered():
-                    path = screenshots / (name + ".png")
+        if wants("gui-popup", "gui-ocr"):
+            probe, request = start_drawer(comp.with_name("neuzot-drawer"), "cursor")
+            def expect_no_selection():
+                for marker in (calls, capture, selected):
+                    marker.unlink(missing_ok=True)
+                request("translate popup")
+                time.sleep(0.55)
+                assert not any(path.exists() for path in (calls, capture, selected)), "unexpected lookup"
+                sp.run(["grim", str(screenshots / "no-selection.png")], check=True, timeout=4)
+                print("PASS empty selection skips clipboard, capture and translation", flush=True)
+
+            expect_no_selection()
+            if wants("gui-ocr") and (home / ".local/share/rice-shell/rusto-models").exists():
+                font = ImageFont.truetype(sp.check_output(["fc-match", "-f", "%{file}", "sans"], text=True), 34)
+                import io
+                selection = Path(os.environ["XDG_CONFIG_HOME"]) / "mango/current_wallpaper"
+                selection.parent.mkdir(parents=True, exist_ok=True)
+                # Capture the actual compositor output. The fixture and the display
+                # are private, and the popup must calculate its own cursor crop.
+                def ocr_wallpaper(text):
+                    bitmap = Image.new("RGB", (1280, 800), "#0b0e14")
+                    bitmap.paste("white", (0, 312, 1280, 488))
+                    draw = ImageDraw.Draw(bitmap)
+                    draw.text((640, 400), text, anchor="mm", font=font, fill="black")
+                    bitmap.save(sample)
+                    selection.write_text(str(sample) + "\n")
+                    ipc("reload")
+                    def ready():
+                        data = sp.check_output(["grim", "-g", "600,380 80x40", "-"], timeout=4)
+                        with Image.open(io.BytesIO(data)) as image:
+                            lo, hi = image.convert("L").getextrema()
+                            return hi > 200 and (lo < 60 if text else lo > 200)
+                    wait(ready, "synthetic OCR wallpaper")
+                ocr_wallpaper("Hello amazing world")
+                def check_translation(cmd, expected, name):
+                    calls.unlink(missing_ok=True)
+                    request(cmd)
+                    wait(lambda: calls.exists() and calls.stat().st_size, name)
+                    actual = calls.read_text().strip()
+                    print("Popup probe", name, repr(actual), flush=True)
+                    assert actual == expected, (name, actual)
+                    def rendered():
+                        path = screenshots / (name + ".png")
+                        sp.run(["grim", str(path)], check=True, timeout=4)
+                        # Wait for the actual response, not the shorter loading label.
+                        with Image.open(path) as image:
+                            area = (673, 245, 725, 305) if name == "cursor-long" else (780, 500, 815, 542)
+                            return image.convert("L").crop(area).getextrema()[1] > 150
+                    wait(rendered, name + " result painted")
+                check_translation("translate cursor", "amazing", "cursor-word")
+                assert not selected.exists()
+                request("translate popup")
+                time.sleep(0.3)
+                unchanged = screenshots / "cursor-preserved.png"
+                sp.run(["grim", str(unchanged)], check=True, timeout=4)
+                assert Image.open(unchanged).tobytes() == Image.open(screenshots / "cursor-word.png").tobytes()
+                assert calls.read_text().strip() == "amazing" and not selected.exists()
+                print("PASS empty selection preserves open popup", flush=True)
+                # Switch target so this exercises a miss instead of the preceding cached word.
+                popup_cfg = home / "config/rice-shell/translate_popup.json"
+                previous = popup_cfg.read_bytes()
+                popup_cfg.write_text(json.dumps({"target":"en"}))
+                (home / "long").touch()
+                check_translation("translate cursor", "amazing", "cursor-long")
+                popup_cfg.write_bytes(previous)
+                (home / "long").unlink()
+                sp.run(["xdotool", "mousemove", "780", "335", "click", "5"],
+                       env=dict(os.environ, DISPLAY=outer_display), check=True, timeout=4)
+                from PIL import ImageChops
+                before = Image.open(screenshots / "cursor-long.png").convert("RGB")
+                def scrolled():
+                    path = screenshots / "cursor-scroll.png"
                     sp.run(["grim", str(path)], check=True, timeout=4)
-                    # Wait for the actual response, not the shorter loading label.
-                    with Image.open(path) as image:
-                        area = (673, 245, 725, 305) if name == "cursor-long" else (780, 500, 815, 542)
-                        return image.convert("L").crop(area).getextrema()[1] > 150
-                wait(rendered, name + " result painted")
-            check_translation("translate cursor", "amazing", "cursor-word")
-            assert not selected.exists()
-            request("translate popup")
-            time.sleep(0.3)
-            unchanged = screenshots / "cursor-preserved.png"
-            sp.run(["grim", str(unchanged)], check=True, timeout=4)
-            assert Image.open(unchanged).tobytes() == Image.open(screenshots / "cursor-word.png").tobytes()
-            assert calls.read_text().strip() == "amazing" and not selected.exists()
-            print("PASS empty selection preserves open popup", flush=True)
-            # Switch target so this exercises a miss instead of the preceding cached word.
-            popup_cfg = home / "config/rice-shell/translate_popup.json"
-            previous = popup_cfg.read_bytes()
-            popup_cfg.write_text(json.dumps({"target":"en"}))
-            (home / "long").touch()
-            check_translation("translate cursor", "amazing", "cursor-long")
-            popup_cfg.write_bytes(previous)
-            (home / "long").unlink()
-            sp.run(["xdotool", "mousemove", "780", "335", "click", "5"],
-                   env=dict(os.environ, DISPLAY=outer_display), check=True, timeout=4)
-            from PIL import ImageChops
-            before = Image.open(screenshots / "cursor-long.png").convert("RGB")
-            def scrolled():
-                path = screenshots / "cursor-scroll.png"
-                sp.run(["grim", str(path)], check=True, timeout=4)
-                after = Image.open(path).convert("RGB")
-                diff = ImageChops.difference(before, after)
-                return diff.crop((670, 120, 735, 685)).getbbox() and not diff.crop((670, 25, 1000, 80)).getbbox()
-            wait(scrolled, "popup scroll with fixed header")
-            sp.run(["xdotool", "mousemove", "640", "400"],
-                   env=dict(os.environ, DISPLAY=outer_display), check=True, timeout=4)
-            request("translate popup-close")
-            time.sleep(0.2)
-            if shutil.which("wl-copy"):
-                owner = launch("wl-copy", "--primary", "--foreground", "Fresh selection")
-                wait(lambda: ipc("cursor").get("primary_revision") is not None, "primary offer")
-                capture.unlink(missing_ok=True)
-                # Exercise another language in the same popup process, without
-                # changing the selected text or the translation target.
-                popup_ui = popup_cfg.with_name("ui.json")
-                original_ui = popup_ui.read_bytes() if popup_ui.exists() else None
-                try:
-                    popup_ui.write_text(json.dumps({"language": "en"}))
-                    time.sleep(0.3)
-                    check_translation("translate popup", "Fresh selection", "cursor-selection")
-                finally:
-                    if original_ui is None:
-                        popup_ui.unlink()
-                    else:
-                        popup_ui.write_bytes(original_ui)
-                assert selected.exists() and not capture.exists()
+                    after = Image.open(path).convert("RGB")
+                    diff = ImageChops.difference(before, after)
+                    return diff.crop((670, 120, 735, 685)).getbbox() and not diff.crop((670, 25, 1000, 80)).getbbox()
+                wait(scrolled, "popup scroll with fixed header")
+                sp.run(["xdotool", "mousemove", "640", "400"],
+                       env=dict(os.environ, DISPLAY=outer_display), check=True, timeout=4)
                 request("translate popup-close")
                 time.sleep(0.2)
-                selected.unlink()
-                sp.run(["xdotool", "click", "1"], env=dict(os.environ, DISPLAY=outer_display),
-                       check=True, timeout=3)
-                wait(lambda: ipc("cursor")["primary_revision"] is None, "selection cleared")
-                expect_no_selection()
-                owner.terminate()
-                owner.wait(timeout=3)
-                print("PASS current PRIMARY takes precedence only while active", flush=True)
-            ocr_wallpaper("")
-            calls.unlink(missing_ok=True)
+                if shutil.which("wl-copy"):
+                    owner = launch("wl-copy", "--primary", "--foreground", "Fresh selection")
+                    wait(lambda: ipc("cursor").get("primary_revision") is not None, "primary offer")
+                    capture.unlink(missing_ok=True)
+                    # Exercise another language in the same popup process, without
+                    # changing the selected text or the translation target.
+                    popup_ui = popup_cfg.with_name("ui.json")
+                    original_ui = popup_ui.read_bytes() if popup_ui.exists() else None
+                    try:
+                        popup_ui.write_text(json.dumps({"language": "en"}))
+                        time.sleep(0.3)
+                        check_translation("translate popup", "Fresh selection", "cursor-selection")
+                    finally:
+                        if original_ui is None:
+                            popup_ui.unlink()
+                        else:
+                            popup_ui.write_bytes(original_ui)
+                    assert selected.exists() and not capture.exists()
+                    request("translate popup-close")
+                    time.sleep(0.2)
+                    selected.unlink()
+                    sp.run(["xdotool", "click", "1"], env=dict(os.environ, DISPLAY=outer_display),
+                           check=True, timeout=3)
+                    wait(lambda: ipc("cursor")["primary_revision"] is None, "selection cleared")
+                    expect_no_selection()
+                    owner.terminate()
+                    owner.wait(timeout=3)
+                    print("PASS current PRIMARY takes precedence only while active", flush=True)
+                ocr_wallpaper("")
+                calls.unlink(missing_ok=True)
+                capture.unlink(missing_ok=True)
+                request("translate cursor")
+                wait(capture.exists, "blank capture")
+                time.sleep(1)
+                assert not calls.exists() and not selected.exists()
+                sp.run(["grim", str(screenshots / "cursor-blank.png")], check=True, timeout=4)
+                selection.unlink()
+                ipc("reload")
+                print("PASS word and blank OCR with cached models via private Wayland capture", flush=True)
+            elif wants("gui-ocr"):
+                print("SKIP gui-ocr requires cached OCR models", flush=True)
+            sample.unlink(missing_ok=True)
             capture.unlink(missing_ok=True)
             request("translate cursor")
-            wait(capture.exists, "blank capture")
-            time.sleep(1)
-            assert not calls.exists() and not selected.exists()
-            sp.run(["grim", str(screenshots / "cursor-blank.png")], check=True, timeout=4)
-            selection.unlink()
-            ipc("reload")
-            print("PASS word and blank OCR with cached models via private Wayland capture", flush=True)
-        sample.unlink(missing_ok=True)
-        capture.unlink(missing_ok=True)
-        request("translate cursor")
-        wait(capture.exists, "cursor capture")
-        assert not selected.exists()
-        time.sleep(0.7)
-        sp.run(["grim", str(screenshots / "cursor-error.png")], check=True, timeout=4)
-        request("quit")
-        assert probe.wait(timeout=5) == 0
-        assert not (home / "cursor.sock").exists()
-        (home / ".config/neuzot/mouse.json").unlink()
-        print("PASS popup without drawer or dial bypasses stale selection", flush=True)
+            wait(capture.exists, "cursor capture")
+            assert not selected.exists()
+            time.sleep(0.7)
+            sp.run(["grim", str(screenshots / "cursor-error.png")], check=True, timeout=4)
+            request("quit")
+            assert probe.wait(timeout=5) == 0
+            assert not (home / "cursor.sock").exists()
+            (home / ".config/neuzot/mouse.json").unlink()
+            print("PASS popup without drawer or dial bypasses stale selection", flush=True)
+
         # All files, prompts and input belong to the private nested session.
         from PIL import ImageChops
         def localized_frame(name, language, modal=None, background=None):
@@ -1036,59 +1051,61 @@ loop.run()
                         # The title alone must not pass if the XDG bindings are missing.
                         assert sum(diff.crop((20, 120, 1260, 700)).histogram()[55:]) > 500
 
-        fixture = home / "language-fixture"
-        fixture.mkdir()
-        (fixture / "notes.md").write_text("Test")
-        config_home = home / "language-config"
-        preference = config_home / "rice-shell/ui.json"
-        preference.parent.mkdir(parents=True)
-        modal_env = dict(os.environ, XDG_CONFIG_HOME=str(config_home), WGPU_BACKEND="vulkan")
-        for language in ("ko", "en"):
-            preference.write_text(json.dumps({"language": language}))
-            for name, args in [
-                ("portal", ["gui-picker", "--mode", "save", "--start-dir", str(fixture),
-                            "--default-name", "notes.md"]),
-                ("polkit", ["gui-prompt"]),
-            ]:
-                output = home / f"{name}-{language}.out"
-                modal = launch(comp.with_name("neuzot-" + name), *args, "--out", str(output),
-                               env=modal_env)
-                localized_frame(name, language, modal)
-                gesture("key", "Escape")
-                assert modal.wait(timeout=6) == 1 and not output.exists(), name
-                time.sleep(0.15)
-        print("PASS localized file picker and authentication prompt cancellation", flush=True)
-        mouse = comp.with_name("neuzot-mouse-settings")
-        settings = launch(str(mouse))
-        wait(lambda: any(c["title"] == "느좃마우스 설정" for c in clients()), "mouse settings")
-        time.sleep(0.5)
-        sp.run(["grim", str(Path(os.environ["NEUZOT_SMOKE_DIR"]) / "mouse.png")], check=True)
-        settings.terminate()
-        settings.wait(timeout=4)
-        wait(lambda: not clients(), "mouse settings closed")
-        settings = launch(str(mouse), env=modal_env)
-        wait(lambda: any(c["title"] == "Neuzot Mouse Settings" for c in clients()), "English settings")
-        time.sleep(0.5)
-        sp.run(["grim", str(screenshots / "mouse-en.png")], check=True)
-        settings.terminate()
-        settings.wait(timeout=4)
-        wait(lambda: not clients(), "English mouse settings closed")
-        dial = launch(str(comp.with_name("neuzot-mouse")), "--preview")
-        time.sleep(1.5)
-        assert dial.poll() is None
-        sp.run(["grim", str(Path(os.environ["NEUZOT_SMOKE_DIR"]) / "dial.png")], check=True)
-        # Preview sends Show immediately, before Wayland configure. Check submission.
-        assert dial.wait(timeout=7) == 0
-        dial = launch(str(comp.with_name("neuzot-mouse")), "--preview", env=modal_env)
-        time.sleep(1.5)
-        assert dial.poll() is None
-        sp.run(["grim", str(screenshots / "dial-en.png")], check=True)
-        assert dial.wait(timeout=7) == 0
-        if shutil.which("grim"):
-            import io
+        if wants("gui-dialogs", "gui-mouse"):
+            config_home = home / "language-config"
+            preference = config_home / "rice-shell/ui.json"
+            preference.parent.mkdir(parents=True)
+            modal_env = dict(os.environ, XDG_CONFIG_HOME=str(config_home), WGPU_BACKEND="vulkan")
+        if wants("gui-dialogs"):
+            fixture = home / "language-fixture"
+            fixture.mkdir()
+            (fixture / "notes.md").write_text("Test")
+            for language in ("ko", "en"):
+                preference.write_text(json.dumps({"language": language}))
+                for name, args in [
+                    ("portal", ["gui-picker", "--mode", "save", "--start-dir", str(fixture),
+                                "--default-name", "notes.md"]),
+                    ("polkit", ["gui-prompt"]),
+                ]:
+                    output = home / f"{name}-{language}.out"
+                    modal = launch(comp.with_name("neuzot-" + name), *args, "--out", str(output),
+                                   env=modal_env)
+                    localized_frame(name, language, modal)
+                    gesture("key", "Escape")
+                    assert modal.wait(timeout=6) == 1 and not output.exists(), name
+                    time.sleep(0.15)
+            print("PASS localized file picker and authentication prompt cancellation", flush=True)
+        if wants("gui-mouse"):
+            mouse = comp.with_name("neuzot-mouse-settings")
+            settings = launch(str(mouse))
+            wait(lambda: any(c["title"] == "느좃마우스 설정" for c in clients()), "mouse settings")
+            time.sleep(0.5)
+            sp.run(["grim", str(Path(os.environ["NEUZOT_SMOKE_DIR"]) / "mouse.png")], check=True)
+            settings.terminate()
+            settings.wait(timeout=4)
+            wait(lambda: not clients(), "mouse settings closed")
+            preference.write_text(json.dumps({"language": "en"}))
+            settings = launch(str(mouse), env=modal_env)
+            wait(lambda: any(c["title"] == "Neuzot Mouse Settings" for c in clients()), "English settings")
+            time.sleep(0.5)
+            sp.run(["grim", str(screenshots / "mouse-en.png")], check=True)
+            settings.terminate()
+            settings.wait(timeout=4)
+            wait(lambda: not clients(), "English mouse settings closed")
+            dial = launch(str(comp.with_name("neuzot-mouse")), "--preview")
+            time.sleep(1.5)
+            assert dial.poll() is None
+            sp.run(["grim", str(Path(os.environ["NEUZOT_SMOKE_DIR"]) / "dial.png")], check=True)
+            # Preview sends Show immediately, before Wayland configure. Check submission.
+            assert dial.wait(timeout=7) == 0
+            dial = launch(str(comp.with_name("neuzot-mouse")), "--preview", env=modal_env)
+            time.sleep(1.5)
+            assert dial.poll() is None
+            sp.run(["grim", str(screenshots / "dial-en.png")], check=True)
+            assert dial.wait(timeout=7) == 0
+            print("PASS mouse settings and dial preview", flush=True)
 
-            from PIL import Image
-
+        if wants("gui-compositor", "gui-sidebar-5k"):
             monitor = ipc("monitors")["monitors"][0]
             w, h = monitor["width"], monitor["height"]
             backdrop = Image.new("RGB", (w, h), "red")
@@ -1099,11 +1116,14 @@ loop.run()
             backdrop.save(image)
             selection.write_text(str(image) + "\n")
 
+            import io
+
             def sample(y):
                 data = sp.check_output(["grim", "-g", f"32,{y} 32x32", "-"], timeout=4)
                 return Image.open(io.BytesIO(data)).convert("RGB").getpixel((16, 16))
 
             wait(lambda: sample(32)[0] > 180, "native wallpaper loaded")
+        if wants("gui-compositor"):
             image.write_bytes(b"broken")
             wait(lambda: max(sample(32)) < 60, "solid fallback after malformed image")
             backdrop.save(image)
@@ -1126,42 +1146,43 @@ loop.run()
                 check=True, timeout=4,
             )
             print("PASS layer-shell, blur on/off, region capture", flush=True)
-        config = Path(os.environ["XDG_CONFIG_HOME"]) / "neuzot" / "comp.json"
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text(json.dumps({"default_layout": "scroller"}))
-        ipc("reload")
-        assert ipc("status")["layout"] == "scroller"
-        config.write_text("{")
-        ipc("reload")
-        assert ipc("status")["layout"] == "scroller"
-        config.write_text("{}")
-        ipc("reload")
-        assert ipc("status")["layout"] == "floating"
-        print("PASS valid and interrupted config reload", flush=True)
-        if shutil.which("xdotool"):
+            config = Path(os.environ["XDG_CONFIG_HOME"]) / "neuzot" / "comp.json"
+            config.parent.mkdir(parents=True, exist_ok=True)
+            config.write_text(json.dumps({"default_layout": "scroller"}))
+            ipc("reload")
+            assert ipc("status")["layout"] == "scroller"
+            config.write_text("{")
+            ipc("reload")
+            assert ipc("status")["layout"] == "scroller"
+            config.write_text("{}")
+            ipc("reload")
+            assert ipc("status")["layout"] == "floating"
+            print("PASS valid and interrupted config reload", flush=True)
+
+        if wants("gui-dashboard", "gui-search", "gui-ai"):
             gesture("search", "--onlyvisible", "--name", ".", "windowfocus")
-            if shutil.which("grim"):
-                daemon, ui = start_drawer(comp.with_name("neuzot-drawer"), "codex")
-                ui("drawer close")
-                ui("tab ai")
-                wait_initial_focus(daemon, ui, "AI model focus")
-                time.sleep(0.75)
-                if ax_env:
-                    def desktop(*args):
-                        result = sp.run(["agent-desktop", *args], env=ax_env, capture_output=True, text=True, timeout=8)
-                        assert result.returncode == 0, (result.stdout, result.stderr)
-                        return json.loads(result.stdout)["data"]
+            daemon, ui = start_drawer(comp.with_name("neuzot-drawer"), "codex")
+            ui("drawer close")
+            ui("tab ai")
+            wait_initial_focus(daemon, ui, "AI model focus")
+            time.sleep(0.75)
+            if ax_env:
+                def desktop(*args):
+                    result = sp.run(["agent-desktop", *args], env=ax_env, capture_output=True, text=True, timeout=8)
+                    assert result.returncode == 0, (result.stdout, result.stderr)
+                    return json.loads(result.stdout)["data"]
 
-                    def snapshot(tag):
-                        data = desktop("snapshot", "--app", "neuzot-drawer")
-                        (Path(os.environ["NEUZOT_SMOKE_DIR"]) / f"{tag}.json").write_text(json.dumps(data, ensure_ascii=False))
-                        def walk(node):
-                            yield node
-                            for child in node.get("children", []):
-                                yield from walk(child)
-                        return {(n.get("name") or n.get("value")): n for n in walk(data["tree"])
-                                if n.get("role") != "scrollarea"}
+                def snapshot(tag):
+                    data = desktop("snapshot", "--app", "neuzot-drawer")
+                    (Path(os.environ["NEUZOT_SMOKE_DIR"]) / f"{tag}.json").write_text(json.dumps(data, ensure_ascii=False))
+                    def walk(node):
+                        yield node
+                        for child in node.get("children", []):
+                            yield from walk(child)
+                    return {(n.get("name") or n.get("value")): n for n in walk(data["tree"])
+                            if n.get("role") != "scrollarea"}
 
+                if wants("gui-dashboard", "gui-search"):
                     initial = snapshot("initial")
                     assert "selected" in initial["AI"]["states"]
                     assert "disabled" in initial["메시지 전송"]["states"]
@@ -1176,6 +1197,7 @@ loop.run()
                     sp.run(["grim", str(Path(os.environ["NEUZOT_SMOKE_DIR"]) / "sidebar-media.png")],
                            check=True, timeout=4)
                     assert "사이드바 접기" not in opened and "모양 설정" not in opened
+                if wants("gui-dashboard"):
                     desktop("click", opened["에이전트 대시보드 열기"]["ref_id"])
                     pref = Path.home() / "ai-config/rice-shell/ui.json"
                     pref.parent.mkdir(parents=True, exist_ok=True)
@@ -1215,7 +1237,8 @@ loop.run()
                     desktop("click", info[close]["ref_id"])
                     wait(lambda: "메시지 입력" in snapshot("dashboard-return"), "return to composer")
                     print("PASS dashboard ko/en, missing Git, branch counts, model and quota", flush=True)
-                    desktop("click", snapshot("dashboard-return")["메뉴"]["ref_id"])
+                if wants("gui-search"):
+                    desktop("click", snapshot("before-sidebar-menu")["메뉴"]["ref_id"])
                     time.sleep(0.4)
                     menu = snapshot("sidebar-menu")
                     assert "Omni-Locus 열기" not in opened and "Omni-Locus 열기" in menu
@@ -1315,6 +1338,10 @@ loop.run()
                          "restore text selection after tab cycling")
                     print("PASS live Apps install, rename and removal", flush=True)
                     print("PASS localized search resume, Escape before sidebar, clear, undo and AI draft selection", flush=True)
+            elif scope == "gui":
+                print("SKIP gui-dashboard requires agent-desktop", flush=True)
+                print("SKIP gui-search requires agent-desktop", flush=True)
+            if wants("gui-ai"):
                 gesture("mousemove", "1020", "700", "sleep", "0.15", "click", "1")
                 gesture("type", "--delay", "40", "unsent-draft")
                 # Choose Codex, then a model and workspace-write without sending the draft.
@@ -1362,16 +1389,30 @@ loop.run()
                     models = snapshot("agy")
                     assert {k for k, v in models.items() if v["role"] == "menuitem"} == {"Probe", "Only"}
                     print("PASS AT-SPI sidebar, editor, permission switch, Skills and models", flush=True)
-                ui("quit")
-                assert daemon.wait(timeout=5) == 0
+                else:
+                    print("SKIP AI menu accessibility checks require agent-desktop", flush=True)
                 print("PASS AI Chat Codex model selection", flush=True)
-        for n in range(1, 10):
-            ipc(f"ws {n}")
-            assert ipc("status")["workspace"] == n
-        ipc("ws 1")
-        a = window("alpha", "wayland")
-        b = window("beta", "wayland")
-        if shutil.which("xdotool"):
+            ui("quit")
+            assert daemon.wait(timeout=5) == 0
+
+        def point_at(client_id):
+            c = next(c for c in clients() if c["id"] == client_id)
+            gesture("mousemove", str(c["x"] + c["width"] // 2),
+                    str(c["y"] + c["height"] // 2))
+            def hit():
+                target = ipc(f"dial-target {time.time_ns()}")
+                return isinstance(target, dict) and target.get("id") == client_id
+            wait(hit, "pointer dial target")
+
+        if wants("gui-compositor"):
+            for n in range(1, 10):
+                ipc(f"ws {n}")
+                assert ipc("status")["workspace"] == n
+            ipc("ws 1")
+        if wants("gui-compositor", "gui-sidebar", "gui-sidebar-5k", "gui-locus", "gui-osd"):
+            a = window("alpha", "wayland")
+            b = window("beta", "wayland")
+        if wants("gui-compositor"):
             ipc("overview")
             time.sleep(0.3)
             from PIL import ImageGrab
@@ -1379,48 +1420,38 @@ loop.run()
             gesture("key", "Escape")
             time.sleep(0.15)
             assert len(clients()) == 2
-        # Neither a background target nor a focused non-browser may receive keys.
-        ipc(f"focus-id {b}")
-        for target in (a, b, "focused"):
-            result = sp.check_output([comp, "ipc", "browser", str(target), "open-tab"],
-                                     text=True, timeout=4).strip()
-            assert result == "blocked", (target, result)
-        assert ipc("focused")["id"] == b and len(clients()) == 2
-        for mode in ("center_tile", "tile", "scroller"):
-            ipc("layout " + mode)
-            assert ipc("status")["layout"] == mode
-        def columns():
-            return {c["id"]: (c["x"], c["width"]) for c in clients()}
-        wait(lambda: columns()[a][0] < 0, "scroller reveals second column")
-        right = columns()
-        ipc(f"focus-id {a}")
-        left = columns()
-        assert left[a][0] > right[a][0], (left, right)
-        wait(lambda: columns()[a][1] == columns()[b][1], "scroller widths")
-        ipc("focus-dir right")
-        wait(lambda: columns()[a][0] == right[a][0], "scroll back to second column")
-        column_width = columns()[b][1]
-        rejected = sp.run([comp, "ipc", "resize-focused", "height", "50"],
-                          capture_output=True, text=True, timeout=5)
-        assert rejected.returncode != 0 and "size unchanged" in rejected.stderr, rejected
-        ipc("resize-focused width -40")
-        wait(lambda: columns()[b][1] == column_width-40 and columns()[a][1] == column_width,
-             "independent scroller width")
-        ipc("resize-focused width 40")
-        wait(lambda: columns()[b][1] == column_width, "restore scroller width")
-        ipc("layout next")
-        ipc("layout tile")
-        ipc(f"focus-id {a}")
-        if shutil.which("xdotool"):
-            def point_at(client_id):
-                c = next(c for c in clients() if c["id"] == client_id)
-                gesture("mousemove", str(c["x"] + c["width"] // 2),
-                        str(c["y"] + c["height"] // 2))
-                def hit():
-                    target = ipc(f"dial-target {time.time_ns()}")
-                    return isinstance(target, dict) and target.get("id") == client_id
-                wait(hit, "pointer dial target")
-
+            # Neither a background target nor a focused non-browser may receive keys.
+            ipc(f"focus-id {b}")
+            for target in (a, b, "focused"):
+                result = sp.check_output([comp, "ipc", "browser", str(target), "open-tab"],
+                                         text=True, timeout=4).strip()
+                assert result == "blocked", (target, result)
+            assert ipc("focused")["id"] == b and len(clients()) == 2
+            for mode in ("center_tile", "tile", "scroller"):
+                ipc("layout " + mode)
+                assert ipc("status")["layout"] == mode
+            def columns():
+                return {c["id"]: (c["x"], c["width"]) for c in clients()}
+            wait(lambda: columns()[a][0] < 0, "scroller reveals second column")
+            right = columns()
+            ipc(f"focus-id {a}")
+            left = columns()
+            assert left[a][0] > right[a][0], (left, right)
+            wait(lambda: columns()[a][1] == columns()[b][1], "scroller widths")
+            ipc("focus-dir right")
+            wait(lambda: columns()[a][0] == right[a][0], "scroll back to second column")
+            column_width = columns()[b][1]
+            rejected = sp.run([comp, "ipc", "resize-focused", "height", "50"],
+                              capture_output=True, text=True, timeout=5)
+            assert rejected.returncode != 0 and "size unchanged" in rejected.stderr, rejected
+            ipc("resize-focused width -40")
+            wait(lambda: columns()[b][1] == column_width-40 and columns()[a][1] == column_width,
+                 "independent scroller width")
+            ipc("resize-focused width 40")
+            wait(lambda: columns()[b][1] == column_width, "restore scroller width")
+            ipc("layout next")
+            ipc("layout tile")
+            ipc(f"focus-id {a}")
             point_at(b)
             assert ipc("text-target pointer")["identity"]["window_id"] == str(b)
             assert ipc("focused")["id"] == a
@@ -1432,227 +1463,234 @@ loop.run()
             assert ipc(f"dial-focus {b}") == "ok"
             assert ipc("focused")["id"] == b
             ipc(f"focus-id {a}")
-        ipc(f"map-drop {b} 2 end")
-        assert ipc("focused")["id"] == a
-        ipc(f"map-drop {b} 1 {a}")
-        assert clients()[0]["id"] == b
-        ipc(f"map-drop {b} 1 {a}")
-        assert clients()[0]["id"] == a
-        ipc("move-tile right")
-        assert clients()[1]["id"] == a and ipc("focused")["id"] == a
-        ipc("move-tile left")
-        assert clients()[0]["id"] == a
-        ipc("focus-dir right")
-        assert ipc("focused")["id"] == b
-        ipc(f"focus-id {a}")
-        assert ipc("focused")["id"] == a
-        ipc("focus next")
-        assert ipc("focused")["id"] == b
-        ipc("focus prev")
-        assert ipc("focused")["id"] == a
-        for feature in ("floating", "maximized", "fullscreen"):
-            for value in (True, False):
-                ipc("toggle-" + feature)
-                assert ipc("focused")["is_" + feature] == value
-        ipc(f"move-id {a} 2")
-        ipc("ws 2")
-        assert ipc("focused")["id"] == a
-        ipc("ws 1")
-        assert ipc("focused")["id"] == b
-        ipc("ws prev-used")
-        assert ipc("status")["workspace"] == 2
-        ipc("move-ws next")
-        assert ipc("status")["workspace"] == 3 and ipc("focused")["id"] == a
-        ipc("ws next-used")
-        assert ipc("status")["workspace"] == 1
-        ipc("reload")
-        print("PASS Wayland, layouts, workspaces, focus and toggles", flush=True)
-        wait(lambda: ipc("status")["x11_display"], "XWayland")
-        os.environ["DISPLAY"] = ipc("status")["x11_display"]
-        x = window("legacy", "x11")
-        ipc(f"focus-id {x}")
-        ipc("close")
-        wait(lambda: all(c["id"] != x for c in clients()), "X11 close")
-        print("PASS XWayland", flush=True)
+            ipc(f"map-drop {b} 2 end")
+            assert ipc("focused")["id"] == a
+            ipc(f"map-drop {b} 1 {a}")
+            assert clients()[0]["id"] == b
+            ipc(f"map-drop {b} 1 {a}")
+            assert clients()[0]["id"] == a
+            ipc("move-tile right")
+            assert clients()[1]["id"] == a and ipc("focused")["id"] == a
+            ipc("move-tile left")
+            assert clients()[0]["id"] == a
+            ipc("focus-dir right")
+            assert ipc("focused")["id"] == b
+            ipc(f"focus-id {a}")
+            assert ipc("focused")["id"] == a
+            ipc("focus next")
+            assert ipc("focused")["id"] == b
+            ipc("focus prev")
+            assert ipc("focused")["id"] == a
+            for feature in ("floating", "maximized", "fullscreen"):
+                for value in (True, False):
+                    ipc("toggle-" + feature)
+                    assert ipc("focused")["is_" + feature] == value
+            ipc(f"move-id {a} 2")
+            ipc("ws 2")
+            assert ipc("focused")["id"] == a
+            ipc("ws 1")
+            assert ipc("focused")["id"] == b
+            ipc("ws prev-used")
+            assert ipc("status")["workspace"] == 2
+            ipc("move-ws next")
+            assert ipc("status")["workspace"] == 3 and ipc("focused")["id"] == a
+            ipc("ws next-used")
+            assert ipc("status")["workspace"] == 1
+            ipc("reload")
+            print("PASS Wayland, layouts, workspaces, focus and toggles", flush=True)
+            wait(lambda: ipc("status")["x11_display"], "XWayland")
+            os.environ["DISPLAY"] = ipc("status")["x11_display"]
+            x = window("legacy", "x11")
+            ipc(f"focus-id {x}")
+            ipc("close")
+            wait(lambda: all(c["id"] != x for c in clients()), "X11 close")
+            print("PASS XWayland", flush=True)
+        elif wants("gui-sidebar", "gui-sidebar-5k", "gui-locus", "gui-osd"):
+            # Recreate the layout the full compositor checks leave behind.
+            ipc("layout tile")
+            ipc(f"map-drop {a} 3 end")
+            ipc(f"focus-id {b}")
+
         drawer = comp.with_name("neuzot-drawer")
-        if drawer.exists():
-            if shutil.which("xdotool") and shutil.which("grim"):
-                # Resize only the compositor's own X11 window on the private Xvfb.
-                # The host display and the regular 440px fixture stay untouched.
-                from PIL import ImageChops
-                original = ipc("monitors")["monitors"][0]
-                window_id = sp.check_output(
-                    ["xdotool", "getwindowfocus"], env=input_env, text=True, timeout=3
-                ).strip()
+        if wants("gui-sidebar-5k"):
+            # Resize only the compositor's own X11 window on the private Xvfb.
+            # The host display and the regular 440px fixture stay untouched.
+            from PIL import ImageChops
+            original = ipc("monitors")["monitors"][0]
+            window_id = sp.check_output(
+                ["xdotool", "getwindowfocus"], env=input_env, text=True, timeout=3
+            ).strip()
 
-                def resize_output(width, height):
-                    gesture("windowsize", window_id, str(width), str(height))
-                    def ready():
-                        m = ipc("monitors")["monitors"][0]
-                        return (m["width"], m["height"]) == (width, height)
-                    wait(ready, f"nested output {width}x{height}")
+            def resize_output(width, height):
+                gesture("windowsize", window_id, str(width), str(height))
+                def ready():
+                    m = ipc("monitors")["monitors"][0]
+                    return (m["width"], m["height"]) == (width, height)
+                wait(ready, f"nested output {width}x{height}")
 
-                wide_state = Path.home() / "wide-state/rice-shell/drawer.state"
-                wide_state.parent.mkdir(parents=True, exist_ok=True)
-                wide_state.write_text("32.00 1000 2 basic_dark none left\n")
-                wide = None
-                try:
-                    resize_output(5120, 2160)
-                    # Real notification service on a fresh private bus. No desktop delivery.
-                    bus = launch("dbus-daemon", "--session", "--nofork", "--print-address=1",
-                                 stdout=sp.PIPE, text=True)
-                    address = bus.stdout.readline().strip()
-                    assert address.startswith("unix:")
-                    marker_env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=address)
-                    notify = comp.with_name("neuzot-notify")
-                    service = launch(notify, env=marker_env)
-                    sp.run(["gdbus", "wait", "--session", "--timeout", "5", "org.freedesktop.Notifications"],
-                           env=marker_env, check=True)
-                    sp.run([notify, "dnd", "on"], env=marker_env, check=True, timeout=4)
-                    entries = Path.home() / ".local/share/applications"
-                    entries.mkdir(parents=True, exist_ok=True)
-                    ids = {c["title"]: c["app_id"] for c in clients()}
-                    assert ids["alpha"] and ids["beta"] and ids["alpha"] != ids["beta"], ids
-                    for title, icon in [("alpha", "256x256/apps/kitty.png"),
-                                        ("beta", "64x64/apps/firefox-devedition.png")]:
-                        path = Path("/usr/share/icons/hicolor") / icon
-                        if not path.exists():
-                            path = Path.home() / (title + ".png")
-                            Image.new("RGB", (32, 32), "#2486ed").save(path)
-                        (entries / f"probe-{title}.desktop").write_text(
-                            f"[Desktop Entry]\nType=Application\nName=Probe {title}\nExec=true\n"
-                            f"Icon={path}\nStartupWMClass={ids[title]}\n")
-                    for app_name, summary in [("캘린더", "디자인 리뷰 회의가 곧 시작됩니다"),
-                                              ("메신저", "새로운 메시지"), ("Firefox", "다운로드 완료")]:
-                        sp.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
-                                "--object-path", "/org/freedesktop/Notifications", "--method",
-                                "org.freedesktop.Notifications.Notify", app_name, "0", "", summary, "Private body",
-                                "[]", "{'desktop-entry': <'probe-beta'>}", "0"],
-                               env=marker_env, check=True, timeout=5)
-                    wide, wide_ui = start_drawer(drawer, "wide")
-                    wide_ui("tab ai")
-                    wait_initial_focus(wide, wide_ui, "wide drawer focus", timeout=24)
-                    time.sleep(1)
-                    gesture("mousemove", "600", "400")
+            wide_state = Path.home() / "wide-state/rice-shell/drawer.state"
+            wide_state.parent.mkdir(parents=True, exist_ok=True)
+            wide_state.write_text("32.00 1000 2 basic_dark none left\n")
+            wide = None
+            try:
+                resize_output(5120, 2160)
+                # Real notification service on a fresh private bus. No desktop delivery.
+                bus = launch("dbus-daemon", "--session", "--nofork", "--print-address=1",
+                             stdout=sp.PIPE, text=True)
+                address = bus.stdout.readline().strip()
+                assert address.startswith("unix:")
+                marker_env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=address)
+                notify = comp.with_name("neuzot-notify")
+                service = launch(notify, env=marker_env)
+                sp.run(["gdbus", "wait", "--session", "--timeout", "5", "org.freedesktop.Notifications"],
+                       env=marker_env, check=True)
+                sp.run([notify, "dnd", "on"], env=marker_env, check=True, timeout=4)
+                entries = Path.home() / ".local/share/applications"
+                entries.mkdir(parents=True, exist_ok=True)
+                ids = {c["title"]: c["app_id"] for c in clients()}
+                assert ids["alpha"] and ids["beta"] and ids["alpha"] != ids["beta"], ids
+                for title, icon in [("alpha", "256x256/apps/kitty.png"),
+                                    ("beta", "64x64/apps/firefox-devedition.png")]:
+                    path = Path("/usr/share/icons/hicolor") / icon
+                    if not path.exists():
+                        path = Path.home() / (title + ".png")
+                        Image.new("RGB", (32, 32), "#2486ed").save(path)
+                    (entries / f"probe-{title}.desktop").write_text(
+                        f"[Desktop Entry]\nType=Application\nName=Probe {title}\nExec=true\n"
+                        f"Icon={path}\nStartupWMClass={ids[title]}\n")
+                for app_name, summary in [("캘린더", "디자인 리뷰 회의가 곧 시작됩니다"),
+                                          ("메신저", "새로운 메시지"), ("Firefox", "다운로드 완료")]:
+                    sp.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+                            "--object-path", "/org/freedesktop/Notifications", "--method",
+                            "org.freedesktop.Notifications.Notify", app_name, "0", "", summary, "Private body",
+                            "[]", "{'desktop-entry': <'probe-beta'>}", "0"],
+                           env=marker_env, check=True, timeout=5)
+                wide, wide_ui = start_drawer(drawer, "wide")
+                wide_ui("tab ai")
+                wait_initial_focus(wide, wide_ui, "wide drawer focus", timeout=24)
+                time.sleep(1)
+                gesture("mousemove", "600", "400")
 
-                    def wide_shot(name, offset=0):
-                        time.sleep(0.85)
-                        path = screenshots / f"sidebar-wide-{name}.png"
-                        sp.run(["grim", str(path)], check=True, timeout=10)
-                        with Image.open(path) as frame:
-                            assert frame.size == (5120, 2160), frame.size
-                            return frame.crop((offset, 86, offset + 360, 435)).convert("RGB")
+                def wide_shot(name, offset=0):
+                    time.sleep(0.85)
+                    path = screenshots / f"sidebar-wide-{name}.png"
+                    sp.run(["grim", str(path)], check=True, timeout=10)
+                    with Image.open(path) as frame:
+                        assert frame.size == (5120, 2160), frame.size
+                        return frame.crop((offset, 86, offset + 360, 435)).convert("RGB")
 
-                    def check_shared_background(name):
-                        with Image.open(screenshots / f"sidebar-wide-{name}.png") as frame:
-                            # Empty spans on both sides of the divider, above and below the wallpaper split.
-                            for y in (447, 1480):
-                                rail = frame.crop((180, y, 244, y + 32)).convert("RGB")
-                                body = frame.crop((510, y, 574, y + 32)).convert("RGB")
-                                diff = ImageChops.difference(rail, body)
-                                assert max(hi for _, hi in diff.getextrema()) <= 6, (name, y, diff.getextrema())
+                def check_shared_background(name):
+                    with Image.open(screenshots / f"sidebar-wide-{name}.png") as frame:
+                        # Empty spans on both sides of the divider, above and below the wallpaper split.
+                        for y in (447, 1480):
+                            rail = frame.crop((180, y, 244, y + 32)).convert("RGB")
+                            body = frame.crop((510, y, 574, y + 32)).convert("RGB")
+                            diff = ImageChops.difference(rail, body)
+                            assert max(hi for _, hi in diff.getextrema()) <= 6, (name, y, diff.getextrema())
 
-                    idle = wide_shot("map")
-                    # The active row has a uniform tint up to the first icon, without a bar.
-                    row_luma = idle.convert("L")
-                    lo, hi = row_luma.crop((23, 55, 35, 77)).getextrema()
-                    assert hi - lo < 8, "active workspace has a left bar"
-                    assert lo > row_luma.getpixel((30, 166)) + 5, "missing active row tint"
-                    # The focused beta marker has a notification at its upper right.
-                    def badge_pixels(frame):
-                        return sum(1 for r, g, b in rgb_pixels(frame.crop((99, 26, 120, 47)))
-                                   if r > 170 and r - g > 55 and r - b > 55)
-                    assert badge_pixels(idle) > 5, "missing notification dot"
-                    assert not badge_pixels(idle.crop((0, 201, 360, 349))), "badge on unrelated app"
-                    assert any(b > r + 40 for r, g, b in rgb_pixels(idle.crop((61, 48, 99, 86)))), "app icon"
-                    check_shared_background("map")
-                    with Image.open(screenshots / "sidebar-wide-map.png") as frame:
-                        # Inspect the composer at native scale, including its selector row.
-                        composer = frame.crop((360, 1810, 1400, 2160)).convert("RGB")
-                        composer.save(screenshots / "sidebar-wide-composer.png")
-                        # The strip above the empty composer should have no shortcut labels.
-                        strip = composer.crop((30, 60, 1010, 112))
-                        assert max(hi - lo for lo, hi in strip.getextrema()) < 50, "shortcut row"
-                        for start, end in [(130, 185), (215, 260), (295, 325)]:
-                            band = composer.crop((0, start, composer.width, end))
-                            assert max(hi - lo for lo, hi in band.getextrema()) > 50, (start, end)
-                    gesture("mousemove", "80", "152")
-                    hovered = wide_shot("hover")
-                    assert ImageChops.difference(idle, hovered).getbbox(), "wide minimap hover"
-                    # The unfocused icon has no idle rim. Hover changes the local
-                    # backdrop while the focused icon keeps its ring and badge.
-                    gesture("mousemove", "80", "353")
-                    over_app = wide_shot("icon-hover")
-                    hover_luma = over_app.convert("L")
-                    lo, hi = idle.crop((105, 262, 128, 272)).convert("L").getextrema()
-                    assert hi - lo < 8, "unfocused marker has a border"
-                    assert hover_luma.getpixel((105, 267)) > hover_luma.getpixel((134, 267)) + 3
-                    assert badge_pixels(over_app) > 5
-                    # The seven vacant slots share the same pitch on both axes.
-                    for frame in (idle, hovered):
-                        for row in range(3):
-                            for col in range(3):
-                                if col == 0 and row != 1:
-                                    continue
-                                cx, cy = 80 + 100 * col, 66 + 100 * row
-                                patch = frame.crop((cx - 8, cy - 8, cx + 8, cy + 8)).convert("L")
-                                lo, hi = patch.getextrema()
-                                assert hi - lo > 10, (row, col, lo, hi)
-                    gesture("mousemove", "600", "400")
-                    wide_ui("drawer unfocus")
-                    wait(lambda: wide_ui("drawer state") == "open", "release wide drawer focus")
-                    wide_shot("unfocused")
-                    check_shared_background("unfocused")
-                    gesture("mousemove", "180", "1045", "click", "1")
-                    wait_initial_focus(wide, wide_ui, "notification history in System", timeout=18)
-                    wide_shot("view-all")
-                    with Image.open(screenshots / "sidebar-wide-view-all.png") as frame:
-                        lo, hi = frame.crop((2100, 750, 3000, 1400)).convert("L").getextrema()
-                        assert hi - lo <= 60, "unexpected floating control center"
-                    assert ipc("status")["workarea"] == [1400, 0, 3720, 2160]
-                    wide_ui("control close")
-                    wait(lambda: wide_ui("drawer state") == "open", "restore unfocused drawer")
-                    wide_shot("dismissed")
-                    gesture("mousemove", "600", "400")
-                    sp.run([notify, "clear"], env=marker_env, check=True, timeout=4)
-                    wait(lambda: not badge_pixels(wide_shot("cleared")), "cleared marker", timeout=12)
-                    with Image.open(screenshots / "sidebar-wide-unfocused.png") as populated, Image.open(screenshots / "sidebar-wide-cleared.png") as empty:
-                        # The bell stays in place after clearing. Only the preview disappears.
-                        bell = (28, 662, 76, 712)
-                        preview = (32, 728, 326, 800)
-                        def contrast(frame, box):
-                            lo, hi = frame.crop(box).convert("L").getextrema()
-                            return hi - lo
-                        assert min(contrast(frame, bell) for frame in (populated, empty)) > 40
-                        assert contrast(populated, preview) > 60 and contrast(empty, preview) < 30
-                    # Keep the rail on the inner edge of the right-anchored 1400px drawer.
-                    wide_settings = Path.home() / "wide-config/rice-shell/ui.json"
-                    wide_settings.parent.mkdir(parents=True, exist_ok=True)
-                    wide_settings.write_text(json.dumps({"language": "en"}))
-                    wide_ui("drawer side right")
-                    wide_ui("tab apps")
-                    wait_initial_focus(wide, wide_ui, "right drawer focus", timeout=12)
-                    assert wide_ui("drawer side") == "right"
-                    gesture("type", "--delay", "60", "probe")
-                    for tab in ("apps", "keyboard"):
-                        if tab == "keyboard":
-                            wide_ui("tab keyboard")
-                            time.sleep(0.35)
-                            gesture("type", "--delay", "60", "ctrl")
-                        rail = wide_shot("right-" + tab, 5120 - 1400)
-                        red, _, blue = rail.crop((61, 48, 99, 86)).split()
-                        assert ImageChops.subtract(blue, red).getextrema()[1] > 40, (tab, "right minimap")
-                    print("PASS 5120x2160 right drawer with app and shortcut searches", flush=True)
-                    service.terminate()
-                    wide_ui("quit")
-                    assert wide.wait(timeout=8) == 0
-                    print("PASS 5120x2160 sidebar minimap and hover", flush=True)
-                finally:
-                    # Release the 1400px reservation before shrinking the output on test failure.
-                    if wide is not None and wide.poll() is None:
-                        wide.terminate()
-                        wide.wait(timeout=8)
-                    resize_output(original["width"], original["height"])
+                idle = wide_shot("map")
+                # The active row has a uniform tint up to the first icon, without a bar.
+                row_luma = idle.convert("L")
+                lo, hi = row_luma.crop((23, 55, 35, 77)).getextrema()
+                assert hi - lo < 8, "active workspace has a left bar"
+                assert lo > row_luma.getpixel((30, 166)) + 5, "missing active row tint"
+                # The focused beta marker has a notification at its upper right.
+                def badge_pixels(frame):
+                    return sum(1 for r, g, b in rgb_pixels(frame.crop((99, 26, 120, 47)))
+                               if r > 170 and r - g > 55 and r - b > 55)
+                assert badge_pixels(idle) > 5, "missing notification dot"
+                assert not badge_pixels(idle.crop((0, 201, 360, 349))), "badge on unrelated app"
+                assert any(b > r + 40 for r, g, b in rgb_pixels(idle.crop((61, 48, 99, 86)))), "app icon"
+                check_shared_background("map")
+                with Image.open(screenshots / "sidebar-wide-map.png") as frame:
+                    # Inspect the composer at native scale, including its selector row.
+                    composer = frame.crop((360, 1810, 1400, 2160)).convert("RGB")
+                    composer.save(screenshots / "sidebar-wide-composer.png")
+                    # The strip above the empty composer should have no shortcut labels.
+                    strip = composer.crop((30, 60, 1010, 112))
+                    assert max(hi - lo for lo, hi in strip.getextrema()) < 50, "shortcut row"
+                    for start, end in [(130, 185), (215, 260), (295, 325)]:
+                        band = composer.crop((0, start, composer.width, end))
+                        assert max(hi - lo for lo, hi in band.getextrema()) > 50, (start, end)
+                gesture("mousemove", "80", "152")
+                hovered = wide_shot("hover")
+                assert ImageChops.difference(idle, hovered).getbbox(), "wide minimap hover"
+                # The unfocused icon has no idle rim. Hover changes the local
+                # backdrop while the focused icon keeps its ring and badge.
+                gesture("mousemove", "80", "353")
+                over_app = wide_shot("icon-hover")
+                hover_luma = over_app.convert("L")
+                lo, hi = idle.crop((105, 262, 128, 272)).convert("L").getextrema()
+                assert hi - lo < 8, "unfocused marker has a border"
+                assert hover_luma.getpixel((105, 267)) > hover_luma.getpixel((134, 267)) + 3
+                assert badge_pixels(over_app) > 5
+                # The seven vacant slots share the same pitch on both axes.
+                for frame in (idle, hovered):
+                    for row in range(3):
+                        for col in range(3):
+                            if col == 0 and row != 1:
+                                continue
+                            cx, cy = 80 + 100 * col, 66 + 100 * row
+                            patch = frame.crop((cx - 8, cy - 8, cx + 8, cy + 8)).convert("L")
+                            lo, hi = patch.getextrema()
+                            assert hi - lo > 10, (row, col, lo, hi)
+                gesture("mousemove", "600", "400")
+                wide_ui("drawer unfocus")
+                wait(lambda: wide_ui("drawer state") == "open", "release wide drawer focus")
+                wide_shot("unfocused")
+                check_shared_background("unfocused")
+                gesture("mousemove", "180", "1045", "click", "1")
+                wait_initial_focus(wide, wide_ui, "notification history in System", timeout=18)
+                wide_shot("view-all")
+                with Image.open(screenshots / "sidebar-wide-view-all.png") as frame:
+                    lo, hi = frame.crop((2100, 750, 3000, 1400)).convert("L").getextrema()
+                    assert hi - lo <= 60, "unexpected floating control center"
+                assert ipc("status")["workarea"] == [1400, 0, 3720, 2160]
+                wide_ui("control close")
+                wait(lambda: wide_ui("drawer state") == "open", "restore unfocused drawer")
+                wide_shot("dismissed")
+                gesture("mousemove", "600", "400")
+                sp.run([notify, "clear"], env=marker_env, check=True, timeout=4)
+                wait(lambda: not badge_pixels(wide_shot("cleared")), "cleared marker", timeout=12)
+                with Image.open(screenshots / "sidebar-wide-unfocused.png") as populated, Image.open(screenshots / "sidebar-wide-cleared.png") as empty:
+                    # The bell stays in place after clearing. Only the preview disappears.
+                    bell = (28, 662, 76, 712)
+                    preview = (32, 728, 326, 800)
+                    def contrast(frame, box):
+                        lo, hi = frame.crop(box).convert("L").getextrema()
+                        return hi - lo
+                    assert min(contrast(frame, bell) for frame in (populated, empty)) > 40
+                    assert contrast(populated, preview) > 60 and contrast(empty, preview) < 30
+                # Keep the rail on the inner edge of the right-anchored 1400px drawer.
+                wide_settings = Path.home() / "wide-config/rice-shell/ui.json"
+                wide_settings.parent.mkdir(parents=True, exist_ok=True)
+                wide_settings.write_text(json.dumps({"language": "en"}))
+                wide_ui("drawer side right")
+                wide_ui("tab apps")
+                wait_initial_focus(wide, wide_ui, "right drawer focus", timeout=12)
+                assert wide_ui("drawer side") == "right"
+                gesture("type", "--delay", "60", "probe")
+                for tab in ("apps", "keyboard"):
+                    if tab == "keyboard":
+                        wide_ui("tab keyboard")
+                        time.sleep(0.35)
+                        gesture("type", "--delay", "60", "ctrl")
+                    rail = wide_shot("right-" + tab, 5120 - 1400)
+                    red, _, blue = rail.crop((61, 48, 99, 86)).split()
+                    assert ImageChops.subtract(blue, red).getextrema()[1] > 40, (tab, "right minimap")
+                print("PASS 5120x2160 right drawer with app and shortcut searches", flush=True)
+                service.terminate()
+                wide_ui("quit")
+                assert wide.wait(timeout=8) == 0
+                print("PASS 5120x2160 sidebar minimap and hover", flush=True)
+            finally:
+                # Release the 1400px reservation before shrinking the output on test failure.
+                if wide is not None and wide.poll() is None:
+                    wide.terminate()
+                    wide.wait(timeout=8)
+                resize_output(original["width"], original["height"])
+
+        if wants("gui-sidebar", "gui-locus", "gui-terminal", "gui-osd"):
             # Keep the fixture independent of the host's GTK font preferences.
             # Locus scales its entire centered surface with the drawer font.
             picker_font = 20
@@ -1662,7 +1700,8 @@ loop.run()
             daemon, ui = start_drawer(drawer)
             ui("drawer close")
 
-            if shutil.which("xdotool") and shutil.which("grim"):
+            ui_config = Path(os.environ["XDG_CONFIG_HOME"]) / "rice-shell/ui.json"
+            if wants("gui-sidebar"):
                 ui("tab ai")
                 wait_initial_focus(daemon, ui, "AI draft focus")
                 monitor = ipc("monitors")["monitors"][0]
@@ -1719,7 +1758,6 @@ loop.run()
                             gesture("mousemove", str(x), str(y), "sleep", "0.12", "click", "1")
 
                         gemini, agy, claude, codex = 305, 377, 450, 522
-                        ui_config = Path(os.environ["XDG_CONFIG_HOME"]) / "rice-shell/ui.json"
 
                         def hub_selection(name, chat, deep, language="ko"):
                             # Sample the button fills away from text, edges and hover.
@@ -1853,7 +1891,7 @@ loop.run()
                 ui("drawer close")
                 wait(lambda: ui("drawer state") == "closed", "draft drawer closed")
 
-            if shutil.which("xdotool"):
+            if wants("gui-locus"):
                 ui("drawer smart-toggle")
                 wait(lambda: ui("drawer state") == "focused", "drawer focus")
                 ui("drawer smart-toggle")
@@ -1914,10 +1952,9 @@ loop.run()
                 ipc(f"focus-id {b}")
                 ui("drawer close")
 
-            for attempt in range(3):
-                ui("drawer open")
-                wait(lambda: ui("drawer state") in ("focused", "open"), "drawer open")
-                if shutil.which("xdotool"):
+                for attempt in range(3):
+                    ui("drawer open")
+                    wait(lambda: ui("drawer state") in ("focused", "open"), "drawer open")
                     wait(lambda: ui("drawer state") == "focused", "drawer keyboard focus")
                     point_at(b)
                     assert ui("drawer state") == "focused"
@@ -1943,71 +1980,78 @@ loop.run()
                         wait_initial_focus(daemon, ui, "drawer press reclaims keyboard")
                         assert not ipc("status")["client_keyboard_focus"]
                         print("PASS outside press, hover and drawer keyboard reacquisition", flush=True)
-                for cmd in (
-                    "tab apps",
-                    "tab translate",
-                    "drawer close",
-                    "locus open",
-                    "locus close",
-                    "control open",
-                    "control close",
-                ):
-                    ui(cmd)
-                    time.sleep(0.08)
-                wait(lambda: ui("drawer state") == "closed", "drawer closed")
-            if shutil.which("xdotool") and shutil.which("grim"):
-                terminal_test(ui, gesture, wait, Path(os.environ["NEUZOT_SMOKE_DIR"]))
-            else:
-                raise RuntimeError("terminal test requires xdotool and grim")
-            # Use the same running process for both languages. Opening the drawer
-            # allows its ordinary settings watcher to pick up the fixture change.
-            saved_ui = ui_config.read_bytes()
-            try:
-                for language in ("ko", "en"):
-                    ui_config.write_text(json.dumps({**json.loads(saved_ui), "language": language}))
-                    ui("drawer open")
-                    time.sleep(0.85)
-                    ui("drawer close")
-                    time.sleep(0.2)
-                    wait(lambda: ui("drawer state") == "closed", "drawer closed before audio")
-                    monitor = ipc("monitors")["monitors"][0]
-                    x, y = monitor["width"] // 2, monitor["height"] - 125
-                    osd_rect = (x - 160, y - 29, x + 160, y + 29)
-                    gesture("mousemove", str(x), str(y))
-                    time.sleep(0.12)
-                    target = ipc(f"dial-target {time.time_ns()}")
-                    assert target != "blocked", "expected a clear pointer target before OSD"
-                    base = screenshots / f"before-audio-{language}.png"
-                    sp.run(["grim", str(base)], check=True, timeout=5)
-                    with Image.open(base) as frame:
-                        ui("volume mic-mute")
-                        localized_frame("mic-unknown", language, background=frame.convert("RGB"))
-                    assert ipc(f"dial-target {time.time_ns()}") == target, "OSD intercepted pointer"
-                    assert ui("drawer state") == "closed"
-                    # The transient must disappear before checking other labels.
-                    time.sleep(1.7)
-                    for name, show, hide in [
-                        ("control", "control audio", "control close"),
-                        ("shortcuts", "cheatsheet toggle", "cheatsheet toggle"),
-                        ("locus", "locus open", "locus close"),
-                    ]:
-                        ui(show)
-                        time.sleep(0.75)
-                        localized_frame(name, language)
-                        ui(hide)
-                        time.sleep(0.22)
-            finally:
-                ui_config.write_bytes(saved_ui)
-            assert (home / "mute-probe").read_text().splitlines() == ["@DEFAULT_AUDIO_SOURCE@"] * 2
-            print("PASS localized unconfirmed mute, no retry or pointer interception", flush=True)
-            print("PASS live language reload in control center, shortcuts and Locus", flush=True)
+                    for cmd in (
+                        "tab apps",
+                        "tab translate",
+                        "drawer close",
+                        "locus open",
+                        "locus close",
+                        "control open",
+                        "control close",
+                    ):
+                        ui(cmd)
+                        time.sleep(0.08)
+                    wait(lambda: ui("drawer state") == "closed", "drawer closed")
+            if wants("gui-terminal"):
+                terminal_test(ui, gesture, wait, screenshots)
+            if wants("gui-osd"):
+                if not ui_config.exists():
+                    ui_config.parent.mkdir(parents=True, exist_ok=True)
+                    ui_config.write_text("{}")
+                # Use the same running process for both languages. Opening the drawer
+                # allows its ordinary settings watcher to pick up the fixture change.
+                saved_ui = ui_config.read_bytes()
+                try:
+                    for language in ("ko", "en"):
+                        ui_config.write_text(json.dumps({**json.loads(saved_ui), "language": language}))
+                        ui("drawer open")
+                        time.sleep(0.85)
+                        ui("drawer close")
+                        time.sleep(0.2)
+                        wait(lambda: ui("drawer state") == "closed", "drawer closed before audio")
+                        monitor = ipc("monitors")["monitors"][0]
+                        x, y = monitor["width"] // 2, monitor["height"] - 125
+                        osd_rect = (x - 160, y - 29, x + 160, y + 29)
+                        gesture("mousemove", str(x), str(y))
+                        time.sleep(0.12)
+                        target = ipc(f"dial-target {time.time_ns()}")
+                        assert target != "blocked", "expected a clear pointer target before OSD"
+                        base = screenshots / f"before-audio-{language}.png"
+                        sp.run(["grim", str(base)], check=True, timeout=5)
+                        with Image.open(base) as frame:
+                            ui("volume mic-mute")
+                            localized_frame("mic-unknown", language, background=frame.convert("RGB"))
+                        assert ipc(f"dial-target {time.time_ns()}") == target, "OSD intercepted pointer"
+                        assert ui("drawer state") == "closed"
+                        # The transient must disappear before checking other labels.
+                        time.sleep(1.7)
+                        for name, show, hide in [
+                            ("control", "control audio", "control close"),
+                            ("shortcuts", "cheatsheet toggle", "cheatsheet toggle"),
+                            ("locus", "locus open", "locus close"),
+                        ]:
+                            ui(show)
+                            time.sleep(0.75)
+                            localized_frame(name, language)
+                            ui(hide)
+                            time.sleep(0.22)
+                finally:
+                    ui_config.write_bytes(saved_ui)
+                assert (home / "mute-probe").read_text().splitlines() == ["@DEFAULT_AUDIO_SOURCE@"] * 2
+                print("PASS localized unconfirmed mute, no retry or pointer interception", flush=True)
+                print("PASS live language reload in control center, shortcuts and Locus", flush=True)
             ui("quit")
             assert daemon.wait(timeout=5) == 0
-            print("PASS drawer, Locus and embedded control lifecycle", flush=True)
-        else:
-            raise RuntimeError("missing neuzot-drawer")
+            if scope == "gui":
+                print("PASS drawer, Locus and embedded control lifecycle", flush=True)
         ipc("quit")
         assert server.wait(timeout=5) == 0
+        frames = list(screenshots.glob("*.png"))
+        if not frames:
+            raise RuntimeError(f"no screenshots for GUI scope: {scope}")
+        for path in frames:
+            with Image.open(path) as frame:
+                frame.verify()
     finally:
         for proc in reversed(children):
             if proc.poll() is None:
@@ -2020,4 +2064,4 @@ loop.run()
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve())
+    main(Path(sys.argv[1]).resolve(), sys.argv[2] if len(sys.argv) > 2 else "gui")

@@ -1,4 +1,4 @@
-use crate::{inputs, output};
+use crate::{gui, inputs, output};
 use anyhow::{Result, ensure};
 use std::{
     env, fs,
@@ -140,7 +140,7 @@ pub fn command(stage: &str, target: &Path, out: &Path, jobs: usize) -> Result<Co
             .arg(format!("/workspace/{name}"));
     }
     cmd.args(["--tmpfs", "/workspace/os/out"]);
-    if matches!(stage, "quick" | "drawer-stress" | "gui") {
+    if gui::graphical(stage) {
         // Xwayland may drop the parent's EGL environment. Limit discovery at mount level.
         for driver in [
             "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
@@ -154,21 +154,24 @@ pub fn command(stage: &str, target: &Path, out: &Path, jobs: usize) -> Result<Co
             .arg(home.join(".cache/neuzot-test/xvfb"))
             .arg("/home/agent/.cache/neuzot-test/xvfb");
     }
-    if stage == "gui" {
+    if matches!(stage, "gui" | "gui-extractor") {
         // The text extractor ships separately. Mount only the executables.
         for name in ["neuzot-extractord", "neuzot-extract"] {
             cmd.arg("--ro-bind-try")
                 .arg(home.join(".local/bin").join(name))
                 .arg(format!("/opt/bin/{name}"));
         }
-        if let Some(path) = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+    }
+    if matches!(stage, "gui" | "gui-dashboard" | "gui-search" | "gui-ai")
+        && let Some(path) = env::split_paths(&env::var_os("PATH").unwrap_or_default())
             .map(|p| p.join("agent-desktop"))
             .find(|p| p.is_file())
-        {
-            cmd.arg("--ro-bind")
-                .arg(path.canonicalize()?)
-                .arg("/opt/bin/agent-desktop");
-        }
+    {
+        cmd.arg("--ro-bind")
+            .arg(path.canonicalize()?)
+            .arg("/opt/bin/agent-desktop");
+    }
+    if matches!(stage, "gui" | "gui-ocr") {
         for name in [
             "ppocrv5_mobile_det.rten",
             "ppocrv5_rec_korean.rten",
@@ -204,7 +207,10 @@ pub fn command(stage: &str, target: &Path, out: &Path, jobs: usize) -> Result<Co
         "quick"=>cmd.args(["tools/verify-gui.sh","--quick"]),
         "drawer-stress"=>cmd.args(["tools/verify-gui.sh","--drawer-stress"]),
         "gui"=>cmd.arg("tools/verify-gui.sh"),
-        name=>cmd.args(["tools/verify.sh",name]),
+        name => match gui::find(name) {
+            Some(suite) => cmd.args(["tools/verify-gui.sh", name]).args(suite.bins),
+            None => cmd.args(["tools/verify.sh", name]),
+        },
     };
     Ok(cmd)
 }
