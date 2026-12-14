@@ -284,6 +284,8 @@ pub fn read_clipboard(primary: bool) -> String {
     String::new()
 }
 
+const WL_COPY_TEXT_ARGS: [&str; 2] = ["--type", "text/plain;charset=utf-8"];
+
 /// Copies text via `wl-copy` on a detached worker. `wl-copy` can outlive the
 /// call while it owns the selection, so never block the Wayland event loop on
 /// it. Errors are intentionally ignored (best effort, same as before).
@@ -294,6 +296,7 @@ pub fn copy_to_clipboard(text: &str) {
         // the Wayland clipboard so external apps (for example Firefox) see it.
         let _ = set_neuzot_clipboard(&text);
         if let Ok(mut child) = Command::new("wl-copy")
+            .args(WL_COPY_TEXT_ARGS)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -643,5 +646,10 @@ mod tests {
         );
         assert_eq!(done_status.as_deref(), Some("true:None"));
         assert_eq!(pid_slot.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn copy_to_clipboard_forces_utf8_text_mime_type() {
+        assert_eq!(WL_COPY_TEXT_ARGS, ["--type", "text/plain;charset=utf-8"]);
     }
 }
