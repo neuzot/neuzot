@@ -262,6 +262,8 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             SetLanguage(choice) => choice.pick("한국어", "English"),
             KeyHub(action) => {
                 return Some(match action.index() {
+                    None if action == crate::state::keyhub::Action::Unlock => action.label(lang).into(),
+                    Some(i) if matches!(action, crate::state::keyhub::Action::RemoveKey(_)) => format!("{} {}", d.hub.snapshot.providers.get(i)?.name, lang.pick("API 키 삭제", "Delete API key")),
                     Some(i) => format!("{} {}", d.hub.snapshot.providers.get(i)?.name, action.label(lang)),
                     None => d.theme.ui_config.language.pick("느좃키허브 새로고침", "Refresh Neuzot KeyHub").into(),
                 });
@@ -304,11 +306,10 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
         SelectTab(i) => select(d.drawer.active_tab.index() == i),
         KeyHub(action) => {
             use crate::state::keyhub::Action as HubAction;
-            if d.hub.pending.is_some() {
+            if !d.hub.available(action) {
                 n.set_disabled();
             }
             if let Some(p) = action.index().and_then(|i| d.hub.snapshot.providers.get(i)) {
-                if !p.installed { n.set_disabled(); }
                 match action {
                     HubAction::Chat(_) => n.set_toggled((p.id == d.hub.snapshot.chat).into()),
                     HubAction::Translation(_) => n.set_toggled((p.id == d.hub.snapshot.translation).into()),

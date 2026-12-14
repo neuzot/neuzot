@@ -211,6 +211,8 @@ Atspi.event_main()
         stub.write_text("#!/bin/sh\n" + body + "\n")
         stub.chmod(0o755)
 
+    hub_env = {}
+
     def start_drawer(drawer, profile="drawer"):
         env = dict(
             os.environ,
@@ -277,6 +279,26 @@ Atspi.event_main()
                 probe.write_text("#!/bin/sh\n" + body + "\n")
                 probe.chmod(0o755)
             env["PATH"] = str(probes) + os.pathsep + env["PATH"]
+        if profile == "drawer" and wants("gui-sidebar"):
+            # A synthetic vault, separate home and bus. No desktop keyring access.
+            bus = launch("dbus-daemon", "--session", "--nofork", "--print-address=1",
+                         stdout=sp.PIPE, text=True)
+            address = bus.stdout.readline().strip()
+            assert address.startswith("unix:")
+            env["DBUS_SESSION_BUS_ADDRESS"] = address
+            hub_env.update(env)
+            credential = Path.home() / "neuzot-keyhub.password"
+            credential.write_bytes(b"fixture-password")
+            credential.chmod(0o600)
+            daemon_env = dict(env, CREDENTIALS_DIRECTORY=str(Path.home()))
+            manager = drawer.with_name("neuzot-keyhub")
+            sp.run([manager, "init"], env=daemon_env, check=True, timeout=8)
+            launch(manager, "secrets", env=daemon_env)
+            sp.run(["gdbus", "wait", "--session", "--timeout", "8", "org.freedesktop.secrets"],
+                   env=env, check=True, timeout=10)
+            sp.run([manager, "api", "set", "codex", "--stdin"], input=b"fixture-for-drawer",
+                   env=env, check=True, timeout=5)
+            (Path.home() / ".local/share/neuzot/keyhub/enabled").touch()
         # Own the server for this profile so teardown also reaps it on failure.
         launch(drawer.with_name("neuzot-keyhub"), "serve", env=env)
         wait(Path(env["NEUZOT_KEYHUB_SOCKET"]).is_socket, f"{profile} keyhub socket")
@@ -1802,7 +1824,64 @@ loop.run()
                         hub_click(280, gemini)
                         hub_selection("-restored", gemini, gemini)
                         print("PASS keyhub mock login, chat and deep translation", flush=True)
+
+                        def keyring_status():
+                            data = sp.check_output([drawer.with_name("neuzot-keyhub"), "api", "status"],
+                                                   env=hub_env, timeout=5)
+                            assert b"fixture-" not in data
+                            return json.loads(data)
+
+                        def configured():
+                            return keyring_status()["configured"]
+
+                        def hub_dialog():
+                            return any(c["app_id"] == "zenity" for c in clients())
+
+                        def focused_dialog():
+                            return ipc("status")["client_keyboard_focus"] and any(
+                                c["app_id"] == "zenity" and c["is_focused"] for c in clients())
+
+                        assert configured() == ["codex"]
+                        hub_click(380, gemini - 35)
+                        wait(focused_dialog, "masked API key dialog with keyboard focus")
+                        gesture("key", "Escape")
+                        wait(lambda: not hub_dialog(), "cancel API key entry")
+                        assert configured() == ["codex"]
+                        time.sleep(0.3)
+                        hub_click(393, codex - 35)
+                        wait(focused_dialog, "confirm API key deletion with keyboard focus")
+                        gesture("key", "Escape")
+                        wait(lambda: not hub_dialog(), "cancel API key deletion")
+                        assert configured() == ["codex"]
+                        print("PASS KeyHub masked input and cancelled deletion", flush=True)
                         switch_language("en")
+                        sp.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.secrets",
+                                "--object-path", "/org/freedesktop/secrets", "--method",
+                                "org.freedesktop.Secret.Service.Lock",
+                                "['/org/freedesktop/secrets/collection/login']"],
+                               env=hub_env, timeout=4, check=True, stdout=sp.DEVNULL)
+                        assert keyring_status() == {"locked": True, "configured": []}
+                        hub_click(390, 212)
+                        time.sleep(0.35)
+                        sp.run(["grim", str(screenshots / "sidebar-keyhub-locked.png")], check=True, timeout=4)
+                        hub_click(315, 212)
+                        wait(focused_dialog, "keyring unlock prompt with keyboard focus")
+                        gesture("type", "--delay", "30", "fixture-password")
+                        gesture("key", "Return")
+                        wait(lambda: not hub_dialog() and configured() == ["codex"], "KeyHub unlock")
+                        print("PASS KeyHub lock, private prompt and unlock", flush=True)
+                        time.sleep(0.3)
+                        hub_click(380, gemini - 35)
+                        wait(focused_dialog, "English API key dialog")
+                        gesture("type", "--delay", "25", "drawerfixture909")
+                        gesture("key", "Return")
+                        wait(lambda: not hub_dialog() and configured() == ["codex", "gemini"],
+                             "save a synthetic API key")
+                        time.sleep(0.3)
+                        assert not any("drawerfixture909" in f.read_text() for f in
+                                       (home / "config/rice-shell").glob("*.json"))
+                        sp.run(["grim", str(screenshots / "sidebar-keyhub-saved.png")], check=True, timeout=4)
+                        print("PASS KeyHub masked entry saves only to the private vault", flush=True)
                         for page in ("ai", "translate", "apps", "term"):
                             ui(f"tab {page}")
                             time.sleep(0.35)

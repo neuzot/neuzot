@@ -370,7 +370,7 @@ fn set_neuzot_clipboard(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn read_stream_utf8_chunks<R, F>(mut reader: R, mut on_chunk: F) -> String
+fn read_stream_utf8_chunks<R, F>(mut reader: R, key: Option<&[u8]>, mut on_chunk: F) -> String
 where
     R: Read,
     F: FnMut(String),
@@ -378,6 +378,28 @@ where
     let mut all = String::new();
     let mut buf = [0u8; 4096];
     let mut pending = Vec::new();
+    // CLIs can echo a key in an error. Hold only a possible partial match at
+    // a chunk boundary so ordinary interactive output stays responsive.
+    let key = key.and_then(|value| std::str::from_utf8(value).ok()).filter(|s| !s.is_empty());
+    let mut tail = zeroize::Zeroizing::new(String::new());
+    let mut emit = |text: String, last: bool| {
+        let safe = if let Some(key) = key {
+            tail.push_str(&text);
+            let rest = tail.rsplit(key).next().unwrap_or_default();
+            let keep = if last { 0 } else {
+                (1..=rest.len().min(key.len() - 1)).rev()
+                    .find(|&n| rest.ends_with(&key[..n])).unwrap_or_default()
+            };
+            let end = tail.len() - keep;
+            let safe = tail[..end].replace(key, "[redacted]");
+            tail.drain(..end);
+            safe
+        } else { text };
+        if !safe.is_empty() {
+            all.push_str(&safe);
+            on_chunk(safe);
+        }
+    };
     loop {
         match reader.read(&mut buf) {
             Ok(0) => break,
@@ -391,10 +413,7 @@ where
                         } else {
                             let lossy = String::from_utf8_lossy(&pending).into_owned();
                             pending.clear();
-                            if !lossy.is_empty() {
-                                all.push_str(&lossy);
-                                on_chunk(lossy);
-                            }
+                            emit(lossy, false);
                             continue;
                         }
                     }
@@ -402,19 +421,14 @@ where
                 if valid_len > 0 {
                     let chunk = String::from_utf8_lossy(&pending[..valid_len]).into_owned();
                     pending.drain(..valid_len);
-                    all.push_str(&chunk);
-                    on_chunk(chunk);
+                    emit(chunk, false);
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
-    if !pending.is_empty() {
-        let tail = String::from_utf8_lossy(&pending).into_owned();
-        all.push_str(&tail);
-        on_chunk(tail);
-    }
+    emit(String::from_utf8_lossy(&pending).into_owned(), true);
     all
 }
 
@@ -423,6 +437,7 @@ where
 pub fn spawn_streaming_command_with_io<FOut, FErr, FDone>(
     spec: CommandSpec,
     secrets_path: Option<PathBuf>,
+    provider: Option<&'static str>,
     label: &'static str,
     pid_slot: Arc<AtomicU32>,
     stdin_rx: Option<mpsc::Receiver<String>>,
@@ -443,7 +458,21 @@ pub fn spawn_streaming_command_with_io<FOut, FErr, FDone>(
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }
-        apply_secrets_env(&mut cmd, secrets_path.as_deref());
+        let key = match provider.map(|id| crate::keyhub::credentials::apply(&mut cmd, id)).transpose() {
+            Ok(Some(Some(value))) => Some(Arc::new(value)),
+            Ok(_) => {
+                apply_secrets_env(&mut cmd, secrets_path.as_deref());
+                None
+            }
+            Err(_) => {
+                let lang = crate::config::UiLanguage::current();
+                on_done(false, Some(lang.pick(
+                    "키허브에서 API 키를 가져올 수 없습니다. 키링 상태와 잠금을 확인하세요.",
+                    "KeyHub could not provide the API key. Check the keyring and unlock it."
+                ).into()));
+                return;
+            }
+        };
         cmd.env("NO_COLOR", "1")
             .env("TERM", "dumb")
             .stdin(if stdin_rx.is_some() {
@@ -459,6 +488,7 @@ pub fn spawn_streaming_command_with_io<FOut, FErr, FDone>(
             return;
         };
 
+        drop(cmd);
         let child_pid = child.id();
         register_child(child_pid);
         pid_slot.store(child_pid, Ordering::SeqCst);
@@ -474,8 +504,9 @@ pub fn spawn_streaming_command_with_io<FOut, FErr, FDone>(
         }
 
         let stderr_handle = child.stderr.take().map(|stderr| {
+            let key = key.clone();
             thread::spawn(move || {
-                read_stream_utf8_chunks(stderr, |chunk| {
+                read_stream_utf8_chunks(stderr, key.as_ref().map(|k| k.as_slice()), |chunk| {
                     if let Some(ref mut cb) = on_stderr {
                         cb(chunk);
                     }
@@ -484,7 +515,7 @@ pub fn spawn_streaming_command_with_io<FOut, FErr, FDone>(
         });
 
         if let Some(stdout) = child.stdout.take() {
-            read_stream_utf8_chunks(stdout, |chunk| {
+            read_stream_utf8_chunks(stdout, key.as_ref().map(|k| k.as_slice()), |chunk| {
                 on_stdout(chunk);
             });
         }
@@ -533,6 +564,7 @@ pub fn spawn_streaming_command<FChunk, FDone>(
     spawn_streaming_command_with_io(
         spec,
         secrets_path,
+        None,
         label,
         pid_slot,
         None,
@@ -545,6 +577,17 @@ pub fn spawn_streaming_command<FChunk, FDone>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyed_stream_masks_plaintext_even_when_split() {
+        let mut input = "x".repeat(4092);
+        input.push_str("synthetic-key!synthetic-key한글synt");
+        let mut actual = String::new();
+        let all = read_stream_utf8_chunks(input.as_bytes(), Some(b"synthetic-key"), |s| actual.push_str(&s));
+        assert_eq!(all, actual);
+        assert!(actual.ends_with("[redacted]![redacted]한글synt"));
+        assert!(!actual.contains("synthetic-key"));
+    }
 
     #[test]
     fn proc_stat_start_time_survives_comm_with_spaces() {
@@ -595,6 +638,7 @@ mod tests {
         let tx_err = ev_tx.clone();
         spawn_streaming_command_with_io(
             spec,
+            None,
             None,
             "TestCLI",
             Arc::clone(&pid_slot),

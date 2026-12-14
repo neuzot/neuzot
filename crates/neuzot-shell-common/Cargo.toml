@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 glyphon = "0.12"
 libc = "0.2"
+zeroize = "1"
 serde = { version = "1.0", features = ["derive"] }
 neuzot-proto = { path = "../../crates/neuzot-proto" }
 serde_json = "1.0"

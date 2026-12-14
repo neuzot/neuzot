@@ -1054,6 +1054,11 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         }
         ClickAction::KeyHub(action) => {
             if let Some(id) = state.hub.start(action) {
+                use crate::state::keyhub::Action;
+                if matches!(action, Action::Login(_) | Action::AddKey(_) | Action::ReplaceKey(_)
+                    | Action::RemoveKey(_) | Action::Unlock) {
+                    effects.push(SideEffect::SetDrawerFocus(false));
+                }
                 effects.push(SideEffect::KeyHub(action, id));
                 effects.push(SideEffect::Redraw);
             }
@@ -2379,6 +2384,19 @@ mod tests {
         let del_effs = reduce(&mut st, AppCommand::Click(ClickAction::SettingsWordDelete(0)));
         assert!(del_effs.contains(&SideEffect::SaveUiConfig));
         assert_eq!(st.theme.ui_config.ai_hero_words, vec!["Wake up, Neo.".to_string()]);
+    }
+
+    #[test]
+    fn keyhub_releases_keyboard_before_opening_a_secret_prompt() {
+        use crate::state::keyhub::Action;
+        use neuzot_shell_common::keyhub::{Provider, credentials::Status};
+        let mut st = mock_domain();
+        st.hub.snapshot.providers.push(Provider { id: "codex".into(), ..Provider::default() });
+        st.hub.keyring = Status::Ready(vec![]);
+        let command = AppCommand::Click(ClickAction::KeyHub(Action::AddKey(0)));
+        let effects = reduce(&mut st, command);
+        assert_eq!(effects, vec![SideEffect::SetDrawerFocus(false),
+            SideEffect::KeyHub(Action::AddKey(0), "codex".into()), SideEffect::Redraw]);
     }
 
     #[test]

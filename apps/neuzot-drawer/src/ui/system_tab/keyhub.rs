@@ -4,7 +4,41 @@ use crate::state::{
     keyhub::{Action, Hub},
 };
 use crate::ui::{ButtonFlags, ButtonStyle, ClickAction, UiFrame, popover::fit_label};
+use neuzot_shell_common::keyhub::credentials::Status;
 use neuzot_ui::shell::ShellMetrics;
+
+fn key_button(
+    f: &mut UiFrame<'_>,
+    [x, y, w, h]: [f32; 4],
+    fs: f32,
+    action: Action,
+    lang: crate::config::UiLanguage,
+) {
+    let remove = matches!(action, Action::RemoveKey(_));
+    f.button_styled(
+        if remove {
+            ButtonStyle::Ghost
+        } else {
+            ButtonStyle::Secondary
+        },
+        [x, y, w, h, f.radius_sm],
+        action.label(lang),
+        (
+            fs,
+            if remove {
+                f.theme.text_secondary
+            } else {
+                f.theme.text_primary
+            },
+        ),
+        ButtonFlags {
+            active: false,
+            bold: false,
+            force_hover: false,
+        },
+        ClickAction::KeyHub(action),
+    );
+}
 
 fn line(f: &mut UiFrame<'_>, [x, y, w, h]: [f32; 4], fs: f32, label: &str, bold: bool) {
     f.texts.push(TextItem {
@@ -41,10 +75,24 @@ pub(super) fn draw(
     let snapshot = &hub.snapshot;
     let refresh = Action::Refresh;
     let rw = fs * 5.5;
+    let locked = hub.keyring == Status::Locked;
+    let title_end = if locked {
+        let uw = fs * 6.;
+        key_button(
+            f,
+            [x + w - rw - uw - gap, y, uw, bh],
+            fs,
+            Action::Unlock,
+            lang,
+        );
+        w - rw - uw - 2. * gap
+    } else {
+        w - rw
+    };
     line(
         f,
-        [x, y, w - rw, bh],
-        m.body,
+        [x, y, title_end, bh],
+        m.body.min(title_end / 10.),
         lang.pick("느좃키허브", "Neuzot KeyHub"),
         true,
     );
@@ -63,8 +111,18 @@ pub(super) fn draw(
     let status = match hub.pending {
         Some(Action::Refresh) => lang.pick("설치 상태 확인 중…", "Checking installation…"),
         Some(Action::Login(_)) => lang.pick("로그인 창 여는 중…", "Opening login window…"),
+        Some(Action::AddKey(_) | Action::ReplaceKey(_)) => {
+            lang.pick("API 키 입력 대기 중…", "Waiting for API key…")
+        }
+        Some(Action::RemoveKey(_)) => lang.pick("삭제 확인 대기 중…", "Waiting for confirmation…"),
+        Some(Action::Unlock) => lang.pick("잠금 해제 대기 중…", "Waiting for unlock…"),
         Some(_) => lang.pick("기본값 변경 중…", "Updating defaults…"),
         None => match hub.notice.as_ref() {
+            Some(Ok(Action::AddKey(_) | Action::ReplaceKey(_))) => {
+                lang.pick("API 키를 저장했습니다", "API key saved")
+            }
+            Some(Ok(Action::RemoveKey(_))) => lang.pick("API 키를 삭제했습니다", "API key deleted"),
+            Some(Ok(Action::Unlock)) => lang.pick("키링 잠금을 해제했습니다", "Keyring unlocked"),
             Some(Ok(Action::Login(_))) => {
                 lang.pick("로그인 창을 열었습니다", "Login window opened")
             }
@@ -86,15 +144,26 @@ pub(super) fn draw(
             _ if !snapshot.online => {
                 lang.pick("오프라인 · 저장된 설정", "Offline · Saved settings")
             }
-            _ => lang.pick(
-                "채팅과 심층 번역에 쓸 도구를 선택하세요",
-                "Select defaults for each task",
-            ),
+            _ => match &hub.keyring {
+                Status::Inactive => lang.pick(
+                    "CLI 로그인 · 키허브 키링 미전환",
+                    "CLI login · Keyring inactive",
+                ),
+                Status::Unavailable => {
+                    lang.pick("키링에 연결할 수 없습니다", "Keyring unavailable")
+                }
+                Status::Locked => lang.pick("키링이 잠겨 있습니다", "Keyring locked"),
+                Status::Ready(_) => lang.pick(
+                    "저장한 API 키를 우선 사용합니다",
+                    "Saved API keys take priority",
+                ),
+            },
         },
     };
     let top = y + bh + fs * 1.6 + gap;
     line(f, [x, y + bh, w, fs * 1.6], fs.min(w / 21.), status, false);
-    let stacked = w < fs * 40.;
+    let show_keys = matches!(hub.keyring, Status::Ready(_));
+    let stacked = w < fs * (if show_keys { 55. } else { 40. });
     let btn_w = if stacked {
         (w - gap * 2.) / 3.
     } else {
@@ -131,23 +200,61 @@ pub(super) fn draw(
                 0.,
             );
             let ty = if stacked { ry + gap * 0.5 } else { by };
-            let sw = match (lang, p.installed) {
-                (crate::config::UiLanguage::En, true) => fs * 7.5,
-                (crate::config::UiLanguage::En, false) => fs * 10.,
-                _ => fs * 4.5,
+            let mut label_w = name_w;
+            if show_keys {
+                let saved = hub.keyring.contains(&p.id);
+                let unit = fs.min(name_w / 22.);
+                if saved {
+                    let width = unit * 4.6;
+                    label_w -= width;
+                    key_button(
+                        f,
+                        [x + label_w, ty, width, bh],
+                        unit,
+                        Action::RemoveKey(i),
+                        lang,
+                    );
+                    label_w -= gap;
+                }
+                let width = unit * 5.6;
+                label_w -= width;
+                key_button(
+                    f,
+                    [x + label_w, ty, width, bh],
+                    unit,
+                    if saved {
+                        Action::ReplaceKey(i)
+                    } else {
+                        Action::AddKey(i)
+                    },
+                    lang,
+                );
+                label_w -= gap;
+            }
+            let status = if p.installed {
+                lang.pick("설치됨", "Installed")
+            } else {
+                lang.pick("미설치", "Not installed")
             };
-            line(f, [x, ty, name_w - sw, bh], m.label, &p.name, true);
+            // Leave the ellipsis reserve used by fit_label, even when both
+            // key controls are visible and "Not installed" is translated.
+            let units = |label: &str| {
+                label
+                    .chars()
+                    .map(|c| if c.is_ascii() { 0.68 } else { 1.05 })
+                    .sum::<f32>()
+                    + 1.35
+            };
+            let size = fs.min(label_w / (units(&p.name) + units(status)));
+            let sw = size * units(status);
             line(
                 f,
-                [x + name_w - sw, ty, sw, bh],
-                fs,
-                if p.installed {
-                    lang.pick("설치됨", "Installed")
-                } else {
-                    lang.pick("미설치", "Not installed")
-                },
-                false,
+                [x, ty, label_w - sw, bh],
+                m.label.min((label_w - sw) / units(&p.name)),
+                &p.name,
+                true,
             );
+            line(f, [x + label_w - sw, ty, sw, bh], size, status, false);
         }
         if by < top || by + bh > bottom {
             continue;

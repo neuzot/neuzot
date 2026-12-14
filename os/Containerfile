@@ -22,6 +22,7 @@ RUN dnf install -y \
       gcc-c++ \
       make \
       pkgconf-pkg-config \
+      openssl-devel \
       wayland-devel \
       wayland-protocols-devel \
       libxkbcommon-devel \
@@ -61,6 +62,9 @@ RUN dnf install -y \
       greetd \
       tuigreet \
       dbus-tools \
+      dbus-daemon \
+      openssl-libs \
+      zenity \
       polkit \
       pipewire \
       pipewire-pulseaudio \

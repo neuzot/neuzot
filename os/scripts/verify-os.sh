@@ -30,11 +30,15 @@ awk '
     builder && $1 == "COPY" && $2 == "smithay" && $3 == "./smithay" { patch = 1 }
     builder && $1 == "COPY" && $2 == "crates" && $3 == "./crates" { crates = 1 }
     builder && $1 == "COPY" && $2 == "apps" && $3 == "./apps" { apps = 1 }
-    builder && /^RUN cargo build --release --locked --workspace$/ { built = manifest && patch && crates && apps }
+    builder && $1 == "openssl-devel" { openssl_headers = 1 }
+    builder && /^RUN cargo build --release --locked --workspace$/ { built = manifest && patch && crates && apps && openssl_headers }
+    runtime && $1 == "openssl-libs" { openssl = 1 }
+    runtime && $1 == "dbus-daemon" { dbus = 1 }
+    runtime && $1 == "zenity" { dialogs = 1 }
     runtime && /^RUN systemctl enable greetd.service / { enabled = 1 }
-    END { exit !(built && enabled) }
+    END { exit !(built && enabled && openssl && dbus && dialogs) }
 ' os/Containerfile || {
-    echo "FAIL: Expected all workspace inputs before the locked build and greetd in the runtime" >&2
+    echo "FAIL: Expected workspace inputs, OpenSSL, D-Bus, Zenity and greetd" >&2
     exit 1
 }
 check_installed() {
@@ -53,6 +57,17 @@ for bin in neuzot-comp neuzot-drawer neuzot-store neuzot-portal neuzot-polkit ne
     check_installed "$bin"
 done
 echo "PASS: Local Smithay, locked build, desktop binaries, drawer helpers and greetd"
+
+# Keyring ownership must remain opt-in. The executable embeds the inactive
+# templates, so a new image cannot unexpectedly replace a live provider.
+for template in neuzot-keyhub-secrets.service neuzot-keyhub.portal; do
+    test -s "apps/neuzot-keyhub/activation/$template"
+done
+if grep -R -qE 'org.freedesktop.impl.portal.Secret=neuzot-keyhub|neuzot-keyhub-secrets.service' os/rootfs; then
+    echo "FAIL: KeyHub activation must be explicit" >&2
+    exit 1
+fi
+echo "PASS: KeyHub dependencies and opt-in activation"
 
 # 3b. Zero MangoWC / mmsg references under os/
 if grep -rn -i "mango\|mmsg" os/ --exclude-dir=out --exclude="verify-os.sh" >/dev/null 2>&1; then

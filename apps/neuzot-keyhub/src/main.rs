@@ -1,4 +1,6 @@
-//! On-demand local service. Only the selected provider IDs cross the socket.
+//! The short-lived settings socket and the system keyring have separate entry points.
+mod secrets;
+mod transition;
 use neuzot_shell_common::{
     config,
     keyhub::{self, Request, Snapshot},
@@ -101,8 +103,30 @@ fn serve_one(mut stream: UnixStream) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    if env::args().nth(1).as_deref() != Some("serve") {
-        return Err(io::ErrorKind::InvalidInput.into());
+    let args: Vec<_> = env::args().skip(1).collect();
+    if args.is_empty() || args == ["--help"] || args == ["-h"] {
+        println!(
+            "Neuzot KeyHub
+  serve                                   Start the settings socket
+  api status | unlock                     Inspect or unlock the active keyring
+  api set ID [--stdin]                    Store a provider key (masked by default)
+  api delete ID [--yes]                   Delete a provider key
+  transition status                       Inspect the transition journal
+  transition prepare [--empty]            Prepare without switching services
+  transition refresh --confirm            Archive the old snapshot and re-import
+  transition activate --confirm           Switch Secret Service and the portal
+  transition rollback --confirm           Restore the previous provider
+  transition reseal --confirm             Recover the local encrypted credential
+
+Provider IDs: gemini, agy, claude, codex. Never pass a key as an argument."
+        );
+        return Ok(());
+    }
+    if args.first().is_some_and(|arg| arg == "transition") {
+        return transition::command(&args[1..]);
+    }
+    if args != ["serve"] {
+        return secrets::command(&args);
     }
     let path = keyhub::socket_path()?;
     let uid = fs::metadata("/proc/self")?.uid();

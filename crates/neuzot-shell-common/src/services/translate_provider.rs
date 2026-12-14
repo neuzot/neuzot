@@ -351,6 +351,7 @@ pub fn spawn_resolved(
     spawn_streaming_command_with_io(
         command.spec,
         env.secrets_path,
+        Some(provider.id()),
         "Translate",
         pid_slot,
         command.stdin,

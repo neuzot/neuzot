@@ -522,7 +522,7 @@ fn minimap_icon_keeps_its_target_and_has_no_idle_disc() {
 #[test]
 fn keyhub_actions_fit_both_sidebar_widths() {
     use crate::state::{kbd_state::SystemSubTab, keyhub::Action};
-    use neuzot_shell_common::keyhub::Provider;
+    use neuzot_shell_common::keyhub::{Provider, credentials::Status};
     let mut d = test_domain();
     d.drawer.active_tab = TabId::System;
     d.drawer.sidebar_open = true;
@@ -540,22 +540,34 @@ fn keyhub_actions_fit_both_sidebar_widths() {
             d.drawer.height = height;
             for scale in [1, 2] {
                 d.drawer.scale = scale;
-                let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
-                let buttons: Vec<_> = scene.hitboxes.iter()
-                    .filter(|h| matches!(h.action, ClickAction::KeyHub(_))).collect();
-                assert_eq!(buttons.len(), 13);
-                if lang == UiLanguage::En {
-                    for text in &scene.texts {
-                        assert!(text.text == "한국어" || !text.text.chars().any(|c| ('가'..='힣').contains(&c)), "{}", text.text);
+                for (status, count) in [
+                    (Status::Inactive, 13), (Status::Locked, 14), (Status::Unavailable, 13),
+                    (Status::Ready(vec!["codex".into(), "claude".into()]), 19)
+                ] {
+                    d.hub.keyring = status;
+                    let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                    let buttons: Vec<_> = scene.hitboxes.iter()
+                        .filter(|h| matches!(h.action, ClickAction::KeyHub(_))).collect();
+                    assert_eq!(buttons.len(), count, "{width} {scale} {lang:?} {:?}", d.hub.keyring);
+                    if count == 19 {
+                        for a in [Action::ReplaceKey(0), Action::AddKey(1), Action::RemoveKey(3)] {
+                            assert!(buttons.iter().any(|h| h.action == ClickAction::KeyHub(a)));
+                            assert!(scene.texts.iter().any(|t| t.text == a.label(lang)));
+                        }
                     }
-                }
-                assert_eq!(scene.texts.iter().filter(|t| t.text == lang.pick("설치됨", "Installed")).count(), 3);
-                assert!(scene.texts.iter().any(|t| t.text == lang.pick("미설치", "Not installed")));
-                assert!(buttons.iter().any(|h| h.action == ClickAction::KeyHub(Action::Login(3))));
-                for (i, a) in buttons.iter().enumerate() {
-                    assert!(a.x >= 0. && a.x + a.w <= width as f32 && a.y + a.h <= height as f32);
-                    for b in &buttons[i+1..] {
-                        assert!(a.x+a.w <= b.x || b.x+b.w <= a.x || a.y+a.h <= b.y || b.y+b.h <= a.y);
+                    if lang == UiLanguage::En {
+                        for text in &scene.texts {
+                            assert!(text.text == "한국어" || !text.text.chars().any(|c| ('가'..='힣').contains(&c)), "{}", text.text);
+                        }
+                    }
+                    assert_eq!(scene.texts.iter().filter(|t| t.text == lang.pick("설치됨", "Installed")).count(), 3);
+                    assert!(scene.texts.iter().any(|t| t.text == lang.pick("미설치", "Not installed")));
+                    assert!(buttons.iter().any(|h| h.action == ClickAction::KeyHub(Action::Login(3))));
+                    for (i, a) in buttons.iter().enumerate() {
+                        assert!(a.x >= 0. && a.x + a.w <= width as f32 && a.y + a.h <= height as f32);
+                        for b in &buttons[i+1..] {
+                            assert!(a.x+a.w <= b.x || b.x+b.w <= a.x || a.y+a.h <= b.y || b.y+b.h <= a.y);
+                        }
                     }
                 }
             }

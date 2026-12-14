@@ -1,4 +1,5 @@
-//! Local provider preferences. Credentials remain inside the provider CLIs.
+//! Local provider preferences. The settings socket only handles non-secret data.
+pub mod credentials;
 use crate::{
     config, paths,
     services::ai_backend::{AI_BACKENDS, is_supported_backend},

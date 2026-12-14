@@ -6,7 +6,16 @@ edition = "2024"
 [dependencies]
 neuzot-shell-common = { path = "../../crates/neuzot-shell-common" }
 serde_json = "1"
-rustix = { version = "1", features = ["event"] }
+rustix = { version = "1", features = ["event", "fs", "process", "net"] }
+base64 = "0.22"
+futures-util = "0.3"
+openssl = "0.10"
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "sync", "time", "io-util", "net"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+zvariant = { version = "5", features = ["gvariant"] }
+zeroize = "1"
 
 [dev-dependencies]
 calloop = "0.14"

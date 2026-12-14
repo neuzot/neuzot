@@ -631,6 +631,7 @@ pub fn spawn_chat(
     spawn_streaming_command_with_io(
         spec,
         env.secrets_path,
+        Some(backend.id()),
         "CLI",
         pid_slot,
         Some(chat_input(backend.id(), full_prompt, stdin_rx)),
@@ -705,7 +706,7 @@ mod tests {
                 cwd: None,
                 env: vec![],
             },
-            None, "test", Arc::new(AtomicU32::new(0)), Some(input),
+            None, None, "test", Arc::new(AtomicU32::new(0)), Some(input),
             move |chunk| { let _ = output.send(Some(chunk)); },
             None::<fn(String)>,
             move |ok, _| { if ok { let _ = tx.send(None); } },
