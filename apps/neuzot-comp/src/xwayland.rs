@@ -50,7 +50,7 @@ pub fn spawn_xwayland(
             display_number,
         } => {
             info!(display = format!(":{display_number}"), "XWayland ready");
-            state.x11_display = Some(display_number);
+
             match X11Wm::start_wm(wm_handle.clone(), x11_socket, client.clone()) {
                 Ok(mut wm) => {
                     let _ = wm.set_cursor(
@@ -58,6 +58,7 @@ pub fn spawn_xwayland(
                         smithay::utils::Size::from((1, 1)),
                         smithay::utils::Point::from((0, 0)),
                     );
+                    state.x11_display = Some(display_number);
                     state.xwm = Some(wm);
                     info!(
                         display = format!(":{display_number}"),
@@ -111,30 +112,14 @@ impl XwmHandler for NeuzotCompState {
     }
 
     fn unmapped_window(&mut self, _xwm: XwmId, window: X11Surface) {
-        let found = self
-            .space
-            .elements()
-            .find(|w| w.x11_surface() == Some(&window))
-            .cloned();
-        if let Some(win) = found {
-            self.space.unmap_elem(&win);
-        }
+        self.forget_x11(&window);
         if !window.is_override_redirect() {
             let _ = window.set_mapped(false);
         }
-        self.remove_dead_windows();
     }
 
     fn destroyed_window(&mut self, _xwm: XwmId, window: X11Surface) {
-        let found = self
-            .space
-            .elements()
-            .find(|w| w.x11_surface() == Some(&window))
-            .cloned();
-        if let Some(win) = found {
-            self.space.unmap_elem(&win);
-        }
-        self.remove_dead_windows();
+        self.forget_x11(&window);
     }
 
     fn configure_request(
@@ -182,6 +167,30 @@ impl XwmHandler for NeuzotCompState {
         }
     }
 
+    fn unfullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if let Some(surface) = window.wl_surface() {
+            self.set_window_fullscreen(&surface, false);
+        }
+    }
+
+    fn fullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if let Some(surface) = window.wl_surface() {
+            self.set_window_fullscreen(&surface, true);
+        }
+    }
+
+    fn unmaximize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if let Some(surface) = window.wl_surface() {
+            self.set_window_maximized(&surface, false);
+        }
+    }
+
+    fn maximize_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if let Some(surface) = window.wl_surface() {
+            self.set_window_maximized(&surface, true);
+        }
+    }
+
     fn resize_request(
         &mut self,
         _xwm: XwmId,
@@ -214,12 +223,20 @@ impl XwmHandler for NeuzotCompState {
         match selection {
             SelectionTarget::Clipboard => {
                 if let Err(err) = request_data_device_client_selection(&self.seat, mime_type, fd) {
-                    warn!(?err, ?selection, "Failed to transfer Wayland clipboard to XWayland client");
+                    warn!(
+                        ?err,
+                        ?selection,
+                        "Failed to transfer Wayland clipboard to XWayland client"
+                    );
                 }
             }
             SelectionTarget::Primary => {
                 if let Err(err) = request_primary_client_selection(&self.seat, mime_type, fd) {
-                    warn!(?err, ?selection, "Failed to transfer Wayland primary selection to XWayland client");
+                    warn!(
+                        ?err,
+                        ?selection,
+                        "Failed to transfer Wayland primary selection to XWayland client"
+                    );
                 }
             }
         }
@@ -231,6 +248,7 @@ impl XwmHandler for NeuzotCompState {
                 set_data_device_selection(&self.display_handle, &self.seat, mime_types, ());
             }
             SelectionTarget::Primary => {
+                self.primary_activity.update(!mime_types.is_empty());
                 set_primary_selection(&self.display_handle, &self.seat, mime_types, ());
             }
         }
@@ -245,6 +263,7 @@ impl XwmHandler for NeuzotCompState {
             }
             SelectionTarget::Primary => {
                 if current_primary_selection_userdata(&self.seat).is_some() {
+                    self.primary_activity.update(false);
                     clear_primary_selection(&self.display_handle, &self.seat);
                 }
             }
@@ -253,3 +272,21 @@ impl XwmHandler for NeuzotCompState {
 }
 
 delegate_xwayland_shell!(NeuzotCompState);
+
+impl NeuzotCompState {
+    fn forget_x11(&mut self, window: &X11Surface) {
+        let id = self.find_window_id_by_x11(window);
+        if let Some(id) = id {
+            self.remove_window_by_id(id);
+        } else {
+            let unmanaged = self
+                .space
+                .elements()
+                .find(|w| w.x11_surface() == Some(window))
+                .cloned();
+            if let Some(win) = unmanaged {
+                self.space.unmap_elem(&win);
+            }
+        }
+    }
+}

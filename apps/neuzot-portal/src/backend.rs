@@ -187,7 +187,7 @@ impl PickerBackend for KittyBuiltinBackend {
                 .arg("neuzot-picker")
                 .arg("--title")
                 .arg(if req.title.is_empty() {
-                    "Neuzot Picker"
+                    neuzot_ui::UiLanguage::current().pick("느좃 선택기", "Neuzot Picker")
                 } else {
                     &req.title
                 })

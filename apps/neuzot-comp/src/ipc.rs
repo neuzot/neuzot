@@ -1,7 +1,10 @@
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::{
+        fs::{FileTypeExt, MetadataExt},
+        net::{UnixListener, UnixStream},
+    },
     path::{Path, PathBuf},
 };
 
@@ -32,15 +35,29 @@ pub enum IpcCommand {
     Monitors,
     Clients,
     Focused,
+    DialTarget(u128),
+    DialFocus(u64),
+    Browser(Option<u64>, neuzot_proto::browser::BrowserCommand),
     Cursor,
+    TextTarget(bool),
     SwitchWorkspace(usize),
+    RelativeWorkspace {
+        step: isize,
+        occupied: bool,
+        carry: bool,
+    },
+    MoveTile(FocusDirection),
     MoveToWorkspace(usize),
+    MoveFocusedId(u64, usize),
+    MapDrop(u64, usize, Option<u64>),
     SetLayout(LayoutMode),
     CycleLayout,
     FocusDelta(isize),
     FocusDir(FocusDirection),
+    Overview,
     FocusId(u64),
     ToggleFloating,
+    ToggleMaximized,
     ToggleFullscreen,
     CloseFocused,
     SpawnTerminal,
@@ -74,9 +91,46 @@ pub fn parse_ipc_command(line: &str) -> Result<IpcCommand, String> {
         ["status"] => Ok(IpcCommand::Status),
         ["monitors"] => Ok(IpcCommand::Monitors),
         ["clients"] => Ok(IpcCommand::Clients),
+        ["browser", target, action] => {
+            let id = match *target {
+                "focused" => None,
+                value => Some(value.parse().map_err(|_| "invalid window id")?),
+            };
+            let cmd = neuzot_proto::browser::BrowserCommand::parse(action)
+                .ok_or("unknown browser action")?;
+            Ok(IpcCommand::Browser(id, cmd))
+        }
+        ["dial-target", at] => at
+            .parse()
+            .map(IpcCommand::DialTarget)
+            .map_err(|_| "invalid timestamp".into()),
+        ["dial-focus", id] => id
+            .parse()
+            .map(IpcCommand::DialFocus)
+            .map_err(|_| "invalid id".into()),
         ["focused"] => Ok(IpcCommand::Focused),
+        ["text-target", "selection"] => Ok(IpcCommand::TextTarget(true)),
+        ["text-target", "pointer"] => Ok(IpcCommand::TextTarget(false)),
         ["cursor"] => Ok(IpcCommand::Cursor),
+        ["move-tile", dir] => FocusDirection::from_arg(dir)
+            .map(IpcCommand::MoveTile)
+            .ok_or_else(|| format!("invalid direction: {dir}")),
+        [op @ ("ws" | "move-ws"), dir @ ("next" | "prev")]
+        | [op @ "ws", dir @ ("next-used" | "prev-used")] => Ok(IpcCommand::RelativeWorkspace {
+            step: if dir.starts_with("next") { 1 } else { -1 },
+            occupied: dir.ends_with("-used"),
+            carry: *op == "move-ws",
+        }),
         ["ws", n] => parse_ws(n).map(IpcCommand::SwitchWorkspace),
+        ["map-drop", id, n, anchor] => Ok(IpcCommand::MapDrop(
+            id.parse().map_err(|_| "invalid window id")?,
+            parse_ws(n)?,
+            if *anchor == "end" { None } else { Some(anchor.parse().map_err(|_| "invalid target")?) },
+        )),
+        ["move-id", id, n] => Ok(IpcCommand::MoveFocusedId(
+            id.parse().map_err(|_| "invalid window id")?,
+            parse_ws(n)?,
+        )),
         ["move-ws", n] => parse_ws(n).map(IpcCommand::MoveToWorkspace),
         ["layout", "next"] => Ok(IpcCommand::CycleLayout),
         ["layout", mode] => LayoutMode::from_arg(mode)
@@ -87,11 +141,13 @@ pub fn parse_ipc_command(line: &str) -> Result<IpcCommand, String> {
         ["focus-dir", dir] => FocusDirection::from_arg(dir)
             .map(IpcCommand::FocusDir)
             .ok_or_else(|| format!("unknown focus direction: {dir}")),
+        ["overview"] => Ok(IpcCommand::Overview),
         ["focus-id", id] => id
             .parse::<u64>()
             .map(IpcCommand::FocusId)
             .map_err(|_| format!("invalid window id: {id}")),
         ["toggle-floating"] => Ok(IpcCommand::ToggleFloating),
+        ["toggle-maximized"] => Ok(IpcCommand::ToggleMaximized),
         ["toggle-fullscreen"] => Ok(IpcCommand::ToggleFullscreen),
         ["close"] => Ok(IpcCommand::CloseFocused),
         ["spawn-terminal"] => Ok(IpcCommand::SpawnTerminal),
@@ -113,60 +169,176 @@ fn parse_ws(s: &str) -> Result<usize, String> {
 pub struct IpcServer {
     path: PathBuf,
     listener: UnixListener,
+    identity: (u64, u64),
+    pending: Vec<Pending>,
 }
 
 impl IpcServer {
     pub fn bind(path: PathBuf) -> std::io::Result<Self> {
-        if path.exists() {
-            let _ = fs::remove_file(&path);
-        }
-        let listener = UnixListener::bind(&path)?;
+        let listener = match UnixListener::bind(&path) {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                let old = fs::symlink_metadata(&path)?;
+                if !old.file_type().is_socket()
+                    || !UnixStream::connect(&path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
+                {
+                    return Err(error);
+                }
+                let current = fs::symlink_metadata(&path)?;
+                if (old.dev(), old.ino()) != (current.dev(), current.ino()) {
+                    return Err(error);
+                }
+                fs::remove_file(&path)?;
+                UnixListener::bind(&path)?
+            }
+            Err(e) => return Err(e),
+        };
+        let meta = fs::symlink_metadata(&path)?;
+        let identity = (meta.dev(), meta.ino());
         listener.set_nonblocking(true)?;
-        Ok(Self { path, listener })
+        Ok(Self {
+            path,
+            listener,
+            identity,
+            pending: Vec::new(),
+        })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Drains all pending non-blocking client connections and executes commands.
-    pub fn poll(&self, state: &mut NeuzotCompState) {
-        loop {
+    pub fn poll(&mut self, state: &mut NeuzotCompState) {
+        for _ in 0..8 {
+            if self.pending.len() >= 32 {
+                break;
+            }
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    self.handle_client(stream, state);
+                    if let Ok(peer) = Pending::new(stream) {
+                        self.pending.push(peer);
+                    }
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(err) => {
-                    warn!(%err, "IPC accept error");
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => {
+                    warn!(%e,"IPC accept error");
                     break;
                 }
             }
         }
+        self.pending.retain_mut(|peer| {
+            peer.advance(|line| match parse_ipc_command(line) {
+                Ok(cmd) => execute_ipc_command(cmd, state),
+                Err(err) => serde_json::json!({"ok":false,"error":err}).to_string(),
+            })
+        });
+    }
+}
+
+struct Pending {
+    stream: UnixStream,
+    input: Vec<u8>,
+    output: Option<(Vec<u8>, usize)>,
+    started: std::time::Instant,
+}
+impl Pending {
+    fn new(stream: UnixStream) -> std::io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Ok(Self {
+            stream,
+            input: Vec::new(),
+            output: None,
+            started: std::time::Instant::now(),
+        })
     }
 
-    fn handle_client(&self, mut stream: UnixStream, state: &mut NeuzotCompState) {
-        let _ = stream.set_nonblocking(false);
-        let Ok(reader_stream) = stream.try_clone() else {
-            return;
-        };
-        let mut reader = BufReader::new(reader_stream);
-        let mut line = String::new();
-        if reader.read_line(&mut line).is_err() {
-            return;
+    // At most one read and one write per peer per compositor tick.
+    fn advance(&mut self, execute: impl FnOnce(&str) -> String) -> bool {
+        if self.started.elapsed() > std::time::Duration::from_secs(5) {
+            return false;
         }
-        let response = match parse_ipc_command(&line) {
-            Ok(cmd) => execute_ipc_command(cmd, state),
-            Err(err) => serde_json::json!({ "ok": false, "error": err }).to_string(),
+        if self.output.is_none() {
+            let mut buf = [0; 4096];
+            let n = match self.stream.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) => return e.kind() == std::io::ErrorKind::WouldBlock,
+            };
+            let end = buf[..n].iter().position(|b| *b == b'\n');
+            self.input.extend_from_slice(&buf[..end.unwrap_or(n)]);
+            if self.input.len() > 65536 {
+                return false;
+            }
+            if n > 0 && end.is_none() {
+                return true;
+            }
+            let Ok(line) = std::str::from_utf8(&self.input) else {
+                return false;
+            };
+            let mut bytes = execute(line).into_bytes();
+            bytes.push(b'\n');
+            self.output = Some((bytes, 0));
+        }
+        let Some((bytes, pos)) = &mut self.output else {
+            return false;
         };
-        let _ = writeln!(stream, "{response}");
+        match self.stream.write(&bytes[*pos..]) {
+            Ok(0) => false,
+            Ok(n) => {
+                *pos += n;
+                *pos < bytes.len()
+            }
+            Err(e) => e.kind() == std::io::ErrorKind::WouldBlock,
+        }
     }
+}
+
+#[test]
+fn fragmented_command_runs_once() {
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let mut peer = Pending::new(server).unwrap();
+    client.write_all(b"sta").unwrap();
+    assert!(peer.advance(|_| panic!()));
+    assert!(peer.advance(|_| panic!()));
+    client.write_all(b"tus\n").unwrap();
+    assert!(!peer.advance(|s| {
+        assert_eq!(s, "status");
+        "ok".into()
+    }));
+    let mut buf = [0; 3];
+    client.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"ok\n");
 }
 
 impl Drop for IpcServer {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) == self.identity) {
+            let _ = fs::remove_file(&self.path);
+        }
     }
+}
+
+fn relative_workspace(
+    start: usize,
+    step: isize,
+    count: usize,
+    eligible: impl Fn(usize) -> bool,
+) -> usize {
+    (1..count)
+        .map(|d| (start as isize + step * d as isize).rem_euclid(count as isize) as usize)
+        .find(|&i| eligible(i))
+        .unwrap_or(start)
+}
+
+#[test]
+fn workspace_wrap_and_skip_empty() {
+    assert_eq!(relative_workspace(0, -1, 9, |_| true), 8);
+    assert_eq!(relative_workspace(8, 1, 9, |i| i == 3), 3);
+    assert_eq!(relative_workspace(4, -1, 9, |_| false), 4);
+    for s in ["ws next", "ws prev-used", "move-ws prev", "move-tile up"] {
+        assert!(parse_ipc_command(s).is_ok());
+    }
+    assert!(parse_ipc_command("move-tile bogus").is_err());
 }
 
 pub fn execute_ipc_command(cmd: IpcCommand, state: &mut NeuzotCompState) -> String {
@@ -174,11 +346,50 @@ pub fn execute_ipc_command(cmd: IpcCommand, state: &mut NeuzotCompState) -> Stri
         IpcCommand::Status => format_status_json(state),
         IpcCommand::Monitors => format_monitors_json(state),
         IpcCommand::Clients => format_clients_json(state),
+        IpcCommand::DialTarget(at) => match state.dial_target(at) {
+            Ok(Some(entry)) => client_json(state, state.active_ws, entry).to_string(),
+            Ok(None) => "null".into(),
+            Err(kind) => serde_json::json!(kind).to_string(),
+        },
+        IpcCommand::Browser(id, cmd) => state.browser_action(id, cmd).into(),
+        IpcCommand::DialFocus(id) => state.dial_focus(id).into(),
         IpcCommand::Focused => format_focused_json(state),
+        IpcCommand::TextTarget(selection) => text_target(state, selection),
         IpcCommand::Cursor => format_cursor_json(state),
+        IpcCommand::MoveTile(dir) => {
+            state.move_tile(dir);
+            "ok".into()
+        }
+        IpcCommand::RelativeWorkspace {
+            step,
+            occupied,
+            carry,
+        } => {
+            let target = relative_workspace(state.active_ws, step, state.workspaces.len(), |i| {
+                !occupied || !state.workspaces[i].is_empty()
+            });
+            if !carry || state.focused_entry().is_some() {
+                if carry {
+                    state.move_focused_to_workspace(target);
+                }
+                state.switch_workspace(target);
+            }
+            "ok".into()
+        }
         IpcCommand::SwitchWorkspace(ws) => {
             state.switch_workspace(ws);
             "ok".to_string()
+        }
+        IpcCommand::MapDrop(id, ws, anchor) => {
+            if state.map_drop(id, ws, anchor) { "ok".into() } else { "error: stale map target".into() }
+        }
+        IpcCommand::MoveFocusedId(id, ws) => {
+            // Validate and move in one event loop turn, even if focus changed since rendering.
+            if state.focused_entry().map(|entry| entry.id) != Some(id) || ws == state.active_ws {
+                return "error: focus or destination changed".into();
+            }
+            state.move_focused_to_workspace(ws);
+            "ok".into()
         }
         IpcCommand::MoveToWorkspace(ws) => {
             state.move_focused_to_workspace(ws);
@@ -200,6 +411,10 @@ pub fn execute_ipc_command(cmd: IpcCommand, state: &mut NeuzotCompState) -> Stri
             state.focus_direction(dir);
             "ok".to_string()
         }
+        IpcCommand::Overview => {
+            state.overview = !state.locked && !state.overview && state.workspaces.iter().any(|ws| !ws.is_empty());
+            "ok".into()
+        }
         IpcCommand::FocusId(id) => {
             state.focus_by_id(id);
             "ok".to_string()
@@ -207,6 +422,10 @@ pub fn execute_ipc_command(cmd: IpcCommand, state: &mut NeuzotCompState) -> Stri
         IpcCommand::ToggleFloating => {
             state.toggle_floating();
             "ok".to_string()
+        }
+        IpcCommand::ToggleMaximized => {
+            state.toggle_maximized();
+            "ok".into()
         }
         IpcCommand::ToggleFullscreen => {
             state.toggle_fullscreen();
@@ -236,16 +455,20 @@ pub fn execute_ipc_command(cmd: IpcCommand, state: &mut NeuzotCompState) -> Stri
 }
 
 pub fn format_status_json(state: &NeuzotCompState) -> String {
+    let zone = state.non_exclusive_zone();
     let x11 = state.x11_display.map(|d| format!(":{d}"));
     serde_json::json!({
         "ok": true,
         "socket": state.socket_name,
         "workspace": state.active_ws + 1,
         "layout": state.layout_mode.as_str(),
+        "workarea": [zone.loc.x, zone.loc.y, zone.size.w, zone.size.h],
+        "client_keyboard_focus": state.has_client_keyboard_focus(),
         "windows": state.active_windows().len(),
         "focused_id": state.focused_entry().map(|e| e.id),
         "x11_display": x11,
         "xwayland_display": x11,
+        "native_wallpaper": true,
     })
     .to_string()
 }
@@ -304,10 +527,12 @@ fn client_json(state: &NeuzotCompState, ws_idx: usize, entry: &ManagedWindow) ->
         "width": geo.size.w,
         "height": geo.size.h,
         "workspace": ws_idx + 1,
+        "is_focused": state.focused_entry().is_some_and(|w| w.id == entry.id),
         "is_visible": ws_idx == state.active_ws,
         "is_minimized": false,
         "is_floating": entry.floating,
         "is_fullscreen": entry.fullscreen,
+        "is_maximized": entry.maximized,
     })
 }
 
@@ -328,8 +553,44 @@ pub fn format_focused_json(state: &NeuzotCompState) -> String {
     }
 }
 
+fn text_target(state: &NeuzotCompState, selection: bool) -> String {
+    use smithay::{reexports::wayland_server::Resource, wayland::seat::WaylandFocus};
+    use serde_json::json;
+    if state.locked { return json!({"error":"forbidden"}).to_string(); }
+    let resolve = || {
+        let (entry, target) = if selection {
+            let serial = state.primary_activity.current()?;
+            let owner = state.primary_activity.owner.as_ref()?;
+            let mut entries = state.workspaces.iter().flatten().filter(|e| {
+                e.window.wl_surface().and_then(|s| s.client()).is_some_and(|c| c.id() == *owner)
+            });
+            let entry = entries.next()?;
+            if entries.next().is_some() { return None; }
+            (entry, json!({"selection":{"owner":entry.id.to_string(), "serial":serial}}))
+        } else {
+            let pos = state.pointer_location;
+            let (surface, origin) = state.surface_under(pos)?;
+            let id = state.find_window_id_by_surface(&surface)?;
+            let entry = state.active_windows().iter().find(|e| e.id == id)?;
+            let output = state.space.output_under(pos).next()?;
+            let scale = output.current_scale().fractional_scale();
+            let local = pos - origin;
+            (entry, json!({"pointer":{"global":{"x":pos.x,"y":pos.y},
+                "local":{"x":local.x,"y":local.y},"scale":scale}}))
+        };
+        let (app_id, _) = state.window_app_id_and_title(&entry.window);
+        let client = entry.window.wl_surface()?.client()?;
+        let pid = client.get_credentials(&state.display_handle).ok()?.pid;
+        Some(json!({"identity":{"window_id":entry.id.to_string(),"app_id":app_id,"pid":pid},
+            "target":target,"sensitive":false}))
+    };
+    resolve().unwrap_or(serde_json::Value::Null).to_string()
+}
+
 pub fn format_cursor_json(state: &NeuzotCompState) -> String {
     serde_json::json!({
+        "text_target_version": 1,
+        "primary_revision": state.primary_activity.current().filter(|_| !state.locked),
         "x": state.pointer_location.x.round() as i32,
         "y": state.pointer_location.y.round() as i32,
     })
@@ -343,11 +604,25 @@ pub fn send_ipc_command(args: &[String]) -> Result<String, Box<dyn std::error::E
     }
     let path = default_ipc_socket_path();
     let mut stream = UnixStream::connect(&path)?;
+    let timeout = Some(std::time::Duration::from_secs(4));
+    stream.set_read_timeout(timeout)?;
+    stream.set_write_timeout(timeout)?;
     writeln!(stream, "{}", args.join(" "))?;
     stream.flush()?;
     let mut reader = BufReader::new(stream);
     let mut resp = String::new();
-    reader.read_line(&mut resp)?;
+    if reader.read_line(&mut resp)? == 0 {
+        return Err("compositor closed IPC without a response".into());
+    }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&resp) {
+        if value["ok"] == false {
+            return Err(value["error"]
+                .as_str()
+                .unwrap_or("IPC command failed")
+                .to_owned()
+                .into());
+        }
+    }
     Ok(resp.trim().to_string())
 }
 
@@ -356,10 +631,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn duplicate_start_keeps_live_compositor_reachable() {
+        let dir = std::env::temp_dir().join(format!("nz-ipc-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("session.sock");
+        let live = IpcServer::bind(path.clone()).unwrap();
+        assert!(IpcServer::bind(path.clone()).is_err());
+        assert!(UnixStream::connect(&path).is_ok());
+        fs::remove_file(&path).unwrap();
+        let replacement = UnixListener::bind(&path).unwrap();
+        drop(live);
+        assert!(path.exists());
+        drop(replacement);
+        drop(IpcServer::bind(path.clone()).unwrap());
+        assert!(!path.exists());
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn parses_valid_and_rejects_invalid_commands() {
+        use neuzot_proto::browser::BrowserCommand;
+        assert_eq!(
+            parse_ipc_command("browser focused next-tab").unwrap(),
+            IpcCommand::Browser(None, BrowserCommand::Next)
+        );
+        assert_eq!(
+            parse_ipc_command("browser 42 open-tab").unwrap(),
+            IpcCommand::Browser(Some(42), BrowserCommand::OpenTab)
+        );
+        assert!(parse_ipc_command("browser 42 paste").is_err());
         assert_eq!(parse_ipc_command("status").unwrap(), IpcCommand::Status);
         assert_eq!(parse_ipc_command("monitors").unwrap(), IpcCommand::Monitors);
         assert_eq!(parse_ipc_command("clients").unwrap(), IpcCommand::Clients);
+        assert_eq!(
+            parse_ipc_command("dial-target 123").unwrap(),
+            IpcCommand::DialTarget(123)
+        );
+        assert_eq!(
+            parse_ipc_command("dial-focus 42").unwrap(),
+            IpcCommand::DialFocus(42)
+        );
+        assert!(parse_ipc_command("dial-focus -1").is_err());
+        assert_eq!(parse_ipc_command("move-id 42 9").unwrap(), IpcCommand::MoveFocusedId(42, 8));
+        assert!(parse_ipc_command("move-id 42 0").is_err());
+        assert!(parse_ipc_command("move-id abc 1").is_err());
+        assert_eq!(parse_ipc_command("map-drop 12 3 42").unwrap(), IpcCommand::MapDrop(12, 2, Some(42)));
+        assert!(parse_ipc_command("map-drop 12 0 end").is_err());
         assert_eq!(parse_ipc_command("focused").unwrap(), IpcCommand::Focused);
         assert_eq!(parse_ipc_command("cursor").unwrap(), IpcCommand::Cursor);
         assert_eq!(

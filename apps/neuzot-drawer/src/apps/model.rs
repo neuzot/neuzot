@@ -20,6 +20,7 @@ pub struct AppEntry {
     pub comment: String,
     pub keywords: String,
     pub icon: String,
+    pub startup_wm_class: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

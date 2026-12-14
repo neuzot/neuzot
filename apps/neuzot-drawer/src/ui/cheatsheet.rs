@@ -4,6 +4,7 @@ use crate::ui::{ClickAction, UiFrame};
 
 /// Builds the MangoWC keybind cheatsheet overlay frame purely from `DomainState`.
 pub(crate) fn build_cheatsheet_frame<'a>(domain: &'a DomainState) -> UiFrame<'a> {
+    let lang = domain.theme.ui_config.language;
     let s = domain.drawer.scale.max(1) as f32;
     let ui = (domain.drawer.font_size / 13.0).clamp(0.8, 1.8);
     let w = (domain.drawer.width as f32) * s;
@@ -30,7 +31,7 @@ pub(crate) fn build_cheatsheet_frame<'a>(domain: &'a DomainState) -> UiFrame<'a>
     let header_h = 32.0 * s * ui;
     frame.texts.push(TextItem {
         spans: Vec::new(),
-        text: "MangoWC Keybind Cheatsheet  (Esc to close · Up/Down to scroll)".to_string(),
+        text: lang.pick("키보드 단축키  ·  Esc 닫기  ·  ↑↓ 스크롤", "Keyboard shortcuts  ·  Esc close  ·  ↑↓ scroll").to_string(),
         left: pad,
         top: pad + (header_h - 14.0 * s * ui * 1.25) * 0.5,
         width: w - (120.0 * s),
@@ -186,7 +187,7 @@ pub(crate) fn build_cheatsheet_frame<'a>(domain: &'a DomainState) -> UiFrame<'a>
 
     if max_sections > 0 {
         let end_idx = (skip + shown_sections.max(1)).min(max_sections);
-        let prog_lbl = format!("{}–{} / {} 섹션", skip + 1, end_idx, max_sections);
+        let prog_lbl = format!("{}–{} / {} {}", skip + 1, end_idx, max_sections, lang.pick("섹션", "sections"));
         let prog_fs = (10.5 * s * ui).clamp(10.0 * s, 14.0 * s);
         let prog_w = ((prog_lbl.chars().count() as f32) * prog_fs * 0.72 + 18.0 * s).clamp(84.0 * s, 160.0 * s);
         let prog_x = close_x - prog_w - 8.0 * s;

@@ -128,14 +128,16 @@ impl VolumeOsd {
         };
 
         if self.layer_surface.is_some() {
-            if self.width != target_w || self.height != target_h {
+            if self.pending_close || self.width != target_w || self.height != target_h {
                 let saved_hide_at = self.hide_at;
                 self.close(conn);
                 self.hide_at = saved_hide_at;
             } else if is_toast {
-                if let (Some(layer), Some((left, top))) =
-                    (&self.layer_surface, Self::query_cursor_margin(target_w, target_h))
-                {
+                if let (Some(layer), Some((left, top))) = (
+                    &self.layer_surface,
+                    Self::query_cursor_margin(target_w, target_h),
+                ) {
+                    layer.set_anchor(Anchor::TOP | Anchor::LEFT);
                     layer.set_margin(top, 0, 0, left);
                     layer.commit();
                     let _ = conn.flush();
@@ -213,7 +215,7 @@ impl VolumeOsd {
     ) {
         self.kind = OsdKind::Toast;
         self.toast_text = if msg.trim().is_empty() {
-            "Copied!".to_string()
+            crate::config::UiLanguage::current().pick("복사됨", "Copied!").to_string()
         } else {
             msg.trim().to_string()
         };
@@ -233,14 +235,15 @@ impl VolumeOsd {
         configure: LayerSurfaceConfigure,
         scale: i32,
         theme: &Theme,
+        lang: crate::config::UiLanguage,
     ) {
         let w = if configure.new_size.0 == 0 {
-            OSD_WIDTH
+            self.width
         } else {
             configure.new_size.0
         };
         let h = if configure.new_size.1 == 0 {
-            OSD_HEIGHT
+            self.height
         } else {
             configure.new_size.1
         };
@@ -269,10 +272,13 @@ impl VolumeOsd {
 
         layer.wl_surface().set_buffer_scale(scale.max(1));
         self.dirty = true;
-        self.draw(theme, scale);
+        self.draw(theme, lang, scale);
     }
 
     pub fn resize_scale(&mut self, scale: i32) {
+        if let Some(layer) = &self.layer_surface {
+            layer.wl_surface().set_buffer_scale(scale.max(1));
+        }
         if let Some(ref mut r) = self.renderer {
             let s = scale.max(1) as u32;
             r.resize(self.width * s, self.height * s);
@@ -281,6 +287,7 @@ impl VolumeOsd {
     }
 
     pub fn close(&mut self, conn: &Connection) {
+        self.pending_close = false;
         if self.layer_surface.is_none() {
             return;
         }
@@ -319,7 +326,7 @@ impl VolumeOsd {
         }
     }
 
-    pub fn draw(&mut self, theme: &Theme, scale: i32) {
+    pub fn draw(&mut self, theme: &Theme, lang: crate::config::UiLanguage, scale: i32) {
         if !self.configured || self.layer_surface.is_none() {
             return;
         }
@@ -432,12 +439,7 @@ impl VolumeOsd {
         if fill_w >= 2.0 * s {
             capsules.push(CapsuleInstance {
                 rect: [bar_x, bar_y, fill_w, bar_h],
-                params: [
-                    bar_h * 0.5,
-                    0.0,
-                    if self.muted { 0.0 } else { 0.35 },
-                    0.0,
-                ],
+                params: [bar_h * 0.5, 0.0, if self.muted { 0.0 } else { 0.35 }, 0.0],
                 bg_color: fill_color,
                 border_color: [0.0; 4],
                 accent_color: fill_color,
@@ -468,7 +470,7 @@ impl VolumeOsd {
         let label = if self.unavailable {
             "--".to_string()
         } else if self.muted {
-            "MUTE".to_string()
+            lang.pick("음소거", "MUTE").to_string()
         } else {
             format!("{}%", (self.target_level * 100.0).round() as u32)
         };

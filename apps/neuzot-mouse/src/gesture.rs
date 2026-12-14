@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use crate::math::{OPEN_DIST_PX, OPEN_HOLD_MS, resolve_slot};
+use crate::math::resolve_slot;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GestureState {
@@ -29,16 +29,20 @@ pub enum GestureEvent {
 
 pub struct GestureMachine {
     state: GestureState,
+    tap_deadline: Option<Instant>,
 }
 
 impl GestureMachine {
     pub fn new() -> Self {
         Self {
             state: GestureState::Idle,
+            tap_deadline: None,
         }
     }
 
     pub fn on_rbutton_down(&mut self, now: Instant) {
+        self.tap_deadline =
+            Some(now + std::time::Duration::from_millis(crate::settings::current().hold_ms));
         self.state = GestureState::Pending {
             dx: 0.0,
             dy: 0.0,
@@ -55,9 +59,15 @@ impl GestureMachine {
             } => {
                 let ndx = acc_dx + dx;
                 let ndy = acc_dy + dy;
-                let dist = (ndx * ndx + ndy * ndy).sqrt();
-                if dist > OPEN_DIST_PX {
+                let settings = crate::settings::current();
+                let threshold = f32::from(settings.open_px);
+                if ndx * ndx + ndy * ndy >= threshold * threshold
+                    || now.duration_since(started_at).as_millis() >= u128::from(settings.hold_ms)
+                {
                     let active_idx = resolve_slot(ndx, ndy);
+                    if active_idx >= 0 {
+                        self.tap_deadline = None;
+                    }
                     self.state = GestureState::DialOpen {
                         dx: ndx,
                         dy: ndy,
@@ -70,16 +80,6 @@ impl GestureMachine {
                         dy: ndy,
                         started_at,
                     };
-                    // Also honor hold threshold on move ticks if time already elapsed.
-                    if now.duration_since(started_at).as_millis() as u64 >= OPEN_HOLD_MS {
-                        let active_idx = resolve_slot(ndx, ndy);
-                        self.state = GestureState::DialOpen {
-                            dx: ndx,
-                            dy: ndy,
-                            active_idx,
-                        };
-                        return GestureEvent::OpenDial { active_idx };
-                    }
                     GestureEvent::None
                 }
             }
@@ -91,6 +91,9 @@ impl GestureMachine {
                 let ndx = acc_dx + dx;
                 let ndy = acc_dy + dy;
                 let next_idx = resolve_slot(ndx, ndy);
+                if next_idx >= 0 {
+                    self.tap_deadline = None;
+                }
                 self.state = GestureState::DialOpen {
                     dx: ndx,
                     dy: ndy,
@@ -110,12 +113,10 @@ impl GestureMachine {
 
     pub fn on_tick(&mut self, now: Instant) -> GestureEvent {
         match self.state {
-            GestureState::Pending {
-                dx,
-                dy,
-                started_at,
-            } => {
-                if now.duration_since(started_at).as_millis() as u64 >= OPEN_HOLD_MS {
+            GestureState::Pending { dx, dy, started_at } => {
+                if now.duration_since(started_at).as_millis() as u64
+                    >= crate::settings::current().hold_ms
+                {
                     let active_idx = resolve_slot(dx, dy);
                     self.state = GestureState::DialOpen { dx, dy, active_idx };
                     GestureEvent::OpenDial { active_idx }
@@ -127,12 +128,14 @@ impl GestureMachine {
         }
     }
 
-    pub fn on_rbutton_up(&mut self, _now: Instant) -> GestureEvent {
+    pub fn on_rbutton_up(&mut self, now: Instant) -> GestureEvent {
         match self.state {
             GestureState::DialOpen { active_idx, .. } => {
                 self.state = GestureState::Idle;
                 if active_idx >= 0 {
                     GestureEvent::ExecuteAndClose { active_idx }
+                } else if self.tap_deadline.is_some_and(|deadline| now < deadline) {
+                    GestureEvent::PassThroughRightClick
                 } else {
                     GestureEvent::CancelAndClose
                 }
@@ -180,6 +183,32 @@ mod tests {
         let ev = m.on_rbutton_up(t0 + Duration::from_millis(20));
         assert_eq!(ev, GestureEvent::PassThroughRightClick);
         assert!(!m.is_open());
+    }
+
+    #[test]
+    fn first_motion_opens_without_hold_or_selection() {
+        for (dx, dy) in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
+            let mut m = GestureMachine::new();
+            let now = Instant::now();
+            m.on_rbutton_down(now);
+            assert_eq!(m.on_rel_move(0., 0., now), GestureEvent::None);
+            assert_eq!(
+                m.on_rel_move(dx, dy, now),
+                GestureEvent::OpenDial { active_idx: -1 }
+            );
+            assert_eq!(m.on_rbutton_up(now), GestureEvent::PassThroughRightClick);
+        }
+    }
+
+    #[test]
+    fn returning_to_center_after_selection_is_a_cancel_even_on_a_fast_flick() {
+        let mut m = GestureMachine::new();
+        let now = Instant::now();
+        m.on_rbutton_down(now);
+        m.on_rel_move(1., 0., now);
+        m.on_rel_move(50., 0., now);
+        m.on_rel_move(-51., 0., now);
+        assert_eq!(m.on_rbutton_up(now), GestureEvent::CancelAndClose);
     }
 
     #[test]

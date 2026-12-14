@@ -93,7 +93,9 @@ fn parse_hex_u16(raw: &str) -> Option<u16> {
     u16::from_str_radix(raw.trim().trim_start_matches("0x"), 16).ok()
 }
 
-fn load_matrix_coords(layout_json_path: &Path) -> Option<(usize, usize, Vec<(usize, usize)>)> {
+type MatrixCoords = (usize, usize, Vec<(usize, usize)>);
+
+fn load_matrix_coords(layout_json_path: &Path) -> Option<MatrixCoords> {
     let raw = fs::read_to_string(layout_json_path).ok()?;
     let parsed: QmkKeyboardJson = serde_json::from_str(&raw).ok()?;
     let def = parsed

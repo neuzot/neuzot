@@ -179,7 +179,10 @@ pub fn load_keyboard_keymap(id: &str) -> KbdKeymapData {
 
 pub fn resolve_keymap_path(id: &str) -> Option<PathBuf> {
     let specs = load_manifest();
-    let spec = specs.iter().find(|s| s.id == id).or_else(|| specs.first())?;
+    let spec = specs
+        .iter()
+        .find(|s| s.id == id)
+        .or_else(|| specs.first())?;
     let path = paths::kbd_config_dir().join(&spec.keymap);
     path.exists().then_some(path)
 }
@@ -215,10 +218,7 @@ fn connected_keyboard_ids(specs: &[KbdSpec]) -> Vec<String> {
         let Ok(raw) = fs::read_to_string(entry.path().join("device/uevent")) else {
             continue;
         };
-        let Some(product) = raw
-            .lines()
-            .find_map(|line| line.strip_prefix("PRODUCT="))
-        else {
+        let Some(product) = raw.lines().find_map(|line| line.strip_prefix("PRODUCT=")) else {
             continue;
         };
         let parts: Vec<&str> = product.split('/').collect();
@@ -442,16 +442,8 @@ fn load_qmk_physical_geometry(path: &std::path::Path, layout_name: &str) -> Vec<
     if def.layout.is_empty() {
         return Vec::new();
     }
-    let min_x = def
-        .layout
-        .iter()
-        .map(|k| k.x)
-        .fold(f32::INFINITY, f32::min);
-    let min_y = def
-        .layout
-        .iter()
-        .map(|k| k.y)
-        .fold(f32::INFINITY, f32::min);
+    let min_x = def.layout.iter().map(|k| k.x).fold(f32::INFINITY, f32::min);
+    let min_y = def.layout.iter().map(|k| k.y).fold(f32::INFINITY, f32::min);
     def.layout
         .iter()
         .map(|k| PhysicalKey {
@@ -477,11 +469,7 @@ fn build_rows(specs: &[RowSpec], key_count: usize) -> Vec<KbdRow> {
         let split_after = spec.split_after.unwrap_or(usize::MAX);
         let gap_slots = spec.gap_slots.max(1);
         let slots = (0..count)
-            .map(|i| {
-                spec.indent
-                    + i
-                    + if i >= split_after { gap_slots } else { 0 }
-            })
+            .map(|i| spec.indent + i + if i >= split_after { gap_slots } else { 0 })
             .collect();
         rows.push(KbdRow { slots });
         consumed += count;
@@ -545,10 +533,7 @@ fn parse_layer_enum(raw: &str) -> HashMap<String, (usize, String)> {
     map
 }
 
-fn parse_layer_token(
-    names: &HashMap<String, (usize, String)>,
-    token: &str,
-) -> (usize, String) {
+fn parse_layer_token(names: &HashMap<String, (usize, String)>, token: &str) -> (usize, String) {
     let token = token.trim();
     if let Some((index, name)) = names.get(token) {
         return (*index, name.clone());
@@ -589,30 +574,30 @@ pub fn parse_qmk_keymap(raw: &str) -> Vec<KbdLayer> {
                         .chars()
                         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                         .collect();
-                    if ident.starts_with("LAYOUT") {
-                        if let Some(open_rel) = after_eq.find('(') {
-                            let body_start = cleaned.len() - after_eq.len() + open_rel + 1;
-                            if let Some((keys_raw, consumed)) =
-                                extract_balanced_parens(&cleaned[body_start..])
-                            {
-                                let keys = split_top_level_commas(keys_raw)
-                                    .iter()
-                                    .map(|tok| tok.trim())
-                                    .filter(|tok| !tok.is_empty())
-                                    .map(|tok| humanize_qmk_key(tok))
-                                    .collect::<Vec<_>>();
-                                if !keys.is_empty() {
-                                    let (index, name) = parse_layer_token(&layer_names, token);
-                                    layers.push(KbdLayer {
-                                        index,
-                                        name,
-                                        keys,
-                                        rows: Vec::new(),
-                                    });
-                                }
-                                i = body_start + consumed;
-                                continue;
+                    if ident.starts_with("LAYOUT")
+                        && let Some(open_rel) = after_eq.find('(')
+                    {
+                        let body_start = cleaned.len() - after_eq.len() + open_rel + 1;
+                        if let Some((keys_raw, consumed)) =
+                            extract_balanced_parens(&cleaned[body_start..])
+                        {
+                            let keys = split_top_level_commas(keys_raw)
+                                .iter()
+                                .map(|tok| tok.trim())
+                                .filter(|tok| !tok.is_empty())
+                                .map(humanize_qmk_key)
+                                .collect::<Vec<_>>();
+                            if !keys.is_empty() {
+                                let (index, name) = parse_layer_token(&layer_names, token);
+                                layers.push(KbdLayer {
+                                    index,
+                                    name,
+                                    keys,
+                                    rows: Vec::new(),
+                                });
                             }
+                            i = body_start + consumed;
+                            continue;
                         }
                     }
                 }
@@ -660,39 +645,36 @@ pub fn parse_vial_text(raw: &str) -> Vec<KbdLayer> {
             if let Some(rest) = heading
                 .strip_prefix("Layer ")
                 .or_else(|| heading.strip_prefix("layer "))
-            {
-                if let Some(index) = rest
+                && let Some(index) = rest
                     .split(|c: char| !c.is_ascii_digit())
                     .next()
                     .and_then(|s| s.parse::<usize>().ok())
-                {
-                    if let Some((idx, keys)) = current.take() {
-                        layers.push(KbdLayer {
-                            index: idx,
-                            name: format!("Layer {idx}"),
-                            keys,
-                            rows: Vec::new(),
-                        });
-                    }
-                    current = Some((index, Vec::new()));
+            {
+                if let Some((idx, keys)) = current.take() {
+                    layers.push(KbdLayer {
+                        index: idx,
+                        name: format!("Layer {idx}"),
+                        keys,
+                        rows: Vec::new(),
+                    });
                 }
+                current = Some((index, Vec::new()));
             }
             continue;
         }
 
         if trimmed.starts_with('|') && trimmed.ends_with('|') {
             let cells: Vec<&str> = trimmed.trim_matches('|').split('|').collect();
-            if let Some(lead) = cells.first().map(|c| strip_md_token(c)) {
-                if let Some(num) = lead.strip_prefix('R') {
-                    if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
-                        if let Some((_, keys)) = current.as_mut() {
-                            for cell in &cells[1..] {
-                                let tok = strip_md_token(cell);
-                                if !tok.is_empty() {
-                                    keys.push(humanize_qmk_key(tok));
-                                }
-                            }
-                        }
+            if let Some(lead) = cells.first().map(|c| strip_md_token(c))
+                && let Some(num) = lead.strip_prefix('R')
+                && !num.is_empty()
+                && num.chars().all(|c| c.is_ascii_digit())
+                && let Some((_, keys)) = current.as_mut()
+            {
+                for cell in &cells[1..] {
+                    let tok = strip_md_token(cell);
+                    if !tok.is_empty() {
+                        keys.push(humanize_qmk_key(tok));
                     }
                 }
             }
@@ -707,22 +689,21 @@ pub fn parse_vial_text(raw: &str) -> Vec<KbdLayer> {
         {
             continue;
         }
-        if let Some(rest) = line.strip_prefix("layer ") {
-            if let Some(index) = rest
+        if let Some(rest) = line.strip_prefix("layer ")
+            && let Some(index) = rest
                 .strip_suffix(':')
                 .and_then(|s| s.trim().parse::<usize>().ok())
-            {
-                if let Some((idx, keys)) = current.take() {
-                    layers.push(KbdLayer {
-                        index: idx,
-                        name: format!("Layer {idx}"),
-                        keys,
-                        rows: Vec::new(),
-                    });
-                }
-                current = Some((index, Vec::new()));
-                continue;
+        {
+            if let Some((idx, keys)) = current.take() {
+                layers.push(KbdLayer {
+                    index: idx,
+                    name: format!("Layer {idx}"),
+                    keys,
+                    rows: Vec::new(),
+                });
             }
+            current = Some((index, Vec::new()));
+            continue;
         }
         if let Some((_, keys)) = current.as_mut() {
             keys.extend(line.split_whitespace().map(humanize_qmk_key));
@@ -1204,10 +1185,12 @@ fn extract_layer_summary_guides(layers: &[KbdLayer]) -> Vec<KbdGuideItem> {
             .keys
             .iter()
             .any(|k| matches!(k.as_str(), "Vol+" | "Vol-" | "Play" | "MUTE"));
-        let has_wireless = layer
-            .keys
-            .iter()
-            .any(|k| matches!(k.as_str(), "BT1" | "BT2" | "BT3" | "2G4" | "USB" | "BATQ" | "HS_BATQ"));
+        let has_wireless = layer.keys.iter().any(|k| {
+            matches!(
+                k.as_str(),
+                "BT1" | "BT2" | "BT3" | "2G4" | "USB" | "BATQ" | "HS_BATQ"
+            )
+        });
         let has_rgb = layer
             .keys
             .iter()
@@ -1604,7 +1587,11 @@ case CMB_COMM_DOT:
     return false;
 "#;
         let guide = extract_qmk_combos(src).expect("combo guide");
-        assert!(guide.desc.contains(",+. → ? (Sft:!)"), "got: {}", guide.desc);
+        assert!(
+            guide.desc.contains(",+. → ? (Sft:!)"),
+            "got: {}",
+            guide.desc
+        );
         assert!(guide.desc.contains("P+Ent → Boot"), "got: {}", guide.desc);
     }
 
@@ -1621,8 +1608,14 @@ case CMB_COMM_DOT:
     #[test]
     fn load_live_kbd_keymap_has_base_layer() {
         let data = load_kbd_keymap();
-        assert!(data.layers.iter().any(|l| l.index == 0), "missing base layer");
-        assert!(!data.guides.is_empty(), "live keymap should produce dynamic guides");
+        assert!(
+            data.layers.iter().any(|l| l.index == 0),
+            "missing base layer"
+        );
+        assert!(
+            !data.guides.is_empty(),
+            "live keymap should produce dynamic guides"
+        );
     }
 
     #[test]

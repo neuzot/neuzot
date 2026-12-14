@@ -133,11 +133,8 @@ pub async fn run_polkit_helper(
                     action_id: action_id.to_string(),
                     message: message.to_string(),
                     username: username.to_string(),
-                    prompt_text: if prompt.is_empty() {
-                        "Password:".to_string()
-                    } else {
-                        prompt
-                    },
+                    // An empty prompt uses the UI's localized default.
+                    prompt_text: prompt,
                     echo_on: false,
                     info_or_error: pending_notice.take(),
                 };

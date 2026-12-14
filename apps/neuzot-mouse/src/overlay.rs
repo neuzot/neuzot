@@ -33,9 +33,12 @@ pub struct OverlayApp {
     pub qh: QueueHandle<Self>,
     pub layer_surface: Option<LayerSurface>,
     pub configured: bool,
+    pub visible: bool,
+    pub recognized: Option<std::time::Instant>,
     pub active_idx: i32,
     pub context: Option<WindowContext>,
     pub renderer: DialRenderer,
+    pub gpu: Option<crate::gpu::DialGpu>,
     pub prebuffer: PreBufferCache,
     pub icon_cache: IconCache,
 }
@@ -45,15 +48,35 @@ impl OverlayApp {
         match cmd {
             OverlayCmd::Show {
                 active_idx,
-                local_x,
-                local_y,
-                monitor_name,
-                scale: _,
-                context,
+                recognized,
             } => {
+                if self.layer_surface.is_some() {
+                    self.visible = true;
+                    self.recognized = Some(recognized);
+                    self.active_idx = active_idx;
+                    if self.configured {
+                        self.draw(conn);
+                    }
+                }
+            }
+            OverlayCmd::Prepare { pressed_at } => {
                 self.hide(conn);
-                self.active_idx = active_idx;
+                let ((local_x, local_y, monitor_name, _), context) = std::thread::scope(|scope| {
+                    let target = scope.spawn(|| crate::input::press_context(pressed_at));
+                    (
+                        crate::mango_ipc::cursor_monitor_local(),
+                        target.join().ok().flatten(),
+                    )
+                });
+                let Some(context) = context else {
+                    return;
+                };
+                self.active_idx = -1;
+                let supports_dial = context.supports_dial();
                 self.context = Some(context);
+                if !supports_dial && !std::env::args().any(|a| a == "--preview") {
+                    return;
+                }
 
                 let target_output = self.output_state.outputs().find(|out| {
                     self.output_state
@@ -109,31 +132,56 @@ impl OverlayApp {
     }
 
     pub fn hide(&mut self, conn: &Connection) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.hide();
+        }
+        self.visible = false;
+        self.recognized = None;
+        self.context = None;
         self.layer_surface = None;
         self.configured = false;
         let _ = conn.flush();
     }
 
+    pub fn refresh_language(&mut self, conn: &Connection) {
+        if self.visible && self.configured && self.renderer.language != neuzot_ui::UiLanguage::current() {
+            self.draw(conn);
+        }
+    }
+
     fn draw(&mut self, conn: &Connection) {
+        if !self.visible {
+            return;
+        }
         let Some(ref layer) = self.layer_surface else {
             return;
         };
-        let (title, category, app_id) = match &self.context {
-            Some(ctx) => (ctx.display_name.clone(), ctx.category, ctx.app_id.clone()),
-            None => (
-                "일반 앱".to_string(),
-                crate::context::AppCategory::General,
-                String::new(),
-            ),
-        };
-        let icon = if !app_id.is_empty() {
-            self.icon_cache.get_or_load(&app_id)
+        self.renderer.language = neuzot_ui::UiLanguage::current();
+        let Some(ctx) = self.context.as_ref() else { return; };
+        let category = ctx.category;
+        let app_id = &ctx.app_id;
+        let icon = if !app_id.is_empty() && self.active_idx < 0 {
+            self.icon_cache.get_or_load(app_id)
         } else {
             None
         };
+        if let Some(gpu) = self.gpu.as_mut() {
+            match gpu.draw(conn, layer, &mut self.renderer, ctx, icon, self.active_idx) {
+                Ok(()) => {
+                    let _ = conn.flush();
+                    self.report_latency();
+                    return;
+                }
+                Err(e) => {
+                    eprintln!("[neuzot-mouse] GPU presentation failed: {e}, using SHM");
+                    self.gpu = None;
+                }
+            }
+        }
+        let title = crate::context::format_display_name(app_id, category, self.renderer.language);
         let frame = self.prebuffer.frame_for(
             &mut self.renderer,
-            &app_id,
+            app_id,
             &title,
             category,
             icon,
@@ -153,9 +201,19 @@ impl OverlayApp {
             if buffer.attach_to(wl_surf).is_ok() {
                 wl_surf.damage_buffer(0, 0, w, h);
                 wl_surf.commit();
+                let _ = conn.flush();
+                self.report_latency();
             }
         }
-        let _ = conn.flush();
+    }
+
+    fn report_latency(&mut self) {
+        if let Some(start) = self.recognized.take() {
+            let elapsed = start.elapsed();
+            if elapsed >= std::time::Duration::from_millis(20) {
+                eprintln!("[neuzot-mouse] slow dial: recognition to submit {elapsed:?}");
+            }
+        }
     }
 }
 
@@ -228,6 +286,15 @@ impl LayerShellHandler for OverlayApp {
         // Ignore a stale configure for a surface we already dropped.
         if self.layer_surface.as_ref() != Some(layer) {
             return;
+        }
+        // Allocate the swapchain during the hold threshold, without presenting.
+        if !self.configured
+            && !self.visible
+            && let Some(gpu) = self.gpu.as_mut()
+            && let Err(e) = gpu.attach(conn, layer)
+        {
+            eprintln!("[neuzot-mouse] GPU preparation failed: {e}, using SHM");
+            self.gpu = None;
         }
         self.configured = true;
         self.draw(conn);

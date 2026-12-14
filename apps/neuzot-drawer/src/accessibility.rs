@@ -1,0 +1,671 @@
+//! Semantics for the drawer's presented scene. No coordinate injection.
+//! The same click actions go through the same reducer as pointer events.
+use crate::AppState;
+use crate::app::AppCommand;
+use crate::services::ai_backend::{AiEffort, CodexSandbox, backend_display_name};
+use crate::state::{
+    DomainState, TabId,
+    ai_state::{AI_SLASH_COMMANDS, AiSelector},
+    drawer::SurfaceMode,
+};
+use crate::ui::{ClickAction, HitBox, ai_tab::selector_items, layout::DrawerScene};
+use neuzot_ui::accessibility::{
+    Action, ActionData, Event, Frame, Node, NodeId, ROOT, Rect, Role, Window,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target {
+    Control(ClickAction),
+    Editor(TabId),
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::new(x.into(), y.into(), (x + w).into(), (y + h).into())
+}
+
+fn named(role: Role, name: &str) -> Node {
+    let mut node = Node::new(role);
+    node.set_label(name);
+    node
+}
+
+fn selector_name(d: &DomainState, selector: AiSelector) -> String {
+    let lang = d.theme.ui_config.language;
+    match selector {
+        AiSelector::Provider => format!("{} · {}", lang.pick("제공자", "Provider"), backend_display_name(&d.ai.cli_backend)),
+        AiSelector::Model => {
+            let label = match d.ai.cli_backend.as_str() {
+                "codex" => d.ai.codex_model.as_deref().unwrap_or(lang.pick("기본 모델", "Default model")),
+                "agy" => d.ai.localized_model_label(lang),
+                _ => lang.pick("기본 모델", "Default model"),
+            };
+            format!("{} · {label}", lang.pick("모델", "Model"))
+        }
+        AiSelector::Permission => lang.pick("작업공간 쓰기", "Workspace write access").into(),
+        AiSelector::Skills => "Skills".into(),
+    }
+}
+
+fn label(d: &DomainState, a: ClickAction) -> Option<String> {
+    use ClickAction::*;
+    use crate::config::UiLanguage::{En, Ko};
+    let lang = d.theme.ui_config.language;
+    let t = &d.translate;
+    let ai = &d.ai;
+    Some(
+        match a {
+            SelectTab(i) => TabId::ALL.get(i)?.label(lang),
+            ToggleCompact if d.drawer.compact => lang.pick("본문 펼치기", "Expand drawer"),
+            ToggleCompact => lang.pick("본문 접기", "Collapse drawer"),
+            ToggleSidebar => {
+                if d.drawer.sidebar_open {
+                    lang.pick("사이드바 접기", "Collapse sidebar")
+                } else {
+                    lang.pick("사이드바 열기", "Open sidebar")
+                }
+            }
+            ToggleDrawerSide => lang.pick("드로어 위치 전환", "Switch drawer side"),
+            ToggleTheme => lang.pick("테마 변경", "Change theme"),
+            CycleTag => lang.pick("다음 작업공간", "Next workspace"),
+            CycleLayout => lang.pick("창 배치 변경", "Change window layout"),
+            Workspace(n) => return Some(format!("{} {n}", lang.pick("작업공간", "Workspace"))),
+            BeginMove(_) if d.mango.moving.is_some() => lang.pick("창 이동 취소", "Cancel window move"),
+            BeginMove(_) => lang.pick("창 이동", "Move window"),
+            SidebarAlerts => {
+                let count = d.control.snapshot.notifications.len();
+                return Some(match lang {
+                    Ko => format!("알림 {count}개 보기"),
+                    En if count == 1 => "View 1 notification".into(),
+                    En => format!("View {count} notifications"),
+                });
+            }
+            ControlRefresh => lang.pick("새로고침", "Refresh"),
+            ControlSelectSection(i) => crate::state::control_state::ControlSection::from_index(i).label(lang),
+            ControlAudioVol(_, delta) if delta > 0 => lang.pick("음량 높이기", "Volume up"),
+            ControlAudioVol(..) => lang.pick("음량 낮추기", "Volume down"),
+            ControlAudioMute(_) => lang.pick("음소거 전환", "Toggle mute"),
+            ControlToggleWifi => lang.pick("와이파이 전환", "Toggle Wi-Fi"),
+            ControlToggleBtPower => lang.pick("블루투스 전환", "Toggle Bluetooth"),
+            ControlToggleDnd => lang.pick("방해 금지 전환", "Toggle Do Not Disturb"),
+            ControlClearNotifications => lang.pick("알림 모두 지우기", "Clear notifications"),
+            ControlActivateItem(i) => return d.control.item_label(i, lang),
+            ControlMediaPrev => lang.pick("이전 곡", "Previous track"),
+            ControlMediaNext => lang.pick("다음 곡", "Next track"),
+            ControlMediaPlayPause => {
+                let media = d.control.snapshot.media.as_ref()?;
+                let verb = if media.status.eq_ignore_ascii_case("playing") {
+                    lang.pick("일시 정지", "Pause")
+                } else {
+                    lang.pick("재생", "Play")
+                };
+                return Some(format!("{verb} · {}", media.title));
+            }
+            MoveHere(_, n) => return Some(match lang {
+                Ko => format!("작업공간 {n}으로 이동"),
+                En => format!("Move to workspace {n}"),
+            }),
+            MapFocus(id) => {
+                let win = d.mango.windows.iter().find(|w| w.id == id)?;
+                let app = crate::state::apps_state::window_app(&d.apps.all_apps, &win.app_id);
+                let alert = d.control.snapshot.notifications.iter().any(|n| n.matches_app(&win.app_id, app));
+                return Some(format!(
+                    "{} · {}{}",
+                    lang.pick("창 전환", "Switch to window"),
+                    if win.title.is_empty() {
+                        &win.app_id
+                    } else {
+                        &win.title
+                    },
+                    if alert { lang.pick(" · 앱 알림 있음", " · App notification available") } else { "" }
+                ));
+            }
+            MenuLocus => lang.pick("Omni-Locus 열기", "Open Omni-Locus"),
+            OpenWindows => lang.pick("창 전체 보기", "Show all windows"),
+            CloseDrawer => lang.pick("드로어 닫기", "Close drawer"),
+            ToggleMenu => lang.pick("메뉴", "Menu"),
+            MenuKeybinds => lang.pick("단축키", "Keyboard shortcuts"),
+            MenuSettings => lang.pick("모양 설정", "Appearance settings"),
+            MenuInfo => lang.pick("정보", "About"),
+            MenuQuit => lang.pick("종료", "Quit"),
+            CloseInfoModal => lang.pick("정보 닫기", "Close About"),
+            ModalCard => return None,
+            SettingsToggleColorScheme => lang.pick("색상 모드 전환", "Switch color mode"),
+            SettingsSyncMatugen => lang.pick("테마 색상 동기화", "Sync theme colors"),
+            SettingsAccent(i) => return Some(format!("{} {}", lang.pick("강조색", "Accent color"), i + 1)),
+            SettingsFontDec => lang.pick("글자 크기 줄이기", "Decrease font size"),
+            SettingsFontInc => lang.pick("글자 크기 키우기", "Increase font size"),
+            SettingsCycleIconTheme => lang.pick("아이콘 테마 변경", "Change icon theme"),
+            SettingsIconSizeDec => lang.pick("아이콘 크기 줄이기", "Decrease icon size"),
+            SettingsIconSizeInc => lang.pick("아이콘 크기 키우기", "Increase icon size"),
+            SettingsOpenConfig => lang.pick("설정 파일 열기", "Open settings file"),
+            SettingsWordFocusInput => lang.pick("환영 문구 입력", "Enter greeting"),
+            SettingsWordSave => lang.pick("환영 문구 저장", "Save greeting"),
+            SettingsWordEdit(i) => return Some(match lang {
+                Ko => format!("환영 문구 {} 편집", i + 1),
+                En => format!("Edit greeting {}", i + 1),
+            }),
+            SettingsWordDelete(i) => return Some(match lang {
+                Ko => format!("환영 문구 {} 삭제", i + 1),
+                En => format!("Delete greeting {}", i + 1),
+            }),
+            SettingsToggleHeroLoop => lang.pick("환영 문구 반복", "Rotate greetings"),
+            SettingsCompCycleDecoration => lang.pick("창 장식 변경", "Change window decorations"),
+            SettingsCompCycleLayout => lang.pick("기본 창 배치 변경", "Change default window layout"),
+            SettingsCompGapStep(n) => return Some(format!("{} {n:+}", lang.pick("창 간격", "Window gaps"))),
+            SettingsToggleSection(n) => return Some(format!("{} {}", lang.pick("설정 섹션", "Settings section"), n + 1)),
+            SettingsUiNumStep(field, step) => return Some(format!("{} {step:+}", field.localized_label(lang))),
+            SettingsToggleCustomColors => lang.pick("사용자 지정 색상", "Custom colors"),
+            SettingsUiColorFocus(field) => field.localized_label(lang),
+            SettingsUiColorCommit => lang.pick("색상 적용", "Apply color"),
+            SettingsUiColorCancel => lang.pick("색상 취소", "Cancel color change"),
+            LaunchApp(i) => {
+                let app = d.apps.all_apps.get(i)?;
+                if lang == En || app.local_name.is_empty() {
+                    &app.name
+                } else {
+                    &app.local_name
+                }
+            }
+            AppsClearSearch => lang.pick("앱 검색어 지우기", "Clear app search"),
+            AppsSetViewMode(true) => lang.pick("앱 그리드", "App grid"),
+            AppsSetViewMode(false) => lang.pick("앱 목록", "App list"),
+            AiToggleSelector(kind) => return Some(selector_name(d, kind)),
+            AiSkillsPage(n) => {
+                if n < 0 {
+                    lang.pick("이전 스킬", "Previous skills")
+                } else {
+                    lang.pick("다음 스킬", "Next skills")
+                }
+            }
+            AiSelectSandbox(_) => lang.pick("작업공간 쓰기", "Workspace write access"),
+            AiSelectBackend(_) | AiSelectModel(_) => {
+                return selector_items(ai, ai.selector?, d.theme.ui_config.language)
+                    .into_iter()
+                    .find(|item| item.action == a)
+                    .map(|item| item.label);
+            }
+            AiToggleEffortMenu => {
+                return Some(format!(
+                    "{} · {}", lang.pick("추론 강도", "Reasoning effort"),
+                    ai.agy_selection()?.1?.display_name()
+                ));
+            }
+            AiSelectEffort(i) => AiEffort::ALL.get(i)?.display_name(),
+            AiToggleCmdPalette => lang.pick("명령 팔레트", "Command palette"),
+            AiAttachFile => lang.pick("파일 첨부", "Attach file"),
+            AiRemoveAttachment(i) => {
+                return Some(format!("{} · {}", lang.pick("첨부 제거", "Remove attachment"), ai.attachments.get(i)?.label));
+            }
+            AiClear => lang.pick("새 대화", "New chat"),
+            AiToggleHistory => lang.pick("대화 기록", "Chat history"),
+            AiLoadSession(i) => return Some(format!("{} · {}", lang.pick("대화 열기", "Open chat"), ai.sessions.get(i)?.title)),
+            AiDeleteSession(i) => {
+                return Some(format!("{} · {}", lang.pick("대화 삭제", "Delete chat"), ai.sessions.get(i)?.title));
+            }
+            AiSendOrStop if ai.is_waiting_auth_code() => lang.pick("인증 코드 제출", "Submit verification code"),
+            AiSendOrStop if ai.generating => lang.pick("응답 중지", "Stop response"),
+            AiSendOrStop => lang.pick("메시지 전송", "Send message"),
+            AiQuickPrompt(i) => crate::ui::ai_tab::quick_action(AI_SLASH_COMMANDS.get(i)?.2, lang).1,
+            AiAuthOpenUrl => lang.pick("인증 페이지 열기", "Open sign-in page"),
+            AiAuthInjectClipboard => lang.pick("인증 코드 붙여넣기", "Paste verification code"),
+            AiAuthOpenTerminal => lang.pick("인증 터미널 열기", "Open sign-in terminal"),
+            AiAuthDismiss => lang.pick("인증 안내 닫기", "Dismiss sign-in instructions"),
+            CopyAiMessage(i) => return Some(match lang {
+                Ko => format!("메시지 {} 복사", i + 1),
+                En => format!("Copy message {}", i + 1),
+            }),
+            CopyCodeBlock(_, i) => return Some(match lang {
+                Ko => format!("코드 블록 {} 복사", i + 1),
+                En => format!("Copy code block {}", i + 1),
+            }),
+            TranslateToggleMode => {
+                return Some(format!("{} · {}", lang.pick("번역 모드", "Translation mode"), lang.pick(t.force_mode.drawer_label(), t.force_mode.short_label())));
+            }
+            TranslateCycleTarget => {
+                return Some(format!("{} · {}", lang.pick("번역 언어", "Target language"), lang.pick(t.force_target.drawer_label(), t.force_target.short_label())));
+            }
+            TranslateCycleTone => return Some(format!("{} · {}", lang.pick("말투", "Tone"), lang.pick(t.tone.drawer_label(), t.tone.english_label()))),
+            TranslateToggleAlt => lang.pick("대안 번역", "Alternative translations"),
+            TranslateToggleHistory => lang.pick("번역 기록", "Translation history"),
+            TranslateToggleSettings => lang.pick("번역 설정", "Translation settings"),
+            TranslateToggleGlossary => lang.pick("용어집", "Glossary"),
+            PopupCycleMode => lang.pick("팝업 번역 모드", "Popup translation mode"),
+            PopupCycleTarget => lang.pick("팝업 번역 언어", "Popup target language"),
+            PopupCycleTone => lang.pick("팝업 말투", "Popup tone"),
+            PopupToggleAlt => lang.pick("팝업 대안 번역", "Popup alternative translations"),
+            PopupToggleGlossary => lang.pick("팝업 용어집", "Popup glossary"),
+            PopupFontDec => lang.pick("팝업 글자 줄이기", "Decrease popup font size"),
+            PopupFontInc => lang.pick("팝업 글자 키우기", "Increase popup font size"),
+            PopupSizeCycle => lang.pick("팝업 크기 변경", "Change popup size"),
+            TranslateGlossaryAddCurrent => lang.pick("용어 추가", "Add glossary term"),
+            TranslateGlossaryRemove(i) => return Some(match lang {
+                Ko => format!("용어 {} 삭제", i + 1),
+                En => format!("Delete glossary term {}", i + 1),
+            }),
+            TranslateClear => lang.pick("번역 입력 지우기", "Clear source text"),
+            TranslateSwap => lang.pick("원문과 번역 교환", "Swap source text and translation"),
+            TranslatePaste => lang.pick("붙여넣기", "Paste"),
+            TranslateRun => lang.pick("번역 실행", "Translate"),
+            TranslateRetryDeep => lang.pick("다시 번역", "Retry translation"),
+            TranslateCopy => lang.pick("번역 복사", "Copy translation"),
+            TranslateHistoryPick(i) => return Some(format!("{} {}", lang.pick("번역 기록", "Translation history entry"), i + 1)),
+            TranslateHistoryPage(dir) => {
+                if dir == 0 {
+                    lang.pick("첫 페이지", "First page")
+                } else {
+                    lang.pick("번역 기록 페이지 전환", "Change translation history page")
+                }
+            }
+            ClearTermSearch => lang.pick("키보드 검색 지우기", "Clear keyboard search"),
+            SetLanguage(choice) => choice.pick("한국어", "English"),
+            KeyHub(action) => {
+                return Some(match action.index() {
+                    Some(i) => format!("{} {}", d.hub.snapshot.providers.get(i)?.name, action.label(lang)),
+                    None => d.theme.ui_config.language.pick("느좃키허브 새로고침", "Refresh Neuzot KeyHub").into(),
+                });
+            }
+            SetSystemSubTab(tab) => tab.label(d.theme.ui_config.language),
+            TermRestart => lang.pick("터미널 다시 시작", "Restart terminal"),
+            TermNewSession => lang.pick("터미널 새 세션", "New terminal session"),
+            TermSelectSession(i) => {
+                return Some(format!(
+                    "{} {} · {}", lang.pick("터미널", "Terminal"),
+                    i + 1,
+                    d.kbd.term_snapshot.sessions.get(i)?.0
+                ));
+            }
+            TermCloseSession(i) => return Some(match lang {
+                Ko => format!("터미널 {} 닫기", i + 1),
+                En => format!("Close terminal {}", i + 1),
+            }),
+            TermToggleSearch => lang.pick("터미널 검색", "Search terminal"),
+            SelectKbdLayer(i) => return Some(format!("{} {i}", lang.pick("키보드 레이어", "Keyboard layer"))),
+            ToggleKbdMenu => lang.pick("키보드 선택", "Select keyboard"),
+            SelectKeyboard(i) => &d.kbd.keymap.keyboards.get(i)?.name,
+            RefreshKbdKeymap => lang.pick("키보드 새로고침", "Refresh keyboard"),
+            // Separate surfaces do not belong to this window.
+            _ => return None,
+        }
+        .to_owned(),
+    )
+}
+
+fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
+    use ClickAction::*;
+    let ai = &d.ai;
+    let mut n = named(Role::Button, name);
+    let mut select = |selected| {
+        n.set_role(Role::Tab);
+        n.set_selected(selected);
+    };
+    match a {
+        SelectTab(i) => select(d.drawer.active_tab.index() == i),
+        KeyHub(action) => {
+            use crate::state::keyhub::Action as HubAction;
+            if d.hub.pending.is_some() {
+                n.set_disabled();
+            }
+            if let Some(p) = action.index().and_then(|i| d.hub.snapshot.providers.get(i)) {
+                if !p.installed { n.set_disabled(); }
+                match action {
+                    HubAction::Chat(_) => n.set_toggled((p.id == d.hub.snapshot.chat).into()),
+                    HubAction::Translation(_) => n.set_toggled((p.id == d.hub.snapshot.translation).into()),
+                    _ => {}
+                }
+            }
+        }
+        SetLanguage(choice) => n.set_toggled((choice == d.theme.ui_config.language).into()),
+        SetSystemSubTab(tab) => select(d.kbd.system_tab == tab),
+        ControlSelectSection(i) => select(d.control.section as usize == i),
+        ControlToggleDnd => n.set_toggled(d.control.snapshot.dnd_enabled.into()),
+        ControlToggleBtPower => n.set_toggled(d.control.snapshot.bluetooth.powered.into()),
+        ControlToggleWifi => n.set_toggled(d.control.snapshot.wifi_enabled.unwrap_or(false).into()),
+        TermSelectSession(i) => select(d.kbd.term_snapshot.active_session == i),
+        ToggleMenu => n.set_expanded(d.drawer.menu_open),
+        ToggleCompact => n.set_expanded(!d.drawer.compact),
+        ToggleSidebar => n.set_expanded(d.drawer.sidebar_open),
+        ToggleKbdMenu => n.set_expanded(d.kbd.kbd_menu_open),
+        AiToggleHistory => n.set_expanded(ai.history_open),
+        AiToggleSelector(kind) => n.set_expanded(ai.selector == Some(kind)),
+        AiToggleEffortMenu => n.set_expanded(ai.effort_menu_open),
+        AiToggleCmdPalette => n.set_expanded(ai.is_cmd_palette_visible()),
+        AiSelectSandbox(_) => {
+            n.set_role(Role::Switch);
+            n.set_toggled((ai.sandbox == CodexSandbox::WorkspaceWrite).into());
+            if let Ok(path) = std::env::current_dir() {
+                n.set_description(path.to_string_lossy().into_owned());
+            }
+        }
+        AiSelectBackend(_) | AiSelectModel(_) | AiSelectEffort(_) | SelectKeyboard(_) => {
+            let selected = match a {
+                AiSelectEffort(i) => {
+                    ai.agy_selection().and_then(|(_, e)| e) == AiEffort::ALL.get(i).copied()
+                }
+                SelectKeyboard(i) => d.kbd.keymap.keyboards.get(i).is_some_and(|k| k.active),
+                _ => ai.selector.is_some_and(|kind| {
+                    selector_items(ai, kind, d.theme.ui_config.language)
+                        .iter()
+                        .any(|item| item.action == a && item.selected)
+                }),
+            };
+            n.set_role(Role::MenuItemRadio);
+            n.set_toggled(selected.into());
+        }
+        AiSendOrStop
+            if !ai.generating && ai.input.text.trim().is_empty() && ai.attachments.is_empty() =>
+        {
+            n.set_disabled()
+        }
+        MapFocus(id) => n.set_toggled(
+            d.mango
+                .windows
+                .iter()
+                .any(|v| v.id == id && v.is_focused)
+                .into(),
+        ),
+        Workspace(i) => n.set_toggled((d.mango.active_tag == i).into()),
+        TranslateToggleAlt => n.set_toggled(d.translate.alt_mode.into()),
+        TranslateToggleHistory => n.set_expanded(d.translate.history_open),
+        TranslateToggleSettings => n.set_expanded(d.translate.settings_open),
+        TranslateToggleGlossary => n.set_expanded(d.translate.glossary_open),
+        TermToggleSearch => n.set_expanded(d.kbd.term_search_open),
+        SettingsToggleHeroLoop => n.set_toggled(d.theme.ui_config.ai_hero_loop_refresh.into()),
+        SettingsToggleCustomColors => {
+            n.set_toggled(d.theme.ui_config.colors.use_custom_colors.into())
+        }
+        _ => {}
+    }
+    if !n.is_disabled() {
+        n.add_action(Action::Click);
+    }
+    n
+}
+
+fn editor(d: &DomainState) -> bool {
+    !d.locus.is_open
+        && !d.drawer.info_modal_open
+        && d.drawer.active_input_box.is_some()
+        && d.active_input().is_some()
+        && !(d.drawer.active_tab == TabId::Ai && d.ai.is_waiting_auth_code())
+}
+
+fn add_editor(d: &DomainState, f: &mut Frame<Target>, parent: NodeId) {
+    if !editor(d) {
+        return;
+    }
+    let Some((x, y, w, h, _)) = d.drawer.active_input_box else {
+        return;
+    };
+    let Some(input) = d.active_input() else {
+        return;
+    };
+    let tab = d.drawer.active_tab;
+    let lang = d.theme.ui_config.language;
+    let (key, name, role) = match tab {
+        TabId::Ai => ("ai.input", lang.pick("메시지 입력", "Message input"), Role::MultilineTextInput),
+        TabId::Translate => ("translate.input", lang.pick("번역 원문", "Source text"), Role::MultilineTextInput),
+        TabId::Apps => ("apps.input", lang.pick("앱 검색", "Search apps"), Role::SearchInput),
+        TabId::System => ("keyboard.input", lang.pick("키보드 검색", "Search keyboard"), Role::SearchInput),
+        TabId::Term => return,
+    };
+    let mut n = named(role, name);
+    let s = d.drawer.scale.max(1) as f32;
+    n.set_bounds(rect(x / s, y / s, w / s, h / s));
+    for action in [Action::Focus, Action::SetValue, Action::SetTextSelection] {
+        n.add_action(action);
+    }
+    let id = f.add(parent, key, n, Some(Target::Editor(tab)));
+    f.text(
+        id,
+        key,
+        &input.text,
+        Some((input.sel_anchor.unwrap_or(input.cursor), input.cursor)),
+    );
+    f.focus(id);
+}
+
+fn bounds(hit: &HitBox) -> Rect {
+    rect(hit.x, hit.y, hit.w, hit.h)
+}
+
+pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>) {
+    if d.locus.is_open {
+        return;
+    }
+    let lang = d.theme.ui_config.language;
+    let drawer = &d.drawer;
+    let tab = drawer.active_tab;
+    let modal = drawer.info_modal_open;
+    let tabs = if modal || drawer.compact {
+        ROOT
+    } else {
+        f.add(ROOT, "tabs", named(Role::TabList, lang.pick("도구", "Tools")), None)
+    };
+    let panel = if drawer.compact {
+        ROOT
+    } else if modal {
+        f.add(
+            ROOT,
+            "dialog",
+            named(
+                Role::Dialog,
+                if drawer.info_modal_open {
+                    lang.pick("정보", "About")
+                } else {
+                    lang.pick("설정", "Settings")
+                },
+            ),
+            None,
+        )
+    } else {
+        f.add(
+            ROOT,
+            &format!("panel.{tab:?}"),
+            named(Role::TabPanel, tab.label(d.theme.ui_config.language)),
+            None,
+        )
+    };
+    let sidebar = if drawer.sidebar_open && !modal {
+        Some(f.add(ROOT, "sidebar", named(Role::Group, lang.pick("작업공간", "Workspaces")), None))
+    } else {
+        None
+    };
+    add_editor(d, f, panel);
+    if !modal && !drawer.compact {
+        let s = drawer.scale.max(1) as f32;
+        for (i, b) in drawer.output_text_boxes.iter().enumerate() {
+            let top = b.top.max(b.clip_top);
+            let bottom = b.bottom.min(b.clip_bottom);
+            if bottom <= top || b.text.is_empty() {
+                continue;
+            }
+            let mut n = Node::new(Role::Label);
+            n.set_value(b.text.clone());
+            n.set_bounds(rect(b.left / s, top / s, b.width / s, (bottom - top) / s));
+            f.add(panel, &format!("output.{tab:?}.{i}"), n, None);
+        }
+        if tab == TabId::Term {
+            let text = d
+                .kbd
+                .term_snapshot
+                .lines
+                .iter()
+                .map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let id = f.add(
+                panel,
+                "terminal",
+                named(Role::Terminal, lang.pick("터미널 화면", "Terminal screen")),
+                None,
+            );
+            f.text(id, "terminal", &text, None);
+            f.focus(id);
+        }
+    }
+    let mut menu = None;
+    let mut menu_index = 0;
+    for hit in &scene.hitboxes {
+        use ClickAction::*;
+        let a = hit.action;
+        if hit.w <= 0. || hit.h <= 0. || hit.y >= drawer.height as f32 || hit.y + hit.h <= 0. {
+            continue;
+        }
+        if a == ModalCard && !modal {
+            if menu.is_none() {
+                let mut n = named(Role::Menu, lang.pick("메뉴", "Menu"));
+                n.set_bounds(bounds(hit));
+                let id = f.add(ROOT, "menu", n, None);
+                menu = Some(id);
+                f.focus(id);
+            } else if let Some(parent) = menu
+                && tab == TabId::Ai
+                && let Some(kind) = d.ai.selector
+                && let Some(item) = selector_items(&d.ai, kind, d.theme.ui_config.language).get(menu_index)
+            {
+                let mut n = Node::new(Role::Label);
+                n.set_value(item.label.clone());
+                n.set_bounds(bounds(hit));
+                f.add(parent, &format!("menu.info.{menu_index}"), n, None);
+                menu_index += 1;
+            }
+            continue;
+        }
+        let Some(name) = label(d, a) else { continue };
+        let mut node = control(d, a, &name);
+        node.set_bounds(bounds(hit));
+        let parent = if matches!(a, SelectTab(_)) {
+            tabs
+        } else if let Some(id) = sidebar.filter(|_| drawer.in_sidebar(hit.x) && !drawer.menu_open) {
+            id
+        } else if let Some(id) = menu.filter(|_| {
+            matches!(
+                a,
+                AiSelectBackend(_)
+                    | AiSelectModel(_)
+                    | AiSelectEffort(_)
+                    | AiSkillsPage(_)
+                    | AiQuickPrompt(_)
+                    | SelectKeyboard(_)
+                    | MenuKeybinds
+                    | ToggleSidebar
+                    | OpenWindows
+                    | MenuLocus
+                    | MenuSettings
+                    | MenuInfo
+                    | MenuQuit
+                    | ToggleTheme
+            )
+        }) {
+            id
+        } else {
+            panel
+        };
+        let key = match a {
+            AiSelectSandbox(_) => "ai.write".into(),
+            AiToggleSelector(kind) => format!("ai.{kind:?}"),
+            AiSelectModel(_) | LaunchApp(_) | AiLoadSession(_) | AiDeleteSession(_) => {
+                format!("{a:?}.{name}")
+            }
+            _ => format!("{a:?}"),
+        };
+        let id = f.add(parent, &key, node, Some(Target::Control(a)));
+        if menu == Some(parent) {
+            if d.ai.selector_row == Some(menu_index) && d.ai.selector.is_some() {
+                f.focus(id);
+            }
+            menu_index += 1;
+        }
+    }
+}
+
+impl AppState {
+    pub(crate) fn accessibility_event(&mut self, event: Event) {
+        if self.domain.drawer.surface_mode != SurfaceMode::Drawer {
+            return;
+        }
+        let Some(window) = self.runtime.accessibility.as_mut() else {
+            return;
+        };
+        let req = match event {
+            Event::Activate | Event::Deactivate => {
+                window.invalidate();
+                self.domain.drawer.dirty = true;
+                return;
+            }
+            Event::Request(req) => req,
+        };
+        if self.domain.locus.is_open {
+            return;
+        }
+        let Some(frame) = window.frame() else { return };
+        let Some(&target) = frame.target(&req) else {
+            return;
+        };
+        match target {
+            Target::Control(action) if req.action == Action::Click => {
+                if !self
+                    .domain
+                    .drawer
+                    .hitboxes
+                    .iter()
+                    .any(|h| h.action == action)
+                {
+                    return;
+                }
+                if frame.node(req.target_node).label() != label(&self.domain, action).as_deref() {
+                    return;
+                }
+                self.dispatch(AppCommand::Click(action));
+            }
+            Target::Editor(tab) if self.domain.drawer.active_tab == tab && editor(&self.domain) => {
+                match (req.action, req.data) {
+                    (Action::Focus, _) => self.set_drawer_focus(true),
+                    (Action::SetValue, Some(ActionData::Value(value))) => {
+                        self.push_undo_snapshot();
+                        self.reset_ime_input();
+                        let Some(buf) = self.active_input_buf_mut() else {
+                            return;
+                        };
+                        buf.text = value.into_string();
+                        buf.cursor = buf.text.len();
+                        buf.sel_anchor = None;
+                        self.domain.drawer.disarm_submit();
+                        if tab == TabId::Apps {
+                            self.domain.apps.reset_selection();
+                        }
+                    }
+                    (Action::SetTextSelection, Some(ActionData::SetTextSelection(sel))) => {
+                        let children = frame.node(req.target_node).children();
+                        if children != [sel.anchor.node] || sel.anchor.node != sel.focus.node {
+                            return;
+                        }
+                        let Some(buf) = self.active_input_buf_mut() else {
+                            return;
+                        };
+                        let offset = |i| {
+                            buf.text
+                                .char_indices()
+                                .nth(i)
+                                .map_or(buf.text.len(), |(i, _)| i)
+                        };
+                        buf.cursor = offset(sel.focus.character_index);
+                        buf.sel_anchor =
+                            (sel.anchor != sel.focus).then(|| offset(sel.anchor.character_index));
+                    }
+                    _ => return,
+                }
+                self.domain.drawer.reset_cursor_blink();
+                self.domain.drawer.dirty = true;
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn start_accessibility(&mut self) {
+        let tx = self.runtime.accessibility_tx.clone();
+        self.runtime.accessibility = Some(Window::new(move |event| {
+            let _ = tx.send(event);
+        }));
+    }
+}

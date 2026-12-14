@@ -1,2 +1,6 @@
 /target
 /apps/neuzot-keymap/out/
+
+# Local rendering output and Cargo registry marker
+/canvas.png
+/smithay/.cargo-ok

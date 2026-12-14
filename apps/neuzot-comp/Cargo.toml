@@ -5,6 +5,7 @@ edition = "2021"
 description = "Neuzot 0S native Rust Wayland compositor (Smithay) — Phase 1 nested PoC"
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 neuzot-proto = { path = "../../crates/neuzot-proto" }
 serde_json = "1"
 smithay = { version = "0.7", default-features = false, features = [

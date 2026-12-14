@@ -23,7 +23,8 @@ use smithay::{
         },
     },
     utils::{
-        Clock, IsAlive, Logical, Monotonic, Point, Rectangle, Serial, Size, Transform, SERIAL_COUNTER,
+        Clock, IsAlive, Logical, Monotonic, Point, Rectangle, Serial, Size, Transform,
+        SERIAL_COUNTER,
     },
     wayland::{
         alpha_modifier::AlphaModifierState,
@@ -93,8 +94,11 @@ pub struct ManagedWindow {
     pub id: u64,
     pub window: Window,
     pub floating: bool,
+    snap: Option<crate::layout::Snap>,
     pub fullscreen: bool,
+    pub maximized: bool,
     pub floating_geo: Option<Rectangle<i32, Logical>>,
+    scroll_width: Option<i32>,
     pub last_geo: Rectangle<i32, Logical>,
 }
 
@@ -109,19 +113,47 @@ pub struct ResizeEdges {
 impl From<xdg_toplevel::ResizeEdge> for ResizeEdges {
     fn from(edge: xdg_toplevel::ResizeEdge) -> Self {
         match edge {
-            xdg_toplevel::ResizeEdge::Top => Self { top: true, ..Default::default() },
-            xdg_toplevel::ResizeEdge::Bottom => Self { bottom: true, ..Default::default() },
-            xdg_toplevel::ResizeEdge::Left => Self { left: true, ..Default::default() },
-            xdg_toplevel::ResizeEdge::TopLeft => Self { top: true, left: true, ..Default::default() },
-            xdg_toplevel::ResizeEdge::BottomLeft => Self { bottom: true, left: true, ..Default::default() },
-            xdg_toplevel::ResizeEdge::Right => Self { right: true, ..Default::default() },
-            xdg_toplevel::ResizeEdge::TopRight => Self { top: true, right: true, ..Default::default() },
+            xdg_toplevel::ResizeEdge::Top => Self {
+                top: true,
+                ..Default::default()
+            },
+            xdg_toplevel::ResizeEdge::Bottom => Self {
+                bottom: true,
+                ..Default::default()
+            },
+            xdg_toplevel::ResizeEdge::Left => Self {
+                left: true,
+                ..Default::default()
+            },
+            xdg_toplevel::ResizeEdge::TopLeft => Self {
+                top: true,
+                left: true,
+                ..Default::default()
+            },
+            xdg_toplevel::ResizeEdge::BottomLeft => Self {
+                bottom: true,
+                left: true,
+                ..Default::default()
+            },
+            xdg_toplevel::ResizeEdge::Right => Self {
+                right: true,
+                ..Default::default()
+            },
+            xdg_toplevel::ResizeEdge::TopRight => Self {
+                top: true,
+                right: true,
+                ..Default::default()
+            },
             xdg_toplevel::ResizeEdge::BottomRight | xdg_toplevel::ResizeEdge::None => Self {
                 bottom: true,
                 right: true,
                 ..Default::default()
             },
-            _ => Self { bottom: true, right: true, ..Default::default() },
+            _ => Self {
+                bottom: true,
+                right: true,
+                ..Default::default()
+            },
         }
     }
 }
@@ -129,14 +161,42 @@ impl From<xdg_toplevel::ResizeEdge> for ResizeEdges {
 impl From<X11ResizeEdge> for ResizeEdges {
     fn from(edge: X11ResizeEdge) -> Self {
         match edge {
-            X11ResizeEdge::Top => Self { top: true, ..Default::default() },
-            X11ResizeEdge::Bottom => Self { bottom: true, ..Default::default() },
-            X11ResizeEdge::Left => Self { left: true, ..Default::default() },
-            X11ResizeEdge::TopLeft => Self { top: true, left: true, ..Default::default() },
-            X11ResizeEdge::BottomLeft => Self { bottom: true, left: true, ..Default::default() },
-            X11ResizeEdge::Right => Self { right: true, ..Default::default() },
-            X11ResizeEdge::TopRight => Self { top: true, right: true, ..Default::default() },
-            X11ResizeEdge::BottomRight => Self { bottom: true, right: true, ..Default::default() },
+            X11ResizeEdge::Top => Self {
+                top: true,
+                ..Default::default()
+            },
+            X11ResizeEdge::Bottom => Self {
+                bottom: true,
+                ..Default::default()
+            },
+            X11ResizeEdge::Left => Self {
+                left: true,
+                ..Default::default()
+            },
+            X11ResizeEdge::TopLeft => Self {
+                top: true,
+                left: true,
+                ..Default::default()
+            },
+            X11ResizeEdge::BottomLeft => Self {
+                bottom: true,
+                left: true,
+                ..Default::default()
+            },
+            X11ResizeEdge::Right => Self {
+                right: true,
+                ..Default::default()
+            },
+            X11ResizeEdge::TopRight => Self {
+                top: true,
+                right: true,
+                ..Default::default()
+            },
+            X11ResizeEdge::BottomRight => Self {
+                bottom: true,
+                right: true,
+                ..Default::default()
+            },
         }
     }
 }
@@ -182,6 +242,7 @@ pub struct NeuzotCompState {
     pub _output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
+    pub primary_activity: PrimaryActivity,
     pub primary_selection_state: PrimarySelectionState,
     pub data_control_state: DataControlState,
 
@@ -202,7 +263,9 @@ pub struct NeuzotCompState {
     pub pending_screencopies: Vec<PendingScreencopy>,
     pub popups: PopupManager,
 
+    pub overview: bool,
     pub locked: bool,
+    pub(crate) pending_browser: Option<(u64, neuzot_proto::browser::BrowserCommand, Instant)>,
     pub lock_surface: Option<LockSurface>,
 
     pub seat: Seat<Self>,
@@ -212,8 +275,10 @@ pub struct NeuzotCompState {
     pub output_size: Size<i32, Logical>,
 
     pub settings: CompSettings,
+    pub wallpaper: crate::wallpaper::Wallpaper,
     pub settings_mtime: Option<SystemTime>,
     pub keybinds: Vec<KeyBinding>,
+    pub wheel_remainder: f64,
     pub keybinds_mtime: Option<SystemTime>,
     pub last_settings_poll: Instant,
 
@@ -226,11 +291,103 @@ pub struct NeuzotCompState {
     /// Workspaces 0..9 (displayed as 1..9); each workspace holds its ordered managed windows.
     pub workspaces: [Vec<ManagedWindow>; WORKSPACE_COUNT],
     pub active_ws: usize,
+    scroll_offsets: [i32; WORKSPACE_COUNT],
     pub focused_idx: [Option<usize>; WORKSPACE_COUNT],
     pub next_window_id: u64,
     pub pointer_location: Point<f64, Logical>,
+    pointer_history: std::collections::VecDeque<(u128, Point<f64, Logical>)>,
     pub cursor_status: CursorImageStatus,
     pub active_grab: Option<InteractiveGrab>,
+    pub(crate) layout_pending: bool,
+}
+
+/// Preserve focus by counting surviving predecessors. If the selected
+/// window itself vanishes prefer its successor, then the last survivor.
+fn retain_focused<T>(
+    entries: &mut Vec<T>,
+    focus: &mut Option<usize>,
+    keep: impl Fn(&T) -> bool,
+) -> bool {
+    let before = entries.len();
+    let selected = focus.unwrap_or(0);
+    let mut earlier = 0;
+    let mut index = 0;
+    entries.retain(|entry| {
+        let alive = keep(entry);
+        if alive && index < selected {
+            earlier += 1;
+        }
+        index += 1;
+        alive
+    });
+    *focus = entries.len().checked_sub(1).map(|last| earlier.min(last));
+    entries.len() != before
+}
+
+/// Detach vanished entries without calling back into Wayland. A hidden
+/// workspace change must not steal keyboard focus on the visible one.
+fn prune_workspaces<T>(
+    workspaces: &mut [Vec<T>],
+    focused: &mut [Option<usize>],
+    active: usize,
+    grab: &mut Option<InteractiveGrab>,
+    id: impl Fn(&T) -> u64,
+    keep: impl Fn(&T) -> bool,
+) -> bool {
+    let mut changed_active = false;
+    for (ws, (entries, focus)) in workspaces.iter_mut().zip(focused).enumerate() {
+        let changed = retain_focused(entries, focus, &keep);
+        changed_active |= ws == active && changed;
+    }
+    if let Some(
+        InteractiveGrab::Move { window_id, .. } | InteractiveGrab::Resize { window_id, .. },
+    ) = grab
+    {
+        if !workspaces[active].iter().any(|e| id(e) == *window_id) {
+            *grab = None;
+        }
+    }
+    changed_active
+}
+
+/// Map spatial neighbors back to workspace indices, skipping non-tiled slots.
+fn tile_neighbor(
+    tiles: &[(usize, Rectangle<i32, Logical>)],
+    current: usize,
+    dir: FocusDirection,
+) -> Option<usize> {
+    let local = tiles.iter().position(|(index, _)| *index == current)?;
+    let rects: Vec<_> = tiles.iter().map(|(_, rect)| *rect).collect();
+    let next = find_spatial_neighbor(&rects, local, dir)?;
+    Some(tiles[next].0)
+}
+
+const HISTORY_LIMIT: usize = 512;
+
+// Each record stores the position immediately before a motion event.
+fn press_position(
+    history: &std::collections::VecDeque<(u128, Point<f64, Logical>)>,
+    current: Point<f64, Logical>,
+    at: u128,
+) -> Option<Point<f64, Logical>> {
+    if history.len() == HISTORY_LIMIT && history.front()?.0 > at {
+        return None;
+    }
+    let i = history.partition_point(|(t, _)| *t <= at);
+    Some(history.get(i).map_or(current, |(_, pos)| *pos))
+}
+
+struct LayerHit {
+    drawer: bool,
+    pointer: (WlSurface, Point<f64, Logical>),
+    keyboard: Option<WlSurface>,
+}
+
+fn deactivate(window: &Window) {
+    window.set_activated(false);
+    if let Some(toplevel) = window.toplevel() {
+        toplevel.send_pending_configure();
+    }
 }
 
 impl NeuzotCompState {
@@ -290,7 +447,7 @@ impl NeuzotCompState {
         };
         output.change_current_state(
             Some(mode),
-            Some(Transform::Flipped180),
+            Some(Transform::Normal),
             None,
             Some((0, 0).into()),
         );
@@ -300,8 +457,8 @@ impl NeuzotCompState {
         let mut space = Space::default();
         space.map_output(&output, (0, 0));
 
-        let (settings, settings_mtime) = load_comp_settings();
-        let (keybinds, keybinds_mtime) = load_keybinds();
+        let (settings, settings_mtime) = load_comp_settings(None);
+        let (keybinds, keybinds_mtime) = load_keybinds(&[]);
         let layout_mode =
             cli_layout_override.unwrap_or_else(|| to_layout_mode(settings.default_layout));
         let layout_config = to_layout_config(&settings);
@@ -331,6 +488,7 @@ impl NeuzotCompState {
             _output_manager_state: output_manager_state,
             seat_state,
             data_device_state,
+            primary_activity: PrimaryActivity::default(),
             primary_selection_state,
             data_control_state,
             _text_input_state: text_input_state,
@@ -349,7 +507,9 @@ impl NeuzotCompState {
             _screencopy_manager_state: screencopy_manager_state,
             pending_screencopies: Vec::new(),
             popups: PopupManager::default(),
+            overview: false,
             locked: false,
+            pending_browser: None,
             lock_surface: None,
             seat,
             space,
@@ -357,8 +517,10 @@ impl NeuzotCompState {
             output_global,
             output_size: initial_size,
             settings,
+            wallpaper: crate::wallpaper::Wallpaper::new(),
             settings_mtime,
             keybinds,
+            wheel_remainder: 0.0,
             keybinds_mtime,
             last_settings_poll: Instant::now(),
             layout_mode,
@@ -366,14 +528,17 @@ impl NeuzotCompState {
             layout_zone: None,
             workspaces: std::array::from_fn(|_| Vec::new()),
             active_ws: 0,
+            scroll_offsets: [0; WORKSPACE_COUNT],
             focused_idx: [None; WORKSPACE_COUNT],
             next_window_id: 1,
+            pointer_history: Default::default(),
             pointer_location: Point::from((
                 initial_size.w as f64 / 2.0,
                 initial_size.h as f64 / 2.0,
             )),
             cursor_status: CursorImageStatus::default_named(),
             active_grab: None,
+            layout_pending: false,
         }
     }
 
@@ -388,16 +553,12 @@ impl NeuzotCompState {
     }
 
     pub fn shortcuts_inhibited_for_focused(&self) -> bool {
-        let Some(focused) = self
-            .seat
-            .get_keyboard()
-            .and_then(|kb| kb.current_focus())
-        else {
+        let Some(focused) = self.seat.get_keyboard().and_then(|kb| kb.current_focus()) else {
             return false;
         };
-        self.active_shortcut_inhibitors
-            .iter()
-            .any(|inh| inh.is_active() && inh.wl_surface().is_alive() && *inh.wl_surface() == focused)
+        self.active_shortcut_inhibitors.iter().any(|inh| {
+            inh.is_active() && inh.wl_surface().is_alive() && *inh.wl_surface() == focused
+        })
     }
 
     pub fn init_drm_syncobj(&mut self, dh: &DisplayHandle, device: DrmDeviceFd) {
@@ -419,12 +580,19 @@ impl NeuzotCompState {
         let global = if let Some(node) = render_node {
             match DmabufFeedbackBuilder::new(node.dev_id(), formats_vec.clone()).build() {
                 Ok(feedback) => {
-                    info!(?node, formats = formats_vec.len(), "Enabled zwp_linux_dmabuf_v1 with GPU feedback");
+                    info!(
+                        ?node,
+                        formats = formats_vec.len(),
+                        "Enabled zwp_linux_dmabuf_v1 with GPU feedback"
+                    );
                     self.dmabuf_state
                         .create_global_with_default_feedback::<Self>(dh, &feedback)
                 }
                 Err(err) => {
-                    warn!(?err, "DmabufFeedbackBuilder failed; falling back to basic dmabuf global");
+                    warn!(
+                        ?err,
+                        "DmabufFeedbackBuilder failed; falling back to basic dmabuf global"
+                    );
                     self.dmabuf_state.create_global::<Self>(dh, formats_vec)
                 }
             }
@@ -509,20 +677,26 @@ impl NeuzotCompState {
 
         if settings_changed || keybinds_changed {
             self.reload_settings();
+        } else {
+            self.wallpaper.poll();
         }
     }
 
     pub fn reload_settings(&mut self) {
-        let (new_keybinds, kb_mtime) = load_keybinds();
+        self.wallpaper.poll();
+        let (new_keybinds, kb_mtime) = load_keybinds(&self.keybinds);
         self.keybinds = new_keybinds;
         self.keybinds_mtime = kb_mtime;
 
-        let (new_settings, mtime) = load_comp_settings();
+        let (new_settings, mtime) = load_comp_settings(Some(&self.settings));
         self.settings_mtime = mtime;
         if new_settings == self.settings {
             return;
         }
         let deco_changed = new_settings.decoration_mode != self.settings.decoration_mode;
+        if self.settings.default_layout != new_settings.default_layout {
+            self.apply_layout(to_layout_mode(new_settings.default_layout));
+        }
         self.settings = new_settings;
         self.layout_config = to_layout_config(&self.settings);
 
@@ -551,7 +725,8 @@ impl NeuzotCompState {
             size: (new_size.w, new_size.h).into(),
             refresh: 60_000,
         };
-        self.output.change_current_state(Some(mode), None, None, None);
+        self.output
+            .change_current_state(Some(mode), None, None, None);
         self.output.set_preferred(mode);
         if let Some(ref lock_surf) = self.lock_surface {
             lock_surf.with_pending_state(|state| {
@@ -588,12 +763,19 @@ impl NeuzotCompState {
         let id = self.next_window_id;
         self.next_window_id += 1;
         let ws = self.active_ws;
+        let zone = self.non_exclusive_zone();
+        let mut initial = default_floating_geometry(zone);
+        let offset = (self.workspaces[ws].len() % 5) as i32 * 32;
+        initial.loc += Point::from((offset, offset));
         self.workspaces[ws].push(ManagedWindow {
             id,
             window,
-            floating: false,
+            floating: self.layout_mode == LayoutMode::Floating,
+            snap: None,
             fullscreen: false,
-            floating_geo: None,
+            maximized: false,
+            floating_geo: Some(crate::layout::fit_float(initial, zone)),
+            scroll_width: None,
             last_geo: Rectangle::default(),
         });
         self.focused_idx[ws] = Some(self.workspaces[ws].len() - 1);
@@ -604,7 +786,10 @@ impl NeuzotCompState {
         if target >= WORKSPACE_COUNT || target == self.active_ws {
             return;
         }
-        self.active_grab = None;
+        self.end_interactive_grab();
+        if let Some(window) = self.focused_window() {
+            deactivate(window);
+        }
         for elem in self.space.elements().cloned().collect::<Vec<_>>() {
             self.space.unmap_elem(&elem);
         }
@@ -614,6 +799,52 @@ impl NeuzotCompState {
         }
         info!(workspace = target + 1, "Switched workspace");
         self.retile();
+    }
+
+    /// Drop onto a tile to exchange positions, or onto a row to append.
+    /// Resolve both IDs before changing any workspace, since the map is asynchronous.
+    pub fn map_drop(&mut self, id: u64, target: usize, anchor: Option<u64>) -> bool {
+        if target >= WORKSPACE_COUNT || self.locked || self.active_grab.is_some() {
+            return false;
+        }
+        let Some((source, from)) = self.workspaces.iter().enumerate().find_map(|(ws, entries)| {
+            entries.iter().position(|e| e.id == id).map(|pos| (ws, pos))
+        }) else { return false };
+        let to = match anchor {
+            Some(other) => {
+                let Some(index) = self.workspaces[target].iter().position(|e| e.id == other)
+                else { return false };
+                index
+            }
+            None => self.workspaces[target].len(),
+        };
+        let focused = self.focused_idx[source].and_then(|i| self.workspaces[source].get(i)).map(|e| e.id);
+        if source == target {
+            if to == self.workspaces[source].len() {
+                let entry = self.workspaces[source].remove(from);
+                self.workspaces[source].push(entry);
+            } else {
+                self.workspaces[source].swap(from, to);
+            }
+        } else {
+            let mut entry = self.workspaces[source].remove(from);
+            if source == self.active_ws {
+                deactivate(&entry.window);
+                self.space.unmap_elem(&entry.window);
+            }
+            entry.fullscreen = false;
+            entry.maximized = false;
+            let keep = self.focused_idx[target].map(|idx| idx + usize::from(idx >= to));
+            self.workspaces[target].insert(to, entry);
+            self.focused_idx[target] = keep.or(Some(to));
+        }
+        let remaining = &self.workspaces[source];
+        self.focused_idx[source] = remaining.iter().position(|e| Some(e.id) == focused)
+            .or_else(|| (!remaining.is_empty()).then(|| from.min(remaining.len() - 1)));
+        if source == self.active_ws || target == self.active_ws {
+            self.retile();
+        }
+        true
     }
 
     pub fn move_focused_to_workspace(&mut self, target: usize) {
@@ -627,12 +858,18 @@ impl NeuzotCompState {
         if idx >= self.workspaces[cur].len() {
             return;
         }
+        self.end_interactive_grab();
         let entry = self.workspaces[cur].remove(idx);
+        deactivate(&entry.window);
         self.space.unmap_elem(&entry.window);
         if self.workspaces[cur].is_empty() {
             self.focused_idx[cur] = None;
         } else if idx >= self.workspaces[cur].len() {
             self.focused_idx[cur] = Some(self.workspaces[cur].len() - 1);
+        }
+        for other in &mut self.workspaces[target] {
+            other.fullscreen = false;
+            other.maximized = false;
         }
         self.workspaces[target].push(entry);
         self.focused_idx[target] = Some(self.workspaces[target].len() - 1);
@@ -640,49 +877,80 @@ impl NeuzotCompState {
         self.retile();
     }
 
+    // During wl_client_destroy the client may already be gone while sibling
+    // resources still report is_alive(). Do not send focus/configure events
+    // or walk output/popup trees from the xdg_toplevel destructor.
+    pub(crate) fn detach_toplevel(&mut self, id: u64) {
+        self.prune_windows(Some(id));
+    }
+
+    pub fn remove_window_by_id(&mut self, id: u64) {
+        // XWayland unmaps can arrive before the X11 handle is destroyed.
+        if let Some(entry) = self.active_windows().iter().find(|e| e.id == id) {
+            let window = entry.window.clone();
+            self.space.unmap_elem(&window);
+        }
+        self.prune_windows(Some(id));
+        self.finish_destroyed_windows();
+    }
+
     pub fn remove_dead_windows(&mut self) {
-        let mut changed_active = false;
-        for ws in 0..WORKSPACE_COUNT {
-            let before = self.workspaces[ws].len();
-            self.workspaces[ws].retain(|e| e.window.alive());
-            if self.workspaces[ws].len() != before {
-                if ws == self.active_ws {
-                    changed_active = true;
-                }
-                if self.workspaces[ws].is_empty() {
-                    self.focused_idx[ws] = None;
-                } else if let Some(idx) = self.focused_idx[ws] {
-                    if idx >= self.workspaces[ws].len() {
-                        self.focused_idx[ws] = Some(self.workspaces[ws].len() - 1);
-                    }
-                }
-            }
-        }
-        if let Some(grab) = &self.active_grab {
-            let grab_id = match grab {
-                InteractiveGrab::Move { window_id, .. }
-                | InteractiveGrab::Resize { window_id, .. } => *window_id,
-            };
-            let alive = self
-                .workspaces
-                .iter()
-                .flat_map(|ws| ws.iter())
-                .any(|e| e.id == grab_id);
-            if !alive {
-                self.active_grab = None;
-            }
-        }
-        if changed_active {
-            for elem in self.space.elements().cloned().collect::<Vec<_>>() {
-                if !elem.alive() {
-                    self.space.unmap_elem(&elem);
-                }
-            }
-            self.retile();
-        }
+        self.prune_windows(None);
+        self.finish_destroyed_windows();
         self.refresh_idle_inhibit();
         self.active_shortcut_inhibitors
             .retain(|inh| inh.wl_surface().is_alive());
+    }
+
+    fn prune_windows(&mut self, removed: Option<u64>) {
+        self.layout_pending |= prune_workspaces(
+            &mut self.workspaces,
+            &mut self.focused_idx,
+            self.active_ws,
+            &mut self.active_grab,
+            |e| e.id,
+            |e| Some(e.id) != removed && e.window.alive(),
+        );
+    }
+
+    // Run after dispatch_clients, before input can observe the old focus.
+    pub(crate) fn finish_destroyed_windows(&mut self) {
+        if !std::mem::take(&mut self.layout_pending) {
+            return;
+        }
+        self.popups.cleanup();
+        let dead: Vec<_> = self
+            .space
+            .elements()
+            .filter(|w| !w.alive())
+            .cloned()
+            .collect();
+        for window in dead {
+            self.space.unmap_elem(&window);
+        }
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            if keyboard
+                .grab_start_data()
+                .and_then(|g| g.focus)
+                .is_some_and(|s| !s.is_alive())
+            {
+                keyboard.unset_grab(self);
+            }
+        }
+        if let Some(pointer) = self.seat.get_pointer() {
+            if pointer
+                .grab_start_data()
+                .and_then(|g| g.focus)
+                .is_some_and(|(s, _)| !s.is_alive())
+            {
+                pointer.unset_grab(
+                    self,
+                    SERIAL_COUNTER.next_serial(),
+                    self.start_time.elapsed().as_millis() as u32,
+                );
+            }
+        }
+        self.retile();
     }
 
     pub fn toggle_floating(&mut self) {
@@ -695,12 +963,24 @@ impl NeuzotCompState {
             if entry.fullscreen {
                 entry.fullscreen = false;
             }
+            entry.maximized = false;
             entry.floating = !entry.floating;
             if entry.floating && entry.floating_geo.is_none() {
                 entry.floating_geo = Some(default_floating_geometry(zone));
             }
             info!(id = entry.id, floating = entry.floating, "Toggled floating");
         }
+        self.retile();
+    }
+
+    pub fn toggle_maximized(&mut self) {
+        let ws = self.active_ws;
+        let Some(entry) = self.focused_idx[ws].and_then(|idx| self.workspaces[ws].get_mut(idx))
+        else {
+            return;
+        };
+        entry.fullscreen = false;
+        entry.maximized = !entry.maximized;
         self.retile();
     }
 
@@ -715,7 +995,9 @@ impl NeuzotCompState {
                 entry.fullscreen = i == idx;
             }
         } else {
-            self.workspaces[ws][idx].fullscreen = false;
+            for entry in self.workspaces[ws].iter_mut() {
+                entry.fullscreen = false;
+            }
         }
         info!(
             id = self.workspaces[ws][idx].id,
@@ -726,6 +1008,19 @@ impl NeuzotCompState {
     }
 
     pub fn set_window_fullscreen(&mut self, surface: &WlSurface, fullscreen: bool) {
+        self.set_window_state(surface, fullscreen, |e| &mut e.fullscreen);
+    }
+
+    pub fn set_window_maximized(&mut self, surface: &WlSurface, maximized: bool) {
+        self.set_window_state(surface, maximized, |e| &mut e.maximized);
+    }
+
+    fn set_window_state(
+        &mut self,
+        surface: &WlSurface,
+        enabled: bool,
+        flag: fn(&mut ManagedWindow) -> &mut bool,
+    ) {
         let mut found = None;
         for (ws_idx, ws) in self.workspaces.iter().enumerate() {
             if let Some(idx) = ws
@@ -739,15 +1034,23 @@ impl NeuzotCompState {
         let Some((ws_idx, idx)) = found else {
             return;
         };
-        if fullscreen {
+        if enabled {
+            self.focused_idx[ws_idx] = Some(idx);
             for (i, entry) in self.workspaces[ws_idx].iter_mut().enumerate() {
-                entry.fullscreen = i == idx;
+                if i != idx {
+                    entry.fullscreen = false;
+                    entry.maximized = false;
+                }
             }
-        } else {
-            self.workspaces[ws_idx][idx].fullscreen = false;
         }
+        let entry = &mut self.workspaces[ws_idx][idx];
+        *flag(entry) = enabled;
         if ws_idx == self.active_ws {
-            self.retile();
+            let id = entry.id;
+            self.retile_with_ack(Some(id));
+        } else if let Some(toplevel) = entry.window.toplevel() {
+            // Acknowledge the request even when the workspace is hidden.
+            toplevel.send_configure();
         }
     }
 
@@ -765,6 +1068,7 @@ impl NeuzotCompState {
         if entry.fullscreen {
             entry.fullscreen = false;
         }
+        entry.maximized = false;
         if !entry.floating {
             entry.floating = true;
             entry.floating_geo = Some(if current_geo.size.w > 0 && current_geo.size.h > 0 {
@@ -773,7 +1077,12 @@ impl NeuzotCompState {
                 default_floating_geometry(zone)
             });
         }
-        let initial_geo = entry.floating_geo.unwrap_or(current_geo);
+        let mut initial_geo = crate::layout::fit_float(entry.floating_geo.unwrap_or(current_geo), zone);
+        if entry.snap.take().is_some() || initial_geo != entry.last_geo {
+            initial_geo.loc.x = self.pointer_location.x as i32 - initial_geo.size.w / 2;
+            initial_geo.loc.y = self.pointer_location.y as i32 - 24;
+            entry.floating_geo = Some(initial_geo);
+        }
         self.focused_idx[ws] = Some(idx);
         self.active_grab = Some(InteractiveGrab::Move {
             window_id,
@@ -797,7 +1106,8 @@ impl NeuzotCompState {
         if entry.fullscreen {
             entry.fullscreen = false;
         }
-        if !entry.floating {
+        entry.maximized = false;
+        if !entry.floating && self.layout_mode != LayoutMode::Scroller {
             entry.floating = true;
             entry.floating_geo = Some(if current_geo.size.w > 0 && current_geo.size.h > 0 {
                 current_geo
@@ -805,7 +1115,12 @@ impl NeuzotCompState {
                 default_floating_geometry(zone)
             });
         }
-        let initial_geo = entry.floating_geo.unwrap_or(current_geo);
+        let initial_geo = if entry.floating {
+            entry.snap = None;
+            entry.last_geo
+        } else {
+            entry.last_geo
+        };
         self.focused_idx[ws] = Some(idx);
         self.active_grab = Some(InteractiveGrab::Resize {
             window_id,
@@ -821,6 +1136,7 @@ impl NeuzotCompState {
             return false;
         };
         let ws = self.active_ws;
+        let zone = self.non_exclusive_zone();
         match grab {
             InteractiveGrab::Move {
                 window_id,
@@ -834,9 +1150,11 @@ impl NeuzotCompState {
                     initial_geo.size,
                 );
                 if let Some(entry) = self.workspaces[ws].iter_mut().find(|e| e.id == window_id) {
+                    let new_geo = crate::layout::fit_float(new_geo, zone);
                     entry.floating_geo = Some(new_geo);
                     entry.last_geo = new_geo;
-                    self.space.map_element(entry.window.clone(), new_geo.loc, true);
+                    self.space
+                        .map_element(entry.window.clone(), new_geo.loc, true);
                     if let Some(x11) = entry.window.x11_surface() {
                         let _ = x11.configure(new_geo);
                     }
@@ -875,6 +1193,14 @@ impl NeuzotCompState {
 
                 let new_geo = Rectangle::new(Point::from((x, y)), Size::from((w, h)));
                 if let Some(entry) = self.workspaces[ws].iter_mut().find(|e| e.id == window_id) {
+                    if !entry.floating && self.layout_mode == LayoutMode::Scroller {
+                        if edges.left || edges.right {
+                            entry.scroll_width = Some(w);
+                            self.retile();
+                        }
+                        return true;
+                    }
+                    let new_geo = crate::layout::fit_float(new_geo, zone);
                     entry.floating_geo = Some(new_geo);
                     entry.last_geo = new_geo;
                     if let Some(toplevel) = entry.window.toplevel() {
@@ -886,7 +1212,8 @@ impl NeuzotCompState {
                     } else if let Some(x11) = entry.window.x11_surface() {
                         let _ = x11.configure(new_geo);
                     }
-                    self.space.map_element(entry.window.clone(), new_geo.loc, true);
+                    self.space
+                        .map_element(entry.window.clone(), new_geo.loc, true);
                 }
             }
         }
@@ -897,6 +1224,18 @@ impl NeuzotCompState {
         let Some(grab) = self.active_grab.take() else {
             return false;
         };
+        if let InteractiveGrab::Move { window_id, initial_geo, initial_pointer } = grab {
+            use crate::layout::Snap;
+            if initial_pointer != self.pointer_location {
+                if let Some(snap) = Snap::at(self.non_exclusive_zone(), self.pointer_location) {
+                    if let Some(entry) = self.workspaces[self.active_ws].iter_mut().find(|e| e.id == window_id) {
+                        entry.floating_geo = Some(initial_geo);
+                        entry.maximized = snap == Snap::Maximize;
+                        entry.snap = (!entry.maximized).then_some(snap);
+                    }
+                }
+            }
+        }
         if let InteractiveGrab::Resize { window_id, .. } = grab {
             let ws = self.active_ws;
             if let Some(entry) = self.workspaces[ws].iter().find(|e| e.id == window_id) {
@@ -913,17 +1252,30 @@ impl NeuzotCompState {
     }
 
     pub fn retile(&mut self) {
+        self.retile_with_ack(None);
+    }
+
+    fn retile_with_ack(&mut self, requested: Option<u64>) {
         let zone = self.non_exclusive_zone();
         self.layout_zone = Some(zone);
         let output_rect = Rectangle::from_size(self.output_size);
         let ws = self.active_ws;
 
+        // A newly focused client must not receive input behind the old fullscreen surface.
+        for (i, entry) in self.workspaces[ws].iter_mut().enumerate() {
+            if self.focused_idx[ws] != Some(i) {
+                entry.fullscreen = false;
+                entry.maximized = false;
+            }
+        }
         let specs: Vec<WindowLayoutSpec> = self.workspaces[ws]
             .iter()
             .map(|e| WindowLayoutSpec {
+                scroll_width: e.scroll_width,
                 floating: e.floating,
                 fullscreen: e.fullscreen,
-                floating_geo: e.floating_geo,
+                maximized: e.maximized,
+                floating_geo: e.snap.map(|snap| snap.rect(zone)).or(e.floating_geo),
             })
             .collect();
 
@@ -932,6 +1284,8 @@ impl NeuzotCompState {
             zone,
             output_rect,
             &specs,
+            self.focused_idx[ws],
+            &mut self.scroll_offsets[ws],
             self.layout_config,
         );
 
@@ -939,31 +1293,25 @@ impl NeuzotCompState {
         for (i, (entry, &rect)) in self.workspaces[ws].iter_mut().zip(rects.iter()).enumerate() {
             let is_focused = focused == Some(i);
             entry.last_geo = rect;
-            if entry.floating && entry.floating_geo.is_none() {
-                entry.floating_geo = Some(rect);
-            }
+
 
             if let Some(toplevel) = entry.window.toplevel() {
                 toplevel.with_pending_state(|state| {
                     state.size = Some(rect.size);
-                    if entry.fullscreen {
-                        state.states.set(xdg_toplevel::State::Fullscreen);
-                        state.states.unset(xdg_toplevel::State::TiledLeft);
-                        state.states.unset(xdg_toplevel::State::TiledRight);
-                        state.states.unset(xdg_toplevel::State::TiledTop);
-                        state.states.unset(xdg_toplevel::State::TiledBottom);
-                    } else if entry.floating {
-                        state.states.unset(xdg_toplevel::State::Fullscreen);
-                        state.states.unset(xdg_toplevel::State::TiledLeft);
-                        state.states.unset(xdg_toplevel::State::TiledRight);
-                        state.states.unset(xdg_toplevel::State::TiledTop);
-                        state.states.unset(xdg_toplevel::State::TiledBottom);
-                    } else {
-                        state.states.unset(xdg_toplevel::State::Fullscreen);
-                        state.states.set(xdg_toplevel::State::TiledLeft);
-                        state.states.set(xdg_toplevel::State::TiledRight);
-                        state.states.set(xdg_toplevel::State::TiledTop);
-                        state.states.set(xdg_toplevel::State::TiledBottom);
+                    let tiled = !entry.floating && !entry.fullscreen && !entry.maximized;
+                    for (flag, enabled) in [
+                        (xdg_toplevel::State::Maximized, entry.maximized),
+                        (xdg_toplevel::State::Fullscreen, entry.fullscreen),
+                        (xdg_toplevel::State::TiledLeft, tiled),
+                        (xdg_toplevel::State::TiledRight, tiled),
+                        (xdg_toplevel::State::TiledTop, tiled),
+                        (xdg_toplevel::State::TiledBottom, tiled),
+                    ] {
+                        if enabled {
+                            state.states.set(flag);
+                        } else {
+                            state.states.unset(flag);
+                        }
                     }
                     if is_focused {
                         state.states.set(xdg_toplevel::State::Activated);
@@ -971,40 +1319,33 @@ impl NeuzotCompState {
                         state.states.unset(xdg_toplevel::State::Activated);
                     }
                 });
-                toplevel.send_configure();
+                if requested == Some(entry.id) {
+                    toplevel.send_configure();
+                } else {
+                    toplevel.send_pending_configure();
+                }
             } else if let Some(x11) = entry.window.x11_surface() {
                 let _ = x11.configure(rect);
                 let _ = x11.set_activated(is_focused);
                 let _ = x11.set_fullscreen(entry.fullscreen);
+                let _ = x11.set_maximized(entry.maximized);
             }
         }
 
-        // Map elements in z-order: tiled (bottom) -> floating (middle, focused on top) -> fullscreen (top).
-        for entry in &self.workspaces[ws] {
-            if !entry.floating && !entry.fullscreen {
-                self.space
-                    .map_element(entry.window.clone(), entry.last_geo.loc, false);
-            }
-        }
-        for (i, entry) in self.workspaces[ws].iter().enumerate() {
-            if entry.floating && !entry.fullscreen && focused != Some(i) {
-                self.space
-                    .map_element(entry.window.clone(), entry.last_geo.loc, true);
-            }
-        }
-        if let Some(fi) = focused {
-            if let Some(entry) = self.workspaces[ws].get(fi) {
-                if entry.floating && !entry.fullscreen {
-                    self.space
-                        .map_element(entry.window.clone(), entry.last_geo.loc, true);
-                }
-            }
-        }
-        for entry in &self.workspaces[ws] {
-            if entry.fullscreen {
-                self.space
-                    .map_element(entry.window.clone(), entry.last_geo.loc, true);
-            }
+        // Activation was assigned above. Smithay map_element(..., true) would
+        // override it whenever a floating window stacks above a tiled one.
+        // Stable order within each group. Elevated fullscreen or maximized
+        // windows must cover floating windows as well.
+        let stack = &self.workspaces[ws];
+        let mut indices: Vec<_> = (0..stack.len()).collect();
+        indices.sort_by_key(|&i| {
+            let e = &stack[i];
+            (e.fullscreen || e.maximized, e.floating, focused == Some(i))
+        });
+        for i in indices {
+            let entry = &stack[i];
+            self.space
+                .map_element(entry.window.clone(), entry.last_geo.loc, false);
         }
 
         self.sync_keyboard_focus(SERIAL_COUNTER.next_serial());
@@ -1012,9 +1353,15 @@ impl NeuzotCompState {
 
     fn exclusive_layer_keyboard_target(&self) -> Option<WlSurface> {
         let map = layer_map_for_output(&self.output);
-        for layer_kind in [Layer::Overlay, Layer::Top] {
-            for layer in map.layers_on(layer_kind) {
-                if layer.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive {
+        for layer_kind in [Layer::Overlay, Layer::Top, Layer::Bottom] {
+            for layer in map.layers_on(layer_kind).rev() {
+                if layer_kind == Layer::Bottom && layer.namespace() != "rice-shell-drawer" {
+                    continue;
+                }
+                if layer.alive()
+                    && layer.cached_state().keyboard_interactivity
+                        == KeyboardInteractivity::Exclusive
+                {
                     return Some(layer.wl_surface().clone());
                 }
             }
@@ -1024,9 +1371,7 @@ impl NeuzotCompState {
 
     pub fn sync_keyboard_focus(&mut self, serial: Serial) {
         let target: Option<WlSurface> = if self.locked {
-            self.lock_surface
-                .as_ref()
-                .map(|l| l.wl_surface().clone())
+            self.lock_surface.as_ref().map(|l| l.wl_surface().clone())
         } else {
             let ws = self.active_ws;
             self.exclusive_layer_keyboard_target().or_else(|| {
@@ -1038,11 +1383,55 @@ impl NeuzotCompState {
         };
 
         if let Some(keyboard) = self.seat.get_keyboard() {
-            keyboard.set_focus(self, target, serial);
+            keyboard.set_focus(
+                self,
+                target.filter(|s| s.is_alive() && s.client().is_some()),
+                serial,
+            );
         }
     }
 
-    pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+    fn layer_hit(&self, pos: Point<f64, Logical>, kinds: [Layer; 2]) -> Option<LayerHit> {
+        let map = layer_map_for_output(&self.output);
+        for kind in kinds {
+            for layer in map.layers_on(kind).rev() {
+                let Some(geo) = map.layer_geometry(layer) else {
+                    continue;
+                };
+                let origin = geo.loc - layer.bbox().loc;
+                // A bounding box alone ignores empty input regions on overlays,
+                // as well as the offsets of nested subsurfaces and popups.
+                if let Some((surface, offset)) =
+                    layer.surface_under(pos - origin.to_f64(), WindowSurfaceType::ALL)
+                {
+                    return Some(LayerHit {
+                        drawer: layer.namespace() == "rice-shell-drawer",
+                        pointer: (surface, (origin + offset).to_f64()),
+                        keyboard: layer
+                            .can_receive_keyboard_focus()
+                            .then(|| layer.wl_surface().clone()),
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    // Scroller columns can extend beyond the viewport. The dock owns input there.
+    fn foreground_layer_at(&self, pos: Point<f64, Logical>) -> Option<LayerHit> {
+        self.layer_hit(pos, [Layer::Overlay, Layer::Top]).or_else(|| {
+            if self.focused_entry().is_some_and(|entry| entry.fullscreen)
+                || self.non_exclusive_zone().to_f64().contains(pos) {
+                return None;
+            }
+            self.layer_hit(pos, [Layer::Bottom, Layer::Background]).filter(|hit| hit.drawer)
+        })
+    }
+
+    pub fn surface_under(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
         if self.locked {
             return self
                 .lock_surface
@@ -1050,25 +1439,91 @@ impl NeuzotCompState {
                 .map(|l| (l.wl_surface().clone(), Point::from((0.0, 0.0))));
         }
 
-        let map = layer_map_for_output(&self.output);
-        for layer_kind in [Layer::Overlay, Layer::Top] {
-            if let Some(layer) = map.layer_under(layer_kind, pos) {
-                if let Some(geo) = map.layer_geometry(layer) {
-                    return Some((layer.wl_surface().clone(), geo.loc.to_f64()));
-                }
-            }
+        if self.overview { return None; }
+        if let Some(hit) = self.foreground_layer_at(pos) {
+            return Some(hit.pointer);
         }
-        drop(map);
 
-        self.space.element_under(pos).and_then(|(w, loc)| {
-            let local = pos - loc.to_f64();
-            w.surface_under(local, WindowSurfaceType::ALL)
-                .map(|(s, surf_loc)| (s, (loc + surf_loc).to_f64()))
-                .or_else(|| w.wl_surface().map(|s| (s.into_owned(), loc.to_f64())))
-        })
+        self.space
+            .element_under(pos)
+            .and_then(|(w, loc)| {
+                let local = pos - loc.to_f64();
+                w.surface_under(local, WindowSurfaceType::ALL)
+                    .map(|(s, surf_loc)| (s, (loc + surf_loc).to_f64()))
+                    .or_else(|| w.wl_surface().map(|s| (s.into_owned(), loc.to_f64())))
+            })
+            .or_else(|| {
+                self.layer_hit(pos, [Layer::Bottom, Layer::Background])
+                    .map(|hit| hit.pointer)
+            })
+    }
+
+    pub fn move_pointer_to(&mut self, pos: Point<f64, Logical>) {
+        // The mouse daemon timestamps the press before forwarding subsequent motion.
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        if self.pointer_history.len() == HISTORY_LIMIT {
+            self.pointer_history.pop_front();
+        }
+        self.pointer_history.push_back((at, self.pointer_location));
+        self.pointer_location = pos;
+    }
+
+    pub fn dial_target(&self, at: u128) -> Result<Option<&ManagedWindow>, &'static str> {
+        if self.locked {
+            return Err("blocked");
+        }
+        let pos =
+            press_position(&self.pointer_history, self.pointer_location, at).ok_or("blocked")?;
+        if let Some(hit) = self.foreground_layer_at(pos) {
+            return Err(if hit.drawer { "drawer" } else { "blocked" });
+        }
+        let Some((win, _)) = self.space.element_under(pos) else {
+
+            return Ok(None);
+        };
+        self.workspaces[self.active_ws]
+            .iter()
+            .find(|e| &e.window == win)
+            .map(Some)
+            .ok_or("blocked")
+    }
+
+    pub(crate) fn has_client_keyboard_focus(&self) -> bool {
+        let focus = self.seat.get_keyboard().and_then(|kb| kb.current_focus());
+        focus.is_some()
+            && self
+                .focused_window()
+                .and_then(|w| w.wl_surface())
+                .as_deref()
+                == focus.as_ref()
+    }
+
+    pub fn dial_focus(&mut self, id: u64) -> &'static str {
+        if self.locked || !self.workspaces[self.active_ws].iter().any(|e| e.id == id) {
+            return "blocked";
+        }
+        if self.exclusive_layer_keyboard_target().is_some() {
+            return "exclusive";
+        }
+        if self.focused_entry().is_some_and(|e| e.id == id) {
+            self.sync_keyboard_focus(SERIAL_COUNTER.next_serial());
+        } else {
+            self.focus_by_id(id);
+        }
+        if self.has_client_keyboard_focus() {
+            "ok"
+        } else {
+            "blocked"
+        }
     }
 
     pub fn window_id_under(&self, pos: Point<f64, Logical>) -> Option<u64> {
+        if self.locked || self.foreground_layer_at(pos).is_some() {
+            return None;
+        }
         let (win, _) = self.space.element_under(pos)?;
         let ws = self.active_ws;
         self.workspaces[ws]
@@ -1083,22 +1538,20 @@ impl NeuzotCompState {
             return;
         }
 
-        let layer_focus: Option<WlSurface> = {
-            let map = layer_map_for_output(&self.output);
-            [Layer::Overlay, Layer::Top].into_iter().find_map(|kind| {
-                map.layer_under(kind, pos).and_then(|layer| {
-                    let ki = layer.cached_state().keyboard_interactivity;
-                    if ki != KeyboardInteractivity::None {
-                        Some(layer.wl_surface().clone())
-                    } else {
-                        None
-                    }
-                })
-            })
-        };
-
-        if let Some(surf) = layer_focus {
-            if let Some(keyboard) = self.seat.get_keyboard() {
+        let layer_hit = self
+            .foreground_layer_at(pos)
+            .or_else(|| {
+                if self.space.element_under(pos).is_none() {
+                    self.layer_hit(pos, [Layer::Bottom, Layer::Background])
+                } else {
+                    None
+                }
+            });
+        if let Some(hit) = layer_hit {
+            if let (Some(surf), Some(keyboard)) = (
+                self.exclusive_layer_keyboard_target().or(hit.keyboard),
+                self.seat.get_keyboard(),
+            ) {
                 keyboard.set_focus(self, Some(surf), serial);
             }
             return;
@@ -1129,6 +1582,26 @@ impl NeuzotCompState {
         self.retile();
     }
 
+    pub fn move_tile(&mut self, dir: FocusDirection) -> bool {
+        let ws = self.active_ws;
+        let Some(current) = self.focused_idx[ws] else {
+            return false;
+        };
+        let tiles: Vec<_> = self.workspaces[ws]
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.floating && !e.fullscreen && !e.maximized)
+            .map(|(i, e)| (i, e.last_geo))
+            .collect();
+        let Some(next) = tile_neighbor(&tiles, current, dir) else {
+            return false;
+        };
+        self.workspaces[ws].swap(current, next);
+        self.focused_idx[ws] = Some(next);
+        self.retile();
+        true
+    }
+
     pub fn focus_direction(&mut self, dir: FocusDirection) {
         let ws = self.active_ws;
         if self.workspaces[ws].len() <= 1 {
@@ -1148,18 +1621,28 @@ impl NeuzotCompState {
     pub fn focus_by_id(&mut self, id: u64) {
         for ws_idx in 0..WORKSPACE_COUNT {
             if let Some(idx) = self.workspaces[ws_idx].iter().position(|e| e.id == id) {
+                self.focused_idx[ws_idx] = Some(idx);
                 if ws_idx != self.active_ws {
                     self.switch_workspace(ws_idx);
+                } else {
+                    self.retile();
                 }
-                self.focused_idx[ws_idx] = Some(idx);
-                self.retile();
                 return;
             }
         }
     }
 
-    pub fn set_layout(&mut self, mode: LayoutMode) {
+    fn apply_layout(&mut self, mode: LayoutMode) {
+        if (mode == LayoutMode::Floating) != (self.layout_mode == LayoutMode::Floating) {
+            for entry in self.workspaces.iter_mut().flatten() {
+                entry.floating = mode == LayoutMode::Floating;
+            }
+        }
         self.layout_mode = mode;
+    }
+
+    pub fn set_layout(&mut self, mode: LayoutMode) {
+        self.apply_layout(mode);
         info!(layout = self.layout_mode.as_str(), "Set tiling layout");
         self.retile();
     }
@@ -1180,20 +1663,28 @@ impl NeuzotCompState {
     }
 
     pub fn spawn_terminal(&self) {
-        info!(socket = %self.socket_name, "Spawning kitty inside neuzot-comp");
-        let mut cmd = Command::new("kitty");
-        cmd.env("WAYLAND_DISPLAY", &self.socket_name);
-        if let Some(d) = self.x11_display {
-            cmd.env("DISPLAY", format!(":{d}"));
-        } else {
-            cmd.env_remove("DISPLAY");
-        }
-        match cmd.spawn() {
-            Ok(child) => {
-                info!(pid = child.id(), "kitty spawned");
-                reap_in_background(child);
+        for terminal in ["kitty", "foot"] {
+            let mut cmd = Command::new(terminal);
+            cmd.env("WAYLAND_DISPLAY", &self.socket_name);
+            if let Some(d) = self.x11_display {
+                cmd.env("DISPLAY", format!(":{d}"));
+            } else {
+                cmd.env_remove("DISPLAY");
             }
-            Err(err) => warn!(%err, "Failed to spawn kitty"),
+            match cmd.spawn() {
+                Ok(child) => {
+                    info!(pid = child.id(), terminal, "Terminal spawned");
+                    reap_in_background(child);
+                    return;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound && terminal == "kitty" => {
+                    continue;
+                }
+                Err(err) => {
+                    warn!(%err,terminal,"Failed to spawn terminal");
+                    return;
+                }
+            }
         }
     }
 
@@ -1227,4 +1718,154 @@ fn reap_in_background(mut child: std::process::Child) {
     std::thread::spawn(move || {
         let _ = child.wait();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn teardown_preserves_other_workspace_and_cancels_only_lost_grab() {
+        let mut windows = [vec![1, 2, 3], vec![4]];
+        let mut focus = [Some(1), Some(0)];
+        let mut grab = Some(InteractiveGrab::Move {
+            window_id: 2,
+            initial_pointer: (0.0, 0.0).into(),
+            initial_geo: Rectangle::default(),
+        });
+        let mut remove = |ids: &[u64], grab: &mut Option<InteractiveGrab>| {
+            prune_workspaces(
+                &mut windows,
+                &mut focus,
+                0,
+                grab,
+                |id| *id,
+                |id| !ids.contains(id),
+            )
+        };
+        assert!(!remove(&[4], &mut grab));
+        assert!(grab.is_some());
+        assert!(remove(&[1, 2], &mut grab));
+        assert!(grab.is_none());
+        assert!(!remove(&[2], &mut grab));
+        assert_eq!(windows, [vec![3], vec![]]);
+        assert_eq!(focus, [Some(0), None]);
+    }
+
+    #[test]
+    fn teardown_defers_layout_until_dispatch_finishes() {
+        use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
+
+        let display = Display::<NeuzotCompState>::new().unwrap();
+        let event_loop = EventLoop::try_new().unwrap();
+        let mut state = NeuzotCompState::new(
+            display.handle(),
+            event_loop.handle(),
+            "test".into(),
+            (800, 600).into(),
+            None,
+        );
+        let keyboard = state
+            .seat
+            .add_keyboard(Default::default(), 300, 35)
+            .unwrap();
+        state.active_grab = Some(InteractiveGrab::Resize {
+            window_id: 7,
+            initial_pointer: (0.0, 0.0).into(),
+            initial_geo: Rectangle::default(),
+            edges: ResizeEdges::default(),
+        });
+        // Another destroy arrives after the last window has been detached.
+        state.layout_pending = true;
+        state.detach_toplevel(7);
+        assert!(state.active_grab.is_none());
+        assert!(state.layout_zone.is_none());
+        assert!(state.layout_pending);
+        state.finish_destroyed_windows();
+        assert!(state.layout_zone.is_some());
+        assert!(!state.layout_pending);
+        assert!(keyboard.current_focus().is_none());
+        state.layout_zone = None;
+        state.finish_destroyed_windows();
+        assert!(state.layout_zone.is_none());
+    }
+
+    #[test]
+    fn drag_across_windows_uses_position_at_press() {
+        let a = Point::from((10.0, 30.0));
+        let b = Point::from((500.0, 20.0));
+        let history = [(10, a), (20, b)].into();
+        assert_eq!(press_position(&history, a, 9), Some(a));
+        assert_eq!(press_position(&history, a, 10), Some(b));
+        assert_eq!(press_position(&history, a, 19), Some(b));
+        assert_eq!(press_position(&history, a, 20), Some(a));
+        let expired = [(10, a); HISTORY_LIMIT].into();
+        assert_eq!(press_position(&expired, b, 1), None);
+    }
+
+    #[test]
+    fn tile_neighbor_uses_geometry_and_skips_floating_indices() {
+        let slot = |x| Rectangle::new((x, 0).into(), (100, 100).into());
+        let tiles = [(0, slot(100)), (2, slot(0)), (4, slot(200))];
+        assert_eq!(tile_neighbor(&tiles, 0, FocusDirection::Left), Some(2));
+        assert_eq!(tile_neighbor(&tiles, 0, FocusDirection::Right), Some(4));
+        assert_eq!(tile_neighbor(&tiles, 1, FocusDirection::Right), None);
+        assert_eq!(tile_neighbor(&tiles, 4, FocusDirection::Right), None);
+    }
+
+    #[test]
+    fn closing_background_windows_preserves_focus() {
+        let mut windows = vec![1, 2, 3, 4, 5];
+        let mut focus = Some(2);
+        assert!(retain_focused(&mut windows, &mut focus, |id| *id >= 3));
+        assert_eq!(windows[focus.unwrap()], 3);
+        assert!(!retain_focused(&mut windows, &mut focus, |_| true));
+        assert_eq!(focus, Some(0));
+    }
+
+    #[test]
+    fn removing_focus_selects_neighbor_or_none() {
+        let mut windows = vec![1, 2, 3, 4, 5];
+        let mut focus = Some(2);
+        retain_focused(&mut windows, &mut focus, |id| *id == 1 || *id == 5);
+        assert_eq!(windows[focus.unwrap()], 5);
+        retain_focused(&mut windows, &mut focus, |id| *id == 1);
+        assert_eq!(focus, Some(0));
+        retain_focused(&mut windows, &mut focus, |_| false);
+        assert_eq!(focus, None);
+    }
+}
+
+
+/// PRIMARY can outlive its highlight. Track changes separately from the
+/// clipboard so an asynchronous reader can reject a superseded offer.
+#[derive(Default)]
+pub struct PrimaryActivity {
+    pub owner: Option<ClientId>,
+    revision: u64,
+    active: bool,
+}
+
+impl PrimaryActivity {
+    pub fn update(&mut self, active: bool) {
+        self.revision = self.revision.wrapping_add(1);
+        self.active = active;
+        self.owner = None;
+    }
+
+    pub fn current(&self) -> Option<u64> {
+        self.active.then_some(self.revision)
+    }
+}
+
+#[test]
+fn primary_offer_expires_on_deselection_and_replacement() {
+    let mut p = PrimaryActivity::default();
+    assert_eq!(p.current(), None);
+    p.update(true);
+    let first = p.current().unwrap();
+    p.update(true);
+    assert_ne!(p.current(), Some(first));
+    p.update(false);
+    assert_eq!(p.current(), None);
 }

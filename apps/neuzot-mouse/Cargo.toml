@@ -2,9 +2,23 @@
 name = "neuzot-mouse"
 version = "0.1.0"
 edition = "2024"
+default-run = "neuzot-mouse"
 description = "Neuzot 0S right-click 8-direction radial Ping Dial mouse gesture daemon (Wayland/MangoWC)"
 
+[[bin]]
+name = "neuzot-mouse-popup"
+path = "src/popup/main.rs"
+
 [dependencies]
+rice-input = { package = "neuzot-input", path = "../../crates/neuzot-input" }
+neuzot-shell-common = { path = "../../crates/neuzot-shell-common" }
+rusto-rs = "0.4"
+rusto-core = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
+glyphon = "0.12"
+wayland-protocols = { version = "0.32", features = ["client"] }
+neuzot-ui = { path = "../../crates/neuzot-ui", features = ["glass-renderer", "accessibility"] }
+neuzot-proto = { path = "../../crates/neuzot-proto" }
 cosmic-text = "0.19"
 evdev = "0.12"
 libc = "0.2"
@@ -16,3 +30,7 @@ signal-hook = "0.3"
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
 tiny-skia = "0.11"
 wayland-client = { version = "0.31", features = ["system"] }
+eframe = {version = "0.37", default-features = false, features = ["glow","wayland","default_fonts","system_fonts"]}
+wgpu = { version = "30", default-features = false, features = ["std","vulkan","wgsl"] }
+pollster = "0.4"
+raw-window-handle = "0.6"

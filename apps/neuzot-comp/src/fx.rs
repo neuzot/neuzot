@@ -2,15 +2,15 @@ use neuzot_proto::CompSettings;
 use smithay::{
     backend::renderer::{
         element::{
-            surface::WaylandSurfaceRenderElement, AsRenderElements, Kind,
+            surface::WaylandSurfaceRenderElement, AsRenderElements, Element, Id, Kind, RenderElement,
         },
         gles::{
-            element::PixelShaderElement, GlesError, GlesPixelProgram, GlesRenderer, Uniform,
+            element::PixelShaderElement, GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, Uniform,
             UniformName, UniformType,
         },
     },
     desktop::{Space, Window},
-    utils::{Logical, Point, Rectangle, Scale, Size},
+    utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
 };
 
 /// Soft SDF rounded-box drop shadow pixel shader (replaces `scenefx` shadow pass).
@@ -75,9 +75,57 @@ void main() {
 }
 "#;
 
+type Surface = WaylandSurfaceRenderElement<GlesRenderer>;
+type Region = Rectangle<i32, Physical>;
+
+#[derive(Debug)]
+pub struct Rounded {
+    surface: Surface,
+    bounds: Region,
+    viewport: Region,
+    radius: i32,
+}
+
+// Do not advertise opaque corners or allow direct scanout to bypass the mask.
+impl Element for Rounded {
+    fn id(&self) -> &Id { self.surface.id() }
+    fn current_commit(&self) -> smithay::backend::renderer::utils::CommitCounter {
+        self.surface.current_commit()
+    }
+    fn src(&self) -> Rectangle<f64, Buffer> { self.surface.src() }
+    fn transform(&self) -> Transform { self.surface.transform() }
+    fn geometry(&self, scale: Scale<f64>) -> Region { self.surface.geometry(scale) }
+    fn alpha(&self) -> f32 { self.surface.alpha() }
+}
+
+impl RenderElement<GlesRenderer> for Rounded {
+    fn draw(&self, frame: &mut GlesFrame<'_, '_>, src: Rectangle<f64, Buffer>,
+            dst: Region, damage: &[Region], _: &[Region]) -> Result<(), GlesError> {
+        let mut clipped = Vec::new();
+        let r = self.radius;
+        let Region { loc, size } = self.bounds;
+        let mut band = |x, y, h| {
+            let strip = Region::new((loc.x + x, loc.y + y).into(), (size.w - 2*x, h).into());
+            if let Some(strip) = strip.intersection(self.viewport) {
+                clipped.extend(damage.iter().filter_map(|d| d.intersection(strip)));
+            }
+        };
+        band(0, r, size.h - 2*r);
+        for y in 0..r {
+            let dy = (r - y) as f32 - 0.5;
+            let inset = r - ((r*r) as f32 - dy*dy).sqrt().round() as i32;
+            band(inset, y, 1);
+            band(inset, size.h - 1 - y, 1);
+        }
+        if clipped.is_empty() { return Ok(()); }
+        self.surface.draw(frame, src, dst, &clipped, &[])
+    }
+}
+
 smithay::backend::renderer::element::render_elements! {
     pub FxRenderElement<=GlesRenderer>;
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Rounded=Rounded,
     Shader=PixelShaderElement,
 }
 
@@ -116,6 +164,28 @@ impl SceneFxShaders {
         })
     }
 
+    pub fn scene(&self, renderer: &mut GlesRenderer, state: &crate::state::NeuzotCompState) -> Vec<FxRenderElement> {
+        use smithay::wayland::shell::wlr_layer::Layer;
+        let mut upper = Vec::new();
+        let mut lower = Vec::new();
+        let map = smithay::desktop::layer_map_for_output(&state.output);
+        for layer in [Layer::Overlay, Layer::Top, Layer::Bottom, Layer::Background]
+            .into_iter().flat_map(|kind| map.layers_on(kind).rev()) {
+            let Some(geo) = map.layer_geometry(layer) else { continue };
+            let target = match layer.layer() {
+                Layer::Background | Layer::Bottom => &mut lower,
+                _ => &mut upper,
+            };
+            let elems: Vec<Surface> = layer.render_elements(renderer, geo.loc.to_physical(1), 1.0.into(), 1.0);
+            target.extend(elems.into_iter().map(FxRenderElement::Surface));
+        }
+        let zone = map.non_exclusive_zone();
+        drop(map);
+        upper.extend(self.collect_window_elements(renderer, &state.space, state.focused_window(), &state.settings, zone));
+        upper.extend(lower);
+        upper
+    }
+
     /// Builds front-to-back render elements for all windows in `space`, applying:
     /// - Drop shadows (when `settings.shadows_enabled`)
     /// - Unfocused window opacity & subtle dark dim (`settings.unfocused_opacity`)
@@ -126,6 +196,7 @@ impl SceneFxShaders {
         space: &Space<Window>,
         focused_window: Option<&Window>,
         settings: &CompSettings,
+        zone: Rectangle<i32, Logical>,
     ) -> Vec<FxRenderElement> {
         let mut out = Vec::new();
         let radius = settings.corner_radius.min(32) as f32;
@@ -168,11 +239,25 @@ impl SceneFxShaders {
             let alpha = if is_focused { 1.0 } else { unfocused_alpha };
             let win_elems: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = win.render_elements(
                 renderer,
-                Point::from((loc.x, loc.y)),
+                (loc - geo.loc).to_physical(1),
                 Scale::from(1.0),
                 alpha,
             );
-            out.extend(win_elems.into_iter().map(FxRenderElement::Surface));
+            let frame = win_rect.to_physical(1);
+            let fullscreen = space.outputs().any(|o| space.output_geometry(o) == Some(win_rect));
+            let viewport = if fullscreen { frame } else { zone.to_physical(1) };
+            let r = if fullscreen { 0 } else { (radius as i32).min((win_size.w.min(win_size.h) - 1) / 2) };
+            for surface in win_elems {
+                let rect = surface.geometry(1.0.into());
+                // Popup surfaces outside the client frame must remain reachable.
+                if (r > 0 || !viewport.contains_rect(frame)) && (rect.contains_rect(frame) || frame.contains_rect(rect)) {
+                    let bounds = Region::new(frame.loc - rect.loc, frame.size);
+                    let viewport = Region::new(viewport.loc - rect.loc, viewport.size);
+                    out.push(FxRenderElement::Rounded(Rounded { surface, bounds, viewport, radius: r }));
+                } else {
+                    out.push(FxRenderElement::Surface(surface));
+                }
+            }
 
             // 3. Drop shadow underneath the window.
             if settings.shadows_enabled {

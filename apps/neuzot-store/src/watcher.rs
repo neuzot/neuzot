@@ -140,21 +140,35 @@ impl AutoIndexer {
     /// Scans all watch rules once and upserts any new or modified files into `db`.
     /// Returns the number of newly indexed or updated objects.
     pub fn scan_once(&mut self, db: &StoreDb) -> usize {
+        self.scan_with(&|| db)
+    }
+
+    fn scan_with<D: std::ops::Deref<Target = StoreDb>>(
+        &mut self,
+        acquire: &impl Fn() -> D,
+    ) -> usize {
         let mut indexed = 0;
         let rules = self.rules.clone();
         for rule in &rules {
-            self.walk(&rule.dir, &rule.primary_space, 0, rule.max_depth, db, &mut indexed);
+            self.walk(
+                &rule.dir,
+                &rule.primary_space,
+                0,
+                rule.max_depth,
+                acquire,
+                &mut indexed,
+            );
         }
         indexed
     }
 
-    fn walk(
+    fn walk<D: std::ops::Deref<Target = StoreDb>>(
         &mut self,
         dir: &Path,
         primary_space: &str,
         depth: usize,
         max_depth: usize,
-        db: &StoreDb,
+        acquire: &impl Fn() -> D,
         indexed: &mut usize,
     ) {
         if depth > max_depth {
@@ -173,7 +187,7 @@ impl AutoIndexer {
                 continue;
             };
             if meta.is_dir() {
-                self.walk(&path, primary_space, depth + 1, max_depth, db, indexed);
+                self.walk(&path, primary_space, depth + 1, max_depth, acquire, indexed);
                 continue;
             }
             if !meta.is_file() {
@@ -186,13 +200,10 @@ impl AutoIndexer {
             }
 
             let (mime, tags, extra_space) = classify_file(&abs);
-            if let Ok(obj) = db.upsert_object(
-                &name,
-                &abs.to_string_lossy(),
-                mime,
-                &tags,
-                primary_space,
-            ) {
+            let db = acquire();
+            if let Ok(obj) =
+                db.upsert_object(&name, &abs.to_string_lossy(), mime, &tags, primary_space)
+            {
                 if let Some(extra) = extra_space
                     && extra != primary_space
                 {
@@ -216,8 +227,7 @@ pub fn spawn_background_indexer(
         let mut indexer = AutoIndexer::new(WatchRule::default_user_rules());
         while !stop.load(Ordering::Relaxed) {
             {
-                let guard = db.blocking_lock();
-                let count = indexer.scan_once(&guard);
+                let count = indexer.scan_with(&|| db.blocking_lock());
                 if count > 0 {
                     eprintln!("[neuzot-store] auto-indexed {count} object(s)");
                 }
@@ -270,7 +280,11 @@ mod tests {
         assert_eq!(first, 2, "only .md and .png should be indexed");
 
         // Second scan with no mtime changes should be a 0-work no-op
-        assert_eq!(indexer.scan_once(&db), 0);
+        assert_eq!(
+            indexer
+                .scan_with(&|| -> &StoreDb { panic!("unchanged files must not acquire the DB") }),
+            0
+        );
 
         let docs = db.list_objects(Some("Docs"), 10).unwrap();
         assert_eq!(docs.len(), 1);

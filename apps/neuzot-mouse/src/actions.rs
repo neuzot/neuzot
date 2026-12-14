@@ -1,20 +1,13 @@
-use std::sync::mpsc::Sender;
-use std::thread;
-use std::time::Duration;
-
+use neuzot_ui::UiLanguage;
 use crate::context::AppCategory;
-use crate::mango_ipc;
+use neuzot_proto::browser::BrowserCommand;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionKind {
+    Drawer(&'static str),
+    Extract(&'static str),
     None,
-    ToggleWindowSize,
-    CopyPageToNewTab,
-    NextTab,
-    CopyPageToNewWindow,
-    CloseTab,
-    PrevTab,
-    CopyPageToMonitor2,
+    Browser(BrowserCommand),
 }
 
 #[derive(Debug, Clone)]
@@ -24,204 +17,84 @@ pub struct SlotAction {
 }
 
 pub fn slots_for_category(cat: AppCategory) -> [SlotAction; 8] {
+    slots_in(cat, UiLanguage::current())
+}
+
+pub(crate) fn slots_in(cat: AppCategory, lang: UiLanguage) -> [SlotAction; 8] {
     match cat {
-        AppCategory::Browser => [
-            SlotAction {
-                title: "창 크기 조절",
-                kind: ActionKind::ToggleWindowSize,
-            },
-            SlotAction {
-                title: "새 탭으로 복사",
-                kind: ActionKind::CopyPageToNewTab,
-            },
-            SlotAction {
-                title: "다음 탭",
-                kind: ActionKind::NextTab,
-            },
-            SlotAction {
-                title: "새 창으로 복사",
-                kind: ActionKind::CopyPageToNewWindow,
-            },
-            SlotAction {
-                title: "창 크기 조절",
-                kind: ActionKind::ToggleWindowSize,
-            },
-            SlotAction {
-                title: "탭 닫기",
-                kind: ActionKind::CloseTab,
-            },
-            SlotAction {
-                title: "이전 탭",
-                kind: ActionKind::PrevTab,
-            },
-            SlotAction {
-                title: "2번 모니터로 복사",
-                kind: ActionKind::CopyPageToMonitor2,
-            },
-        ],
-        _ => [
-            SlotAction {
-                title: "",
-                kind: ActionKind::None,
-            },
-            SlotAction {
-                title: "",
-                kind: ActionKind::None,
-            },
-            SlotAction {
-                title: "",
-                kind: ActionKind::None,
-            },
-            SlotAction {
-                title: "",
-                kind: ActionKind::None,
-            },
-            SlotAction {
-                title: "",
-                kind: ActionKind::None,
-            },
-            SlotAction {
-                title: "",
-                kind: ActionKind::None,
-            },
-            SlotAction {
-                title: "",
-                kind: ActionKind::None,
-            },
-            SlotAction {
-                title: "",
-                kind: ActionKind::None,
-            },
-        ],
+        AppCategory::Drawer => [
+            ("AI", "tab ai"),
+            (lang.pick("번역", "Translate"), "tab translate"),
+            (lang.pick("다음 탭", "Next tab"), "drawer next-tab"),
+            (lang.pick("앱", "Apps"), "tab apps"),
+            (lang.pick("닫기", "Close"), "drawer close"),
+            (lang.pick("터미널", "Terminal"), "tab term"),
+            (lang.pick("이전 탭", "Previous tab"), "drawer prev-tab"),
+            (lang.pick("시스템", "System"), "tab system"),
+        ]
+        .map(|(title, command)| SlotAction {
+            title,
+            kind: ActionKind::Drawer(command),
+        }),
+        AppCategory::Browser => {
+            let choices = browser_choices(lang);
+            crate::settings::current()
+                .browser
+                .map(|i| choices[i].clone())
+        }
+        _ => std::array::from_fn(|_| SlotAction {
+            title: "",
+            kind: ActionKind::None,
+        }),
     }
 }
 
-#[derive(Debug, Clone)]
-pub enum UinputCmd {
-    RightClick,
-    KeyCombo(Vec<evdev::Key>),
-}
-
-pub fn execute_action(kind: ActionKind, uinput_tx: &Sender<UinputCmd>) {
-    match kind {
-        ActionKind::None => {}
-        ActionKind::ToggleWindowSize => {
-            mango_ipc::dispatch("togglemaximizescreen");
-        }
-        ActionKind::NextTab => {
-            let _ = uinput_tx.send(UinputCmd::KeyCombo(vec![
-                evdev::Key::KEY_LEFTCTRL,
-                evdev::Key::KEY_PAGEDOWN,
-            ]));
-        }
-        ActionKind::PrevTab => {
-            let _ = uinput_tx.send(UinputCmd::KeyCombo(vec![
-                evdev::Key::KEY_LEFTCTRL,
-                evdev::Key::KEY_PAGEUP,
-            ]));
-        }
-        ActionKind::CloseTab => {
-            let _ = uinput_tx.send(UinputCmd::KeyCombo(vec![
-                evdev::Key::KEY_LEFTCTRL,
-                evdev::Key::KEY_W,
-            ]));
-        }
-        ActionKind::CopyPageToNewTab => {
-            spawn_copy_flow(uinput_tx.clone(), CopyTarget::NewTab);
-        }
-        ActionKind::CopyPageToNewWindow => {
-            spawn_copy_flow(uinput_tx.clone(), CopyTarget::NewWindow);
-        }
-        ActionKind::CopyPageToMonitor2 => {
-            spawn_copy_flow(uinput_tx.clone(), CopyTarget::Monitor2);
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum CopyTarget {
-    NewTab,
-    NewWindow,
-    Monitor2,
-}
-
-fn spawn_copy_flow(uinput_tx: Sender<UinputCmd>, target: CopyTarget) {
-    thread::spawn(move || {
-        // Backup clipboard
-        let backup = std::process::Command::new("wl-paste")
-            .arg("--no-newline")
-            .output()
-            .ok()
-            .and_then(|o| {
-                if o.status.success() {
-                    Some(o.stdout)
-                } else {
-                    None
-                }
-            });
-
-        // Ctrl+L, Ctrl+C
-        let _ = uinput_tx.send(UinputCmd::KeyCombo(vec![
-            evdev::Key::KEY_LEFTCTRL,
-            evdev::Key::KEY_L,
-        ]));
-        thread::sleep(Duration::from_millis(30));
-        let _ = uinput_tx.send(UinputCmd::KeyCombo(vec![
-            evdev::Key::KEY_LEFTCTRL,
-            evdev::Key::KEY_C,
-        ]));
-        thread::sleep(Duration::from_millis(60));
-
-        match target {
-            CopyTarget::NewTab => {
-                let _ = uinput_tx.send(UinputCmd::KeyCombo(vec![
-                    evdev::Key::KEY_LEFTCTRL,
-                    evdev::Key::KEY_T,
-                ]));
-            }
-            CopyTarget::NewWindow => {
-                let _ = uinput_tx.send(UinputCmd::KeyCombo(vec![
-                    evdev::Key::KEY_LEFTCTRL,
-                    evdev::Key::KEY_N,
-                ]));
-            }
-            CopyTarget::Monitor2 => {
-                let _ = uinput_tx.send(UinputCmd::KeyCombo(vec![
-                    evdev::Key::KEY_LEFTCTRL,
-                    evdev::Key::KEY_N,
-                ]));
-                thread::sleep(Duration::from_millis(80));
-                mango_ipc::dispatch("tagmon,next");
-            }
-        }
-
-        thread::sleep(Duration::from_millis(120));
-        let _ = uinput_tx.send(UinputCmd::KeyCombo(vec![
-            evdev::Key::KEY_LEFTCTRL,
-            evdev::Key::KEY_L,
-        ]));
-        thread::sleep(Duration::from_millis(30));
-        let _ = uinput_tx.send(UinputCmd::KeyCombo(vec![
-            evdev::Key::KEY_LEFTCTRL,
-            evdev::Key::KEY_V,
-        ]));
-        thread::sleep(Duration::from_millis(30));
-        let _ = uinput_tx.send(UinputCmd::KeyCombo(vec![evdev::Key::KEY_ENTER]));
-
-        // Restore clipboard
-        thread::sleep(Duration::from_millis(100));
-        if let Some(data) = backup
-            && let Ok(mut child) = std::process::Command::new("wl-copy")
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                use std::io::Write;
-                let _ = stdin.write_all(&data);
-            }
-            let _ = child.wait();
-        }
+// Stable indices are persisted in mouse.json. Never remap an existing gesture
+// to a different action when a backend capability is missing.
+pub fn browser_choices(lang: UiLanguage) -> Vec<SlotAction> {
+    use BrowserCommand::*;
+    let original = [
+        (lang.pick("전체 화면", "Fullscreen"), Some(Fullscreen)),
+        (lang.pick("주소 → 새 탭", "Open in tab"), Some(OpenTab)),
+        (lang.pick("다음 탭", "Next tab"), Some(Next)),
+        (lang.pick("주소 → 새 창", "New window"), Some(OpenWindow)),
+        (lang.pick("전체 화면", "Fullscreen"), Some(Fullscreen)),
+        (lang.pick("탭 닫기", "Close tab"), Some(Close)),
+        (lang.pick("이전 탭", "Previous tab"), Some(Previous)),
+        (lang.pick("모니터 이동 불가", "Unavailable"), None),
+    ]
+    .map(|(title, cmd)| SlotAction {
+        title,
+        kind: cmd.map_or(ActionKind::None, ActionKind::Browser),
     });
+    let mut choices = Vec::from(original);
+    choices.push(SlotAction { title: lang.pick("선택 번역", "Translate text"), kind: ActionKind::Extract("selection") });
+    choices.push(SlotAction { title: lang.pick("커서 단어 번역", "Cursor word"), kind: ActionKind::Extract("pointer") });
+    choices
+}
+
+pub fn execute_action(kind: ActionKind, window_id: Option<u64>) {
+    match kind {
+        ActionKind::Drawer(cmd) => crate::drawer::execute(cmd),
+        ActionKind::Browser(cmd) => {
+            let Some(id) = window_id else { return };
+            if crate::drawer::prepare_browser(id) {
+                let request = format!("browser {id} {}", cmd.name());
+                if crate::mango_ipc::send_comp_ipc(&request).as_deref() != Some("ok") {
+                    eprintln!("[neuzot-mouse] browser command cancelled: {}", cmd.name());
+                }
+            }
+        }
+        ActionKind::Extract(kind) => {
+            let Some(id) = window_id else { return };
+            let Some(line) = crate::mango_ipc::send_comp_ipc(&format!("text-target {kind}")) else {return};
+            let Ok(target) = serde_json::from_str::<serde_json::Value>(&line) else {return};
+            if target["identity"]["window_id"].as_str().and_then(|s| s.parse::<u64>().ok()) == Some(id) {
+                crate::drawer::extract(kind == "selection");
+            }
+        }
+        ActionKind::None => {}
+    }
 }
 
 #[cfg(test)]
@@ -230,21 +103,60 @@ mod tests {
     use crate::context::AppCategory;
 
     #[test]
+    fn switching_language_preserves_persisted_slots() {
+        let ko = browser_choices(UiLanguage::Ko);
+        let en = browser_choices(UiLanguage::En);
+        assert_eq!(ko.len(), en.len());
+        for (a, b) in ko.iter().zip(en) {
+            assert_eq!(a.kind, b.kind);
+            assert_ne!(a.title, b.title);
+        }
+        let drawer = slots_in(AppCategory::Drawer, UiLanguage::En);
+        assert_eq!(drawer[4].title, "Close");
+        assert_eq!(drawer[4].kind, ActionKind::Drawer("drawer close"));
+    }
+
+    #[test]
+    fn drawer_only_uses_shell_commands() {
+        let slots = slots_for_category(AppCategory::Drawer);
+        assert!(
+            slots
+                .iter()
+                .all(|s| matches!(s.kind, ActionKind::Drawer(_)))
+        );
+        assert_eq!(slots[4].kind, ActionKind::Drawer("drawer close"));
+        assert_eq!(slots[2].kind, ActionKind::Drawer("drawer next-tab"));
+    }
+
+    #[test]
     fn browser_slots_mapping() {
         let slots = slots_for_category(AppCategory::Browser);
-        assert_eq!(slots[0].kind, ActionKind::ToggleWindowSize);
-        assert_eq!(slots[1].kind, ActionKind::CopyPageToNewTab);
-        assert_eq!(slots[2].kind, ActionKind::NextTab);
-        assert_eq!(slots[3].kind, ActionKind::CopyPageToNewWindow);
-        assert_eq!(slots[4].kind, ActionKind::ToggleWindowSize);
-        assert_eq!(slots[5].kind, ActionKind::CloseTab);
-        assert_eq!(slots[6].kind, ActionKind::PrevTab);
-        assert_eq!(slots[7].kind, ActionKind::CopyPageToMonitor2);
+        assert_eq!(
+            slots[0].kind,
+            ActionKind::Browser(BrowserCommand::Fullscreen)
+        );
+        assert_eq!(slots[1].kind, ActionKind::Browser(BrowserCommand::OpenTab));
+        assert_eq!(slots[2].kind, ActionKind::Browser(BrowserCommand::Next));
+        assert_eq!(
+            slots[3].kind,
+            ActionKind::Browser(BrowserCommand::OpenWindow)
+        );
+        assert_eq!(
+            slots[4].kind,
+            ActionKind::Browser(BrowserCommand::Fullscreen)
+        );
+        assert_eq!(slots[5].kind, ActionKind::Browser(BrowserCommand::Close));
+        assert_eq!(slots[6].kind, ActionKind::Browser(BrowserCommand::Previous));
+        assert_eq!(slots[7].kind, ActionKind::None);
     }
 
     #[test]
     fn non_browser_slots_empty() {
-        for cat in [AppCategory::Desktop, AppCategory::General, AppCategory::FileManager] {
+        for cat in [
+            AppCategory::Desktop,
+            AppCategory::General,
+            AppCategory::FileManager,
+        ] {
             let slots = slots_for_category(cat);
             assert!(slots.iter().all(|s| s.kind == ActionKind::None));
             assert!(slots.iter().all(|s| s.title.is_empty()));

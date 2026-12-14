@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=느좃마우스 설정
+Comment=마우스 제스처 감도와 브라우저 다이얼 설정
+Exec=neuzot-mouse-settings
+Icon=input-mouse
+Categories=Settings;HardwareSettings;
+Keywords=mouse;gesture;마우스;제스처;
+Terminal=false

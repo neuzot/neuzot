@@ -6,6 +6,7 @@ use tiny_skia::Pixmap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppCategory {
+    Drawer,
     Browser,
     FileManager,
     Desktop,
@@ -14,9 +15,16 @@ pub enum AppCategory {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowContext {
+    pub window_id: Option<u64>,
     pub app_id: String,
-    pub display_name: String,
     pub category: AppCategory,
+}
+
+impl WindowContext {
+    pub fn supports_dial(&self) -> bool {
+        self.category == AppCategory::Drawer
+            || (self.category == AppCategory::Browser && self.window_id.is_some())
+    }
 }
 
 pub fn classify_app(app_id: &str) -> AppCategory {
@@ -25,30 +33,11 @@ pub fn classify_app(app_id: &str) -> AppCategory {
         return AppCategory::Desktop;
     }
 
-    const BROWSERS: &[&str] = &[
-        "chrome",
-        "google-chrome",
-        "chromium",
-        "msedge",
-        "whale",
-        "firefox",
-        "brave",
-        "opera",
-        "vivaldi",
-        "zen",
-    ];
-    if BROWSERS.iter().any(|b| id == *b || id.contains(b)) {
+    if neuzot_proto::browser::is_browser(&id) {
         return AppCategory::Browser;
     }
 
-    const FILE_MANAGERS: &[&str] = &[
-        "nautilus",
-        "dolphin",
-        "thunar",
-        "nemo",
-        "pcmanfm",
-        "yazi",
-    ];
+    const FILE_MANAGERS: &[&str] = &["nautilus", "dolphin", "thunar", "nemo", "pcmanfm", "yazi"];
     if FILE_MANAGERS.iter().any(|f| id == *f || id.contains(f)) {
         return AppCategory::FileManager;
     }
@@ -56,9 +45,12 @@ pub fn classify_app(app_id: &str) -> AppCategory {
     AppCategory::General
 }
 
-pub fn format_display_name(app_id: &str, category: AppCategory) -> String {
+pub fn format_display_name(app_id: &str, category: AppCategory, lang: neuzot_ui::UiLanguage) -> String {
+    if category == AppCategory::Drawer {
+        return lang.pick("드로어", "Drawer").into();
+    }
     if category == AppCategory::Desktop {
-        return "바탕화면".to_string();
+        return lang.pick("바탕화면", "Desktop").into();
     }
     let id = app_id.trim().to_ascii_lowercase();
     match id.as_str() {
@@ -71,7 +63,7 @@ pub fn format_display_name(app_id: &str, category: AppCategory) -> String {
         "org.gnome.nautilus" | "nautilus" => "Files".to_string(),
         _ => {
             if app_id.trim().is_empty() {
-                "일반 앱".to_string()
+                lang.pick("일반 앱", "App").into()
             } else {
                 // Fallback: return the raw app_id (often already human-ish)
                 app_id.trim().to_string()
@@ -379,14 +371,7 @@ fn decode_png(path: &Path, size: u32) -> Option<Pixmap> {
         quality: tiny_skia::FilterQuality::Bilinear,
         ..Default::default()
     };
-    out.draw_pixmap(
-        0,
-        0,
-        straight.as_ref(),
-        &paint,
-        transform,
-        None,
-    );
+    out.draw_pixmap(0, 0, straight.as_ref(), &paint, transform, None);
     Some(out)
 }
 
@@ -419,13 +404,26 @@ mod tests {
 
     #[test]
     fn format_display_names() {
+        use neuzot_ui::UiLanguage;
+        assert_eq!(super::format_display_name("", AppCategory::Desktop, UiLanguage::En), "Desktop");
+        assert_eq!(super::format_display_name("", AppCategory::Drawer, UiLanguage::En), "Drawer");
+        let format_display_name = |id: &str, category| super::format_display_name(id, category, UiLanguage::Ko);
         assert_eq!(format_display_name("", AppCategory::Desktop), "바탕화면");
         assert_eq!(format_display_name("code", AppCategory::General), "VS Code");
-        assert_eq!(format_display_name("firefox", AppCategory::Browser), "Firefox");
-        assert_eq!(format_display_name("google-chrome", AppCategory::Browser), "Chrome");
+        assert_eq!(
+            format_display_name("firefox", AppCategory::Browser),
+            "Firefox"
+        );
+        assert_eq!(
+            format_display_name("google-chrome", AppCategory::Browser),
+            "Chrome"
+        );
         assert_eq!(format_display_name("brave", AppCategory::Browser), "Brave");
         assert_eq!(format_display_name("zen", AppCategory::Browser), "Zen");
         assert_eq!(format_display_name("kitty", AppCategory::General), "Kitty");
-        assert_eq!(format_display_name("something-else", AppCategory::General), "something-else");
+        assert_eq!(
+            format_display_name("something-else", AppCategory::General),
+            "something-else"
+        );
     }
 }

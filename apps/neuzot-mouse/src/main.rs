@@ -1,6 +1,7 @@
+use smithay_client_toolkit::reexports::calloop::channel;
+use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::time::Duration;
 
 use smithay_client_toolkit::{
@@ -14,15 +15,16 @@ use smithay_client_toolkit::{
 use wayland_client::{Connection, globals::registry_queue_init};
 
 use neuzot_mouse::actions::{execute_action, slots_for_category};
-use neuzot_mouse::context::{AppCategory, IconCache};
+use neuzot_mouse::context::IconCache;
 use neuzot_mouse::input::{
-    OverlayCmd, create_uinput_channel, setup_signal_handlers, spawn_input_thread,
+    OverlayCmd, native_press_channel, setup_signal_handlers, spawn_input_thread,
 };
 use neuzot_mouse::math::GUI_SIZE;
 use neuzot_mouse::overlay::OverlayApp;
 use neuzot_mouse::render::{DialRenderer, PreBufferCache};
 
 fn main() {
+    neuzot_mouse::settings::reload();
     let shutdown = Arc::new(AtomicBool::new(false));
     if let Err(e) = setup_signal_handlers(shutdown.clone()) {
         eprintln!("[neuzot-mouse] failed to register signal handlers: {e}");
@@ -41,7 +43,19 @@ fn main() {
 
     let mut renderer = DialRenderer::new();
     let mut prebuffer = PreBufferCache::new();
-    prebuffer.warm_defaults(&mut renderer);
+    // Avoid creating a Vulkan swapchain for each short-lived layer surface.
+    let gpu = std::env::var_os("NEUZOT_MOUSE_VULKAN")
+        .filter(|v| v == "1")
+        .and_then(|_| {
+            neuzot_mouse::gpu::DialGpu::new()
+                .map_err(|e| {
+                    eprintln!("[neuzot-mouse] GPU unavailable: {e}, using SHM");
+                })
+                .ok()
+        });
+    if gpu.is_none() {
+        prebuffer.warm_defaults(&mut renderer);
+    }
 
     let mut app = OverlayApp {
         registry_state: RegistryState::new(&globals),
@@ -53,9 +67,12 @@ fn main() {
         qh,
         layer_surface: None,
         configured: false,
+        visible: false,
+        recognized: None,
         active_idx: -1,
         context: None,
         renderer,
+        gpu,
         prebuffer,
         icon_cache: IconCache::new(),
     };
@@ -72,39 +89,97 @@ fn main() {
         .insert(event_loop.handle())
         .expect("failed to insert WaylandSource");
 
-    let (overlay_tx, overlay_rx) = mpsc::channel::<OverlayCmd>();
-    let (uinput_tx, uinput_rx) = create_uinput_channel();
-
-    let input_handle = match spawn_input_thread(overlay_tx, uinput_rx, shutdown.clone()) {
-        Ok(h) => {
-            eprintln!("[neuzot-mouse] started (Ping Dial daemon active)");
-            Some(h)
+    if std::env::args().any(|arg| arg == "--preview") {
+        app.handle_cmd(
+            OverlayCmd::Prepare {
+                pressed_at: neuzot_mouse::drawer::now(),
+            },
+            &conn,
+        );
+        app.handle_cmd(
+            OverlayCmd::Show {
+                active_idx: 2,
+                recognized: std::time::Instant::now(),
+            },
+            &conn,
+        );
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(5)
+            && app.layer_surface.is_some()
+            && !shutdown.load(Ordering::Relaxed)
+        {
+            event_loop
+                .dispatch(Some(Duration::from_millis(40)), &mut app)
+                .unwrap();
+            app.refresh_language(&conn);
         }
-        Err(e) => {
-            eprintln!("[neuzot-mouse] failed to start input grab thread: {e}");
-            std::process::exit(1);
-        }
-    };
+        assert!(
+            app.visible && app.recognized.is_none(),
+            "preview frame missing"
+        );
+        app.hide(&conn);
+        return;
+    }
+    let (overlay_tx, overlay_rx) = channel::channel::<OverlayCmd>();
+    let (native_tx, native_rx) = native_press_channel();
 
-    while !shutdown.load(Ordering::Relaxed) {
-        while let Ok(cmd) = overlay_rx.try_recv() {
-            if let OverlayCmd::ExecuteAndHide { active_idx } = &cmd {
-                let cat = app
-                    .context
-                    .as_ref()
-                    .map(|c| c.category)
-                    .unwrap_or(AppCategory::General);
-                let idx = *active_idx;
-                app.handle_cmd(cmd, &conn);
-                if idx >= 0 && (idx as usize) < 8 {
-                    let slots = slots_for_category(cat);
-                    execute_action(slots[idx as usize].kind, &uinput_tx);
+    let input_handle =
+        match spawn_input_thread(conn.as_fd(), overlay_tx, native_rx, shutdown.clone()) {
+            Ok(h) => {
+                eprintln!("[neuzot-mouse] started (Ping Dial daemon active)");
+                Some(h)
+            }
+            Err(e) => {
+                eprintln!("[neuzot-mouse] failed to start input grab thread: {e}");
+                std::process::exit(1);
+            }
+        };
+
+    let overlay_conn = conn.clone();
+    event_loop
+        .handle()
+        .insert_source(overlay_rx, move |event, _, app| {
+            let channel::Event::Msg(cmd) = event else {
+                return;
+            };
+            let conn = &overlay_conn;
+            let target = app
+                .context
+                .as_ref()
+                .map(|ctx| (ctx.category, ctx.window_id));
+            app.handle_cmd(cmd, conn);
+            match cmd {
+                OverlayCmd::Prepare { pressed_at }
+                    if !app.context.as_ref().is_some_and(|ctx| ctx.supports_dial()) =>
+                {
+                    app.hide(conn);
+                    let _ = native_tx.send(pressed_at);
                 }
-            } else {
-                app.handle_cmd(cmd, &conn);
+                OverlayCmd::ExecuteAndHide { active_idx } => {
+                    if let Some((cat, id)) = target
+                        && let Some(slot) = slots_for_category(cat).get(active_idx as usize)
+                    {
+                        execute_action(slot.kind, id);
+                    }
+                }
+                _ => {}
+            }
+        })
+        .expect("failed to register gesture notifications");
+
+    let mut last_check = std::time::Instant::now();
+    while !shutdown.load(Ordering::Relaxed) {
+        app.refresh_language(&conn);
+        if app.layer_surface.is_none() && last_check.elapsed() >= Duration::from_secs(1) {
+            last_check = std::time::Instant::now();
+            if neuzot_mouse::settings::reload() {
+                app.prebuffer = PreBufferCache::new();
+                if let Some(gpu) = app.gpu.as_mut() {
+                    gpu.invalidate();
+                }
             }
         }
-        if let Err(e) = event_loop.dispatch(Some(Duration::from_millis(16)), &mut app) {
+        if let Err(e) = event_loop.dispatch(Some(Duration::from_millis(100)), &mut app) {
             eprintln!("[neuzot-mouse] event loop error: {e}");
             break;
         }

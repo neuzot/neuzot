@@ -22,6 +22,7 @@ impl FocusDirection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutMode {
+    Floating,
     CenterTile,
     Tile,
     Scroller,
@@ -32,12 +33,14 @@ impl LayoutMode {
         match self {
             Self::CenterTile => Self::Tile,
             Self::Tile => Self::Scroller,
-            Self::Scroller => Self::CenterTile,
+            Self::Scroller => Self::Floating,
+            Self::Floating => Self::CenterTile,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Floating => "floating",
             Self::CenterTile => "center_tile",
             Self::Tile => "tile",
             Self::Scroller => "scroller",
@@ -46,6 +49,7 @@ impl LayoutMode {
 
     pub fn from_arg(s: &str) -> Option<Self> {
         match s {
+            "floating" => Some(Self::Floating),
             "center_tile" | "ct" => Some(Self::CenterTile),
             "tile" => Some(Self::Tile),
             "scroller" => Some(Self::Scroller),
@@ -71,7 +75,7 @@ impl Default for LayoutConfig {
     }
 }
 
-/// Computes non-overlapping logical rectangles for `count` windows inside `area`
+/// Computes logical rectangles, starting at the first column for a fresh scroller
 /// (typically the output's `non_exclusive_zone` after accounting for layer-shell panels).
 pub fn compute_layout_in_area(
     mode: LayoutMode,
@@ -83,10 +87,61 @@ pub fn compute_layout_in_area(
         return Vec::new();
     }
 
-    let usable_x = area.loc.x + cfg.gap_outer;
-    let usable_y = area.loc.y + cfg.gap_outer;
-    let usable_w = (area.size.w - cfg.gap_outer * 2).max(1);
-    let usable_h = (area.size.h - cfg.gap_outer * 2).max(1);
+    if mode == LayoutMode::Scroller {
+        return compute_scroller(area, cfg, (0..count).map(|_| (None, false)), &mut 0);
+    }
+
+    // Reserve a pixel per slot before spending space on gaps. If a stack
+    // cannot fit, distribute windows across the remaining columns instead.
+    let w = area.size.w.max(1);
+    let h = area.size.h.max(1);
+    let n = i32::try_from(count).unwrap_or(i32::MAX);
+    let (cols, rows) = match (mode, n) {
+        (_, 1) => (1, 1),
+
+        (LayoutMode::CenterTile, 3..) => (3, n / 2),
+        _ => (2, n - 1),
+    };
+    if cols > w || rows > h {
+        let columns = w.min(n);
+        let rows = 1 + (n - 1) / columns;
+        let mut rects = Vec::with_capacity(count);
+        for i in 0..n {
+            let row = (i / columns).min(h - 1);
+            let col = i % columns;
+            let row_cols = columns.min(n - (i / columns) * columns);
+            let split =
+                |i: i32, total: i32, slots: i32| ((i as i64 * total as i64) / slots as i64) as i32;
+            let x = split(col, w, row_cols);
+            let y = split(row, h, rows.min(h));
+            rects.push(Rectangle::new(
+                area.loc + Point::from((x, y)),
+                Size::from((
+                    split(col + 1, w, row_cols) - x,
+                    split(row + 1, h, rows.min(h)) - y,
+                )),
+            ));
+        }
+        return rects;
+    }
+    let outer = cfg.gap_outer.clamp(0, ((w - cols) / 2).min((h - rows) / 2));
+    let usable_x = area.loc.x + outer;
+    let usable_y = area.loc.y + outer;
+    let usable_w = w - outer * 2;
+    let usable_h = h - outer * 2;
+    let max_gap = |span, slots| {
+        if slots > 1 {
+            (span - slots) / (slots - 1)
+        } else {
+            i32::MAX
+        }
+    };
+    let cfg = LayoutConfig {
+        gap_inner: cfg
+            .gap_inner
+            .clamp(0, max_gap(usable_w, cols).min(max_gap(usable_h, rows))),
+        ..cfg
+    };
 
     if count == 1 {
         return vec![Rectangle::new(
@@ -96,7 +151,7 @@ pub fn compute_layout_in_area(
     }
 
     match mode {
-        LayoutMode::Tile => compute_tile(usable_x, usable_y, usable_w, usable_h, count, cfg),
+        LayoutMode::Floating | LayoutMode::Tile => compute_tile(usable_x, usable_y, usable_w, usable_h, count, cfg),
         LayoutMode::CenterTile => {
             if count == 2 {
                 compute_tile(usable_x, usable_y, usable_w, usable_h, count, cfg)
@@ -104,7 +159,7 @@ pub fn compute_layout_in_area(
                 compute_center_tile(usable_x, usable_y, usable_w, usable_h, count, cfg)
             }
         }
-        LayoutMode::Scroller => compute_scroller(usable_x, usable_y, usable_w, usable_h, count, cfg),
+        LayoutMode::Scroller => unreachable!("scroller uses workspace viewport"),
     }
 }
 
@@ -196,28 +251,35 @@ fn compute_center_tile(
 }
 
 fn compute_scroller(
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    count: usize,
+    area: Rectangle<i32, Logical>,
     cfg: LayoutConfig,
+    columns: impl Iterator<Item = (Option<i32>, bool)>,
+    offset: &mut i32,
 ) -> Vec<Rectangle<i32, Logical>> {
-    let inner = cfg.gap_inner;
-    let n = count as i32;
-    let total_gaps = inner * (n - 1);
-    let base_w = ((w - total_gaps) / n).max(1);
-    let rem = (w - total_gaps - base_w * n).max(0);
-
-    let mut rects = Vec::with_capacity(count);
-    let mut cur_x = x;
-    for i in 0..count {
-        let col_w = base_w + if (i as i32) < rem { 1 } else { 0 };
+    let w = area.size.w.max(1);
+    let h = area.size.h.max(1);
+    let outer = cfg.gap_outer.clamp(0, (w.min(h) - 1) / 2);
+    let viewport = w - 2 * outer;
+    let gap = cfg.gap_inner.clamp(0, viewport / 2);
+    let default_width = ((viewport - gap) as f32 * cfg.master_ratio).round() as i32;
+    let mut right = 0;
+    let mut rects = Vec::new();
+    for (width, focused) in columns {
+        let width = width.unwrap_or(default_width).clamp(1, viewport);
+        let left = if rects.is_empty() { 0 } else { right + gap };
+        right = left + width;
+        // Keep the viewport still while the whole focused column is visible.
+        if focused {
+            *offset = (*offset).clamp(right - viewport, left);
+        }
         rects.push(Rectangle::new(
-            Point::from((cur_x, y)),
-            Size::from((col_w, h)),
+            (left, area.loc.y + outer).into(),
+            (width, h - 2 * outer).into(),
         ));
-        cur_x += col_w + inner;
+    }
+    *offset = (*offset).clamp(0, (right - viewport).max(0));
+    for rect in &mut rects {
+        rect.loc.x += area.loc.x + outer - *offset;
     }
     rects
 }
@@ -254,8 +316,10 @@ fn vertical_stack(
 /// Per-window layout flags used by [`compute_workspace_layout`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WindowLayoutSpec {
+    pub scroll_width: Option<i32>,
     pub floating: bool,
     pub fullscreen: bool,
+    pub maximized: bool,
     pub floating_geo: Option<Rectangle<i32, Logical>>,
 }
 
@@ -272,7 +336,42 @@ pub fn default_floating_geometry(area: Rectangle<i32, Logical>) -> Rectangle<i32
     Rectangle::new(Point::from((x, y)), Size::from((w, h)))
 }
 
+type Rect = Rectangle<i32, Logical>;
+
+pub fn fit_float(mut rect: Rect, area: Rect) -> Rect {
+    rect.size.w = rect.size.w.clamp(1, area.size.w.max(1));
+    rect.size.h = rect.size.h.clamp(1, area.size.h.max(1));
+    rect.loc.x = rect.loc.x.clamp(area.loc.x, area.loc.x + area.size.w - rect.size.w);
+    rect.loc.y = rect.loc.y.clamp(area.loc.y, area.loc.y + area.size.h - rect.size.h);
+    rect
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Snap { Left, Right, Maximize }
+
+impl Snap {
+    pub fn at(area: Rect, p: Point<f64, Logical>) -> Option<Self> {
+        let x = p.x - f64::from(area.loc.x);
+        let y = p.y - f64::from(area.loc.y);
+        if x < 12.0 { Some(Self::Left) }
+        else if x >= f64::from(area.size.w) - 12.0 { Some(Self::Right) }
+        else if y < 12.0 { Some(Self::Maximize) }
+        else { None }
+    }
+
+    pub fn rect(self, mut area: Rect) -> Rect {
+        let half = area.size.w / 2;
+        match self {
+            Self::Left => area.size.w = half.max(1),
+            Self::Right => { area.loc.x += half; area.size.w -= half; }
+            Self::Maximize => {}
+        }
+        area
+    }
+}
+
 /// Computes target rectangles for all windows on a workspace:
+/// - Maximized windows use the panel-adjusted area.
 /// - Fullscreen windows occupy `output_rect`.
 /// - Floating windows keep their `floating_geo` (or [`default_floating_geometry`]) and are excluded
 ///   from tiled layout calculation.
@@ -282,16 +381,29 @@ pub fn compute_workspace_layout(
     area: Rectangle<i32, Logical>,
     output_rect: Rectangle<i32, Logical>,
     specs: &[WindowLayoutSpec],
+    focused: Option<usize>,
+    offset: &mut i32,
     cfg: LayoutConfig,
 ) -> Vec<Rectangle<i32, Logical>> {
     let tiled_indices: Vec<usize> = specs
         .iter()
         .enumerate()
-        .filter(|(_, s)| !s.floating && !s.fullscreen)
+        .filter(|(_, s)| !s.floating && !s.fullscreen && !s.maximized)
         .map(|(i, _)| i)
         .collect();
 
-    let tiled_rects = compute_layout_in_area(mode, area, tiled_indices.len(), cfg);
+    let tiled_rects = if mode == LayoutMode::Scroller {
+        compute_scroller(
+            area,
+            cfg,
+            tiled_indices
+                .iter()
+                .map(|&i| (specs[i].scroll_width, focused == Some(i))),
+            offset,
+        )
+    } else {
+        compute_layout_in_area(mode, area, tiled_indices.len(), cfg)
+    };
     let mut out = vec![Rectangle::default(); specs.len()];
 
     for (&idx, rect) in tiled_indices.iter().zip(tiled_rects) {
@@ -301,10 +413,11 @@ pub fn compute_workspace_layout(
     for (idx, spec) in specs.iter().enumerate() {
         if spec.fullscreen {
             out[idx] = output_rect;
+        } else if spec.maximized {
+            out[idx] = area;
         } else if spec.floating {
-            out[idx] = spec
-                .floating_geo
-                .unwrap_or_else(|| default_floating_geometry(area));
+            let rect = spec.floating_geo.unwrap_or_else(|| default_floating_geometry(area));
+            out[idx] = fit_float(rect, area);
         }
     }
 
@@ -378,6 +491,151 @@ mod tests {
     }
 
     #[test]
+    fn scroller_tracks_focus_and_preserves_column_widths() {
+        let area = Rectangle::new((20, 30).into(), (1000, 600).into());
+        let mut specs = [WindowLayoutSpec::default(); 4];
+        specs[1].floating = true;
+        specs[2].scroll_width = Some(300);
+        let mut offset = 0;
+        let mut layout = |n, focus| {
+            compute_workspace_layout(
+                LayoutMode::Scroller,
+                area,
+                area,
+                &specs[..n],
+                Some(focus),
+                &mut offset,
+                LayoutConfig::default(),
+            )
+        };
+        let first = layout(1, 0)[0];
+        let end = layout(4, 3);
+        assert_eq!(end[0].size, first.size);
+        assert!(end[0].loc.x < area.loc.x);
+        assert_eq!(end[3].loc.x + end[3].size.w, 1012);
+        assert_eq!(end[2].size.w, 300);
+        assert_eq!(end[2].loc.x + 308, end[3].loc.x);
+        assert_eq!(layout(4, 2), end);
+        assert_eq!(layout(4, 1), end);
+        assert_eq!(layout(4, 0)[0], first);
+        layout(4, 3);
+        assert_eq!(layout(1, 0)[0], first);
+    }
+
+    #[test]
+    fn scroller_clamps_oversized_columns_and_gaps_to_tiny_viewport() {
+        let area = Rectangle::new((10, 20).into(), (3, 1).into());
+        let cfg = LayoutConfig {
+            gap_inner: i32::MAX,
+            gap_outer: i32::MAX,
+            ..Default::default()
+        };
+        let mut offset = 0;
+        let rects = compute_scroller(
+            area,
+            cfg,
+            [(None, false), (Some(900), true)].into_iter(),
+            &mut offset,
+        );
+        assert_eq!(rects[1], area);
+        assert!(!rects[0].overlaps(rects[1]));
+        assert_eq!(
+            compute_layout_in_area(LayoutMode::Scroller, area, 2, cfg)[0].loc,
+            area.loc
+        );
+    }
+
+    #[test]
+    fn tiny_zones_keep_every_window_visible() {
+        for mode in [LayoutMode::Tile, LayoutMode::CenterTile] {
+            for size in [(1, 1), (1, 12), (12, 1), (4, 3), (16, 10), (30, 50)] {
+                for count in 1..=12 {
+                    let bounds = Size::from(size);
+                    let cfg = LayoutConfig {
+                        gap_inner: i32::MAX,
+                        gap_outer: i32::MAX,
+                        ..Default::default()
+                    };
+                    let rects = compute_layout(mode, bounds, count, cfg);
+                    assert_eq!(rects.len(), count);
+                    if count <= (size.0 * size.1) as usize {
+                        assert_contained_and_disjoint(&rects, bounds);
+                    } else {
+                        assert!(rects
+                            .iter()
+                            .all(|r| Rectangle::from_size(bounds).contains_rect(*r)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn snap_tracks_compact_expanded_and_left_dock() {
+        for (x, w) in [(0, 4760), (0, 3720), (1400, 3720), (120, 681)] {
+            let area = Rect::new((x, 0).into(), (w, 2160).into());
+            let right = Snap::at(area, ((x + w - 1) as f64, 420.).into()).unwrap().rect(area);
+            assert_eq!(right.loc.x + right.size.w, x + w);
+            assert_eq!(Snap::Left.rect(area).size.w + right.size.w, w);
+            assert_eq!(Snap::at(area, ((x + 100) as f64, 0.).into()), Some(Snap::Maximize));
+            assert!(area.contains_rect(fit_float(Rect::new((-80, 99).into(), (5000, 2600).into()), area)));
+        }
+    }
+
+    #[test]
+    fn floating_window_returns_after_output_shrinks() {
+        let output = Rectangle::from_size(Size::from((800, 600)));
+        let zone = Rectangle::new((0, 24).into(), (800, 576).into());
+        let spec = WindowLayoutSpec {
+            scroll_width: None,
+            floating: true,
+            fullscreen: false,
+            maximized: false,
+            floating_geo: Some(Rectangle::new((1000, 200).into(), (900, 500).into())),
+        };
+        let rects = compute_workspace_layout(
+            LayoutMode::Tile,
+            zone,
+            output,
+            &[spec],
+            None,
+            &mut 0,
+            LayoutConfig::default(),
+        );
+        assert!(zone.contains_rect(rects[0]));
+    }
+
+    #[test]
+    fn maximize_respects_panels_and_restores_float_after_fullscreen() {
+        let output = Rectangle::from_size(Size::from((1280, 720)));
+        let zone = Rectangle::new((40, 24).into(), (1240, 696).into());
+        let saved = Rectangle::new((140, 90).into(), (640, 360).into());
+        let mut spec = WindowLayoutSpec {
+            scroll_width: None,
+            floating: true,
+            fullscreen: true,
+            maximized: true,
+            floating_geo: Some(saved),
+        };
+        let layout = |win| {
+            compute_workspace_layout(
+                LayoutMode::Tile,
+                zone,
+                output,
+                &[win],
+                None,
+                &mut 0,
+                LayoutConfig::default(),
+            )[0]
+        };
+        assert_eq!(layout(spec), output);
+        spec.fullscreen = false;
+        assert_eq!(layout(spec), zone);
+        spec.maximized = false;
+        assert_eq!(layout(spec), saved);
+    }
+
+    #[test]
     fn empty_and_single_window() {
         let size = Size::from((1600, 900));
         let cfg = LayoutConfig::default();
@@ -406,10 +664,10 @@ mod tests {
     }
 
     #[test]
-    fn all_modes_stay_disjoint_for_one_to_six_windows() {
+    fn bounded_modes_stay_disjoint_for_one_to_six_windows() {
         let size = Size::from((1920, 1080));
         let cfg = LayoutConfig::default();
-        for mode in [LayoutMode::CenterTile, LayoutMode::Tile, LayoutMode::Scroller] {
+        for mode in [LayoutMode::CenterTile, LayoutMode::Tile] {
             for count in 1..=6 {
                 let rects = compute_layout(mode, size, count, cfg);
                 assert_eq!(rects.len(), count);
@@ -428,19 +686,24 @@ mod tests {
         let specs = vec![
             WindowLayoutSpec::default(), // tiled #0
             WindowLayoutSpec {
+                scroll_width: None,
                 floating: true,
                 fullscreen: false,
+                maximized: false,
                 floating_geo: Some(custom_float),
             },
             WindowLayoutSpec {
+                scroll_width: None,
                 floating: false,
                 fullscreen: true,
+                maximized: false,
                 floating_geo: None,
             },
             WindowLayoutSpec::default(), // tiled #1
         ];
 
-        let rects = compute_workspace_layout(LayoutMode::Tile, area, output, &specs, cfg);
+        let rects =
+            compute_workspace_layout(LayoutMode::Tile, area, output, &specs, None, &mut 0, cfg);
         assert_eq!(rects.len(), 4);
         assert_eq!(rects[1], custom_float);
         assert_eq!(rects[2], output);
@@ -454,15 +717,27 @@ mod tests {
     #[test]
     fn spatial_neighbor_finds_expected_windows() {
         let rects = vec![
-            Rectangle::new(Point::from((0, 0)), Size::from((500, 500))),     // 0: top-left
-            Rectangle::new(Point::from((510, 0)), Size::from((500, 245))),   // 1: top-right
+            Rectangle::new(Point::from((0, 0)), Size::from((500, 500))), // 0: top-left
+            Rectangle::new(Point::from((510, 0)), Size::from((500, 245))), // 1: top-right
             Rectangle::new(Point::from((510, 255)), Size::from((500, 245))), // 2: bottom-right
         ];
 
-        assert_eq!(find_spatial_neighbor(&rects, 0, FocusDirection::Right), Some(1));
+        assert_eq!(
+            find_spatial_neighbor(&rects, 0, FocusDirection::Right),
+            Some(1)
+        );
         assert_eq!(find_spatial_neighbor(&rects, 0, FocusDirection::Left), None);
-        assert_eq!(find_spatial_neighbor(&rects, 1, FocusDirection::Down), Some(2));
-        assert_eq!(find_spatial_neighbor(&rects, 2, FocusDirection::Up), Some(1));
-        assert_eq!(find_spatial_neighbor(&rects, 2, FocusDirection::Left), Some(0));
+        assert_eq!(
+            find_spatial_neighbor(&rects, 1, FocusDirection::Down),
+            Some(2)
+        );
+        assert_eq!(
+            find_spatial_neighbor(&rects, 2, FocusDirection::Up),
+            Some(1)
+        );
+        assert_eq!(
+            find_spatial_neighbor(&rects, 2, FocusDirection::Left),
+            Some(0)
+        );
     }
 }

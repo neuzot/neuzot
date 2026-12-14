@@ -5,18 +5,21 @@ use smithay::{
         drm::DrmDeviceFd,
         egl::EGLDevice,
         input::{
-            AbsolutePositionEvent, ButtonState, Event, InputEvent, KeyboardKeyEvent,
-            PointerButtonEvent,
+            AbsolutePositionEvent, Axis, ButtonState, Event, InputEvent, KeyboardKeyEvent,
+            PointerAxisEvent, PointerButtonEvent,
         },
         renderer::{
             damage::OutputDamageTracker,
-            element::surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
+            element::{
+                surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
+
+            },
             gles::GlesRenderer,
             Color32F, ImportDma,
         },
         winit::{self, WinitEvent},
     },
-    desktop::{layer_map_for_output, space::render_output},
+    desktop::layer_map_for_output,
     input::pointer::{ButtonEvent, CursorImageStatus, MotionEvent},
     reexports::{
         calloop::EventLoop,
@@ -24,6 +27,7 @@ use smithay::{
         winit::platform::pump_events::PumpStatus,
     },
     utils::{DeviceFd, Point, Rectangle, Size, Transform, SERIAL_COUNTER},
+
 };
 use tracing::{info, warn};
 
@@ -40,6 +44,7 @@ use crate::{
 };
 
 pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
+    let mut adapter;
     let mut display: Display<NeuzotCompState> = Display::new()?;
     let dh = display.handle();
 
@@ -90,7 +95,11 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|dev| dev.try_get_render_node().ok().flatten());
     state.init_dmabuf(&display.handle(), dmabuf_formats, render_node);
     if let Some(dev_path) = render_node.and_then(|n| n.dev_path()) {
-        if let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&dev_path) {
+        if let Ok(file) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&dev_path)
+        {
             let drm_fd = DrmDeviceFd::new(DeviceFd::from(std::os::unix::io::OwnedFd::from(file)));
             state.init_drm_syncobj(&display.handle(), drm_fd);
         }
@@ -102,8 +111,10 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         .expect("failed to initialize keyboard");
     let pointer = state.seat.add_pointer();
 
-    let mut damage_tracker = OutputDamageTracker::from_output(&state.output);
-    let ipc_server = ipc::IpcServer::bind(ipc::default_ipc_socket_path())?;
+    // EGL window presentation flips vertically. Keep this transform local
+    // to the renderer so Wayland clients see a normal upright output.
+    let mut damage_tracker = OutputDamageTracker::new(init_phys, 1.0, Transform::Flipped180);
+    let mut ipc_server = ipc::IpcServer::bind(ipc::default_ipc_socket_path())?;
 
     if let Err(err) = xwayland::spawn_xwayland(xwayland_loop.handle(), &display.handle()) {
         warn!(%err, "Failed to start XWayland (continuing Wayland-only)");
@@ -126,9 +137,12 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let bg_color = Color32F::new(0.045, 0.055, 0.085, 1.0);
-    let mut clients = Vec::new();
+    adapter = super::clipboard_adapter::ClipboardAdapter::start(&socket_name);
 
+    let mut callbacks = super::CallbackClock::default();
+    let mut previous_wheel = None;
     loop {
+        adapter.reap();
         state.poll_settings_reload();
         ipc_server.poll(&mut state);
         let _ = xwayland_loop.dispatch(Some(Duration::ZERO), &mut state);
@@ -137,7 +151,10 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
 
         let status = winit.dispatch_new_events(|event| match event {
             WinitEvent::Resized { size, .. } => {
-                state.update_output_size(Size::from((size.w, size.h)));
+                if size.w > 0 && size.h > 0 {
+                    state.update_output_size(Size::from((size.w, size.h)));
+                    damage_tracker = OutputDamageTracker::new(size, 1.0, Transform::Flipped180);
+                }
             }
             WinitEvent::Input(event) => match event {
                 InputEvent::Keyboard { event } => {
@@ -153,6 +170,17 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                         serial,
                         time,
                         |s, modifiers, handle| {
+                    if key_state == super::KeyState::Pressed
+                        && super::ends_selection(handle.modified_sym(), modifiers)
+                    {
+                        s.primary_activity.update(false);
+                    }
+                    if s.overview && !s.locked {
+                        if handle.modified_sym() == super::Keysym::Escape {
+                            s.overview = false;
+                        }
+                        return super::FilterResult::Intercept(CompAction::Consumed);
+                    }
                             filter_key_action(
                                 s.locked,
                                 s.shortcuts_inhibited_for_focused(),
@@ -163,6 +191,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                             )
                         },
                     );
+                    state.finish_browser_binding(key_state);
                     if let Some(act) = action {
                         pending_actions.push(act);
                     }
@@ -171,7 +200,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                     state.notify_activity();
                     let size = state.output_size;
                     let pos: Point<f64, _> = event.position_transformed(size);
-                    state.pointer_location = pos;
+                    state.move_pointer_to(pos);
                     if state.update_interactive_grab() {
                         return;
                     }
@@ -217,6 +246,16 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 InputEvent::PointerAxis { event } => {
                     state.notify_activity();
+                    // X11 can deliver a wheel detent through both XI2 and legacy events.
+                    // Never coalesce continuous trackpad motion or partial detents.
+                    if duplicate_detent(
+                        &mut previous_wheel,
+                        event.time_msec(),
+                        event.amount_v120(Axis::Vertical),
+                        event.amount_v120(Axis::Horizontal),
+                    ) {
+                        return;
+                    }
                     handle_pointer_axis(&pointer, &mut state, &event);
                 }
                 _ => {}
@@ -242,10 +281,9 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         }
 
         while let Some(stream) = listener.accept()? {
-            let client = display
+            display
                 .handle()
                 .insert_client(stream, Arc::new(ClientState::default()))?;
-            clients.push(client);
         }
 
         state.remove_dead_windows();
@@ -257,10 +295,18 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             .set_cursor_visible(!matches!(state.cursor_status, CursorImageStatus::Hidden));
 
         let size = backend.window_size();
+        if size.w <= 0 || size.h <= 0 {
+            display.dispatch_clients(&mut state)?;
+            state.finish_destroyed_windows();
+            display.flush_clients()?;
+            std::thread::sleep(Duration::from_millis(16));
+            continue;
+        }
         let damage = Rectangle::from_size(size);
-        let mut submit_damage: Option<Vec<Rectangle<i32, smithay::utils::Physical>>> = None;
+        let submit_damage;
         {
             let (renderer, mut framebuffer) = backend.bind()?;
+            state.wallpaper.upload(renderer);
             if state.locked {
                 use smithay::backend::renderer::{utils::draw_render_elements, Frame, Renderer};
                 let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
@@ -285,7 +331,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                 submit_damage = Some(vec![damage]);
             } else {
                 let mut rendered_with_blur = false;
-                if state.settings.blur_enabled {
+                if !state.overview && state.settings.blur_enabled {
                     if let Some(ref mut blur) = kawase_blur {
                         match blur.render_with_layer_blur(
                             renderer,
@@ -298,6 +344,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                             size,
                             Transform::Flipped180,
                             bg_color,
+                            &state.wallpaper,
                         ) {
                             Ok(used) => rendered_with_blur = used,
                             Err(err) => warn!(%err, "Dual Kawase blur render failed"),
@@ -306,50 +353,22 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 if rendered_with_blur {
                     submit_damage = Some(vec![damage]);
-                } else if let Some(ref fx) = fx_shaders {
-                    use smithay::backend::renderer::{utils::draw_render_elements, Frame, Renderer};
-                    let fx_elements = fx.collect_window_elements(
-                        renderer,
-                        &state.space,
-                        state.focused_window(),
-                        &state.settings,
-                    );
-                    let mut frame =
-                        renderer.render(&mut framebuffer, size, Transform::Flipped180)?;
-                    frame.clear(bg_color, &[damage])?;
-                    draw_render_elements(&mut frame, 1.0, &fx_elements, &[damage])?;
-                    let _ = frame.finish()?;
-                    submit_damage = Some(vec![damage]);
-                } else if let Ok(res) = render_output::<
-                    _,
-                    smithay::desktop::space::SpaceRenderElements<
-                        GlesRenderer,
-                        WaylandSurfaceRenderElement<GlesRenderer>,
-                    >,
-                    _,
-                    _,
-                >(
-                    &state.output,
-                    renderer,
-                    &mut framebuffer,
-                    1.0,
-                    0,
-                    [&state.space],
-                    &[],
-                    &mut damage_tracker,
-                    bg_color,
-                ) {
-                    if let Some(dmg) = res.damage {
-                        if !dmg.is_empty() {
-                            submit_damage = Some(dmg.clone());
-                        }
-                    }
+                } else {
+                    let mut elements = Vec::new();
+                    super::drm::append_desktop(&mut elements, &state, renderer,
+                        &state.output, (size.w, size.h).into(), fx_shaders.as_ref());
+                    let res = damage_tracker.render_output(
+                        renderer, &mut framebuffer, 0, &elements, bg_color,
+                    )?;
+                    submit_damage = res.damage.filter(|d| !d.is_empty()).cloned();
                 }
             }
         }
 
         let elapsed = state.start_time.elapsed();
-        if state.locked {
+        let rate = state.output.current_mode().map_or(0, |mode| mode.refresh);
+        let due = callbacks.due(elapsed, submit_damage.is_some(), rate);
+        if due && state.locked {
             if let Some(ref lock_surf) = state.lock_surface {
                 smithay::desktop::utils::send_frames_surface_tree(
                     lock_surf.wl_surface(),
@@ -359,33 +378,34 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                     |_, _| Some(state.output.clone()),
                 );
             }
-        } else {
-            for win in state.space.elements() {
-                win.send_frame(
-                    &state.output,
-                    elapsed,
-                    Some(Duration::ZERO),
-                    |_, _| Some(state.output.clone()),
-                );
+        } else if due {
+            for win in state.space.elements_for_output(&state.output) {
+                win.send_frame(&state.output, elapsed, Some(Duration::ZERO), |_, _| {
+                    Some(state.output.clone())
+                });
             }
             {
                 let map = layer_map_for_output(&state.output);
                 for layer in map.layers() {
-                    layer.send_frame(
-                        &state.output,
-                        elapsed,
-                        Some(Duration::ZERO),
-                        |_, _| Some(state.output.clone()),
-                    );
+                    layer.send_frame(&state.output, elapsed, Some(Duration::ZERO), |_, _| {
+                        Some(state.output.clone())
+                    });
                 }
             }
         }
 
+        if let Some(ref dmg) = submit_damage {
+            use smithay::{utils::{Clock, Monotonic}, wayland::presentation::Refresh};
+            let mut feedback = super::take_feedback(&state, &state.output);
+            backend.submit(Some(dmg))?;
+            feedback.presented(
+                Clock::<Monotonic>::new().now(), Refresh::Unknown, 0, super::FeedbackKind::empty(),
+            );
+        }
         display.dispatch_clients(&mut state)?;
+        state.finish_destroyed_windows();
         display.flush_clients()?;
-        if let Some(dmg) = submit_damage {
-            backend.submit(Some(&dmg))?;
-        } else {
+        if submit_damage.is_none() {
             std::thread::sleep(Duration::from_millis(4));
         }
 
@@ -395,10 +415,49 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                 &mut state,
                 backend.renderer(),
                 &out,
+                fx_shaders.as_ref(),
                 size,
                 bg_color,
             );
             display.flush_clients()?;
         }
+    }
+}
+
+fn duplicate_detent(
+    previous: &mut Option<(u32, f64)>,
+    time: u32,
+    vertical: Option<f64>,
+    horizontal: Option<f64>,
+) -> bool {
+    let Some(delta) =
+        vertical.filter(|d| d.abs() == 120.0 && horizontal.unwrap_or_default() == 0.0)
+    else {
+        *previous = None;
+        return false;
+    };
+    if previous.is_some_and(|(t, d)| time.wrapping_sub(t) <= 1 && d == delta) {
+        *previous = None;
+        return true;
+    }
+    *previous = Some((time, delta));
+    false
+}
+
+#[test]
+fn one_wheel_step_per_x11_event_pair() {
+    let mut last = None;
+    for (time, value, duplicate) in [
+        (100, 120., false),
+        (100, 120., true),
+        (110, 120., false),
+        (111, -120., false),
+        (112, 60., false),
+        (112, 60., false),
+    ] {
+        assert_eq!(
+            duplicate_detent(&mut last, time, Some(value), None),
+            duplicate
+        );
     }
 }

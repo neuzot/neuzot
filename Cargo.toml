@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/neuzot-shell-common",
     "crates/neuzot-proto",
     "crates/neuzot-ui",
     "crates/neuzot-input",
@@ -12,6 +13,7 @@ members = [
     "apps/neuzot-tray",
     "apps/neuzot-lock",
     "apps/neuzot-keymap",
+    "apps/neuzot-keyhub",
     "apps/neuzot-mouse",
     "apps/neuzot-comp",
 ]
@@ -21,3 +23,6 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[patch.crates-io]
+smithay = { path = "smithay" }

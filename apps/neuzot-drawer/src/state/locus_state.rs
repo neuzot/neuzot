@@ -30,6 +30,7 @@ impl LocusScope {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryPrefix {
+    Windows,
     None,
     Spaces,    // @
     Flows,     // ~
@@ -55,55 +56,83 @@ pub enum LocusCommandId {
 pub struct LocusCommandDef {
     pub id: LocusCommandId,
     pub title: &'static str,
+    pub ko_title: &'static str,
+    pub ko_subtitle: &'static str,
     pub subtitle: &'static str,
     pub keywords: &'static str,
+}
+
+impl LocusCommandDef {
+    pub fn title(&self, lang: crate::config::UiLanguage) -> &'static str {
+        lang.pick(self.ko_title, self.title)
+    }
+
+    pub fn subtitle(&self, lang: crate::config::UiLanguage) -> &'static str {
+        lang.pick(self.ko_subtitle, self.subtitle)
+    }
 }
 
 pub const LOCUS_COMMANDS: [LocusCommandDef; 8] = [
     LocusCommandDef {
         id: LocusCommandId::CreateSpace,
+        ko_title: "새 공간 만들기…",
+        ko_subtitle: "작업 목적에 맞는 새 공간 추가",
         title: "Create New Space...",
         subtitle: "Add an intent-based workspace in neuzot-store",
         keywords: "new space create workspace",
     },
     LocusCommandDef {
         id: LocusCommandId::OpenControlCenter,
+        ko_title: "제어 센터 열기",
+        ko_subtitle: "오디오 · 네트워크 · 블루투스 · 디스플레이",
         title: "Open Control Center",
         subtitle: "Audio (PipeWire) · Network · Bluetooth · Display",
         keywords: "control center audio sound volume pipewire network wifi bluetooth display monitor",
     },
     LocusCommandDef {
         id: LocusCommandId::OpenClipboard,
+        ko_title: "클립보드 기록과 스니펫",
+        ko_subtitle: "복사한 항목과 스니펫 검색 (!)",
         title: "Clipboard History & Snippets",
         subtitle: "Search recent clipboard items and quick snippets (!)",
         keywords: "clipboard history paste copy snippet template",
     },
     LocusCommandDef {
         id: LocusCommandId::OpenShortcuts,
+        ko_title: "단축키 안내 (?)",
+        ko_subtitle: "현재 키보드 단축키 검색",
         title: "Shortcuts Guide (?)",
         subtitle: "Live shortcuts from ~/.config/neuzot/keybinds.json (?)",
         keywords: "shortcuts keys hotkeys guide mango vim 빔 단축키 가이드",
     },
     LocusCommandDef {
         id: LocusCommandId::GarbageCollect,
+        ko_title: "저장소 정리",
+        ko_subtitle: "원본 파일이 사라진 항목 삭제",
         title: "Garbage Collect Store",
         subtitle: "Remove stale objects whose backing files no longer exist",
         keywords: "gc clean store prune",
     },
     LocusCommandDef {
         id: LocusCommandId::ToggleTheme,
+        ko_title: "테마 전환",
+        ko_subtitle: "글래스 다크 · 기본 다크 · 라이트",
         title: "Toggle Theme",
         subtitle: "Cycle Liquid Glass Dark / Basic Dark / Light",
         keywords: "theme dark light appearance",
     },
     LocusCommandDef {
         id: LocusCommandId::OpenDrawer,
+        ko_title: "드로어 열기",
+        ko_subtitle: "AI · 번역 · 앱 · 터미널",
         title: "Open Side Drawer",
         subtitle: "Switch to AI · Translate · Apps · Term drawer",
         keywords: "drawer sidebar ai translate terminal",
     },
     LocusCommandDef {
         id: LocusCommandId::OpenCheatsheet,
+        ko_title: "단축키 목록 열기",
+        ko_subtitle: "키보드 단축키 모아 보기",
         title: "Show Keybinds Cheatsheet",
         subtitle: "Display MangoWC & Neuzot keyboard shortcuts",
         keywords: "keys shortcuts cheatsheet help",
@@ -127,9 +156,9 @@ fn clean_md_cell(s: &str) -> String {
 }
 
 /// Parse `~/.config/neuzot/KEYMAP.md` tables into searchable shortcut rows.
-pub fn parse_mango_guide(md: &str) -> Vec<GuideHotkey> {
+pub fn parse_mango_guide(md: &str, lang: crate::config::UiLanguage) -> Vec<GuideHotkey> {
     let mut out = Vec::new();
-    let mut category = "General".to_string();
+    let mut category = lang.pick("일반", "General").to_string();
     let mut in_code_fence = false;
     let mut table_header: Vec<String> = Vec::new();
 
@@ -185,9 +214,9 @@ pub fn parse_mango_guide(md: &str) -> Vec<GuideHotkey> {
             for pair in cells.chunks(2) {
                 if pair.len() == 2 && !pair[0].is_empty() && !pair[1].is_empty() {
                     let desc = if first_hdr == "물리 키" {
-                        format!("태그 {} 이동 (Corne 넘패드)", pair[1])
+                        format!("{} {} (Corne)", lang.pick("태그 이동", "Switch to tag"), pair[1])
                     } else {
-                        format!("레이아웃: {}", pair[1])
+                        format!("{}: {}", lang.pick("레이아웃", "Layout"), pair[1])
                     };
                     let keys = if first_hdr == "물리 키" {
                         format!("Meta + {}", pair[0])
@@ -258,25 +287,25 @@ fn format_mod_label(m: &str) -> String {
     }
 }
 
-fn infer_keybind_category(action: &str) -> &'static str {
+fn infer_keybind_category(action: &str, lang: crate::config::UiLanguage) -> &'static str {
     let a = action.trim();
     if a.starts_with("ws ") || a.starts_with("move-ws ") {
-        "Workspace"
+        lang.pick("작업 공간", "Workspace")
     } else if a.starts_with("focus") {
-        "Focus"
+        lang.pick("포커스", "Focus")
     } else if a.starts_with("toggle-") || a.starts_with("layout") || a == "close" {
-        "Window"
+        lang.pick("창", "Window")
     } else if a == "reload" || a == "quit" {
-        "System"
+        lang.pick("시스템", "System")
     } else if a.starts_with("spawn") {
-        "Apps & Commands"
+        lang.pick("앱과 명령", "Apps & Commands")
     } else {
-        "General"
+        lang.pick("일반", "General")
     }
 }
 
 /// Parse `~/.config/neuzot/keybinds.json` into searchable shortcut rows.
-pub fn parse_keybinds_json_hotkeys(raw: &str) -> Vec<GuideHotkey> {
+pub fn parse_keybinds_json_hotkeys(raw: &str, lang: crate::config::UiLanguage) -> Vec<GuideHotkey> {
     let Ok(parsed) = serde_json::from_str::<KeybindsJsonFile>(raw) else {
         return Vec::new();
     };
@@ -293,15 +322,15 @@ pub fn parse_keybinds_json_hotkeys(raw: &str) -> Vec<GuideHotkey> {
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| infer_keybind_category(&b.action))
+                .unwrap_or_else(|| infer_keybind_category(&b.action, lang))
                 .to_string();
             let desc = b
                 .desc
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| b.action.trim())
-                .to_string();
+                .map(str::to_owned)
+                .unwrap_or_else(|| crate::cheatsheet::binding_label(b.action.trim(), lang));
             GuideHotkey {
                 keys,
                 category,
@@ -311,32 +340,30 @@ pub fn parse_keybinds_json_hotkeys(raw: &str) -> Vec<GuideHotkey> {
         .collect()
 }
 
-pub fn load_mango_guide_hotkeys() -> Vec<GuideHotkey> {
-    let home = std::env::var("HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from("/home/han"));
-
-    let keybinds_json = home.join(".config/neuzot/keybinds.json");
+pub fn load_mango_guide_hotkeys(lang: crate::config::UiLanguage) -> Vec<GuideHotkey> {
+    let config = crate::paths::config_home();
+    let keybinds_json = config.join("neuzot/keybinds.json");
     if let Ok(raw) = std::fs::read_to_string(&keybinds_json) {
-        let items = parse_keybinds_json_hotkeys(&raw);
+        let items = parse_keybinds_json_hotkeys(&raw, lang);
         if !items.is_empty() {
             return items;
         }
     }
 
-    let primary = home.join(".config/neuzot/KEYMAP.md");
+    let primary = config.join("neuzot/KEYMAP.md");
     let path = if primary.exists() {
         primary
     } else {
-        home.join(".config/mango/MANGO_GUIDE.md")
+        config.join("mango/MANGO_GUIDE.md")
     };
     std::fs::read_to_string(path)
-        .map(|md| parse_mango_guide(&md))
+        .map(|md| parse_mango_guide(&md, lang))
         .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocusItem {
+    Window(crate::mango_ipc::OpenWindow),
     Space(LocusSpace),
     Flow(LocusFlow),
     ClipEntry(ClipEntry),
@@ -352,16 +379,17 @@ pub enum LocusItem {
 }
 
 impl LocusItem {
-    pub fn primary_action_label(&self) -> &'static str {
+    pub fn primary_action_label(&self, lang: crate::config::UiLanguage) -> &'static str {
         match self {
-            Self::Space(_) => "Switch Space",
-            Self::Flow(_) => "Activate Flow",
-            Self::ClipEntry(_) => "Copy",
-            Self::Snippet(_) => "Copy Snippet",
-            Self::Object(_) => "Open",
-            Self::App { .. } => "Launch",
-            Self::Command(_) => "Run",
-            Self::GuideHotkey(_) => "Copy Key",
+            Self::Window(_) => lang.pick("창 전환", "Switch window"),
+            Self::Space(_) => lang.pick("공간 전환", "Switch Space"),
+            Self::Flow(_) => lang.pick("흐름 실행", "Activate Flow"),
+            Self::ClipEntry(_) => lang.pick("복사", "Copy"),
+            Self::Snippet(_) => lang.pick("스니펫 복사", "Copy Snippet"),
+            Self::Object(_) => lang.pick("열기", "Open"),
+            Self::App { .. } => lang.pick("실행", "Launch"),
+            Self::Command(_) => lang.pick("실행", "Run"),
+            Self::GuideHotkey(_) => lang.pick("단축키 복사", "Copy Key"),
         }
     }
 }
@@ -401,13 +429,14 @@ pub enum ActionPanelMode {
         selected: usize,
     },
     CreateSpace {
-        name: rice_input::InputBuffer,
-        intent: rice_input::InputBuffer,
+        name: Box<rice_input::InputBuffer>,
+        intent: Box<rice_input::InputBuffer>,
         focus_intent: bool,
     },
 }
 
 pub struct LocusState {
+    pub windows: Vec<crate::mango_ipc::OpenWindow>,
     pub is_open: bool,
     pub input: rice_input::InputBuffer,
     pub scope: LocusScope,
@@ -436,6 +465,7 @@ impl Default for LocusState {
 impl LocusState {
     pub fn new() -> Self {
         Self {
+            windows: Vec::new(),
             is_open: false,
             input: rice_input::InputBuffer::new(),
             scope: LocusScope::All,
@@ -481,7 +511,9 @@ impl LocusState {
 
     pub fn parse_query<'a>(&self, raw: &'a str) -> (QueryPrefix, &'a str) {
         let trimmed = raw.trim_start();
-        if let Some(rest) = trimmed.strip_prefix('@') {
+        if let Some(rest) = trimmed.strip_prefix('=') {
+            (QueryPrefix::Windows, rest.trim())
+        } else if let Some(rest) = trimmed.strip_prefix('@') {
             (QueryPrefix::Spaces, rest.trim())
         } else if let Some(rest) = trimmed.strip_prefix('~') {
             (QueryPrefix::Flows, rest.trim())
@@ -500,6 +532,7 @@ impl LocusState {
 
     pub fn build_rows(
         &self,
+        lang: crate::config::UiLanguage,
         ime_preedit: &str,
         all_apps: &[AppEntry],
         frecency: &HashMap<AppId, FrecencyEntry>,
@@ -512,6 +545,28 @@ impl LocusState {
         let (prefix, term) = self.parse_query(&full_query);
         let term_lower = term.to_ascii_lowercase();
         let mut rows = Vec::new();
+
+        let windows_only = prefix == QueryPrefix::Windows;
+        if windows_only || (prefix == QueryPrefix::None && !term_lower.is_empty()
+            && matches!(self.scope, LocusScope::All)) {
+            let matches = self.windows.iter().filter(|w| {
+                term_lower.is_empty() || w.title.to_ascii_lowercase().contains(&term_lower)
+                    || w.app_id.to_ascii_lowercase().contains(&term_lower)
+                    || format!("t{}", w.workspace) == term_lower
+            });
+            for w in matches.take(if windows_only { usize::MAX } else { 4 }) {
+                if rows.is_empty() {
+                    rows.push(LocusRow::Section(lang.pick("열린 창", "Windows").into()));
+                }
+                rows.push(LocusRow::Item(LocusItem::Window(w.clone())));
+            }
+            if windows_only {
+                if rows.is_empty() {
+                    rows.push(LocusRow::Section(lang.pick("일치하는 창이 없습니다", "No matching windows").into()));
+                }
+                return rows;
+            }
+        }
 
         // 1. SPACES section
         if matches!(prefix, QueryPrefix::None | QueryPrefix::Spaces) {
@@ -531,7 +586,7 @@ impl LocusState {
             matched_spaces.sort_by_key(|sp| !sp.name.eq_ignore_ascii_case(&self.active_space));
             let cap = if prefix == QueryPrefix::Spaces { 12 } else { 3 };
             if !matched_spaces.is_empty() {
-                rows.push(LocusRow::Section("Spaces".to_string()));
+                rows.push(LocusRow::Section(lang.pick("공간", "Spaces").to_string()));
                 for sp in matched_spaces.into_iter().take(cap) {
                     rows.push(LocusRow::Item(LocusItem::Space(sp.clone())));
                 }
@@ -555,7 +610,7 @@ impl LocusState {
                 .collect();
             let cap = if prefix == QueryPrefix::Flows { 12 } else { 3 };
             if !matched_flows.is_empty() {
-                rows.push(LocusRow::Section("Flows".to_string()));
+                rows.push(LocusRow::Section(lang.pick("흐름", "Flows").to_string()));
                 for f in matched_flows.into_iter().take(cap) {
                     rows.push(LocusRow::Item(LocusItem::Flow(f.clone())));
                 }
@@ -574,7 +629,7 @@ impl LocusState {
                 })
                 .collect();
             if prefix == QueryPrefix::Clipboard && !matched_clips.is_empty() {
-                rows.push(LocusRow::Section("Clipboard History".to_string()));
+                rows.push(LocusRow::Section(lang.pick("클립보드 기록", "Clipboard History").to_string()));
                 for c in matched_clips.into_iter().take(12) {
                     rows.push(LocusRow::Item(LocusItem::ClipEntry(c.clone())));
                 }
@@ -591,7 +646,7 @@ impl LocusState {
                 })
                 .collect();
             if !matched_snips.is_empty() {
-                rows.push(LocusRow::Section("Snippets".to_string()));
+                rows.push(LocusRow::Section(lang.pick("스니펫", "Snippets").to_string()));
                 for sn in matched_snips.into_iter().take(8) {
                     rows.push(LocusRow::Item(LocusItem::Snippet(sn.clone())));
                 }
@@ -604,10 +659,10 @@ impl LocusState {
                 .objects
                 .iter()
                 .filter(|obj| {
-                    if let Some(sp) = self.scope.filter_space(&self.active_space) {
-                        if !obj.spaces.iter().any(|s| s.eq_ignore_ascii_case(sp)) {
-                            return false;
-                        }
+                    if let Some(sp) = self.scope.filter_space(&self.active_space)
+                        && !obj.spaces.iter().any(|s| s.eq_ignore_ascii_case(sp))
+                    {
+                        return false;
                     }
                     if prefix == QueryPrefix::Tag {
                         if term_lower.is_empty() {
@@ -641,9 +696,9 @@ impl LocusState {
                         LocusScope::Space(name) => name.clone(),
                     }
                 } else if prefix == QueryPrefix::Tag {
-                    "Tagged Objects".to_string()
+                    lang.pick("태그가 있는 항목", "Tagged Objects").to_string()
                 } else {
-                    "Objects".to_string()
+                    lang.pick("항목", "Objects").to_string()
                 };
                 rows.push(LocusRow::Section(header));
                 let cap = if term_lower.is_empty() { 6 } else { 12 };
@@ -676,9 +731,9 @@ impl LocusState {
             let cap = if term_lower.is_empty() { 4 } else { 8 };
             if !apps.is_empty() {
                 rows.push(LocusRow::Section(if term_lower.is_empty() {
-                    "Suggestions".to_string()
+                    lang.pick("추천", "Suggestions").to_string()
                 } else {
-                    "Applications".to_string()
+                    lang.pick("앱", "Applications").to_string()
                 }));
                 for (app_idx, app, _) in apps.into_iter().take(cap) {
                     let subtitle = if !app.comment.is_empty() {
@@ -686,7 +741,7 @@ impl LocusState {
                     } else if !app.generic_name.is_empty() {
                         app.generic_name.clone()
                     } else {
-                        "Application".to_string()
+                        lang.pick("앱", "Application").to_string()
                     };
                     rows.push(LocusRow::Item(LocusItem::App {
                         app_idx,
@@ -705,19 +760,22 @@ impl LocusState {
                     if prefix == QueryPrefix::Commands {
                         term_lower.is_empty()
                             || c.title.to_ascii_lowercase().contains(&term_lower)
+                            || c.ko_title.contains(&term_lower)
                             || c.subtitle.to_ascii_lowercase().contains(&term_lower)
+                            || c.ko_subtitle.contains(&term_lower)
                             || c.keywords.contains(&term_lower)
                     } else if term_lower.is_empty() {
                         // Show Create Space on empty query as a subtle discovery affordance
                         c.id == LocusCommandId::CreateSpace
                     } else {
                         c.title.to_ascii_lowercase().contains(&term_lower)
+                            || c.ko_title.contains(&term_lower)
                             || c.keywords.contains(&term_lower)
                     }
                 })
                 .collect();
             if !cmds.is_empty() {
-                rows.push(LocusRow::Section("Commands".to_string()));
+                rows.push(LocusRow::Section(lang.pick("명령", "Commands").to_string()));
                 for c in cmds {
                     rows.push(LocusRow::Item(LocusItem::Command(c.id)));
                 }
@@ -725,7 +783,8 @@ impl LocusState {
         }
 
         // 5. SHORTCUTS GUIDE section (`?` prefix loads live from ~/.config/neuzot/KEYMAP.md)
-        if prefix == QueryPrefix::Shortcuts || (!term_lower.is_empty() && prefix == QueryPrefix::None)
+        if prefix == QueryPrefix::Shortcuts
+            || (!term_lower.is_empty() && prefix == QueryPrefix::None)
         {
             let matched: Vec<&GuideHotkey> = self
                 .guide_hotkeys
@@ -754,7 +813,7 @@ impl LocusState {
                         rows.push(LocusRow::Item(LocusItem::GuideHotkey(hk.clone())));
                     }
                 } else {
-                    rows.push(LocusRow::Section("Shortcuts".to_string()));
+                    rows.push(LocusRow::Section(lang.pick("단축키", "Shortcuts").to_string()));
                     for hk in matched.into_iter().take(6) {
                         rows.push(LocusRow::Item(LocusItem::GuideHotkey(hk.clone())));
                     }
@@ -793,82 +852,94 @@ impl LocusState {
         self.selected = next;
     }
 
-    pub fn actions_for_item(item: &LocusItem) -> Vec<LocusActionEntry> {
+    pub fn copy_action(item: &LocusItem) -> Option<LocusActionId> {
+        Self::actions_for_item(item, crate::config::UiLanguage::Ko)
+            .into_iter()
+            .map(|action| action.id)
+            .find(|id| matches!(id, LocusActionId::CopyPath | LocusActionId::CopyExec))
+    }
+
+    pub fn actions_for_item(item: &LocusItem, lang: crate::config::UiLanguage) -> Vec<LocusActionEntry> {
         match item {
             LocusItem::Object(_) => vec![
                 LocusActionEntry {
                     id: LocusActionId::Primary,
-                    label: "Open Object",
+                    label: lang.pick("항목 열기", "Open Object"),
                     shortcut: "↵",
                 },
                 LocusActionEntry {
                     id: LocusActionId::MirrorToSpace,
-                    label: "Mirror to Space...",
+                    label: lang.pick("다른 공간에 표시…", "Mirror to Space..."),
                     shortcut: "^M",
                 },
                 LocusActionEntry {
                     id: LocusActionId::CopyPath,
-                    label: "Copy Backing Path",
+                    label: lang.pick("원본 경로 복사", "Copy Backing Path"),
                     shortcut: "^⇧C",
                 },
                 LocusActionEntry {
                     id: LocusActionId::OpenInTerminal,
-                    label: "Open Parent in Terminal",
+                    label: lang.pick("상위 폴더를 터미널에서 열기", "Open Parent in Terminal"),
                     shortcut: "^T",
                 },
             ],
             LocusItem::Space(_) => vec![
                 LocusActionEntry {
                     id: LocusActionId::Primary,
-                    label: "Switch Active Space",
+                    label: lang.pick("공간 전환", "Switch Active Space"),
                     shortcut: "↵",
                 },
                 LocusActionEntry {
                     id: LocusActionId::BrowseSpace,
-                    label: "Browse Objects in Space",
+                    label: lang.pick("공간 내 항목 보기", "Browse Objects in Space"),
                     shortcut: "Tab",
                 },
                 LocusActionEntry {
                     id: LocusActionId::CreateSpace,
-                    label: "Create New Space...",
+                    label: lang.pick("새 공간 만들기…", "Create New Space..."),
                     shortcut: "^N",
                 },
             ],
+            LocusItem::Window(_) => vec![LocusActionEntry {
+                id: LocusActionId::Primary,
+                label: lang.pick("창 전환", "Switch window"),
+                shortcut: "↵",
+            }],
             LocusItem::Flow(_) => vec![LocusActionEntry {
                 id: LocusActionId::Primary,
-                label: "Activate Flow (Space + Commands)",
+                label: lang.pick("흐름 실행 (공간 + 명령)", "Activate Flow (Space + Commands)"),
                 shortcut: "↵",
             }],
             LocusItem::ClipEntry(_) => vec![LocusActionEntry {
                 id: LocusActionId::Primary,
-                label: "Copy to Clipboard",
+                label: lang.pick("클립보드에 복사", "Copy to Clipboard"),
                 shortcut: "↵",
             }],
             LocusItem::Snippet(_) => vec![LocusActionEntry {
                 id: LocusActionId::Primary,
-                label: "Copy Snippet to Clipboard",
+                label: lang.pick("스니펫 복사", "Copy Snippet to Clipboard"),
                 shortcut: "↵",
             }],
             LocusItem::App { .. } => vec![
                 LocusActionEntry {
                     id: LocusActionId::Primary,
-                    label: "Launch Application",
+                    label: lang.pick("앱 실행", "Launch Application"),
                     shortcut: "↵",
                 },
                 LocusActionEntry {
                     id: LocusActionId::CopyExec,
-                    label: "Copy Exec Command",
+                    label: lang.pick("실행 명령 복사", "Copy Exec Command"),
                     shortcut: "^⇧C",
                 },
             ],
             LocusItem::Command(_) => vec![LocusActionEntry {
                 id: LocusActionId::Primary,
-                label: "Run Command",
+                label: lang.pick("명령 실행", "Run Command"),
                 shortcut: "↵",
             }],
             LocusItem::GuideHotkey(_) => vec![LocusActionEntry {
                 id: LocusActionId::Primary,
-                label: "Copy Shortcut",
+                label: lang.pick("단축키 복사", "Copy Shortcut"),
                 shortcut: "↵",
             }],
         }
@@ -879,8 +950,8 @@ impl LocusState {
         name.text = prefill_name.trim().to_string();
         name.cursor = name.text.len();
         self.action_panel = ActionPanelMode::CreateSpace {
-            name,
-            intent: rice_input::InputBuffer::new(),
+            name: Box::new(name),
+            intent: Box::default(),
             focus_intent: false,
         };
     }
@@ -925,6 +996,16 @@ pub fn command_def(id: LocusCommandId) -> &'static LocusCommandDef {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copy_shortcut_never_activates_flows() {
+        let flow = LocusItem::Flow(serde_json::from_str(
+            r#"{"name":"demo","space_name":"test","commands":["example"]}"#,
+        ).unwrap());
+        assert_eq!(LocusState::copy_action(&flow), None);
+        let app = LocusItem::App { app_idx: 1, name: "a".into(), subtitle: String::new() };
+        assert_eq!(LocusState::copy_action(&app), Some(LocusActionId::CopyExec));
+    }
+
     use super::*;
     use std::collections::HashMap;
 
@@ -979,20 +1060,53 @@ mod tests {
     }
 
     #[test]
+    fn window_search_preserves_duplicate_titles_and_isolates_prefix() {
+        let mut st = sample_state();
+        for id in 1..=6 {
+            st.windows.push(crate::mango_ipc::OpenWindow {
+                id, app_id: "Firefox".into(), title: "Dev".into(),
+                workspace: id as usize, is_visible: id == 1,
+                ..Default::default()
+            });
+        }
+        for (query, count) in [("firefox", 4), ("= DEV", 6), ("=T2", 1), ("=missing", 0)] {
+            st.input.text = query.into();
+            st.input.cursor = query.len();
+            let rows = st.build_rows(crate::config::UiLanguage::Ko, "", &[], &HashMap::new());
+            let items = LocusState::selectable_items(&rows);
+            let ids: Vec<_> = items.iter().filter_map(|(_, item)| match item {
+                LocusItem::Window(w) => Some(w.id),
+                _ => None,
+            }).collect();
+            assert_eq!(ids.len(), count);
+            if query.starts_with('=') { assert_eq!(ids.len(), items.len()); }
+            if query == "=T2" { assert_eq!(ids, vec![2]); }
+        }
+    }
+
+    #[test]
     fn empty_query_shows_active_space_first_and_objects() {
         let st = sample_state();
-        let rows = st.build_rows("", &[], &HashMap::new());
+        let rows = st.build_rows(crate::config::UiLanguage::Ko, "", &[], &HashMap::new());
         let items = LocusState::selectable_items(&rows);
         assert!(matches!(items[0].1, LocusItem::Space(sp) if sp.name == "Dev"));
-        assert!(items.iter().any(|(_, it)| matches!(it, LocusItem::Object(o) if o.id == 10)));
-        assert!(items.iter().any(|(_, it)| matches!(it, LocusItem::Command(LocusCommandId::CreateSpace))));
+        assert!(
+            items
+                .iter()
+                .any(|(_, it)| matches!(it, LocusItem::Object(o) if o.id == 10))
+        );
+        assert!(
+            items
+                .iter()
+                .any(|(_, it)| matches!(it, LocusItem::Command(LocusCommandId::CreateSpace)))
+        );
     }
 
     #[test]
     fn space_scope_filters_objects() {
         let mut st = sample_state();
         st.scope = LocusScope::ActiveSpace; // "Dev"
-        let rows = st.build_rows("", &[], &HashMap::new());
+        let rows = st.build_rows(crate::config::UiLanguage::Ko, "", &[], &HashMap::new());
         let objs: Vec<i64> = LocusState::selectable_items(&rows)
             .into_iter()
             .filter_map(|(_, it)| match it {
@@ -1007,7 +1121,7 @@ mod tests {
     fn tag_prefix_filters_by_tag_only() {
         let mut st = sample_state();
         st.input.text = "#fin".to_string();
-        let rows = st.build_rows("", &[], &HashMap::new());
+        let rows = st.build_rows(crate::config::UiLanguage::Ko, "", &[], &HashMap::new());
         let items = LocusState::selectable_items(&rows);
         assert_eq!(items.len(), 1);
         assert!(matches!(items[0].1, LocusItem::Object(o) if o.id == 11));
@@ -1042,13 +1156,17 @@ mod tests {
             { "mods": ["super", "shift"], "key": "1", "action": "move-ws 1" }
           ]
         }"#;
-        let items = parse_keybinds_json_hotkeys(raw);
+        let items = parse_keybinds_json_hotkeys(raw, crate::config::UiLanguage::En);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].keys, "Super + Space");
         assert_eq!(items[0].category, "Apps");
         assert_eq!(items[0].desc, "Omni-Locus 토글");
         assert_eq!(items[1].keys, "Super + Shift + 1");
         assert_eq!(items[1].category, "Workspace");
-        assert_eq!(items[1].desc, "move-ws 1");
+        assert_eq!(items[1].desc, "Move window to workspace 1");
+        let ko = parse_keybinds_json_hotkeys(raw, crate::config::UiLanguage::Ko);
+        assert_eq!(ko[0].desc, items[0].desc);
+        assert_eq!(ko[1].keys, items[1].keys);
+        assert_eq!(ko[1].desc, "창 이동 · 작업 공간 1");
     }
 }

@@ -7,9 +7,7 @@ use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::execute;
 use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
-use crossterm::terminal::{
-    self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen,
-};
+use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 
 use crate::backend::PickerMode;
 use crate::store_client::{StoreClient, StoreObjectInfo};
@@ -162,8 +160,8 @@ impl PickerState {
                 }
             }
         }
-        dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-        files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        dirs.sort_by_key(|a| a.name.to_lowercase());
+        files.sort_by_key(|a| a.name.to_lowercase());
         self.entries.extend(dirs);
         self.entries.extend(files);
         self.refilter();
@@ -183,7 +181,9 @@ impl PickerState {
     }
 
     fn selected_entry(&self) -> Option<&Entry> {
-        self.filtered.get(self.cursor).and_then(|&i| self.entries.get(i))
+        self.filtered
+            .get(self.cursor)
+            .and_then(|&i| self.entries.get(i))
     }
 
     fn selected_object(&self) -> Option<&StoreObjectInfo> {
@@ -247,10 +247,10 @@ pub fn run_picker(args: PickerCliArgs) -> io::Result<bool> {
 fn run_loop(stdout: &mut io::Stdout, st: &mut PickerState) -> io::Result<Option<Vec<PathBuf>>> {
     loop {
         render(stdout, st)?;
-        if let Event::Key(key) = event::read()? {
-            if let Some(done) = handle_key(st, key) {
-                return Ok(done);
-            }
+        if let Event::Key(key) = event::read()?
+            && let Some(done) = handle_key(st, key)
+        {
+            return Ok(done);
         }
     }
 }
@@ -305,8 +305,7 @@ fn handle_objects_key(
         }
         KeyCode::Left => {
             if !st.spaces.is_empty() {
-                st.active_space_idx =
-                    (st.active_space_idx + st.spaces.len() - 1) % st.spaces.len();
+                st.active_space_idx = (st.active_space_idx + st.spaces.len() - 1) % st.spaces.len();
                 st.reload_objects();
             }
         }
@@ -500,7 +499,11 @@ fn render(stdout: &mut io::Stdout, st: &mut PickerState) -> io::Result<()> {
     let cols = cols as usize;
     let rows = rows as usize;
     let header_lines = 3usize;
-    let footer_lines = if st.args.mode == PickerMode::Save { 3 } else { 2 };
+    let footer_lines = if st.args.mode == PickerMode::Save {
+        3
+    } else {
+        2
+    };
     let list_height = rows.saturating_sub(header_lines + footer_lines).max(1);
 
     if st.cursor < st.scroll {
@@ -509,21 +512,34 @@ fn render(stdout: &mut io::Stdout, st: &mut PickerState) -> io::Result<()> {
         st.scroll = st.cursor + 1 - list_height;
     }
 
-    let ice = Color::Rgb { r: 120, g: 190, b: 255 };
-    let muted = Color::Rgb { r: 130, g: 145, b: 165 };
-    let accent = Color::Rgb { r: 170, g: 225, b: 255 };
+    let ice = Color::Rgb {
+        r: 120,
+        g: 190,
+        b: 255,
+    };
+    let muted = Color::Rgb {
+        r: 130,
+        g: 145,
+        b: 165,
+    };
+    let accent = Color::Rgb {
+        r: 170,
+        g: 225,
+        b: 255,
+    };
 
     execute!(stdout, MoveTo(0, 0), Clear(ClearType::All))?;
 
+    let lang = neuzot_ui::UiLanguage::current();
     let mode_tag = match (st.view, st.args.mode) {
-        (ViewMode::Objects, _) => "NEUZOT OBJECTS · No-FS",
-        (ViewMode::Files, PickerMode::Open) if st.args.multiple => "POSIX FILES (MULTI)",
-        (ViewMode::Files, PickerMode::Open) => "POSIX FILES",
-        (_, PickerMode::Save) => "SAVE FILE (AUTO-INDEX)",
-        (_, PickerMode::Directory) => "SELECT DIR",
+        (ViewMode::Objects, _) => lang.pick("느좃 객체 · No-FS", "NEUZOT OBJECTS · No-FS"),
+        (ViewMode::Files, PickerMode::Open) if st.args.multiple => lang.pick("POSIX 파일 (다중 선택)", "POSIX FILES (MULTI)"),
+        (ViewMode::Files, PickerMode::Open) => lang.pick("POSIX 파일", "POSIX FILES"),
+        (_, PickerMode::Save) => lang.pick("파일 저장 (자동 색인)", "SAVE FILE (AUTO-INDEX)"),
+        (_, PickerMode::Directory) => lang.pick("폴더 선택", "SELECT DIR"),
     };
     let title = if st.args.title.is_empty() {
-        "Neuzot 0S Picker"
+        lang.pick("느좃 선택기", "Neuzot 0S Picker")
     } else {
         &st.args.title
     };
@@ -533,6 +549,7 @@ fn render(stdout: &mut io::Stdout, st: &mut PickerState) -> io::Result<()> {
             .iter()
             .enumerate()
             .map(|(i, name)| {
+                let name = if i == 0 { lang.pick("전체", "All") } else { name };
                 if i == st.active_space_idx {
                     format!("[{name}]")
                 } else {
@@ -556,7 +573,7 @@ fn render(stdout: &mut io::Stdout, st: &mut PickerState) -> io::Result<()> {
         Print(truncate(&format!("  {subtitle}"), cols)),
         MoveTo(0, 2),
         SetForegroundColor(accent),
-        Print(truncate(&format!("  Search > {}", st.query), cols)),
+        Print(truncate(&format!("  {} > {}", lang.pick("검색", "Search"), st.query), cols)),
         ResetColor
     )?;
 
@@ -601,7 +618,11 @@ fn render(stdout: &mut io::Stdout, st: &mut PickerState) -> io::Result<()> {
             };
             let entry = &st.entries[entry_idx];
             let is_cur = idx == st.cursor && !st.editing_save_name;
-            let mark_str = if st.marked.contains(&entry.path) { "*" } else { " " };
+            let mark_str = if st.marked.contains(&entry.path) {
+                "*"
+            } else {
+                " "
+            };
             let prefix = if is_cur { ">" } else { " " };
             let icon = if entry.is_dir { "/" } else { "" };
             let line = format!(" {prefix}{mark_str} {}{icon}", entry.name);
@@ -629,28 +650,35 @@ fn render(stdout: &mut io::Stdout, st: &mut PickerState) -> io::Result<()> {
 
     let footer_y = (rows.saturating_sub(footer_lines)) as u16;
     if st.args.mode == PickerMode::Save {
-        let focus_hint = if st.editing_save_name { "[TYPING]" } else { "[Tab to edit]" };
+        let focus_hint = if st.editing_save_name {
+            lang.pick("[입력 중]", "[TYPING]")
+        } else {
+            lang.pick("[Tab으로 편집]", "[Tab to edit]")
+        };
         execute!(
             stdout,
             MoveTo(0, footer_y),
             SetForegroundColor(if st.editing_save_name { ice } else { muted }),
-            Print(truncate(&format!("  Save as {focus_hint}: {}_", st.save_name), cols)),
+            Print(truncate(
+                &format!("  {} {focus_hint}: {}_", lang.pick("다른 이름으로 저장", "Save as"), st.save_name),
+                cols
+            )),
             ResetColor
         )?;
     }
 
     let help = match (st.view, st.args.mode) {
         (ViewMode::Objects, _) => {
-            "  Enter: open | Left/Right: switch Space | Ctrl+F: POSIX folders | Esc: cancel"
+            lang.pick("  Enter 열기 | ←/→ 공간 전환 | Ctrl+F POSIX 폴더 | Esc 취소", "  Enter: open | Left/Right: switch Space | Ctrl+F: POSIX folders | Esc: cancel")
         }
         (ViewMode::Files, PickerMode::Open) => {
-            "  Enter: open/select | Left/BS: up | Ctrl+F: No-FS Objects | Ctrl+.: hidden | Esc: cancel"
+            lang.pick("  Enter 열기 | ←/BS 상위 | Ctrl+F 객체 | Ctrl+. 숨김 | Esc 취소", "  Enter: open/select | Left/BS: up | Ctrl+F: No-FS Objects | Ctrl+.: hidden | Esc: cancel")
         }
         (_, PickerMode::Save) => {
-            "  Tab: toggle list/filename | Enter/Ctrl+S: save (+auto-index) | Esc: cancel"
+            lang.pick("  Tab 목록/파일명 전환 | Enter/Ctrl+S 저장 (자동 색인) | Esc 취소", "  Tab: toggle list/filename | Enter/Ctrl+S: save (+auto-index) | Esc: cancel")
         }
         (_, PickerMode::Directory) => {
-            "  Enter: enter dir | Ctrl+S: select current dir | Esc: cancel"
+            lang.pick("  Enter 폴더 열기 | Ctrl+S 현재 폴더 선택 | Esc 취소", "  Enter: enter dir | Ctrl+S: select current dir | Esc: cancel")
         }
     };
     let help_y = (rows.saturating_sub(1)) as u16;
@@ -702,7 +730,10 @@ pub fn parse_picker_args(args: &[String]) -> Result<PickerCliArgs, String> {
             }
             "--default-name" => {
                 i += 1;
-                default_name = args.get(i).ok_or("--default-name requires a value")?.clone();
+                default_name = args
+                    .get(i)
+                    .ok_or("--default-name requires a value")?
+                    .clone();
             }
             other => return Err(format!("unknown picker arg: {other}")),
         }
@@ -734,10 +765,14 @@ mod tests {
     #[test]
     fn parses_cli_flags() {
         let raw: Vec<String> = vec![
-            "--mode", "save",
-            "--start-dir", "/tmp",
-            "--out", "/tmp/out.txt",
-            "--default-name", "hello.rs",
+            "--mode",
+            "save",
+            "--start-dir",
+            "/tmp",
+            "--out",
+            "/tmp/out.txt",
+            "--default-name",
+            "hello.rs",
         ]
         .into_iter()
         .map(String::from)

@@ -6,7 +6,7 @@ use tiny_skia::{
     Pixmap, PixmapPaint, Point, SpreadMode, Stroke, Transform,
 };
 
-use crate::actions::{SlotAction, slots_for_category};
+use crate::actions::{SlotAction, slots_in};
 use crate::context::AppCategory;
 use crate::math::{
     CORE, GUI_SIZE, R_CARD, R_DIAG, R_INNER, R_SYMBOL, is_cardinal, slot_center_deg, slot_span_deg,
@@ -18,6 +18,8 @@ use crate::theme::{
 };
 
 pub struct DialRenderer {
+    pub(crate) language: neuzot_ui::UiLanguage,
+    backgrounds: [Option<Pixmap>; 9],
     font_system: FontSystem,
     swash_cache: SwashCache,
 }
@@ -31,6 +33,8 @@ impl Default for DialRenderer {
 impl DialRenderer {
     pub fn new() -> Self {
         Self {
+            language: neuzot_ui::UiLanguage::current(),
+            backgrounds: Default::default(),
             font_system: FontSystem::new(),
             swash_cache: SwashCache::new(),
         }
@@ -43,11 +47,25 @@ impl DialRenderer {
         slots: &[SlotAction; 8],
         app_icon: Option<&Pixmap>,
     ) -> Pixmap {
-        let mut pixmap = Pixmap::new(GUI_SIZE, GUI_SIZE).expect("valid 380x380 pixmap");
+        let pixmap = self.backgrounds[slot_to_frame_idx(active_idx)]
+            .get_or_insert_with(|| {
+                let mut bg = Pixmap::new(GUI_SIZE, GUI_SIZE).unwrap();
+                draw_dial_bg(&mut bg, active_idx);
+                draw_core_frame(&mut bg);
+                bg
+            })
+            .clone();
+        self.foreground(active_idx, context_title, slots, app_icon, pixmap)
+    }
 
-        draw_dial_bg(&mut pixmap, active_idx);
-        draw_core_frame(&mut pixmap);
-
+    pub(crate) fn foreground(
+        &mut self,
+        active_idx: i32,
+        context_title: &str,
+        slots: &[SlotAction; 8],
+        app_icon: Option<&Pixmap>,
+        mut pixmap: Pixmap,
+    ) -> Pixmap {
         for (idx, slot) in slots.iter().enumerate() {
             let rad = ((idx as f32) * 45.0 - 90.0).to_radians();
             let ix = CORE + R_SYMBOL * rad.cos();
@@ -194,7 +212,7 @@ impl DialRenderer {
 
         self.draw_text(
             pixmap,
-            "취소",
+            self.language.pick("취소", "Cancel"),
             cx - 7.0,
             cy + 21.0,
             40.0,
@@ -289,7 +307,7 @@ const FRAME_BYTES: usize = (GUI_SIZE * GUI_SIZE * 4) as usize;
 const MAX_CACHED_CONTEXTS: usize = 16;
 
 #[inline]
-fn slot_to_frame_idx(active_idx: i32) -> usize {
+pub(crate) fn slot_to_frame_idx(active_idx: i32) -> usize {
     if (0..8).contains(&active_idx) {
         (active_idx as usize) + 1
     } else {
@@ -297,7 +315,7 @@ fn slot_to_frame_idx(active_idx: i32) -> usize {
     }
 }
 
-/// Pre-rendered ARGB8888 buffers for all 9 dial states (`-1` idle + `0..=7` slots)
+/// Lazily cached ARGB8888 buffers for all 9 dial states (`-1` idle + `0..=7` slots)
 /// keyed by `(category, app_id, display_title)` so hover sweeps are pure `memcpy`.
 pub struct PreBufferCache {
     entries: HashMap<String, [Vec<u8>; 9]>,
@@ -324,20 +342,22 @@ impl PreBufferCache {
         self.entries.is_empty()
     }
 
-    fn make_key(app_id: &str, title: &str, category: AppCategory) -> String {
-        format!("{category:?}:{app_id}:{title}")
+    fn make_key(app_id: &str, title: &str, category: AppCategory, language: neuzot_ui::UiLanguage) -> String {
+        format!("{language:?}:{category:?}:{app_id}:{title}")
     }
 
     /// Pre-warm common contexts at daemon startup so the very first right-click is instant.
     pub fn warm_defaults(&mut self, renderer: &mut DialRenderer) {
         for &(app_id, title, cat) in &[
-            ("", "바탕화면", AppCategory::Desktop),
-            ("", "일반 앱", AppCategory::General),
+            ("", renderer.language.pick("바탕화면", "Desktop"), AppCategory::Desktop),
+            ("", renderer.language.pick("일반 앱", "App"), AppCategory::General),
             ("chromium", "Chrome", AppCategory::Browser),
             ("firefox", "Firefox", AppCategory::Browser),
             ("brave-browser", "Brave", AppCategory::Browser),
         ] {
-            let _ = self.frame_for(renderer, app_id, title, cat, None, -1);
+            for idx in (if app_id.is_empty() { -1 } else { 0 })..8 {
+                let _ = self.frame_for(renderer, app_id, title, cat, None, idx);
+            }
         }
     }
 
@@ -350,23 +370,18 @@ impl PreBufferCache {
         app_icon: Option<&Pixmap>,
         active_idx: i32,
     ) -> &[u8] {
-        let key = Self::make_key(app_id, title, category);
-        if !self.entries.contains_key(&key) {
-            if self.entries.len() >= MAX_CACHED_CONTEXTS {
-                self.entries.clear();
-            }
-            let slots = slots_for_category(category);
-            let frames: [Vec<u8>; 9] = std::array::from_fn(|i| {
-                let idx = if i == 0 { -1 } else { (i - 1) as i32 };
-                let pixmap = renderer.render_dial(idx, title, &slots, app_icon);
-                let mut buf = vec![0u8; FRAME_BYTES];
-                pixmap_to_argb8888(&pixmap, &mut buf);
-                buf
-            });
-            self.entries.insert(key.clone(), frames);
+        let key = Self::make_key(app_id, title, category, renderer.language);
+        if self.entries.len() >= MAX_CACHED_CONTEXTS && !self.entries.contains_key(&key) {
+            self.entries.clear();
         }
-        let frames = self.entries.get(&key).expect("just inserted");
-        &frames[slot_to_frame_idx(active_idx)]
+        let frame = &mut self.entries.entry(key).or_default()[slot_to_frame_idx(active_idx)];
+        if frame.is_empty() {
+            let slots = slots_in(category, renderer.language);
+            let pixmap = renderer.render_dial(active_idx, title, &slots, app_icon);
+            frame.resize(FRAME_BYTES, 0);
+            pixmap_to_argb8888(&pixmap, frame);
+        }
+        frame
     }
 }
 
@@ -689,7 +704,20 @@ mod tests {
     }
 
     #[test]
-    fn prebuffer_cache_renders_all_nine_states_and_hits_cache() {
+    fn cached_labels_follow_display_language_for_the_same_window() {
+        let mut renderer = DialRenderer::new();
+        let mut cache = PreBufferCache::new();
+        let mut draw = |lang| {
+            renderer.language = lang;
+            cache.frame_for(&mut renderer, "firefox", "Firefox", AppCategory::Browser, None, 2).to_vec()
+        };
+        let korean = draw(neuzot_ui::UiLanguage::Ko);
+        assert_ne!(korean, draw(neuzot_ui::UiLanguage::En));
+        assert_eq!(korean, draw(neuzot_ui::UiLanguage::Ko));
+    }
+
+    #[test]
+    fn prebuffer_cache_only_renders_requested_states() {
         let mut r = DialRenderer::new();
         let mut cache = PreBufferCache::new();
         let f_idle = cache
@@ -703,5 +731,14 @@ mod tests {
             .to_vec();
         assert_eq!(cache.len(), 1);
         assert_ne!(f_idle, f_slot2);
+        assert_eq!(
+            cache
+                .entries
+                .values()
+                .flatten()
+                .filter(|f| !f.is_empty())
+                .count(),
+            2
+        );
     }
 }

@@ -28,7 +28,7 @@ fi
 
 # Launch session autostart once neuzot-comp's IPC socket reports ready.
 (
-    for _ in $(seq 1 100); do
+    for attempt in $(seq 1 100); do
         if [[ -S "$NEUZOT_COMP_SOCK" ]]; then
             status_json="$(neuzot-comp ipc status 2>/dev/null || true)"
             if [[ "$status_json" == *'"workspace":'* || "$status_json" == *'"ok":true'* ]]; then
@@ -42,6 +42,11 @@ fi
                         fi
                     done
                 fi
+                # The compositor socket usually appears before the X11 WM is ready.
+                if [[ "$status_json" == *'"x11_display":null'* && $attempt -lt 20 ]]; then
+                    sleep 0.1
+                    continue
+                fi
                 if [[ "$status_json" =~ \"(xwayland_display|x11_display)\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]]; then
                     export DISPLAY="${BASH_REMATCH[2]}"
                 fi
@@ -50,6 +55,8 @@ fi
         fi
         sleep 0.1
     done
+    echo "Neuzot autostart timed out waiting for compositor readiness" >&2
+    exit 1
 ) &
 AUTOSTART_PID=$!
 

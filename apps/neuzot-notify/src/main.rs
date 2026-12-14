@@ -64,12 +64,12 @@ async fn run_cli(cmd: &str, rest: &[String]) -> Result<(), String> {
 
     match cmd {
         "history" => {
-            let limit: u32 = rest.first().and_then(|s| s.parse().ok()).unwrap_or(20);
+            let limit: u32 = rest.first().map(|s| s.parse::<u32>()).transpose().map_err(|_| "invalid history limit")?.unwrap_or(20);
             let raw: String = proxy
                 .call("ListHistory", &(limit,))
                 .await
                 .map_err(|e| format!("ListHistory failed: {e}"))?;
-            let items: Vec<NotificationRecord> = serde_json::from_str(&raw).unwrap_or_default();
+            let items: Vec<NotificationRecord> = serde_json::from_str(&raw).map_err(|e| format!("invalid history response: {e}"))?;
             for item in items {
                 println!("#{} [{}] {} — {}", item.id, item.app_name, item.summary, item.body);
             }

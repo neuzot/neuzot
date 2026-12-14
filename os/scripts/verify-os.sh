@@ -39,6 +39,10 @@ echo "PASS: Zero MangoWC/mmsg references under os/"
 
 # 4. Systemd user units ExecStart binary verification
 for unit in os/rootfs/usr/lib/systemd/user/*.service; do
+    awk '/^\[/ {section=$0} /^Restart=/ {if (section!="[Service]") exit 1; seen=1} END {if (!seen) exit 1}' "$unit" || {
+        echo "FAIL: $unit needs Restart under [Service]" >&2
+        exit 1
+    }
     exec_bin="$(awk -F= '/^ExecStart=/{print $2}' "$unit" | awk '{print $1}')"
     bin_name="$(basename "$exec_bin")"
     if [[ ! -d "apps/$bin_name" ]]; then
@@ -55,6 +59,8 @@ for f in \
     os/rootfs/etc/greetd/config.toml \
     os/rootfs/usr/share/wayland-sessions/neuzot.desktop \
     os/rootfs/usr/share/xdg-desktop-portal/neuzot-portals.conf \
+    os/rootfs/usr/share/xdg-desktop-portal/portals/neuzot.portal \
+    os/rootfs/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.neuzot.service \
     os/rootfs/usr/lib/systemd/user/neuzot-session.target; do
     if [[ ! -s "$f" ]]; then
         echo "FAIL: Missing or empty required file: $f" >&2

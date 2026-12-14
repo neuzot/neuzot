@@ -171,7 +171,7 @@ impl AuthUiBackend for KittyPromptBackend {
             cmd.arg("--class")
                 .arg("neuzot-polkit")
                 .arg("--title")
-                .arg("Neuzot 0S Authentication")
+                .arg(neuzot_ui::UiLanguage::current().pick("느좃 인증", "Neuzot 0S Authentication"))
                 .arg("-e")
                 .arg(&self.self_exe);
             append_prompt_cli_args(&mut cmd, "prompt", &req, &secret_file);

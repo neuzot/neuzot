@@ -17,7 +17,7 @@ pub fn find_unsupported_options(
 ) -> Vec<(String, String)> {
     let mut unsupported: Vec<(String, String)> = options
         .iter()
-        .filter(|(k, _)| !known_keys.iter().any(|known| *known == k.as_str()))
+        .filter(|(k, _)| !known_keys.contains(&k.as_str()))
         .map(|(k, v)| (k.clone(), v.value_signature().to_string()))
         .collect();
     unsupported.sort_by(|a, b| a.0.cmp(&b.0));

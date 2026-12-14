@@ -1,6 +1,25 @@
 # ==============================================================================
-# rice-keymap — Corne v4 (QMK Colemak 41-key) × MangoWC OS/WM 단축키 정의서
-# ==============================================================================
+# rice-keymap — Corne v4 (QMK Colemak 41-key) × neuzot-comp OS/WM 단축키 정의서
+# SSOT (Single Source of Truth): 이 파일이 최종 진실 공급원입니다.
+# 생성 산출물: out/bind.conf, out/keymodes.toml, out/keybinds.json, out/qmk_hooks.inc,
+#               out/KEYMAP_SECTION.md, out/CHEATSHEET.md
+#-------------------------------------------------------------------------------
+# neuzot-comp IPC 매핑 (2026-12-12)
+#   - 창 제어에는 focus-dir, focus next/prev, move-tile, toggle-floating,
+#     toggle-maximized, toggle-fullscreen, close를 사용합니다.
+#   - ws는 1..9, prev/next, prev-used/next-used를 지원합니다.
+#     move-ws는 1..9 또는 prev/next를 받습니다. 상대 이동은 창과 함께 전환합니다.
+#   - 레이아웃은 center_tile, tile, scroller입니다. 휠은 WheelUp/WheelDown으로 생성합니다.
+#   - toggleglobal, toggle_scratchpad, toggleoverlay, setkeymode는 아직 생성하지 않습니다.
+#   - 스크립트 우회 가능: smart-focus, smart-width-adjust, smart-width-cycle,
+#                        smart-fullscreen-or-center, toggle-layout,
+#                        nvidia-recover, wallpaper, screen-zoom, voice-stt,
+#                        locus, drawer, translate, screenshot 등
+# ------------------------------------------------------------------------------
+# QMK Wire Protocol (LGUI/RGUI 물리 구분 → Wayland 논리 키조합 매핑)
+# Wayland/neuzot-comp는 LGUI와 RGUI를 모두 SUPER로 인식하므로,
+# QMK에서 좌/우 메타 + 방향키를 아래 논리 조합으로 변환해 전송합니다.
+#-------------------------------------------------------------------------------
 # 물리 Corne v4 _BASE 배치 참고:
 #   왼손: Q W F P B | UP   ESC         ENT  RIGHT | J L U Y O  :오른손
 #         A R S T G | DOWN RALT        TAB  LEFT  | M N E I :
@@ -11,7 +30,7 @@
 [meta]
 name = "rice-keymap"
 keyboard = "Corne v4 (41-key Colemak QMK)"
-wm = "MangoWC"
+wm = "neuzot-comp"
 env_root = "$HOME/.local"
 
 # ------------------------------------------------------------------------------
@@ -292,7 +311,7 @@ physical = "Meta + Shift + G"
 wire = "SUPER+SHIFT,g"
 dispatcher = "toggleglobal"
 arg = ""
-desc = "모든 워크스페이스에 창 고정(Global) 토글"
+desc = "모든 워크스페이스에 창 고정(Global) 토글 [NOTE: comp IPC 미지원, 추후 구현 필요]"
 
 [[bindings]]
 category = "window_state"
@@ -301,7 +320,7 @@ physical = "Meta + Z"
 wire = "SUPER,z"
 dispatcher = "toggle_scratchpad"
 arg = ""
-desc = "스크래치패드(임시 숨김 주머니) 토글"
+desc = "스크래치패드(임시 숨김 주머니) 토글 [NOTE: comp IPC 미지원, 추후 구현 필요]"
 
 [[bindings]]
 category = "window_state"
@@ -310,7 +329,7 @@ physical = "Meta + Ctrl + O"
 wire = "SUPER+CTRL,o"
 dispatcher = "toggleoverlay"
 arg = ""
-desc = "최상단 오버레이 토글"
+desc = "최상단 오버레이 토글 [NOTE: comp IPC 미지원, 추후 구현 필요]"
 
 [[bindings]]
 category = "layout"
@@ -356,11 +375,11 @@ desc = "Neuzot Omni-Locus · Spaces 커맨드 팔레트 토글"
 [[bindings]]
 category = "apps"
 id = "drawer_toggle"
-physical = "Meta + 0"
-wire = "SUPER,0"
+physical = "Meta + Esc"
+wire = "SUPER,Escape"
 dispatcher = "spawn"
 arg = "neuzot-drawer ipc drawer smart-toggle"
-desc = "neuzot-drawer AI/번역/앱 드로어 토글"
+desc = "드로어 열기 · 포커스 전환 · 선택했던 창으로 복귀"
 
 [[bindings]]
 category = "apps"
@@ -377,7 +396,7 @@ id = "translate_popup"
 physical = "LGUI 더블탭 (F15 = XF86Launch6)"
 wire = "NONE,XF86Launch6"
 dispatcher = "spawn"
-arg = "neuzot-drawer ipc translate popup"
+arg = "neuzot-mouse-popup selection"
 desc = "선택 텍스트 커서 옆 미니 번역 팝업"
 
 [[bindings]]

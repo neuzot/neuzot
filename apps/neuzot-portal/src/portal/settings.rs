@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use serde_json::json;
+use std::collections::HashMap;
 use zbus::zvariant::{OwnedValue, Value};
 use zbus::{Connection, fdo, interface};
 
@@ -65,10 +65,8 @@ impl SettingsPortal {
         namespaces: Vec<String>,
     ) -> HashMap<String, HashMap<String, OwnedValue>> {
         let ns = "org.freedesktop.appearance";
-        let include = namespaces.is_empty()
-            || namespaces
-                .iter()
-                .any(|p| Self::matches_namespace(p, ns));
+        let include =
+            namespaces.is_empty() || namespaces.iter().any(|p| Self::matches_namespace(p, ns));
         let unsupported_ns: Vec<&String> = namespaces
             .iter()
             .filter(|p| !p.is_empty() && p.as_str() != "*" && !Self::matches_namespace(p, ns))
@@ -104,10 +102,10 @@ impl SettingsPortal {
         namespace: &str,
         key: &str,
     ) -> fdo::Result<OwnedValue> {
-        if namespace == "org.freedesktop.appearance" {
-            if let Some(val) = self.appearance_map().remove(key) {
-                return Ok(val);
-            }
+        if namespace == "org.freedesktop.appearance"
+            && let Some(val) = self.appearance_map().remove(key)
+        {
+            return Ok(val);
         }
         log_edgecase(
             Some(conn),
@@ -128,8 +126,14 @@ mod tests {
 
     #[test]
     fn matches_namespace_globs() {
-        assert!(SettingsPortal::matches_namespace("", "org.freedesktop.appearance"));
-        assert!(SettingsPortal::matches_namespace("*", "org.freedesktop.appearance"));
+        assert!(SettingsPortal::matches_namespace(
+            "",
+            "org.freedesktop.appearance"
+        ));
+        assert!(SettingsPortal::matches_namespace(
+            "*",
+            "org.freedesktop.appearance"
+        ));
         assert!(SettingsPortal::matches_namespace(
             "org.freedesktop.*",
             "org.freedesktop.appearance"

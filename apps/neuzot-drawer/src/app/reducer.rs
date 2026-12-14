@@ -1,8 +1,10 @@
-use crate::app::{AppCommand, PopupOption, SideEffect, SystemThemeOp};
-use crate::services::ai_backend::{AiEffort, AiModel, ChatMessage};
+use crate::app::{AppCommand, SideEffect, SystemThemeOp};
+use crate::services::ai_backend::{AiEffort, ChatMessage};
 use crate::services::qmk_service;
 use crate::services::translate_provider::TranslateRequest;
 use crate::state::drawer::SurfaceMode;
+use crate::state::control_state::{ControlSection, ReturnTo};
+use crate::state::kbd_state::SystemSubTab;
 use crate::state::translate_state::{TargetLang, TranslateMode, TranslatePolicy};
 use crate::state::{DomainState, TabId};
 use crate::theme;
@@ -14,7 +16,9 @@ pub fn query_drawer_state(state: &DomainState) -> &'static str {
 
 pub fn reduce_smart_close(state: &mut DomainState) -> (bool, Vec<SideEffect>) {
     let handled = state.drawer.surface_mode != SurfaceMode::None && state.drawer.drawer_focused;
-    if handled {
+    if handled && state.control_active() {
+        (true, reduce(state, AppCommand::ControlClose))
+    } else if handled {
         (true, vec![SideEffect::CloseDrawer])
     } else {
         (false, Vec::new())
@@ -82,56 +86,21 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                 effects.push(SideEffect::Redraw);
             }
         }
-        AppCommand::OpenTab(tab) => {
-            if state.drawer.surface_mode != SurfaceMode::Drawer {
-                effects.push(SideEffect::OpenDrawer(Some(tab)));
-            } else {
-                if state.drawer.active_tab != tab {
-                    state.drawer.active_tab = tab;
-                    if let Some(b) = state.active_input_mut() {
-                        b.sel_anchor = None;
-                    }
-                    effects.push(SideEffect::ResetImeInput);
-                    if tab == TabId::Translate {
-                        effects.push(SideEffect::MaybeAutoloadPrimaryTranslate);
-                    }
-                    effects.push(SideEffect::Redraw);
-                }
-                if !state.drawer.drawer_focused {
-                    effects.push(SideEffect::SetDrawerFocus(true));
-                }
-            }
-        }
+        AppCommand::OpenTab(tab) => open_tab(state, tab, &mut effects),
         AppCommand::OpenSystemKeyboard => {
-            state.kbd.system_tab = crate::state::kbd_state::SystemSubTab::Keyboard;
-            state.kbd.term_scroll = 0.0;
-            if state.drawer.surface_mode != SurfaceMode::Drawer {
-                effects.push(SideEffect::OpenDrawer(Some(TabId::System)));
-            } else {
-                if state.drawer.active_tab != TabId::System {
-                    state.drawer.active_tab = TabId::System;
-                    if let Some(b) = state.active_input_mut() {
-                        b.sel_anchor = None;
-                    }
-                    effects.push(SideEffect::ResetImeInput);
-                }
-                effects.push(SideEffect::Redraw);
-                if !state.drawer.drawer_focused {
-                    effects.push(SideEffect::SetDrawerFocus(true));
-                }
+            use crate::state::kbd_state::SystemSubTab::Keyboard;
+            if state.kbd.system_tab != Keyboard {
+                reduce_click(state, ClickAction::SetSystemSubTab(Keyboard), &mut effects);
             }
+            open_tab(state, TabId::System, &mut effects);
         }
         AppCommand::CycleTab { reverse } => {
-            state.drawer.active_tab = if reverse {
+            let tab = if reverse {
                 state.drawer.active_tab.prev()
             } else {
                 state.drawer.active_tab.next()
             };
-            if let Some(b) = state.active_input_mut() {
-                b.sel_anchor = None;
-            }
-            effects.push(SideEffect::ResetImeInput);
-            effects.push(SideEffect::Redraw);
+            reduce_click(state, ClickAction::SelectTab(tab.index()), &mut effects);
         }
         AppCommand::CheatsheetToggle => {
             if state.drawer.surface_mode == SurfaceMode::Cheatsheet {
@@ -159,21 +128,11 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                 effects.push(SideEffect::CloseLocus);
             }
         }
-        AppCommand::ControlToggle(sec) => {
-            if state.drawer.surface_mode == SurfaceMode::ControlCenter {
-                effects.push(SideEffect::CloseDrawer);
-            } else {
-                effects.push(SideEffect::OpenControlCenter(sec));
-            }
+        AppCommand::ControlToggle(_) if state.control_active() => close_control(state, &mut effects),
+        AppCommand::ControlOpen(sec) | AppCommand::ControlToggle(sec) => {
+            open_control(state, sec.map(ControlSection::from_index), &mut effects);
         }
-        AppCommand::ControlOpen(sec) => {
-            effects.push(SideEffect::OpenControlCenter(sec));
-        }
-        AppCommand::ControlClose => {
-            if state.drawer.surface_mode == SurfaceMode::ControlCenter {
-                effects.push(SideEffect::CloseDrawer);
-            }
-        }
+        AppCommand::ControlClose => close_control(state, &mut effects),
         AppCommand::ZoomDelta(delta) => {
             state.drawer.font_size = (state.drawer.font_size + delta).clamp(16.0, 32.0);
             effects.push(SideEffect::Redraw);
@@ -195,7 +154,7 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
             effects.push(SideEffect::SyncDrawerSize);
         }
         AppCommand::AdjustCustomWidth(delta) => {
-            let next_w = (state.drawer.drawer_width as i32) + delta;
+            let next_w = i64::from(state.drawer.effective_width()) + i64::from(delta);
             state.drawer.drawer_width = next_w.clamp(360, 1400) as u32;
             state.drawer.width_preset = 0;
             effects.push(SideEffect::SaveDrawerPersistence);
@@ -219,31 +178,6 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
         AppCommand::TriggerTranslate(override_mode) => {
             prepare_drawer_translate(state, override_mode, &mut effects);
         }
-        AppCommand::TranslatePopupTrigger => {
-            if state.drawer.surface_mode == SurfaceMode::Drawer
-                && state.drawer.drawer_focused
-                && state.drawer.active_tab == TabId::Translate
-            {
-                prepare_drawer_translate(state, None, &mut effects);
-            } else {
-                effects.push(SideEffect::TriggerPopupTranslateFromClipboard);
-            }
-        }
-        AppCommand::TranslatePopupClose => {
-            effects.push(SideEffect::CloseTranslatePopup);
-        }
-        AppCommand::PopupCycleOption(opt) => {
-            match opt {
-                PopupOption::Mode => state.translate.cycle_popup_mode(),
-                PopupOption::Target => state.translate.cycle_popup_target(),
-                PopupOption::Tone => state.translate.cycle_popup_tone(),
-                PopupOption::Alt => {
-                    state.translate.popup_cfg.alt_mode = !state.translate.popup_cfg.alt_mode;
-                }
-            }
-            effects.push(SideEffect::SavePopupConfig);
-            effects.push(SideEffect::RetranslateOpenPopup);
-        }
         AppCommand::ScrollWheel { delta } => {
             if delta != 0 {
                 if state.drawer.surface_mode == SurfaceMode::Cheatsheet {
@@ -256,7 +190,9 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                 } else if state.drawer.surface_mode == SurfaceMode::Drawer {
                     match state.drawer.active_tab {
                         TabId::Ai => {
-                            if delta < 0 {
+                            if state.ai.history_open {
+                                state.ai.move_history(delta.signum() as isize);
+                            } else if delta < 0 {
                                 state.ai.scroll = state.ai.scroll.saturating_add(2);
                             } else {
                                 state.ai.scroll = state.ai.scroll.saturating_sub(2);
@@ -264,7 +200,15 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                             effects.push(SideEffect::Redraw);
                         }
                         TabId::Translate => {
-                            if delta < 0 {
+                            if state.translate.glossary_open {
+                                state.translate.glossary_offset = state.translate.glossary_offset
+                                    .saturating_add_signed(delta as isize);
+                            } else if state.translate.settings_open {
+                                return effects;
+                            } else if state.translate.history_open {
+                                let page = state.translate.history_page.saturating_add_signed(delta.signum() as isize);
+                                state.translate.set_history_page(page);
+                            } else if delta < 0 {
                                 state.translate.scroll = state.translate.scroll.saturating_sub(2);
                             } else {
                                 state.translate.scroll = state.translate.scroll.saturating_add(2);
@@ -286,6 +230,10 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                             effects.push(SideEffect::Redraw);
                         }
                         TabId::Term => {}
+                        TabId::System if state.control_active() => {
+                            state.control.move_selection(delta.signum() as isize);
+                            effects.push(SideEffect::Redraw);
+                        }
                         TabId::System => {
                             let step = 48.0 * (state.drawer.scale.max(1) as f32);
                             if delta < 0 {
@@ -306,15 +254,13 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
         AppCommand::DismissOverlays => {
             if state.drawer.menu_open
                 || state.drawer.info_modal_open
-                || state.drawer.settings_modal_open
-                || state.ai.model_menu_open
+                || state.ai.selector.is_some()
                 || state.ai.effort_menu_open
                 || state.kbd.kbd_menu_open
             {
                 state.drawer.menu_open = false;
                 state.drawer.info_modal_open = false;
-                state.drawer.settings_modal_open = false;
-                state.ai.model_menu_open = false;
+                state.ai.selector = None;
                 state.ai.effort_menu_open = false;
                 state.kbd.kbd_menu_open = false;
                 effects.push(SideEffect::Redraw);
@@ -327,7 +273,72 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
     effects
 }
 
+fn open_control(state: &mut DomainState, section: Option<ControlSection>, effects: &mut Vec<SideEffect>) {
+    if let Some(section) = section {
+        state.control.set_section(section);
+    }
+    if !state.control_active() {
+        state.drawer.menu_open = false;
+        state.drawer.info_modal_open = false;
+        let previous = ReturnTo {
+            tab: state.drawer.active_tab,
+            sub: state.kbd.system_tab,
+            compact: state.drawer.compact,
+            focused: state.drawer.drawer_focused,
+            closed: state.drawer.surface_mode != SurfaceMode::Drawer,
+        };
+        reduce_click(state, ClickAction::SetSystemSubTab(SystemSubTab::Control), effects);
+        open_tab(state, TabId::System, effects);
+        state.control.return_to = Some(previous);
+    } else {
+        open_tab(state, TabId::System, effects);
+        effects.push(SideEffect::ControlClick(ClickAction::ControlRefresh));
+    }
+    effects.push(SideEffect::Redraw);
+}
+
+fn close_control(state: &mut DomainState, effects: &mut Vec<SideEffect>) {
+    if !state.control_active() {
+        return;
+    }
+    let Some(previous) = state.control.return_to.take() else {
+        reduce_click(state, ClickAction::SetSystemSubTab(SystemSubTab::Appearance), effects);
+        return;
+    };
+    reduce_click(state, ClickAction::SetSystemSubTab(previous.sub), effects);
+    if previous.tab != TabId::System {
+        reduce_click(state, ClickAction::SelectTab(previous.tab.index()), effects);
+    }
+    if previous.closed {
+        effects.push(SideEffect::CloseDrawer);
+    } else if previous.compact {
+        reduce_click(state, ClickAction::ToggleCompact, effects);
+    } else if !previous.focused {
+        effects.push(SideEffect::SetDrawerFocus(false));
+    }
+}
+
+fn open_tab(state: &mut DomainState, tab: TabId, effects: &mut Vec<SideEffect>) {
+    if state.drawer.surface_mode != SurfaceMode::Drawer {
+        effects.push(SideEffect::OpenDrawer(Some(tab)));
+        return;
+    }
+    if state.drawer.active_tab != tab {
+        reduce_click(state, ClickAction::SelectTab(tab.index()), effects);
+        // Only an explicit request to open Translate imports the primary selection.
+        if tab == TabId::Translate {
+            effects.push(SideEffect::MaybeAutoloadPrimaryTranslate);
+        }
+    }
+    if !state.drawer.drawer_focused {
+        effects.push(SideEffect::SetDrawerFocus(true));
+    }
+}
+
 fn submit_active_input(state: &mut DomainState, effects: &mut Vec<SideEffect>) {
+    if state.drawer.active_tab == TabId::Ai && state.ai.history_open {
+        return;
+    }
     if state.drawer.submit_armed {
         state.drawer.submit_armed = false;
         if let Some(buf) = state.active_input_mut() {
@@ -372,6 +383,18 @@ fn prepare_ai_send_or_cancel(state: &mut DomainState, effects: &mut Vec<SideEffe
     if raw_prompt.is_empty() && state.ai.attachments.is_empty() {
         return;
     }
+    if state.ai.cli_backend == "agy" && state.ai.agy_selection().is_none() {
+        let lang = state.theme.ui_config.language;
+        state.ai.error = if state.ai.agy_loading {
+            lang.pick("AGY 모델 목록을 조회하고 있습니다.", "Loading AGY models…")
+        } else if state.ai.agy_models.is_empty() {
+            lang.pick("AGY 모델 조회 실패 · 모델 버튼으로 다시 조회하세요.", "Could not load AGY models. Open the model menu to retry.")
+        } else {
+            lang.pick("현재 사용 가능한 AGY 모델을 선택하세요.", "Select an available AGY model.")
+        }.into();
+        effects.push(SideEffect::Redraw);
+        return;
+    }
     state.ai.close_popups();
     state.ai.auth_prompt = None;
     let prompt = state.ai.expand_prompt(&raw_prompt);
@@ -387,9 +410,11 @@ fn prepare_ai_send_or_cancel(state: &mut DomainState, effects: &mut Vec<SideEffe
     let history = state.ai.messages.clone();
 
     state.ai.messages.push(ChatMessage {
+        model: None,
         is_user: true,
         content: prompt.clone(),
     });
+    state.ai.conversation_model = Some(state.ai.model_label().to_owned());
     state.ai.generating = true;
     effects.push(SideEffect::Redraw);
 
@@ -398,8 +423,9 @@ fn prepare_ai_send_or_cancel(state: &mut DomainState, effects: &mut Vec<SideEffe
         gen_id,
         prompt,
         history,
-        backend: "agy".to_string(),
+        backend: state.ai.cli_backend.clone(),
         model_id: state.ai.resolved_model_id(),
+        sandbox: state.ai.sandbox,
     });
 }
 
@@ -411,6 +437,10 @@ fn prepare_drawer_translate(
     state.translate.scroll = 0;
     let clean = state.translate.input.text.trim().to_string();
     if clean.is_empty() {
+        if state.translate.running {
+            state.translate.invalidate_request();
+            effects.push(SideEffect::KillTranslateProcess);
+        }
         state.translate.result.clear();
         state.translate.error.clear();
         effects.push(SideEffect::Redraw);
@@ -432,6 +462,7 @@ fn prepare_drawer_translate(
     state.translate.error.clear();
     state.translate.active_mode = mode.clone();
     state.translate.target_lang = target.clone();
+    state.translate.pending_source = Some(clean.clone());
     state.translate.running = true;
     state.translate.gen_id += 1;
     let gen_id = state.translate.gen_id;
@@ -447,25 +478,45 @@ fn prepare_drawer_translate(
             alt_mode: state.translate.alt_mode,
             wiki_mode: false,
             wiki_context: String::new(),
+            browser_context: None,
             glossary: state.translate.glossary.clone(),
             cli_backend: state.ai.cli_backend.clone(),
         },
     });
 }
 
+pub(crate) fn apply_backend(state: &mut DomainState, backend: &str, effects: &mut Vec<SideEffect>) {
+    if backend != "codex" {
+        state.ai.sandbox = Default::default();
+    }
+    if backend == "agy" {
+        effects.push(SideEffect::LoadAgyModels);
+    }
+    state.ai.cli_backend = backend.to_owned();
+}
+
 fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<SideEffect>) {
     let mut closed_overlay = false;
+    let moving = state.mango.moving.take();
+    state.mango.move_failed = false;
+    if moving.is_some() {
+        effects.push(SideEffect::Redraw);
+    }
     if state.drawer.menu_open && action != ClickAction::ToggleMenu {
         state.drawer.menu_open = false;
         closed_overlay = true;
     }
-    if state.ai.model_menu_open
+    if state.ai.selector.is_some()
         && !matches!(
             action,
-            ClickAction::AiToggleModelMenu | ClickAction::AiSelectModel(_)
+            ClickAction::AiToggleSelector(_)
+                | ClickAction::AiSkillsPage(_)
+                | ClickAction::AiSelectSandbox(_)
+                | ClickAction::AiSelectModel(_)
+                | ClickAction::AiSelectBackend(_)
         )
     {
-        state.ai.model_menu_open = false;
+        state.ai.selector = None;
         closed_overlay = true;
     }
     if state.ai.effort_menu_open
@@ -489,6 +540,9 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
 
     match action {
         ClickAction::SelectTab(idx) => {
+            if state.drawer.active_tab != TabId::from_index(idx) {
+                state.control.return_to = None;
+            }
             state.drawer.active_tab = TabId::from_index(idx);
             state.ai.close_popups();
             if state.drawer.active_tab == TabId::Ai {
@@ -499,9 +553,11 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             }
             state.drawer.disarm_submit();
             state.drawer.clear_output_selection();
-            if let Some(b) = state.active_input_mut() {
-                b.sel_anchor = None;
-            }
+            // The selection belongs to the tab's input buffer, the drag to its old surface.
+            state.drawer.mouse_selecting = false;
+            state.apps.scrollbar_dragging = false;
+            state.apps.scrollbar_hovered = false;
+            state.drawer.reset_cursor_blink();
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
         }
@@ -516,6 +572,45 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::SaveDrawerPersistence);
             effects.push(SideEffect::SyncDrawerSide);
             effects.push(SideEffect::Redraw);
+        }
+        ClickAction::Workspace(tag) => effects.push(SideEffect::MangoSwitchTag(tag)),
+        ClickAction::ToggleCompact => {
+            if state.drawer.compact {
+                effects.push(SideEffect::SetDrawerFocus(true));
+            } else {
+                state.drawer.enter_compact();
+                state.mango.drag = None;
+                effects.push(SideEffect::SetDrawerFocus(false));
+                effects.push(SideEffect::SyncDrawerSize);
+            }
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::ToggleSidebar => {
+            state.drawer.sidebar_open = !state.drawer.sidebar_open;
+            state.mango.drag = None;
+            state.ai.close_popups();
+            state.drawer.disarm_submit();
+            effects.push(SideEffect::ResetImeInput);
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::SidebarAlerts => open_control(state, Some(ControlSection::Notifications), effects),
+        ClickAction::MenuLocus => {
+            state.locus.is_open = true;
+            effects.push(SideEffect::OpenLocus);
+        }
+        ClickAction::MapFocus(id) => {
+            effects.push(SideEffect::FocusMapWindow(id));
+        }
+        ClickAction::BeginMove(id) => {
+            if moving.is_none() && state.mango.windows.iter().any(|w| w.id == id && w.is_focused) {
+                state.mango.moving = Some(id);
+            }
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::MoveHere(id, tag) => {
+            if moving == Some(id) && tag != state.mango.active_tag && (1..=9).contains(&tag) {
+                effects.push(SideEffect::MoveWindow(id, tag));
+            }
         }
         ClickAction::CycleTag => {
             let next_tag = (state.mango.active_tag % 9) + 1;
@@ -540,6 +635,25 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 });
             }
         }
+        ClickAction::AppsClearSearch | ClickAction::ClearTermSearch => {
+            let input = if action == ClickAction::AppsClearSearch {
+                state.apps.reset_selection();
+                state.drawer.anim_app_sel_vis = 0.0;
+                &mut state.apps.input
+            } else {
+                state.kbd.term_scroll = 0.0;
+                &mut state.kbd.input
+            };
+            if !input.text.is_empty() {
+                input.push_undo();
+                input.text.clear();
+                input.cursor = 0;
+                input.sel_anchor = None;
+            }
+            state.drawer.reset_cursor_blink();
+            effects.push(SideEffect::ResetImeInput);
+            effects.push(SideEffect::Redraw);
+        }
         ClickAction::AppsSetViewMode(is_grid) => {
             state.apps.view_mode = if is_grid {
                 crate::state::apps_state::AppsViewMode::Grid
@@ -552,33 +666,75 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::SaveAppConfig);
             effects.push(SideEffect::Redraw);
         }
-        ClickAction::AiToggleModelMenu => {
-            state.ai.model_menu_open = !state.ai.model_menu_open;
+        ClickAction::AiToggleSelector(selector) => {
+            state.ai.selector_row = None;
+            state.ai.selector = (state.ai.selector != Some(selector)).then_some(selector);
+            if state.ai.selector == Some(crate::state::ai_state::AiSelector::Skills) {
+                state.ai.skills_page = 0;
+                effects.push(SideEffect::ListSkills);
+            }
+            if state.ai.cli_backend == "agy" && state.ai.agy_models.is_empty()
+                && state.ai.selector == Some(crate::state::ai_state::AiSelector::Model)
+            {
+                effects.push(SideEffect::LoadAgyModels);
+            }
             state.ai.effort_menu_open = false;
             state.ai.cmd_palette_open = false;
             effects.push(SideEffect::Redraw);
         }
+        ClickAction::AiSkillsPage(delta) => {
+            let pages = state.ai.skills.len().div_ceil(crate::state::ai_state::AiState::SKILLS_PER_PAGE);
+            state.ai.skills_page = state.ai.skills_page.saturating_add_signed(delta).min(pages.saturating_sub(1));
+            state.ai.selector_row = None;
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::AiSelectSandbox(mode) => {
+            if state.ai.cli_backend == "codex" {
+                state.ai.sandbox = mode;
+            }
+            state.ai.selector = None;
+            effects.push(SideEffect::Redraw);
+        }
         ClickAction::AiSelectModel(idx) => {
-            state.ai.model = AiModel::from_index(idx);
-            state.ai.model_menu_open = false;
+            if state.ai.cli_backend == "codex" {
+                if idx <= state.ai.codex_models.len() {
+                    state.ai.codex_model = idx.checked_sub(1)
+                        .map(|i| state.ai.codex_models[i].clone());
+                    effects.push(SideEffect::SaveAppConfig);
+                }
+            } else if state.ai.cli_backend == "agy" {
+                state.ai.select_agy_model(idx);
+            }
+            state.ai.selector = None;
             effects.push(SideEffect::Redraw);
         }
         ClickAction::AiToggleEffortMenu => {
             state.ai.effort_menu_open = !state.ai.effort_menu_open;
-            state.ai.model_menu_open = false;
+            state.ai.selector = None;
             state.ai.cmd_palette_open = false;
             effects.push(SideEffect::Redraw);
         }
         ClickAction::AiSelectEffort(idx) => {
-            state.ai.effort = AiEffort::from_index(idx);
+            if state.ai.cli_backend == "agy"
+                && let Some((model, _)) = state.ai.agy_selection()
+                && let Some(&level) = AiEffort::ALL.get(idx)
+                && let Some(id) = model.variant(Some(level))
+            {
+                state.ai.agy_id = id.to_owned();
+            }
             state.ai.effort_menu_open = false;
             effects.push(SideEffect::Redraw);
         }
+        ClickAction::AiSelectBackend(idx) => {
+            if let Some((backend, _)) = crate::services::ai_backend::AI_BACKENDS.get(idx) {
+                apply_backend(state, backend, effects);
+                effects.push(SideEffect::SaveAppConfig);
+            }
+            state.ai.selector = None;
+            effects.push(SideEffect::Redraw);
+        }
         ClickAction::AiToggleCmdPalette => {
-            state.ai.model_menu_open = false;
-            state.ai.effort_menu_open = false;
-            state.ai.cmd_palette_open = !state.ai.cmd_palette_open;
-            state.ai.cmd_palette_selected = 0;
+            state.ai.toggle_cmd_palette();
             effects.push(SideEffect::Redraw);
         }
         ClickAction::AiAttachFile => {
@@ -598,19 +754,26 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             if state.ai.archive_current_session() {
                 effects.push(SideEffect::SaveAiSessions);
             }
-            state.ai.clear_conversation();
+            state.ai.new_conversation();
+            effects.push(SideEffect::ResetImeInput);
             state.drawer.clear_output_selection();
             state.drawer.anim_hero_scramble_epoch = std::time::Instant::now();
             effects.push(SideEffect::Redraw);
         }
         ClickAction::AiToggleHistory => {
             state.ai.close_popups();
-            state.ai.history_open = !state.ai.history_open;
+            state.ai.toggle_history();
+            effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
         }
         ClickAction::AiLoadSession(idx) => {
-            effects.push(SideEffect::KillAiProcess);
-            if state.ai.load_session(idx) {
+            if state.ai.sessions.get(idx).is_some_and(|session| {
+                state.ai.active_session_id.as_ref() == Some(&session.id)
+            }) {
+                state.ai.history_open = false;
+            } else if state.ai.load_session(idx) {
+                effects.push(SideEffect::KillAiProcess);
+                effects.push(SideEffect::ResetImeInput);
                 state.drawer.clear_output_selection();
                 effects.push(SideEffect::SaveAiSessions);
             }
@@ -627,12 +790,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             submit_active_input(state, effects);
         }
         ClickAction::AiQuickPrompt(idx) => {
-            let prefix = state.ai.quick_prompt(idx);
-            state.ai.input.text = format!("{prefix} ");
-            state.ai.input.cursor = state.ai.input.text.len();
-            state.ai.input.sel_anchor = None;
-            state.ai.cmd_palette_open = false;
-            state.ai.cmd_palette_selected = 0;
+            state.ai.apply_quick_prompt(idx);
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
         }
@@ -653,7 +811,9 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         }
         ClickAction::AiAuthOpenTerminal => {
             effects.push(SideEffect::SetDrawerFocus(false));
-            effects.push(SideEffect::OpenAiAuthTerminal("agy".to_string()));
+            effects.push(SideEffect::OpenAiAuthTerminal(
+                state.ai.cli_backend.clone(),
+            ));
         }
         ClickAction::AiAuthDismiss => {
             state.ai.dismiss_auth_prompt();
@@ -709,6 +869,16 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             } else {
                 effects.push(SideEffect::Redraw);
             }
+        }
+        ClickAction::TranslateToggleHistory => {
+            state.translate.history_open = !state.translate.history_open;
+            state.translate.settings_open = false;
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::TranslateToggleSettings => {
+            state.translate.settings_open = !state.translate.settings_open;
+            state.translate.history_open = false;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::TranslateToggleGlossary => {
             state.translate.glossary_open = !state.translate.glossary_open;
@@ -774,8 +944,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             }
         }
         ClickAction::TranslateClear => {
-            state.translate.running = false;
-            state.translate.gen_id += 1;
+            state.translate.invalidate_request();
             state.translate.input.text.clear();
             state.translate.input.cursor = 0;
             state.translate.input.sel_anchor = None;
@@ -808,8 +977,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         }
         ClickAction::TranslateRun => {
             if state.translate.running {
-                state.translate.running = false;
-                state.translate.gen_id += 1;
+                state.translate.invalidate_request();
                 effects.push(SideEffect::Redraw);
                 effects.push(SideEffect::KillTranslateProcess);
             } else {
@@ -818,6 +986,12 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         }
         ClickAction::TranslateHistoryPick(idx) => {
             if let Some((hsrc, hres, hlang)) = state.translate.history.get(idx).cloned() {
+                if state.translate.running {
+                    effects.push(SideEffect::KillTranslateProcess);
+                }
+                state.translate.invalidate_request();
+                state.translate.history_open = false;
+                state.translate.manual_scroll = false;
                 state.translate.input.text = hsrc;
                 state.translate.input.cursor = state.translate.input.text.len();
                 state.translate.input.sel_anchor = None;
@@ -835,20 +1009,39 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::Redraw);
         }
         ClickAction::TranslateCopy => {
+            if state.translate.running || !state.translate.error.is_empty() {
+                return;
+            }
             let trimmed = state.translate.result.trim();
             if !trimmed.is_empty() {
                 effects.push(SideEffect::CopyToClipboard(trimmed.to_string()));
                 state.drawer.set_copied_feedback(None);
             }
         }
-        ClickAction::ClearTermSearch => {
-            state.kbd.input.text.clear();
-            state.kbd.input.cursor = 0;
-            state.kbd.input.sel_anchor = None;
-            state.kbd.term_scroll = 0.0;
-            effects.push(SideEffect::Redraw);
+        ClickAction::SetLanguage(language) => {
+            if state.theme.ui_config.language != language {
+                state.theme.ui_config.language = language;
+                state.kbd.cheatsheet_sections.clear();
+                effects.push(SideEffect::SaveUiConfig);
+                effects.push(SideEffect::Redraw);
+            }
+        }
+        ClickAction::KeyHub(action) => {
+            if let Some(id) = state.hub.start(action) {
+                effects.push(SideEffect::KeyHub(action, id));
+                effects.push(SideEffect::Redraw);
+            }
         }
         ClickAction::SetSystemSubTab(sub) => {
+            if sub != state.kbd.system_tab {
+                state.control.return_to = (sub == SystemSubTab::Control).then_some(ReturnTo {
+                    tab: state.drawer.active_tab,
+                    sub: state.kbd.system_tab,
+                    compact: state.drawer.compact,
+                    focused: state.drawer.drawer_focused,
+                    closed: false,
+                });
+            }
             state.kbd.system_tab = sub;
             state.kbd.term_scroll = 0.0;
             state.kbd.color_edit_field = None;
@@ -881,7 +1074,8 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 match state.theme.comp_settings.default_layout {
                     L::CenterTile => L::Tile,
                     L::Tile => L::Scroller,
-                    L::Scroller => L::CenterTile,
+                    L::Scroller => L::Floating,
+                    L::Floating => L::CenterTile,
                 };
             effects.push(SideEffect::SaveCompSettings);
             effects.push(SideEffect::Redraw);
@@ -990,7 +1184,10 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::RefreshKbdAndKeybinds);
             effects.push(SideEffect::Redraw);
         }
-        act @ (ClickAction::LocusActivateRow(_)
+        act @ (ClickAction::OpenWindows
+        | ClickAction::LocusFocusWindow(_)
+        | ClickAction::LocusActivateRow(_)
+        | ClickAction::LocusClose
         | ClickAction::LocusToggleScope
         | ClickAction::LocusToggleActions
         | ClickAction::LocusToggleInspector
@@ -1001,7 +1198,10 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         | ClickAction::LocusCreateSpaceCancel) => {
             effects.push(SideEffect::LocusClick(act));
         }
-        act @ (ClickAction::ControlSelectSection(_)
+        act @ (ClickAction::ControlRefresh
+        | ClickAction::ControlToggleDnd
+        | ClickAction::ControlClearNotifications
+        | ClickAction::ControlSelectSection(_)
         | ClickAction::ControlActivateItem(_)
         | ClickAction::ControlAudioVol(_, _)
         | ClickAction::ControlAudioMute(_)
@@ -1020,26 +1220,18 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         ClickAction::MenuSettings => {
             state.drawer.menu_open = false;
             state.drawer.info_modal_open = false;
-            state.drawer.settings_modal_open = !state.drawer.settings_modal_open;
-            if state.drawer.settings_modal_open {
-                effects.push(SideEffect::RefreshSystemColorScheme);
-            }
-            effects.push(SideEffect::Redraw);
+            state.kbd.system_tab = crate::state::kbd_state::SystemSubTab::Appearance;
+            state.kbd.term_scroll = 0.0;
+            effects.push(SideEffect::RefreshSystemColorScheme);
+            reduce_click(state, ClickAction::SelectTab(TabId::System.index()), effects);
         }
         ClickAction::MenuInfo => {
             state.drawer.menu_open = false;
-            state.drawer.settings_modal_open = false;
             state.drawer.info_modal_open = !state.drawer.info_modal_open;
             effects.push(SideEffect::Redraw);
         }
         ClickAction::CloseInfoModal => {
             state.drawer.info_modal_open = false;
-            effects.push(SideEffect::Redraw);
-        }
-        ClickAction::CloseSettingsModal => {
-            state.drawer.settings_modal_open = false;
-            state.drawer.settings_word_focused = false;
-            state.drawer.settings_word_editing = None;
             effects.push(SideEffect::Redraw);
         }
         ClickAction::ModalCard => {}
@@ -1103,7 +1295,6 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::Redraw);
         }
         ClickAction::SettingsOpenConfig => {
-            state.drawer.settings_modal_open = false;
             state.drawer.settings_word_focused = false;
             state.drawer.settings_word_editing = None;
             effects.push(SideEffect::SetDrawerFocus(false));
@@ -1168,11 +1359,8 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.drawer.menu_open = false;
             state.drawer.should_quit = true;
         }
-        ClickAction::ControlToggleDnd
-        | ClickAction::ControlClearNotifications
-        | ClickAction::ControlMediaPrev
-        | ClickAction::ControlMediaPlayPause
-        | ClickAction::ControlMediaNext => {}
+        act @ (ClickAction::ControlMediaPrev | ClickAction::ControlMediaPlayPause
+        | ClickAction::ControlMediaNext) => effects.push(SideEffect::ControlClick(act)),
     }
 
     if closed_overlay && !effects.contains(&SideEffect::Redraw) {
@@ -1197,6 +1385,56 @@ mod tests {
     use crate::tr_popup::PopupTranslateConfig;
     use crate::config::UiConfig;
 
+    #[test]
+    fn sidebar_preserves_draft_and_routes_launch() {
+        let mut st = mock_domain();
+        st.drawer.active_tab = TabId::Ai;
+        st.ai.input.text = "draft".into();
+        reduce(&mut st, AppCommand::Click(ClickAction::ToggleSidebar));
+        assert!(st.drawer.sidebar_open && st.active_input().is_some());
+        reduce(&mut st, AppCommand::Click(ClickAction::ToggleSidebar));
+        assert_eq!(st.active_input().unwrap().text, "draft");
+        reduce(&mut st, AppCommand::Click(ClickAction::ToggleSidebar));
+        let fx = reduce(&mut st, AppCommand::Click(ClickAction::MenuLocus));
+        assert!(fx.iter().any(|e|matches!(e,SideEffect::OpenLocus)));
+    }
+
+    #[test]
+    fn compact_keeps_draft_scroll_and_preset() {
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        st.drawer.width_preset = 2;
+        st.ai.input.text = "초안".into();
+        st.ai.scroll = 17;
+        let fx = reduce(&mut st, AppCommand::Click(ClickAction::ToggleCompact));
+        assert!(fx.iter().any(|e| matches!(e, SideEffect::SetDrawerFocus(false))));
+        assert_eq!(st.drawer.dock_width(), 360);
+        assert_eq!(st.drawer.effective_width(), 1400);
+        let fx = reduce(&mut st, AppCommand::OpenTab(TabId::Ai));
+        assert!(fx.iter().any(|e| matches!(e, SideEffect::SetDrawerFocus(true))));
+        assert_eq!((&*st.ai.input.text, st.ai.scroll), ("초안", 17));
+    }
+
+    #[test]
+    fn terminal_word_and_drag_replace_each_other() {
+        let mut kbd = mock_domain().kbd;
+        let cell = (1, 2);
+        assert!(!kbd.begin_term_press(cell, 10));
+        assert!(kbd.begin_term_press(cell, 120));
+        kbd.select_term_word((cell, cell));
+        assert_eq!(kbd.normalized_term_sel(), Some((cell, cell)));
+        assert!(!kbd.begin_term_press(cell, 220));
+        assert_eq!(kbd.normalized_term_sel(), None);
+        kbd.drag_term_selection(cell, (1, 0));
+        assert_eq!(kbd.normalized_term_sel(), Some(((1, 0), cell)));
+        assert!(!kbd.begin_term_press(cell, 310));
+        assert!(kbd.begin_term_press(cell, 410));
+        kbd.select_term_word((cell, (1, 5)));
+        assert_eq!(kbd.normalized_term_sel(), Some((cell, (1, 5))));
+        assert!(!kbd.term_selecting);
+        assert!(kbd.term_mouse_pending.is_none());
+    }
+
     fn mock_domain() -> DomainState {
         DomainState {
             drawer: DrawerWindowState::new(20.0, 440, 0),
@@ -1216,6 +1454,7 @@ mod tests {
             apps: AppsState::new(vec![]),
             locus: crate::state::locus_state::LocusState::new(),
             control: crate::state::control_state::ControlState::new(),
+            hub: Default::default(),
             kbd: KbdState::new(
                 KbdKeymapData {
                     source: "mock".into(),
@@ -1229,6 +1468,277 @@ mod tests {
                 },
                 "keyboard-us".into(),
             ),
+        }
+    }
+
+    #[test]
+    fn display_language_does_not_change_drafts_or_translation_language() {
+        use crate::config::UiLanguage;
+        let mut st = mock_domain();
+        st.ai.input.text = "보존할 메시지".into();
+        st.translate.force_target = crate::state::translate_state::TargetLang::Ja;
+        for language in [UiLanguage::En, UiLanguage::Ko] {
+            let effects = reduce(&mut st, AppCommand::Click(ClickAction::SetLanguage(language)));
+            assert!(effects.contains(&SideEffect::SaveUiConfig));
+            assert!(effects.contains(&SideEffect::Redraw));
+            assert_eq!(st.theme.ui_config.language, language);
+            assert_eq!(st.ai.input.text, "보존할 메시지");
+            assert_eq!(st.translate.force_target, crate::state::translate_state::TargetLang::Ja);
+        }
+    }
+
+    #[test]
+    fn compact_alert_click_opens_notification_history() {
+        let mut state = mock_domain();
+        state.drawer.surface_mode = SurfaceMode::Drawer;
+        state.drawer.enter_compact();
+        let effects = reduce(&mut state, AppCommand::Click(ClickAction::SidebarAlerts));
+        assert!(effects.contains(&SideEffect::SetDrawerFocus(true)));
+        state.drawer.compact = false;
+        state.drawer.drawer_focused = true;
+        let (handled, close) = reduce_smart_close(&mut state);
+        assert!(handled && state.drawer.compact && state.drawer.sidebar_open);
+        assert!(!close.contains(&SideEffect::CloseDrawer));
+        assert_eq!(state.control.section, ControlSection::Notifications);
+        assert_eq!(state.kbd.system_tab, SystemSubTab::Appearance);
+        assert!(!effects.contains(&SideEffect::CloseDrawer));
+    }
+
+    #[test]
+    fn control_subtab_returns_to_prior_system_page() {
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        st.drawer.active_tab = TabId::System;
+        st.kbd.system_tab = SystemSubTab::Keyboard;
+        reduce(&mut st, AppCommand::Click(ClickAction::SetSystemSubTab(SystemSubTab::Control)));
+        assert!(st.control_active());
+        let effects = reduce(&mut st, AppCommand::ControlToggle(None));
+        assert!(!effects.contains(&SideEffect::CloseDrawer));
+        assert_eq!(st.kbd.system_tab, SystemSubTab::Keyboard);
+    }
+
+    #[test]
+    fn control_navigation_keeps_drawer_and_returns_to_draft() {
+        for sidebar in [false, true] {
+            let mut st = mock_domain();
+            st.drawer.surface_mode = SurfaceMode::Drawer;
+            st.drawer.active_tab = TabId::Ai;
+            st.drawer.sidebar_open = sidebar;
+            st.ai.input.text = "draft".into();
+            for command in [AppCommand::ControlOpen(None), AppCommand::ControlOpen(Some(2))] {
+                let effects = reduce(&mut st, command);
+                assert!(!effects.contains(&SideEffect::CloseDrawer));
+                assert!(st.control_active());
+            }
+            assert_eq!(st.control.section, ControlSection::Bluetooth);
+            let effects = reduce(&mut st, AppCommand::ControlClose);
+            assert!(!effects.contains(&SideEffect::CloseDrawer));
+            assert_eq!(st.drawer.active_tab, TabId::Ai);
+            assert_eq!(st.ai.input.text, "draft");
+            assert_eq!(st.drawer.sidebar_open, sidebar);
+        }
+    }
+
+    #[test]
+    fn sidebar_move_requires_the_armed_window_and_cancels_on_second_click() {
+        let mut state = mock_domain();
+        state.mango.windows.push(crate::mango_ipc::OpenWindow {
+            id: 12, is_focused: true, ..Default::default()
+        });
+        let mut click = |action| reduce(&mut state, AppCommand::Click(action));
+        let moves = |effects: Vec<SideEffect>| effects.iter().any(|e| matches!(e, SideEffect::MoveWindow(..)));
+        click(ClickAction::BeginMove(12));
+        click(ClickAction::BeginMove(12));
+        assert!(!moves(click(ClickAction::MoveHere(12, 2))));
+        click(ClickAction::BeginMove(12));
+        assert!(!moves(click(ClickAction::MoveHere(13, 2))));
+        click(ClickAction::BeginMove(12));
+        assert!(moves(click(ClickAction::MoveHere(12, 2))));
+    }
+
+    #[test]
+    fn external_tab_changes_preserve_editors_and_reset_transient_state() {
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        st.drawer.drawer_focused = false;
+        st.drawer.submit_armed = true;
+        st.drawer.mouse_selecting = true;
+        st.ai.selector = Some(crate::state::ai_state::AiSelector::Model);
+        st.ai.input.text = "한글 초안".into();
+        st.ai.input.cursor = "한글".len();
+        st.ai.input.sel_anchor = Some(0);
+        st.kbd.term_scroll = 42.0;
+        let fx = reduce(&mut st, AppCommand::OpenTab(TabId::Term));
+        assert!(fx.contains(&SideEffect::EnsureTermPty));
+        assert!(fx.contains(&SideEffect::SetDrawerFocus(true)));
+        assert!(fx.contains(&SideEffect::ResetImeInput));
+        assert!(!st.drawer.submit_armed && !st.drawer.mouse_selecting && st.ai.selector.is_none());
+        reduce(&mut st, AppCommand::OpenSystemKeyboard);
+        assert_eq!(st.kbd.term_scroll, 0.0);
+        st.kbd.term_scroll = 42.0;
+        reduce(&mut st, AppCommand::OpenSystemKeyboard);
+        assert_eq!(st.kbd.term_scroll, 42.0);
+        let fx = reduce(&mut st, AppCommand::OpenTab(TabId::Translate));
+        assert!(fx.contains(&SideEffect::MaybeAutoloadPrimaryTranslate));
+        reduce(&mut st, AppCommand::CycleTab { reverse: true });
+        assert_eq!(st.drawer.active_tab, TabId::Ai);
+        assert_eq!(st.ai.input.selection_range(), Some((0, "한글".len())));
+        assert_eq!(st.ai.input.text, "한글 초안");
+    }
+
+    #[test]
+    fn composing_syllable_stays_in_its_editor_when_leaving_the_drawer() {
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        for tab in [TabId::Ai, TabId::Translate, TabId::Apps] {
+            st.drawer.active_tab = tab;
+            let input = st.active_input_mut().unwrap();
+            input.insert_text("한자 입력");
+            input.sel_anchor = Some("한".len());
+            input.cursor = "한자".len();
+            st.drawer.submit_armed = true;
+            st.apps.selected = 3;
+            assert!(st.preserve_drawer_preedit("글"));
+            assert!(!st.drawer.submit_armed);
+            assert_eq!(st.active_input().unwrap().text, "한글 입력");
+            assert_eq!(st.active_input().unwrap().cursor, "한글".len());
+            assert_eq!(st.apps.selected, if tab == TabId::Apps { 0 } else { 3 });
+            reduce(&mut st, AppCommand::CycleTab { reverse: false });
+            assert!(!st.preserve_drawer_preedit(""));
+            reduce(&mut st, AppCommand::CycleTab { reverse: true });
+            assert_eq!(st.active_input().unwrap().text, "한글 입력");
+        }
+        for tab in [TabId::Term, TabId::System] {
+            st.drawer.active_tab = tab;
+            assert!(!st.preserve_drawer_preedit("글"));
+        }
+        st.drawer.active_tab = TabId::Ai;
+        st.ai.history_open = true;
+        assert!(!st.preserve_drawer_preedit("글"));
+        st.ai.history_open = false;
+        st.locus.is_open = true;
+        assert!(!st.preserve_drawer_preedit("글"));
+        assert!(st.locus.input.text.is_empty() && st.kbd.input.text.is_empty());
+        assert_eq!(st.ai.input.text, "한글 입력");
+    }
+
+    #[test]
+    fn shortcut_search_only_edits_the_keyboard_panel() {
+        use crate::state::kbd_state::SystemSubTab;
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        reduce(&mut st, AppCommand::OpenSystemKeyboard);
+        st.kbd.term_scroll = 100.0;
+        assert!(st.preserve_drawer_preedit("검색"));
+        assert_eq!(st.kbd.term_scroll, 0.0);
+        for sub in [SystemSubTab::Appearance, SystemSubTab::KeyHub, SystemSubTab::Graphic] {
+            reduce(&mut st, AppCommand::Click(ClickAction::SetSystemSubTab(sub)));
+            assert!(st.active_input().is_none() && st.active_input_mut().is_none());
+            assert!(!st.preserve_drawer_preedit("다른 입력"));
+        }
+        reduce(&mut st, AppCommand::OpenSystemKeyboard);
+        assert_eq!(st.active_input().unwrap().text, "검색");
+        reduce(&mut st, AppCommand::Click(ClickAction::ToggleKbdMenu));
+        assert!(st.active_input().is_none());
+        reduce(&mut st, AppCommand::Click(ClickAction::ToggleKbdMenu));
+        let fx = reduce(&mut st, AppCommand::Click(ClickAction::ClearTermSearch));
+        assert!(fx.contains(&SideEffect::ResetImeInput));
+        assert!(st.kbd.input.text.is_empty());
+        assert!(st.kbd.input.undo());
+        assert_eq!(st.kbd.input.text, "검색");
+    }
+
+    #[test]
+    fn app_search_survives_switches_and_clear_is_undoable() {
+        let mut st = mock_domain();
+        st.drawer.active_tab = TabId::Apps;
+        st.apps.input.text = "편집기".into();
+        st.apps.input.cursor = st.apps.input.text.len();
+        st.apps.input.sel_anchor = Some(0);
+        st.apps.selected = 5;
+        st.apps.scroll = 3;
+        st.apps.scrollbar_dragging = true;
+        reduce(&mut st, AppCommand::CycleTab { reverse: true });
+        reduce(&mut st, AppCommand::Click(ClickAction::SelectTab(TabId::Apps.index())));
+        assert_eq!(st.apps.input.selection_range(), Some((0, "편집기".len())));
+        assert_eq!((st.apps.selected, st.apps.scroll), (5, 3));
+        assert!(!st.apps.scrollbar_dragging);
+        let fx = reduce(&mut st, AppCommand::Click(ClickAction::AppsClearSearch));
+        assert!(fx.contains(&SideEffect::ResetImeInput));
+        assert!(st.apps.input.text.is_empty() && st.apps.input.sel_anchor.is_none());
+        assert_eq!((st.apps.input.cursor, st.apps.selected, st.apps.scroll), (0, 0, 0));
+        assert!(st.apps.input.undo());
+        assert_eq!(st.apps.input.text, "편집기");
+    }
+
+    #[test]
+    fn command_palette_dismisses_without_deleting_and_preserves_prompt_body() {
+        let mut st = mock_domain();
+        st.drawer.sidebar_open = true;
+        st.ai.input.text = "/rev".into();
+        st.ai.input.cursor = 4;
+        assert_eq!(st.tab_escape_action(), Some(ClickAction::AiToggleCmdPalette));
+        reduce(&mut st, AppCommand::Click(ClickAction::AiToggleCmdPalette));
+        assert!(!st.ai.is_cmd_palette_visible());
+        assert_eq!((&*st.ai.input.text, st.ai.input.cursor), ("/rev", 4));
+        st.ai.input.insert_text("i");
+        st.ai.refresh_slash_query();
+        assert!(st.ai.is_cmd_palette_visible());
+        reduce(&mut st, AppCommand::Click(ClickAction::AiQuickPrompt(1)));
+        assert_eq!(st.ai.input.text, "/review ");
+        st.ai.input.insert_text("첫 문장\n두 번째 문장");
+        for _ in 0..2 {
+            reduce(&mut st, AppCommand::Click(ClickAction::AiToggleCmdPalette));
+        }
+        assert_eq!(st.ai.input.text, "/review 첫 문장\n두 번째 문장");
+        reduce(&mut st, AppCommand::Click(ClickAction::AiQuickPrompt(0)));
+        assert_eq!(st.ai.input.text, "/summary 첫 문장\n두 번째 문장");
+        assert!(st.ai.input.undo());
+        assert_eq!(st.ai.input.text, "/review 첫 문장\n두 번째 문장");
+        st.ai.input.text = "일반 초안".into();
+        st.ai.input.cursor = st.ai.input.text.len();
+        reduce(&mut st, AppCommand::Click(ClickAction::AiQuickPrompt(1)));
+        assert_eq!(st.ai.input.text, "/review 일반 초안");
+    }
+
+    #[test]
+    fn escape_targets_the_visible_tool_before_the_sidebar() {
+        let mut st = mock_domain();
+        st.drawer.sidebar_open = true;
+        st.translate.settings_open = true;
+        st.kbd.term_search_open = true;
+        st.ai.history_open = true;
+        st.kbd.kbd_menu_open = true;
+        for (tab, expected) in [
+            (TabId::System, ClickAction::ToggleKbdMenu),
+            (TabId::Translate, ClickAction::TranslateToggleSettings),
+            (TabId::Term, ClickAction::TermToggleSearch),
+            (TabId::Ai, ClickAction::AiToggleHistory),
+        ] {
+            st.drawer.active_tab = tab;
+            assert_eq!(st.tab_escape_action(), Some(expected));
+            reduce(&mut st, AppCommand::Click(expected));
+            assert_eq!(st.tab_escape_action(), None);
+            assert!(st.drawer.sidebar_open);
+        }
+    }
+
+    #[test]
+    fn cycling_tabs_matches_clicks_and_preserves_drafts() {
+        for start in TabId::ALL {
+            for reverse in [false, true] {
+                let mut st = mock_domain();
+                st.drawer.active_tab = start;
+                st.ai.input.text = "draft".into();
+                st.ai.selector = Some(crate::state::ai_state::AiSelector::Model);
+                let target = if reverse { start.prev() } else { start.next() };
+                let effects = reduce(&mut st, AppCommand::CycleTab { reverse });
+                assert_eq!(st.drawer.active_tab, target);
+                assert!(st.ai.selector.is_none());
+                assert_eq!(st.ai.input.text, "draft");
+                assert_eq!(effects.contains(&SideEffect::EnsureTermPty), target == TabId::Term);
+                assert!(effects.contains(&SideEffect::ResetImeInput));
+            }
         }
     }
 
@@ -1267,6 +1777,63 @@ mod tests {
     }
 
     #[test]
+    fn translation_owns_source_until_history_replaces_it() {
+        let mut st = mock_domain();
+        st.drawer.active_tab = TabId::Translate;
+        st.translate.input.text = "original".into();
+        reduce(&mut st, AppCommand::SubmitActiveInput);
+        let id = st.translate.gen_id;
+        st.translate.input.text = "edited".into();
+        assert_eq!(st.translate.pending_source.as_deref(), Some("original"));
+        st.translate.history.push(("a".into(), "b".into(), "ko".into()));
+        let effects = reduce(&mut st, AppCommand::Click(ClickAction::TranslateHistoryPick(0)));
+        assert!(effects.contains(&SideEffect::KillTranslateProcess));
+        assert_ne!(st.translate.gen_id, id);
+        assert!(st.translate.pending_source.is_none());
+        assert_eq!(st.translate.result, "b");
+    }
+
+    #[test]
+    fn delayed_paste_requires_original_editor_and_terminal() {
+        use crate::app::{clipboard::Destination, ClipboardRequestKind::PasteIntoActiveInput};
+        let mut st = mock_domain();
+        st.drawer.active_tab = TabId::Ai;
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        st.drawer.drawer_focused = true;
+        let capture = |s: &DomainState, id| Destination::capture(s, PasteIntoActiveInput, Some(id));
+        let target = capture(&st, 1);
+        assert!(target.is_some());
+        st.ai.input.text.push('a');
+        assert!(capture(&st, 1) != target);
+        st.drawer.active_tab = TabId::Term;
+        assert!(capture(&st, 1) != target);
+        assert!(capture(&st, 1) != capture(&st, 2));
+        st.kbd.term_search_open = true;
+        assert!(capture(&st, 1).is_none());
+    }
+
+    #[test]
+    fn primary_selection_never_replaces_a_translation_draft() {
+        use crate::app::{clipboard::Destination, ClipboardRequestKind::AutoloadPrimaryTranslate};
+        let mut st = mock_domain();
+        st.drawer.active_tab = TabId::Translate;
+        assert!(Destination::capture(&st, AutoloadPrimaryTranslate, None).is_some());
+        st.translate.input.text = "작성 중".into();
+        assert!(Destination::capture(&st, AutoloadPrimaryTranslate, None).is_none());
+    }
+
+    #[test]
+    fn history_has_no_hidden_send_target() {
+        let mut st = mock_domain();
+        st.drawer.active_tab = TabId::Ai;
+        st.ai.input.text = "draft".into();
+        st.ai.history_open = true;
+        assert!(st.active_input().is_none());
+        assert!(reduce(&mut st, AppCommand::SubmitActiveInput).is_empty());
+        assert_eq!(st.ai.input.text, "draft");
+    }
+
+    #[test]
     fn ai_submit_strips_armed_newline_and_cancel_kills_pid() {
         let mut st = mock_domain();
         st.drawer.active_tab = TabId::Ai;
@@ -1283,8 +1850,8 @@ mod tests {
             e,
             SideEffect::SpawnAiChat { prompt, backend, model_id, .. }
             if prompt == "Explain Wayland"
-                && backend == "agy"
-                && model_id == "gemini-4-neon-medium"
+                && backend == "gemini"
+                && model_id.is_none()
         )));
 
         // Calling submit while generating cancels streaming
@@ -1297,6 +1864,60 @@ mod tests {
         );
         assert_eq!(st.ai.messages.len(), 2);
         assert!(st.ai.messages[1].content.contains("[중단됨]"));
+    }
+
+    #[test]
+    fn agy_does_not_send_unlisted_models_or_discard_the_draft() {
+        let mut st = mock_domain();
+        st.drawer.active_tab = TabId::Ai;
+        st.ai.input.text = "draft".into();
+        let effects = reduce(&mut st, AppCommand::Click(ClickAction::AiSelectBackend(1)));
+        assert!(effects.contains(&SideEffect::LoadAgyModels));
+        st.ai.agy_id = "removed".into();
+        st.ai.agy_models = crate::services::ai_backend::parse_agy_models("only\tOnly");
+        let effects = reduce(&mut st, AppCommand::SubmitActiveInput);
+        assert!(!effects.iter().any(|e| matches!(e, SideEffect::SpawnAiChat { .. })));
+        assert_eq!(st.ai.input.text, "draft");
+        reduce(&mut st, AppCommand::Click(ClickAction::AiSelectModel(0)));
+        let effects = reduce(&mut st, AppCommand::SubmitActiveInput);
+        assert!(effects.iter().any(|e| matches!(e, SideEffect::SpawnAiChat { model_id: Some(id), .. } if id == "only")));
+    }
+
+    #[test]
+    fn selecting_ai_backend_persists_and_routes_chat_to_codex() {
+        let mut st = mock_domain();
+        let select_effects = reduce(&mut st, AppCommand::Click(ClickAction::AiSelectBackend(3)));
+        assert_eq!(st.ai.cli_backend, "codex");
+        assert!(select_effects.contains(&SideEffect::SaveAppConfig));
+
+        use crate::services::ai_backend::CodexSandbox;
+        assert_eq!(st.ai.sandbox, CodexSandbox::ReadOnly);
+        reduce(
+            &mut st,
+            AppCommand::Click(ClickAction::AiSelectSandbox(CodexSandbox::WorkspaceWrite)),
+        );
+        assert_eq!(st.ai.resolved_model_id(), None);
+        st.ai.codex_models.push("test-model".into());
+        st.ai.input.text = "Explain this project".into();
+        let effects = reduce(&mut st, AppCommand::Click(ClickAction::AiSelectModel(1)));
+        assert!(effects.contains(&SideEffect::SaveAppConfig));
+        assert_eq!(st.ai.input.text, "Explain this project");
+        st.ai.input.cursor = st.ai.input.text.len();
+        let send_effects = reduce(&mut st, AppCommand::SubmitActiveInput);
+        assert!(send_effects.iter().any(|effect| matches!(
+            effect,
+            SideEffect::SpawnAiChat { backend, model_id, sandbox: CodexSandbox::WorkspaceWrite, .. }
+                if backend == "codex" && model_id.as_deref() == Some("test-model")
+        )));
+
+        reduce(&mut st, AppCommand::Click(ClickAction::AiSelectModel(0)));
+        assert_eq!(st.ai.resolved_model_id(), None);
+        let id = st.ai.gen_id;
+        st.ai.push_chunk(id, "answer");
+        st.ai.finish_stream(id, true, None);
+        assert_eq!(st.ai.messages[1].model.as_deref(), Some("test-model"));
+        reduce(&mut st, AppCommand::Click(ClickAction::AiSelectBackend(1)));
+        assert_eq!(st.ai.sandbox, CodexSandbox::ReadOnly);
     }
 
     #[test]
@@ -1318,13 +1939,6 @@ mod tests {
             e,
             SideEffect::SpawnTranslate { req, .. } if req.target_lang == "en" && req.mode == "deep"
         )));
-
-        let pop_effs = reduce(&mut st, AppCommand::PopupCycleOption(PopupOption::Mode));
-        assert_eq!(st.translate.popup_cfg.mode, "fast");
-        assert_eq!(
-            pop_effs,
-            vec![SideEffect::SavePopupConfig, SideEffect::RetranslateOpenPopup]
-        );
     }
 
     #[test]
@@ -1344,7 +1958,11 @@ mod tests {
         let (handled_adj, effs_adj) = reduce_smart_width_adjust(&mut st, 40);
         assert!(handled_adj);
         assert_eq!(st.drawer.width_preset, 0);
-        assert_eq!(st.drawer.drawer_width, 480);
+        assert_eq!(st.drawer.drawer_width, 940);
+        reduce_smart_width_adjust(&mut st, i32::MAX);
+        assert_eq!(st.drawer.drawer_width, 1400);
+        reduce_smart_width_adjust(&mut st, i32::MIN);
+        assert_eq!(st.drawer.drawer_width, 360);
         assert_eq!(
             effs_adj,
             vec![SideEffect::SaveDrawerPersistence, SideEffect::SyncDrawerSize]
@@ -1429,26 +2047,31 @@ mod tests {
             ]
         );
 
-        let _ = reduce(&mut st, AppCommand::Click(ClickAction::AiToggleModelMenu));
-        assert!(st.ai.model_menu_open);
+        st.ai.cli_backend = "agy".into();
+        st.ai.agy_models = crate::services::ai_backend::parse_agy_models(
+            "foo-medium\tFoo (Medium)\nfoo-high\tFoo (High)",
+        );
+        let _ = reduce(&mut st, AppCommand::Click(ClickAction::AiToggleSelector(crate::state::ai_state::AiSelector::Model)));
+        assert!(st.ai.selector.is_some());
         assert!(!st.ai.effort_menu_open);
-        let _ = reduce(&mut st, AppCommand::Click(ClickAction::AiSelectModel(5)));
-        assert_eq!(st.ai.model, AiModel::Opus55);
-        assert!(!st.ai.model_menu_open);
+        let _ = reduce(&mut st, AppCommand::Click(ClickAction::AiSelectModel(0)));
+        assert_eq!(st.ai.model_label(), "Foo");
+        assert!(st.ai.selector.is_none());
 
         let _ = reduce(&mut st, AppCommand::Click(ClickAction::AiToggleEffortMenu));
         assert!(st.ai.effort_menu_open);
         let _ = reduce(&mut st, AppCommand::Click(ClickAction::AiSelectEffort(3)));
-        assert_eq!(st.ai.effort, AiEffort::XHigh);
         assert!(!st.ai.effort_menu_open);
-        // Opus 5.5 does not support xhigh -> falls back to high
-        assert_eq!(st.ai.resolved_model_id(), "claude-opus-5-5-high");
+        assert_eq!(st.ai.resolved_model_id().as_deref(), Some("foo-medium"));
+        reduce(&mut st, AppCommand::Click(ClickAction::AiSelectEffort(2)));
+        assert_eq!(st.ai.resolved_model_id().as_deref(), Some("foo-high"));
     }
 
     #[test]
     fn copy_code_block_and_slash_palette_filtering_work() {
         let mut st = mock_domain();
         st.ai.messages.push(ChatMessage {
+            model: None,
             is_user: false,
             content: "Here is code:\n\n```rust\nlet x = 42;\n```".into(),
         });
@@ -1612,20 +2235,32 @@ mod tests {
     }
 
     #[test]
+    fn menu_settings_opens_appearance_and_keeps_ai_draft() {
+        use crate::state::kbd_state::SystemSubTab;
+        let mut st = mock_domain();
+        st.drawer.menu_open = true;
+        st.kbd.system_tab = SystemSubTab::Keyboard;
+        st.ai.input.text = "초안".into();
+        reduce(&mut st, AppCommand::Click(ClickAction::MenuSettings));
+        assert!(!st.drawer.menu_open);
+        assert_eq!(st.drawer.active_tab, TabId::System);
+        assert_eq!(st.kbd.system_tab, SystemSubTab::Appearance);
+        assert_eq!(st.ai.input.text, "초안");
+    }
+
+    #[test]
     fn dismiss_overlays_and_click_auto_close_menus() {
         let mut st = mock_domain();
         st.drawer.menu_open = true;
         st.drawer.info_modal_open = true;
-        st.drawer.settings_modal_open = true;
-        st.ai.model_menu_open = true;
+        st.ai.selector = Some(crate::state::ai_state::AiSelector::Model);
         st.ai.effort_menu_open = true;
 
         let effs = reduce(&mut st, AppCommand::DismissOverlays);
         assert_eq!(effs, vec![SideEffect::Redraw]);
         assert!(!st.drawer.menu_open);
         assert!(!st.drawer.info_modal_open);
-        assert!(!st.drawer.settings_modal_open);
-        assert!(!st.ai.model_menu_open);
+        assert!(st.ai.selector.is_none());
         assert!(!st.ai.effort_menu_open);
 
         // No-op when all overlays are already closed
@@ -1633,11 +2268,11 @@ mod tests {
 
         // Clicking an unrelated action closes open menus, while keeping matching menu open
         st.drawer.menu_open = true;
-        st.ai.model_menu_open = true;
-        let effs_click = reduce(&mut st, AppCommand::Click(ClickAction::AiToggleModelMenu));
+        st.ai.selector = Some(crate::state::ai_state::AiSelector::Model);
+        let effs_click = reduce(&mut st, AppCommand::Click(ClickAction::AiToggleSelector(crate::state::ai_state::AiSelector::Model)));
         assert!(effs_click.contains(&SideEffect::Redraw));
         assert!(!st.drawer.menu_open);
-        assert!(!st.ai.model_menu_open); // toggled closed by AiToggleModelMenu
+        assert!(st.ai.selector.is_none());
 
         st.drawer.menu_open = true;
         st.ai.effort_menu_open = true;

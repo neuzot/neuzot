@@ -10,6 +10,13 @@ impl StatusNotifierWatcher {
     pub fn new(items: SharedItems) -> Self {
         Self { items }
     }
+
+    async fn register_once(&self, sender: &str, service: &str) -> Option<String> {
+        let item = parse_sni_service(sender, service);
+        let id = item.full_id.clone();
+        let previous = self.items.write().await.insert(id.clone(), item);
+        previous.is_none().then_some(id)
+    }
 }
 
 #[interface(name = "org.kde.StatusNotifierWatcher")]
@@ -21,13 +28,9 @@ impl StatusNotifierWatcher {
         service: &str,
     ) -> fdo::Result<()> {
         let sender = header.sender().map(ToString::to_string).unwrap_or_default();
-        let item = parse_sni_service(&sender, service);
-
-        self.items
-            .write()
-            .await
-            .insert(item.full_id.clone(), item.clone());
-        Self::status_notifier_item_registered(&emitter, &item.full_id).await?;
+        if let Some(id) = self.register_once(&sender, service).await {
+            Self::status_notifier_item_registered(&emitter, &id).await?;
+        }
 
         Ok(())
     }
@@ -71,4 +74,17 @@ impl StatusNotifierWatcher {
 
     #[zbus(signal)]
     async fn status_notifier_host_registered(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+}
+
+#[tokio::test]
+async fn repeat_registration_announces_only_new_items() {
+    let watcher = StatusNotifierWatcher::new(SharedItems::default());
+    assert_eq!(
+        watcher.register_once(":1.8", "/Icon").await.as_deref(),
+        Some(":1.8/Icon")
+    );
+    assert!(watcher.register_once(":1.8", "/Icon").await.is_none());
+    assert!(watcher.register_once(":1.9", "/Icon").await.is_some());
+    assert!(watcher.register_once(":1.8", "/OtherIcon").await.is_some());
+    assert_eq!(watcher.items.read().await.len(), 3);
 }

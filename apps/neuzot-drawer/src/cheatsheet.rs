@@ -1,6 +1,5 @@
 use std::fs;
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use zbus::blocking::{Proxy, fdo::DBusProxy};
 use std::time::Duration;
 
 use crate::paths;
@@ -10,6 +9,8 @@ pub struct KeybindItem {
     pub combo: String,
     pub desc: String,
     pub qmk_hint: Option<String>,
+    // Only generated workspace shortcuts participate in range grouping.
+    tag_kind: Option<TagKind>,
 }
 
 #[derive(Debug, Clone)]
@@ -18,20 +19,18 @@ pub struct KeybindSection {
     pub items: Vec<KeybindItem>,
 }
 
-pub fn load_mango_keybinds() -> Vec<KeybindSection> {
-    let home = std::env::var("HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from("/home/han"));
-    let keybinds_json = home.join(".config/neuzot/keybinds.json");
+pub fn load_mango_keybinds(lang: crate::config::UiLanguage) -> Vec<KeybindSection> {
+    let keybinds_json = paths::config_home().join("neuzot/keybinds.json");
 
     let mut sections: Vec<KeybindSection> = if let Ok(raw) = fs::read_to_string(&keybinds_json) {
-        let hotkeys = crate::state::locus_state::parse_keybinds_json_hotkeys(&raw);
+        let hotkeys = crate::state::locus_state::parse_keybinds_json_hotkeys(&raw, lang);
         let mut grouped: Vec<KeybindSection> = Vec::new();
         for hk in hotkeys {
             if let Some(sec) = grouped.iter_mut().find(|s| s.title == hk.category) {
                 sec.items.push(KeybindItem {
                     combo: hk.keys,
                     desc: hk.desc,
+                    tag_kind: None,
                     qmk_hint: None,
                 });
             } else {
@@ -40,6 +39,7 @@ pub fn load_mango_keybinds() -> Vec<KeybindSection> {
                     items: vec![KeybindItem {
                         combo: hk.keys,
                         desc: hk.desc,
+                        tag_kind: None,
                         qmk_hint: None,
                     }],
                 });
@@ -49,59 +49,49 @@ pub fn load_mango_keybinds() -> Vec<KeybindSection> {
     } else {
         let mango_dir = paths::mango_config_dir();
         let path = mango_dir.join("bind.conf");
-        let Ok(raw) = fs::read_to_string(path) else {
-            return vec![];
-        };
-
-        let mut secs = parse_bind_conf(&raw);
+        let mut secs = fs::read_to_string(path)
+            .map(|raw| parse_bind_conf(&raw, lang))
+            .unwrap_or_default();
 
         // keymodes.toml (예: SUPER+n 레이아웃 선택 모드)
         let keymodes_path = mango_dir.join("keymodes.toml");
         if let Ok(km_raw) = fs::read_to_string(keymodes_path) {
-            let km_sections = parse_keymodes_toml(&km_raw);
+            let km_sections = parse_keymodes_toml(&km_raw, lang);
             secs.extend(km_sections);
         }
         secs
     };
 
-    // 드로어 기본 내장 단축키 (neuzot-drawer)
-    sections.push(KeybindSection {
-        title: "드로어 기본 단축키".to_string(),
-        items: vec![
-            KeybindItem {
-                combo: "Ctrl + F13 / Ctrl + Shift + F13".to_string(),
-                desc: "탭 순환 (AI · Translate · Apps · Term · System)".to_string(),
-                qmk_hint: None,
-            },
-            KeybindItem {
-                combo: "Esc".to_string(),
-                desc: "포커스 해제 (드로어 열린 상태 유지)".to_string(),
-                qmk_hint: None,
-            },
-            KeybindItem {
-                combo: "Up / Down".to_string(),
-                desc: "목록 이동 / Term 화면 스크롤".to_string(),
-                qmk_hint: None,
-            },
-            KeybindItem {
-                combo: "Enter".to_string(),
-                desc: "메시지 전송 · 앱 실행 · Kitty 실행".to_string(),
-                qmk_hint: None,
-            },
-            KeybindItem {
-                combo: "Ctrl + C / X / V".to_string(),
-                desc: "입력창 복사 · 잘라내기 · 붙여넣기".to_string(),
-                qmk_hint: None,
-            },
-        ],
-    });
-
+    sections.push(drawer_shortcuts(lang));
     sections
 }
 
-fn parse_bind_conf(raw: &str) -> Vec<KeybindSection> {
+pub(crate) fn drawer_shortcuts(lang: crate::config::UiLanguage) -> KeybindSection {
+    let shortcut = |combo: &str, ko, en| KeybindItem {
+        combo: combo.to_string(),
+        desc: lang.pick(ko, en).to_string(),
+        tag_kind: None,
+        qmk_hint: None,
+    };
+    KeybindSection {
+        title: lang.pick("드로어 기본 단축키", "Drawer shortcuts").to_string(),
+        items: vec![
+            shortcut("Ctrl + Tab", "다음 탭", "Next tab"),
+            shortcut("Ctrl + Shift + Tab", "이전 탭", "Previous tab"),
+            shortcut("Ctrl + F", "시스템에서 단축키 검색", "Find shortcuts in System"),
+            shortcut("Ctrl + Shift + F", "터미널에서 검색", "Find in terminal"),
+            shortcut("Ctrl + Z / Ctrl + Y", "실행 취소 · 다시 실행", "Undo or redo"),
+            shortcut("Esc", "메뉴 닫기 · 검색 지우기 · 포커스 해제", "Dismiss, clear or release focus"),
+            shortcut("Up / Down", "목록 이동", "Navigate lists"),
+            shortcut("Enter", "메시지 전송 · 앱 실행", "Send a message or launch an app"),
+            shortcut("Ctrl + C / X / V", "입력창 복사 · 잘라내기 · 붙여넣기", "Copy, cut or paste"),
+        ],
+    }
+}
+
+fn parse_bind_conf(raw: &str, lang: crate::config::UiLanguage) -> Vec<KeybindSection> {
     let mut sections: Vec<KeybindSection> = Vec::new();
-    let mut cur_title = String::from("General");
+    let mut cur_title = String::from(lang.pick("일반", "General"));
     let mut cur_items: Vec<KeybindItem> = Vec::new();
     let mut pending_comment: Option<(Option<String>, String)> = None;
 
@@ -152,14 +142,19 @@ fn parse_bind_conf(raw: &str) -> Vec<KeybindSection> {
                     .take()
                     .map(|(h, d)| (h, Some(d)))
                     .unwrap_or((None, None));
-                let desc = comment_desc
-                    .filter(|d| !d.is_empty())
-                    .unwrap_or_else(|| humanize_action(action, arg));
+                let tag_kind = match (comment_desc.is_some(), action) {
+                    (false, "view") => Some(TagKind::View),
+                    (false, "tag") => Some(TagKind::Move),
+                    (false, "toggleview") => Some(TagKind::MultiView),
+                    _ => None,
+                };
+                let desc = comment_desc.unwrap_or_else(|| humanize_action(action, arg, lang));
                 let qmk_hint = comment_hint.or_else(|| fallback_qmk_hint(&combo));
                 cur_items.push(KeybindItem {
                     combo,
                     desc,
                     qmk_hint,
+                    tag_kind,
                 });
             }
         } else if let Some(rest) = line.strip_prefix("axisbind=") {
@@ -183,14 +178,19 @@ fn parse_bind_conf(raw: &str) -> Vec<KeybindSection> {
                     .take()
                     .map(|(h, d)| (h, Some(d)))
                     .unwrap_or((None, None));
-                let desc = comment_desc
-                    .filter(|d| !d.is_empty())
-                    .unwrap_or_else(|| humanize_action(action, arg));
+                let tag_kind = match (comment_desc.is_some(), action) {
+                    (false, "view") => Some(TagKind::View),
+                    (false, "tag") => Some(TagKind::Move),
+                    (false, "toggleview") => Some(TagKind::MultiView),
+                    _ => None,
+                };
+                let desc = comment_desc.unwrap_or_else(|| humanize_action(action, arg, lang));
                 let qmk_hint = comment_hint.or_else(|| fallback_qmk_hint(&combo));
                 cur_items.push(KeybindItem {
                     combo,
                     desc,
                     qmk_hint,
+                    tag_kind,
                 });
             }
         }
@@ -205,7 +205,7 @@ fn parse_bind_conf(raw: &str) -> Vec<KeybindSection> {
 
     for sec in &mut sections {
         compact_directional_items(&mut sec.items);
-        compact_tag_ranges(&mut sec.items);
+        compact_tag_ranges(&mut sec.items, lang);
     }
 
     sections
@@ -249,7 +249,7 @@ fn is_section_header(trimmed: &str) -> bool {
     true
 }
 
-fn parse_keymodes_toml(raw: &str) -> Vec<KeybindSection> {
+fn parse_keymodes_toml(raw: &str, lang: crate::config::UiLanguage) -> Vec<KeybindSection> {
     let mut sections = Vec::new();
     let mut cur_title: Option<String> = None;
     let mut cur_items: Vec<KeybindItem> = Vec::new();
@@ -269,9 +269,9 @@ fn parse_keymodes_toml(raw: &str) -> Vec<KeybindSection> {
                 });
             }
             let title = if hdr == "layout_select" {
-                "레이아웃 선택 모드 (SUPER + n 후)".to_string()
+                lang.pick("레이아웃 선택 모드 (SUPER + n 후)", "Layout selection mode (after Super + N)").to_string()
             } else {
-                format!("키모드: {hdr}")
+                if lang == crate::config::UiLanguage::En { format!("Key mode: {hdr}") } else { format!("키모드: {hdr}") }
             };
             cur_title = Some(title);
             continue;
@@ -286,7 +286,8 @@ fn parse_keymodes_toml(raw: &str) -> Vec<KeybindSection> {
             let arg = parts.get(1).map(|s| s.trim()).unwrap_or("");
             cur_items.push(KeybindItem {
                 combo: key,
-                desc: humanize_action(action, arg),
+                desc: humanize_action(action, arg, lang),
+                tag_kind: None,
                 qmk_hint: None,
             });
         }
@@ -341,17 +342,17 @@ fn compact_directional_items(items: &mut Vec<KeybindItem>) {
     }
 }
 
-fn compact_tag_ranges(items: &mut Vec<KeybindItem>) {
+fn compact_tag_ranges(items: &mut Vec<KeybindItem>, lang: crate::config::UiLanguage) {
     let mut out: Vec<KeybindItem> = Vec::with_capacity(items.len());
     let mut i = 0usize;
     while i < items.len() {
-        let Some(kind) = tag_item_kind(&items[i].desc) else {
+        let Some(kind) = items[i].tag_kind else {
             out.push(items[i].clone());
             i += 1;
             continue;
         };
         let mut j = i + 1;
-        while j < items.len() && tag_item_kind(&items[j].desc) == Some(kind) {
+        while j < items.len() && items[j].tag_kind == Some(kind) {
             j += 1;
         }
         let run_len = j - i;
@@ -365,13 +366,14 @@ fn compact_tag_ranges(items: &mut Vec<KeybindItem>) {
                 format!("{prefix} + {keys_summary}")
             };
             let desc = match kind {
-                TagKind::View => format!("워크스페이스(태그) 1–{run_len} 이동"),
-                TagKind::Move => format!("창을 워크스페이스(태그) 1–{run_len}로 이동"),
-                TagKind::MultiView => format!("워크스페이스(태그) 1–{run_len} 다중 보기"),
+                TagKind::View => if lang == crate::config::UiLanguage::En { format!("Switch to workspace 1–{run_len}") } else { format!("워크스페이스(태그) 1–{run_len} 이동") },
+                TagKind::Move => if lang == crate::config::UiLanguage::En { format!("Move window to workspace 1–{run_len}") } else { format!("창을 워크스페이스(태그) 1–{run_len}로 이동") },
+                TagKind::MultiView => if lang == crate::config::UiLanguage::En { format!("Toggle workspace 1–{run_len}") } else { format!("워크스페이스(태그) 1–{run_len} 다중 보기") },
             };
             out.push(KeybindItem {
                 combo,
                 desc,
+                tag_kind: None,
                 qmk_hint: None,
             });
         } else {
@@ -387,18 +389,6 @@ enum TagKind {
     View,
     Move,
     MultiView,
-}
-
-fn tag_item_kind(desc: &str) -> Option<TagKind> {
-    if desc.starts_with("태그 ") && desc.ends_with(" 이동") {
-        Some(TagKind::View)
-    } else if desc.starts_with("창을 태그 ") && desc.ends_with("로 이동") {
-        Some(TagKind::Move)
-    } else if desc.starts_with("태그 ") && desc.ends_with(" 다중 보기") {
-        Some(TagKind::MultiView)
-    } else {
-        None
-    }
 }
 
 fn extract_common_combo_prefix(group: &[KeybindItem]) -> (String, Vec<String>) {
@@ -509,7 +499,37 @@ fn humanize_key(k: &str) -> String {
     }
 }
 
-fn humanize_action(action: &str, arg: &str) -> String {
+/// The compositor's generated bindings have an action but no description.
+/// Only translate known actions. The actual binding and user descriptions stay intact.
+pub(crate) fn binding_label(raw: &str, lang: crate::config::UiLanguage) -> String {
+    let (action, arg) = raw.split_once(' ').unwrap_or((raw, ""));
+    match (action, arg) {
+        ("ws", "prev") => humanize_action("viewtoleft", "", lang),
+        ("ws", "next") => humanize_action("viewtoright", "", lang),
+        ("ws", "prev-used") => humanize_action("viewtoleft_have_client", "", lang),
+        ("ws", "next-used") => humanize_action("viewtoright_have_client", "", lang),
+        ("move-ws", "prev") => humanize_action("tagtoleft", "", lang),
+        ("move-ws", "next") => humanize_action("tagtoright", "", lang),
+        ("ws", n) if n.parse::<usize>().is_ok() =>
+            format!("{} {n}", lang.pick("작업 공간 전환", "Switch to workspace")),
+        ("move-ws", n) if n.parse::<usize>().is_ok() =>
+            format!("{} {n}", lang.pick("창 이동 · 작업 공간", "Move window to workspace")),
+        ("focus-dir", _) => humanize_action("focusdir", arg, lang),
+        ("focus", "prev" | "next") => humanize_action("focusstack", arg, lang),
+        ("move-tile", _) => humanize_action("move_client", arg, lang),
+        ("close", "") => humanize_action("killclient", "", lang),
+        ("toggle-floating", "") => humanize_action("togglefloating", "", lang),
+        ("toggle-fullscreen", "") => humanize_action("togglefullscreen", "", lang),
+        ("toggle-maximized", "") => humanize_action("togglemaximizescreen", "", lang),
+        ("reload", "") => humanize_action("reload_config", "", lang),
+        ("quit", "") => lang.pick("세션 종료", "End session").into(),
+        ("spawn", "neuzot-mouse-popup cursor") => lang.pick("커서 단어 번역", "Translate word under pointer").into(),
+        ("spawn", _) => humanize_spawn(arg, arg, lang),
+        _ => raw.to_owned(),
+    }
+}
+
+fn humanize_action(action: &str, arg: &str, lang: crate::config::UiLanguage) -> String {
     let short_arg = arg
         .rsplit('/')
         .next()
@@ -517,65 +537,65 @@ fn humanize_action(action: &str, arg: &str) -> String {
         .trim();
 
     match action {
-        "killclient" => "창 닫기".to_string(),
-        "togglefloating" => "플로팅 전환".to_string(),
-        "toggleoverview" => "오버뷰 토글".to_string(),
-        "togglemaximizescreen" => "최대화 전환".to_string(),
-        "togglefullscreen" => "전체화면 전환".to_string(),
-        "togglefakefullscreen" => "가짜 전체화면 전환".to_string(),
-        "toggleglobal" => "글로벌 창 토글".to_string(),
-        "toggle_scratchpad" => "스크래치패드 토글".to_string(),
-        "toggleoverlay" => "오버레이 토글".to_string(),
-        "togglejump" => "창 점프 전환".to_string(),
-        "reload_config" => "설정 리로드".to_string(),
-        "quit" => "MangoWM 종료".to_string(),
-        "zoom" => "마스터 영역 스왑".to_string(),
-        "switch_layout" => "레이아웃 순환".to_string(),
+        "killclient" => lang.pick("창 닫기", "Close window").to_string(),
+        "togglefloating" => lang.pick("플로팅 전환", "Toggle floating").to_string(),
+        "toggleoverview" => lang.pick("오버뷰 토글", "Toggle overview").to_string(),
+        "togglemaximizescreen" => lang.pick("최대화 전환", "Toggle maximization").to_string(),
+        "togglefullscreen" => lang.pick("전체화면 전환", "Toggle full screen").to_string(),
+        "togglefakefullscreen" => lang.pick("가짜 전체화면 전환", "Toggle fake full screen").to_string(),
+        "toggleglobal" => lang.pick("글로벌 창 토글", "Toggle global window").to_string(),
+        "toggle_scratchpad" => lang.pick("스크래치패드 토글", "Toggle scratchpad").to_string(),
+        "toggleoverlay" => lang.pick("오버레이 토글", "Toggle overlay").to_string(),
+        "togglejump" => lang.pick("창 점프 전환", "Toggle window jump").to_string(),
+        "reload_config" => lang.pick("설정 리로드", "Reload settings").to_string(),
+        "quit" => lang.pick("MangoWM 종료", "Quit MangoWM").to_string(),
+        "zoom" => lang.pick("마스터 영역 스왑", "Swap primary pane").to_string(),
+        "switch_layout" => lang.pick("레이아웃 순환", "Cycle layouts").to_string(),
         "focusstack" => {
             if short_arg == "next" {
-                "다음 창 포커스".to_string()
+                lang.pick("다음 창 포커스", "Focus next window").to_string()
             } else {
-                "이전 창 포커스".to_string()
+                lang.pick("이전 창 포커스", "Focus previous window").to_string()
             }
         }
         "focusdir" => match short_arg {
-            "up" => "위쪽 창 포커스".to_string(),
-            "down" => "아래쪽 창 포커스".to_string(),
-            "left" => "왼쪽 창 포커스".to_string(),
-            "right" => "오른쪽 창 포커스".to_string(),
-            _ => format!("포커스 이동 ({short_arg})"),
+            "up" => lang.pick("위쪽 창 포커스", "Focus window above").to_string(),
+            "down" => lang.pick("아래쪽 창 포커스", "Focus window below").to_string(),
+            "left" => lang.pick("왼쪽 창 포커스", "Focus window on left").to_string(),
+            "right" => lang.pick("오른쪽 창 포커스", "Focus window on right").to_string(),
+            _ => if lang == crate::config::UiLanguage::En { format!("Focus ({short_arg})") } else { format!("포커스 이동 ({short_arg})") },
         },
         "move_client" => match short_arg {
-            "up" => "창 위로 이동".to_string(),
-            "down" => "창 아래로 이동".to_string(),
-            "left" => "창 왼쪽으로 이동".to_string(),
-            "right" => "창 오른쪽으로 이동".to_string(),
-            _ => format!("창 이동 ({short_arg})"),
+            "up" => lang.pick("창 위로 이동", "Move window up").to_string(),
+            "down" => lang.pick("창 아래로 이동", "Move window down").to_string(),
+            "left" => lang.pick("창 왼쪽으로 이동", "Move window left").to_string(),
+            "right" => lang.pick("창 오른쪽으로 이동", "Move window right").to_string(),
+            _ => if lang == crate::config::UiLanguage::En { format!("Move window ({short_arg})") } else { format!("창 이동 ({short_arg})") },
         },
-        "view" => format!("태그 {short_arg} 이동"),
-        "tag" => format!("창을 태그 {short_arg}로 이동"),
-        "toggleview" => format!("태그 {short_arg} 다중 보기"),
-        "viewtoleft" => "이전 워크스페이스".to_string(),
-        "viewtoright" => "다음 워크스페이스".to_string(),
-        "viewtoleft_have_client" => "창 있는 이전 워크스페이스".to_string(),
-        "viewtoright_have_client" => "창 있는 다음 워크스페이스".to_string(),
+        "view" => if lang == crate::config::UiLanguage::En { format!("Switch to tag {short_arg}") } else { format!("태그 {short_arg} 이동") },
+        "tag" => if lang == crate::config::UiLanguage::En { format!("Move window to tag {short_arg}") } else { format!("창을 태그 {short_arg}로 이동") },
+        "toggleview" => if lang == crate::config::UiLanguage::En { format!("Toggle tag {short_arg}") } else { format!("태그 {short_arg} 다중 보기") },
+        "viewtoleft" => lang.pick("이전 워크스페이스", "Previous workspace").to_string(),
+        "viewtoright" => lang.pick("다음 워크스페이스", "Next workspace").to_string(),
+        "viewtoleft_have_client" => lang.pick("창 있는 이전 워크스페이스", "Previous occupied workspace").to_string(),
+        "viewtoright_have_client" => lang.pick("창 있는 다음 워크스페이스", "Next occupied workspace").to_string(),
         "overcircle" => {
             if short_arg == "prev" {
-                "이전 창 오버서클 전환".to_string()
+                lang.pick("이전 창 오버서클 전환", "Cycle to previous window").to_string()
             } else {
-                "다음 창 오버서클 전환".to_string()
+                lang.pick("다음 창 오버서클 전환", "Cycle to next window").to_string()
             }
         }
-        "tagtoleft" => "창을 이전 워크스페이스로".to_string(),
-        "tagtoright" => "창을 다음 워크스페이스로".to_string(),
+        "tagtoleft" => lang.pick("창을 이전 워크스페이스로", "Move window to previous workspace").to_string(),
+        "tagtoright" => lang.pick("창을 다음 워크스페이스로", "Move window to next workspace").to_string(),
         "setkeymode" => {
             if short_arg == "default" {
-                "기본 모드로 복귀".to_string()
+                lang.pick("기본 모드로 복귀", "Return to default mode").to_string()
             } else {
-                format!("키모드 진입: {short_arg}")
+                if lang == crate::config::UiLanguage::En { format!("Key mode: {short_arg}") } else { format!("키모드 진입: {short_arg}") }
             }
         }
-        "spawn" | "spawn_shell" => humanize_spawn(arg, short_arg),
+        "spawn" | "spawn_shell" => humanize_spawn(arg, short_arg, lang),
         _ => {
             if short_arg.is_empty() {
                 action.to_string()
@@ -586,189 +606,217 @@ fn humanize_action(action: &str, arg: &str) -> String {
     }
 }
 
-fn humanize_spawn(full_arg: &str, short_arg: &str) -> String {
+fn humanize_spawn(full_arg: &str, short_arg: &str, lang: crate::config::UiLanguage) -> String {
     if full_arg.contains("locus toggle") {
-        return "Omni-Locus 커맨드 팔레트 토글".to_string();
+        return lang.pick("Omni-Locus 커맨드 팔레트 토글", "Toggle Omni-Locus").to_string();
     }
     if full_arg.contains("drawer smart-toggle") {
-        return "드로어 열기/포커스 토글".to_string();
+        return lang.pick("드로어 열기/포커스 토글", "Open or focus drawer").to_string();
     }
     if full_arg.contains("drawer next-tab") {
-        return "드로어 다음 탭".to_string();
+        return lang.pick("드로어 다음 탭", "Next drawer tab").to_string();
     }
     if full_arg.contains("drawer prev-tab") {
-        return "드로어 이전 탭".to_string();
+        return lang.pick("드로어 이전 탭", "Previous drawer tab").to_string();
     }
     if full_arg.contains("drawer toggle-side") {
-        return "드로어 좌/우 위치 전환".to_string();
+        return lang.pick("드로어 좌/우 위치 전환", "Switch drawer side").to_string();
     }
     if full_arg.contains("drawer close") {
-        return "드로어 닫기".to_string();
+        return lang.pick("드로어 닫기", "Close drawer").to_string();
     }
-    if full_arg.contains("translate popup") {
-        return "선택 텍스트 미니 번역 팝업".to_string();
+    if full_arg.contains("translate popup") || full_arg.contains("neuzot-mouse-popup selection") {
+        return lang.pick("선택 텍스트 미니 번역 팝업", "Translate selection").to_string();
     }
     if full_arg.contains("smart-focus left") {
-        return "왼쪽 타일/드로어 포커스".to_string();
+        return lang.pick("왼쪽 타일/드로어 포커스", "Focus left tile or drawer").to_string();
     }
     if full_arg.contains("smart-focus right") {
-        return "오른쪽 타일/드로어 포커스".to_string();
+        return lang.pick("오른쪽 타일/드로어 포커스", "Focus right tile or drawer").to_string();
     }
     if full_arg.contains("volume up") {
-        return "볼륨 증가".to_string();
+        return lang.pick("볼륨 증가", "Volume up").to_string();
     }
     if full_arg.contains("volume down") {
-        return "볼륨 감소".to_string();
+        return lang.pick("볼륨 감소", "Volume down").to_string();
     }
     if full_arg.contains("volume mic-mute") {
-        return "마이크 음소거 토글".to_string();
+        return lang.pick("마이크 음소거 토글", "Toggle microphone mute").to_string();
     }
     if full_arg.contains("volume mute") {
-        return "출력 음소거 토글".to_string();
+        return lang.pick("출력 음소거 토글", "Toggle output mute").to_string();
     }
     if full_arg.contains("org.chromium.Chromium") {
-        return "Chromium 웹 브라우저 실행".to_string();
+        return lang.pick("Chromium 웹 브라우저 실행", "Launch Chromium").to_string();
     }
     if full_arg.contains("gio open") {
-        return "기본 파일 매니저 실행".to_string();
+        return lang.pick("기본 파일 매니저 실행", "Open file manager").to_string();
     }
     if full_arg.contains("tab apps") {
-        return "Apps 탭 열기".to_string();
+        return lang.pick("Apps 탭 열기", "Open Apps tab").to_string();
     }
     if full_arg.contains("tab ai") {
-        return "AI 탭 열기".to_string();
+        return lang.pick("AI 탭 열기", "Open AI tab").to_string();
     }
     if full_arg.contains("smart-close") {
-        return "창 / 드로어 스마트 닫기".to_string();
+        return lang.pick("창 / 드로어 스마트 닫기", "Close window or drawer").to_string();
     }
     if full_arg.contains("smart-width-adjust -") {
-        return "창 / 드로어 너비 축소".to_string();
+        return lang.pick("창 / 드로어 너비 축소", "Decrease width").to_string();
     }
     if full_arg.contains("smart-width-adjust") {
-        return "창 / 드로어 너비 확장".to_string();
+        return lang.pick("창 / 드로어 너비 확장", "Increase width").to_string();
     }
     if full_arg.contains("smart-width-cycle") {
-        return "드로어 너비 순환".to_string();
+        return lang.pick("드로어 너비 순환", "Cycle drawer width").to_string();
     }
     if full_arg.contains("smart_window_adjust.sh up") {
-        return "창 높이 조절 (위)".to_string();
+        return lang.pick("창 높이 조절 (위)", "Adjust height up").to_string();
     }
     if full_arg.contains("smart_window_adjust.sh down") {
-        return "창 높이 조절 (아래)".to_string();
+        return lang.pick("창 높이 조절 (아래)", "Adjust height down").to_string();
     }
     if full_arg.contains("topbar-toggle") {
-        return "상단바 토글".to_string();
+        return lang.pick("상단바 토글", "Toggle top bar").to_string();
     }
     if full_arg.contains("nvidia-recover") {
-        return "NVIDIA 그래픽 복구".to_string();
+        return lang.pick("NVIDIA 그래픽 복구", "Recover NVIDIA graphics").to_string();
     }
     if full_arg.contains("toggle-floating") {
-        return "플로팅 전환".to_string();
+        return lang.pick("플로팅 전환", "Toggle floating").to_string();
     }
     if full_arg.contains("toggle-layout") {
-        return "수평 ↔ 수직 레이아웃 전환".to_string();
+        return lang.pick("수평 ↔ 수직 레이아웃 전환", "Switch horizontal and vertical layouts").to_string();
     }
     if full_arg.contains("select-layout ") {
         let layout = full_arg.split("select-layout ").nth(1).unwrap_or("").trim();
-        return format!("레이아웃: {layout}");
+        return if lang == crate::config::UiLanguage::En { format!("Layout: {layout}") } else { format!("레이아웃: {layout}") };
     }
     if full_arg.contains("wallpaper.sh") {
-        return "배경화면 선택".to_string();
+        return lang.pick("배경화면 선택", "Choose wallpaper").to_string();
     }
     if full_arg.contains("smart_focus.sh left") {
-        return "왼쪽 창 포커스".to_string();
+        return lang.pick("왼쪽 창 포커스", "Focus window on left").to_string();
     }
     if full_arg.contains("smart_focus.sh right") {
-        return "오른쪽 창 포커스".to_string();
+        return lang.pick("오른쪽 창 포커스", "Focus window on right").to_string();
     }
     if full_arg.contains("spawn_kitty_noncenter") {
-        return "터미널 열기 (사이드)".to_string();
+        return lang.pick("터미널 열기 (사이드)", "Open side terminal").to_string();
     }
     if full_arg.contains("smart-fullscreen-or-center") {
-        return "센터 승격 / 전체화면".to_string();
+        return lang.pick("센터 승격 / 전체화면", "Center or maximize").to_string();
     }
     if full_arg.contains("voice-stt") {
-        return "음성 받아쓰기 토글".to_string();
+        return lang.pick("음성 받아쓰기 토글", "Toggle voice input").to_string();
     }
     if full_arg.trim() == "firefox" {
-        return "Firefox 실행".to_string();
+        return lang.pick("Firefox 실행", "Launch Firefox").to_string();
     }
     if full_arg.contains("screen-zoom") {
-        return "화면 돋보기 / 줌".to_string();
+        return lang.pick("화면 돋보기 / 줌", "Screen magnifier").to_string();
     }
     if full_arg.contains("keybind-cheatsheet") {
-        return "단축키 치트시트 열기".to_string();
+        return lang.pick("단축키 치트시트 열기", "Show shortcuts").to_string();
     }
     if full_arg.contains("wpctl set-volume") && full_arg.contains('+') {
-        return "볼륨 +5%".to_string();
+        return lang.pick("볼륨 +5%", "Volume +5%").to_string();
     }
     if full_arg.contains("wpctl set-volume") && full_arg.contains('-') {
-        return "볼륨 -5%".to_string();
+        return lang.pick("볼륨 -5%", "Volume -5%").to_string();
     }
     if full_arg.contains("DEFAULT_AUDIO_SINK@ toggle") {
-        return "음소거 토글".to_string();
+        return lang.pick("음소거 토글", "Toggle mute").to_string();
     }
     if full_arg.contains("DEFAULT_AUDIO_SOURCE@ toggle") {
-        return "마이크 음소거 토글".to_string();
+        return lang.pick("마이크 음소거 토글", "Toggle microphone mute").to_string();
     }
     if full_arg.contains("screenshot.sh full") {
-        return "전체 화면 스크린샷".to_string();
+        return lang.pick("전체 화면 스크린샷", "Capture screen").to_string();
     }
     if full_arg.contains("screenshot.sh") {
-        return "영역 선택 스크린샷".to_string();
+        return lang.pick("영역 선택 스크린샷", "Capture region").to_string();
     }
-    format!("실행: {short_arg}")
+    if lang == crate::config::UiLanguage::En { format!("Run: {short_arg}") } else { format!("실행: {short_arg}") }
 }
 
+type ImSender = smithay_client_toolkit::reexports::calloop::channel::Sender<String>;
 
-pub fn current_fcitx_im() -> String {
-    let Ok(out) = Command::new("fcitx5-remote").arg("-n").output() else {
-        return String::new();
-    };
-    if out.status.success() {
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    } else {
-        String::new()
-    }
-}
-
-pub fn spawn_im_watcher(tx: smithay_client_toolkit::reexports::calloop::channel::Sender<String>) {
-    std::thread::spawn(move || {
-        let mut last_im = current_fcitx_im();
-        if !last_im.is_empty() {
-            let _ = tx.send(last_im.clone());
+fn watch_im(tx: &ImSender) -> zbus::Result<()> {
+    let conn = zbus::blocking::connection::Builder::session()?
+        .method_timeout(Duration::from_secs(2))
+        .build()?;
+    let bus = DBusProxy::new(&conn)?;
+    let controller = Proxy::new(
+        &conn,
+        "org.fcitx.Fcitx5",
+        "/controller",
+        "org.fcitx.Fcitx.Controller1",
+    )?;
+    // Fcitx's tray item can use a separate connection from its controller.
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.kde.StatusNotifierItem")?
+        .path("/StatusNotifierItem")?
+        .member("NewIcon")?
+        .build();
+    let signals = zbus::blocking::MessageIterator::for_match_rule(rule, &conn, Some(32))?;
+    let mut last = String::new();
+    let mut refresh = || -> zbus::Result<bool> {
+        let im: String = controller.call("CurrentInputMethod", &())?;
+        if !im.is_empty() && im != last {
+            last = im;
+            return Ok(tx.send(last.clone()).is_ok());
         }
-
-        loop {
-            let Ok(mut child) = Command::new("stdbuf")
-                .args([
-                    "-oL",
-                    "dbus-monitor",
-                    "--session",
-                    "type='signal',interface='org.kde.StatusNotifierItem',member='NewIcon'",
-                ])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-            else {
-                std::thread::sleep(Duration::from_secs(2));
+        Ok(true)
+    };
+    if !refresh()? {
+        return Ok(());
+    }
+    let mut tray = None;
+    for message in signals {
+        let message = message?;
+        let header = message.header();
+        let Some(sender) = header.sender() else { continue };
+        if tray.as_ref() != Some(sender) {
+            let Ok(pid) = bus.get_connection_unix_process_id(sender.clone().into()) else {
                 continue;
             };
-
-            if let Some(stdout) = child.stdout.take() {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines().map_while(Result::ok) {
-                    if line.starts_with("signal ") {
-                        let cur = current_fcitx_im();
-                        if !cur.is_empty() && cur != last_im {
-                            last_im = cur.clone();
-                            let _ = tx.send(cur);
-                        }
-                    }
-                }
+            if pid != bus.get_connection_unix_process_id(controller.destination().clone())? {
+                continue;
             }
-            let _ = child.wait();
+            tray = Some(sender.to_owned());
+        }
+        if !refresh()? {
+            return Ok(());
+        }
+    }
+    Err(zbus::Error::Failure("session bus disconnected".into()))
+}
+
+pub fn spawn_im_watcher(tx: ImSender) {
+    std::thread::spawn(move || {
+        while watch_im(&tx).is_err() {
             std::thread::sleep(Duration::from_secs(2));
         }
     });
+}
+
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+    use crate::config::UiLanguage::{En, Ko};
+
+    #[test]
+    fn only_generated_descriptions_and_ranges_follow_language() {
+        let raw = "bind=SUPER,1,view,1\nbind=SUPER,2,view,2\nbind=SUPER,3,view,3\nbind=SUPER,4,view,4\n# [] 내 작업 공간\nbind=SUPER,5,view,5";
+        let ko = parse_bind_conf(raw, Ko);
+        let en = parse_bind_conf(raw, En);
+        assert_eq!(ko[0].items.len(), 2);
+        assert_eq!(en[0].items.len(), 2);
+        assert_eq!(ko[0].items[0].combo, en[0].items[0].combo);
+        assert_ne!(ko[0].items[0].desc, en[0].items[0].desc);
+        assert_eq!(en[0].items[1].desc, "내 작업 공간");
+    }
 }

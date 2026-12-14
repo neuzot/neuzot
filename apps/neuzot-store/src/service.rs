@@ -68,7 +68,8 @@ impl NeuzotStoreService {
 
     async fn mirror_object(&self, object_id: i64, space: &str) -> fdo::Result<()> {
         let db = self.db.lock().await;
-        db.mirror_object(object_id, space).map_err(fdo::Error::Failed)
+        db.mirror_object(object_id, space)
+            .map_err(fdo::Error::Failed)
     }
 
     async fn touch_object(&self, object_id: i64) -> fdo::Result<()> {
@@ -78,7 +79,8 @@ impl NeuzotStoreService {
 
     async fn get_active_space(&self) -> String {
         let db = self.db.lock().await;
-        db.get_active_space().unwrap_or_else(|_| "Inbox".to_string())
+        db.get_active_space()
+            .unwrap_or_else(|_| "Inbox".to_string())
     }
 
     async fn set_active_space(&self, name: &str) -> fdo::Result<String> {

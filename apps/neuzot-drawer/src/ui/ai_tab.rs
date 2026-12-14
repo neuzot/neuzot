@@ -1,59 +1,115 @@
 use crate::OutputTextBox;
 use crate::renderer::{CapsuleInstance, IconItem, TextAlign, TextItem};
-use crate::services::ai_backend::{AiEffort, AiModel};
+use crate::services::ai_backend::{AI_BACKENDS, AgyModel, AiEffort, backend_display_name};
 use crate::state::DomainState;
-use crate::state::ai_state::{AI_SLASH_COMMANDS, AuthPromptStatus};
+use crate::state::ai_state::{AI_SLASH_COMMANDS, AiSelector, AiState, AuthPromptStatus};
 use crate::ui::markdown::{
     MdBlock, estimate_wrapped_lines, measure_markdown_height, parse_markdown_streaming,
     render_markdown_blocks,
 };
 use crate::ui::popover::{
-    PopoverAnchor, PopoverItem, PopoverList, PopoverPlacement, PopoverRenderCtx,
+    Dropdown, fit_label, PopoverAnchor, PopoverItem, PopoverList, PopoverPlacement, PopoverRenderCtx,
 };
 use crate::ui::tabs::TabDrawCtx;
 use crate::ui::{ButtonStyle, ClickAction, UiFrame, selection_range_for_display};
 
-struct ModelPopover {
+struct SelectorPopover<'a> {
+    lang: crate::config::UiLanguage,
     anchor: PopoverAnchor,
-    selected: AiModel,
+    ai: &'a AiState,
+    selector: AiSelector,
+    column: [f32; 2],
 }
 
-impl PopoverList for ModelPopover {
+pub(crate) fn selector_items(ai: &AiState, selector: AiSelector, lang: crate::config::UiLanguage) -> Vec<PopoverItem> {
+    let info = |label| vec![PopoverItem::new(label, ClickAction::ModalCard).muted(true)];
+    let mut items = Vec::new();
+    match selector {
+        AiSelector::Provider => return AI_BACKENDS.iter().enumerate().map(|(idx, (id, name))| {
+            PopoverItem::new(*name, ClickAction::AiSelectBackend(idx))
+                .selected(*id == ai.cli_backend)
+        }).collect(),
+        AiSelector::Permission if ai.cli_backend == "codex" => {
+            let path = std::env::current_dir().unwrap_or_default();
+            let label = format!("{} · {}", lang.pick("작업공간", "Workspace"), path.display());
+            return vec![PopoverItem::new(label, ClickAction::AiSelectSandbox(ai.sandbox.toggled()))];
+        }
+        AiSelector::Permission => return info(lang.pick("CLI에서 권한을 관리합니다", "Permissions are managed by the CLI")),
+        AiSelector::Skills => {
+            if ai.skills.is_empty() {
+                return info(lang.pick("설치된 스킬이 없습니다", "No installed skills"));
+            }
+            let page = ai.skills_page;
+            let pages = ai.skills.len().div_ceil(AiState::SKILLS_PER_PAGE);
+            if page > 0 {
+                items.push(PopoverItem::new(lang.pick("↑ 이전", "↑ Previous"), ClickAction::AiSkillsPage(-1)));
+            }
+            items.extend(ai.skills.iter().skip(page * AiState::SKILLS_PER_PAGE)
+                .take(AiState::SKILLS_PER_PAGE)
+                .map(|name| PopoverItem::new(name.clone(), ClickAction::ModalCard)));
+            if page + 1 < pages {
+                items.push(PopoverItem::new(format!("↓ {}  {}/{pages}", lang.pick("다음", "Next"), page + 1), ClickAction::AiSkillsPage(1)));
+            }
+            return items;
+        }
+        AiSelector::Model => {}
+    }
+    if ai.cli_backend == "codex" {
+        items.push(PopoverItem::new(lang.pick("Codex 기본값", "Codex default"), ClickAction::AiSelectModel(0))
+            .selected(ai.codex_model.is_none()));
+        items.extend(ai.codex_models.iter().enumerate().map(|(idx, id)| {
+            PopoverItem::new(id.clone(), ClickAction::AiSelectModel(idx + 1))
+                .selected(ai.codex_model.as_ref() == Some(id))
+        }));
+    } else if ai.cli_backend == "agy" {
+        if ai.agy_models.is_empty() {
+            return info(if ai.agy_loading { lang.pick("모델 조회 중…", "Loading models…") } else { lang.pick("조회 실패 · 다시 열어 재시도", "Reopen to retry") });
+        }
+        items.extend(ai.agy_models.iter().enumerate().map(|(idx, model)| {
+            PopoverItem::new(model.name.clone(), ClickAction::AiSelectModel(idx))
+                .selected(model.variants.iter().any(|(_, id)| id == &ai.agy_id))
+        }));
+    } else {
+        return info(lang.pick("CLI 기본 모델을 사용합니다", "Using the CLI default"));
+    }
+    items
+}
+
+impl PopoverList for SelectorPopover<'_> {
     fn anchor(&self) -> PopoverAnchor {
         self.anchor
     }
 
+    fn active_row_hint(&self) -> Option<usize> {
+        self.ai.selector_row
+    }
+
     fn items(&self) -> Vec<PopoverItem> {
-        AiModel::ALL
-            .iter()
-            .enumerate()
-            .map(|(idx, &m)| {
-                PopoverItem::new(m.display_name(), ClickAction::AiSelectModel(idx))
-                    .selected(m == self.selected)
-            })
-            .collect()
+        selector_items(self.ai, self.selector, self.lang)
     }
 
-    fn width_bounds(&self, scale: f32) -> (f32, f32) {
-        (168.0 * scale, 224.0 * scale)
-    }
-
-    fn row_height(&self, scale: f32, ui: f32) -> f32 {
-        (29.0 * scale * ui).clamp(26.0 * scale, 36.0 * scale)
-    }
-
-    fn font_size(&self, scale: f32, ui: f32) -> f32 {
-        (11.5 * scale * ui).clamp(10.5 * scale, 14.0 * scale)
+    fn placement(&self) -> PopoverPlacement {
+        PopoverPlacement::Dropdown { left: self.column[0], right: self.column[1] }
     }
 }
 
-struct EffortPopover {
+fn effort_label(effort: AiEffort, lang: crate::config::UiLanguage) -> &'static str {
+    match effort {
+        AiEffort::Low => lang.pick("낮음", "Low"),
+        AiEffort::Medium => lang.pick("보통", "Medium"),
+        AiEffort::High => lang.pick("높음", "High"),
+        AiEffort::XHigh => lang.pick("최고", "Extra high"),
+    }
+}
+
+struct EffortPopover<'a> {
+    lang: crate::config::UiLanguage,
     anchor: PopoverAnchor,
     selected: AiEffort,
-    supports_xhigh: bool,
+    model: &'a AgyModel,
 }
 
-impl PopoverList for EffortPopover {
+impl PopoverList for EffortPopover<'_> {
     fn anchor(&self) -> PopoverAnchor {
         self.anchor
     }
@@ -62,17 +118,11 @@ impl PopoverList for EffortPopover {
         AiEffort::ALL
             .iter()
             .enumerate()
+            .filter(|(_, eff)| self.model.variant(Some(**eff)).is_some())
             .map(|(idx, &eff)| {
-                let downgraded = eff == AiEffort::XHigh && !self.supports_xhigh;
-                let lbl = if downgraded {
-                    "XHigh → High"
-                } else {
-                    eff.display_name()
-                };
-                PopoverItem::new(lbl, ClickAction::AiSelectEffort(idx))
+                PopoverItem::new(effort_label(eff, self.lang), ClickAction::AiSelectEffort(idx))
                     .selected(eff == self.selected)
                     .accent(eff.is_high_tier())
-                    .muted(downgraded)
             })
             .collect()
     }
@@ -80,22 +130,24 @@ impl PopoverList for EffortPopover {
     fn width_bounds(&self, scale: f32) -> (f32, f32) {
         (140.0 * scale, 196.0 * scale)
     }
+}
 
-    fn row_height(&self, scale: f32, ui: f32) -> f32 {
-        (29.0 * scale * ui).clamp(26.0 * scale, 36.0 * scale)
-    }
-
-    fn font_size(&self, scale: f32, ui: f32) -> f32 {
-        (11.5 * scale * ui).clamp(10.5 * scale, 14.0 * scale)
+// Keep the visible action and the slash command bound to the same prefix.
+pub(crate) fn quick_action(prefix: &str, lang: crate::config::UiLanguage) -> (&'static str, &'static str) {
+    match prefix {
+        "/summary" => ("clipboard", lang.pick("작업 요약", "Summarize")),
+        "/review" => ("terminal", lang.pick("코드 검토", "Review code")),
+        "/keymap" => ("command", lang.pick("단축키 안내", "Shortcuts")),
+        "/improve" => ("sparkles", lang.pick("개선 제안", "Suggest changes")),
+        _ => ("command", lang.pick("명령 실행", "Run command")),
     }
 }
 
 struct CommandPalettePopover<'a> {
+    lang: crate::config::UiLanguage,
     anchor: PopoverAnchor,
     filtered: &'a [usize],
     selected_row: usize,
-    open_t: f32,
-    open: bool,
 }
 
 impl PopoverList for CommandPalettePopover<'_> {
@@ -107,11 +159,13 @@ impl PopoverList for CommandPalettePopover<'_> {
         self.filtered
             .iter()
             .map(|&cmd_idx| {
-                let (icon, label, prefix, _) = AI_SLASH_COMMANDS[cmd_idx];
+                let prefix = AI_SLASH_COMMANDS[cmd_idx].2;
+                let (icon, label) = quick_action(prefix, self.lang);
                 PopoverItem::new(
-                    format!("{icon}   {label}"),
+                    label,
                     ClickAction::AiQuickPrompt(cmd_idx),
                 )
+                .icon(icon)
                 .subtitle(prefix)
             })
             .collect()
@@ -125,24 +179,8 @@ impl PopoverList for CommandPalettePopover<'_> {
         (self.anchor.w, self.anchor.w)
     }
 
-    fn open_progress(&self) -> f32 {
-        self.open_t
-    }
-
-    fn interactive(&self) -> bool {
-        self.open
-    }
-
     fn active_row_hint(&self) -> Option<usize> {
         Some(self.selected_row)
-    }
-
-    fn row_height(&self, scale: f32, ui: f32) -> f32 {
-        (34.0 * scale * ui).clamp(28.0 * scale, 42.0 * scale)
-    }
-
-    fn font_size(&self, scale: f32, ui: f32) -> f32 {
-        (12.2 * scale * ui).clamp(11.0 * scale, 15.0 * scale)
     }
 }
 
@@ -177,6 +215,7 @@ fn scramble_text(target: &str, progress: f32, tick: u64) -> String {
 }
 
 pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
+    let lang = domain.theme.ui_config.language;
     let s = ctx.s;
     let ui = ctx.ui;
     let avail_w = ctx.avail_w;
@@ -198,55 +237,46 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         .with_hover_t(domain.drawer.anim_hover_t);
 
     let ui_cfg = &domain.theme.ui_config;
-    let is_light_top = domain.theme.theme.is_light > 0.5;
-    let top_hairline = if is_light_top {
-        [0.0, 0.0, 0.0, 0.08]
-    } else {
-        [1.0, 1.0, 1.0, 0.08]
-    };
-
-    // Raycast-style minimal top strip: History (N) ▾  |  + New  (zero box clutter)
-    let top_bar_h = 28.0 * s * ui;
+    let is_light = domain.theme.theme.is_light > 0.5;
+    let pal = neuzot_ui::GlassPalette::for_mode(is_light);
+    let top_bar_h = ctx.metrics.button;
     let hist_lbl = if domain.ai.history_open {
-        format!("← Back ({})", domain.ai.sessions.len())
+        lang.pick("‹ 대화로", "‹ Back").to_owned()
     } else {
-        format!("History ({}) ▾", domain.ai.sessions.len())
+        format!("{} ({})", lang.pick("기록", "History"), domain.ai.sessions.len())
     };
-    let hist_w = ((hist_lbl.chars().count() as f32 * 6.8) + 18.0).clamp(84.0, 140.0) * s * ui;
+    let hist_w = (84.0 * s * ui).min(avail_w * 0.5);
     ui_frame.button_styled(
         ButtonStyle::Ghost,
-        body_x,
-        body_y,
-        hist_w,
-        top_bar_h,
-        6.0 * s,
+        [body_x, body_y, hist_w, top_bar_h, 6.0 * s],
         &hist_lbl,
-        11.0 * s * ui,
-        if domain.ai.history_open {
-            domain.theme.theme.text_accent
-        } else {
-            domain.theme.theme.text_secondary
+        (
+            ctx.metrics.caption,
+            if domain.ai.history_open {
+                domain.theme.theme.text_accent
+            } else {
+                domain.theme.theme.text_secondary
+            },
+        ),
+        crate::ui::ButtonFlags {
+            active: domain.ai.history_open,
+            force_hover: false,
+            bold: domain.ai.history_open,
         },
-        domain.ai.history_open,
-        false,
-        domain.ai.history_open,
         ClickAction::AiToggleHistory,
     );
 
-    let new_w = 58.0 * s * ui;
+    let new_w = 76.0 * s * ui;
     ui_frame.button_styled(
         ButtonStyle::Ghost,
-        body_x + avail_w - new_w,
-        body_y,
-        new_w,
-        top_bar_h,
-        6.0 * s,
-        "+ New",
-        11.0 * s * ui,
-        domain.theme.theme.text_secondary,
-        false,
-        false,
-        false,
+        [body_x + avail_w - new_w, body_y, new_w, top_bar_h, 6.0 * s],
+        lang.pick("+ 새 대화", "+ New chat"),
+        (ctx.metrics.caption, domain.theme.theme.text_secondary),
+        crate::ui::ButtonFlags {
+            active: false,
+            force_hover: false,
+            bold: false,
+        },
         ClickAction::AiClear,
     );
 
@@ -258,7 +288,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         1.0 * s,
         0.0,
         0.0,
-        top_hairline,
+        pal.divider,
         [0.0; 4],
         0.0,
         0.0,
@@ -275,8 +305,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         if domain.ai.sessions.is_empty() {
             ui_frame.texts.push(TextItem {
                 spans: Vec::new(),
-                text: "저장된 채팅 세션이 없습니다. 대화를 완료하거나 + New를 누르면 자동 저장됩니다."
-                    .to_string(),
+                text: lang.pick("아직 저장된 대화가 없습니다.", "No saved chats yet.").to_string(),
                 left: body_x + 12.0 * s,
                 top: body_y + 28.0 * s,
                 width: (avail_w - 24.0 * s).max(80.0 * s),
@@ -288,44 +317,52 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 clip_y: None,
             });
         } else {
-            for (idx, sess) in domain.ai.sessions.iter().take(max_rows).enumerate() {
-                let ry = body_y + (idx as f32) * row_h;
+            let start = domain.ai.history_viewport(max_rows);
+            ui_frame.scroll_indicator(
+                body_x + avail_w,
+                body_y,
+                row_h * max_rows as f32,
+                domain.ai.sessions.len(),
+                max_rows,
+                start,
+            );
+            for (idx, sess) in domain
+                .ai
+                .sessions
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(max_rows)
+            {
+                let ry = body_y + ((idx - start) as f32) * row_h;
+                let selected = domain.ai.history_selection() == Some(idx);
                 let del_w = 28.0 * s * ui;
-                let load_w = (avail_w - del_w - 6.0 * s).max(100.0 * s);
+                let load_w = (avail_w - del_w - 14.0 * s).max(100.0 * s);
                 let is_active_sess =
                     domain.ai.active_session_id.as_deref() == Some(sess.id.as_str());
-                let is_hov =
-                    domain.drawer.hovered_action == Some(ClickAction::AiLoadSession(idx));
-                if is_active_sess || is_hov {
+                let is_hov = domain.drawer.hovered_action == Some(ClickAction::AiLoadSession(idx));
+                if selected || is_hov {
                     ui_frame.surface(
                         body_x,
-                        ry + 1.0 * s,
+                        ry + s,
                         load_w,
                         row_h - 2.0 * s,
-                        8.0 * s,
-                        0.0,
-                        if is_light_top {
-                            [0.0, 0.0, 0.0, if is_active_sess { 0.06 } else { 0.035 }]
-                        } else {
-                            [1.0, 1.0, 1.0, if is_active_sess { 0.085 } else { 0.045 }]
-                        },
-                        [0.0; 4],
+                        ui_frame.radius_sm,
+                        if selected && focused { s } else { 0.0 },
+                        pal.card_bg,
+                        domain.theme.theme.accent,
                         0.0,
                         0.0,
                     );
                 }
-                let title_disp: String = if sess.title.chars().count() > 38 {
-                    let mut t: String = sess.title.chars().take(37).collect();
-                    t.push('…');
-                    t
-                } else {
-                    sess.title.clone()
-                };
+                let title_fs = 12.5 * s * ui;
+                let title_width = load_w - 20.0 * s;
+                let title_disp = fit_label(&sess.title, title_width, title_fs);
                 ui_frame.texts.push(TextItem {
                     spans: Vec::new(),
                     text: title_disp,
                     left: body_x + 10.0 * s,
-                    top: ry + 7.0 * s,
+                    top: ry + 5.0 * s * ui,
                     width: (load_w - 20.0 * s).max(60.0 * s),
                     height: 18.0 * s * ui,
                     font_size: 12.5 * s * ui,
@@ -338,12 +375,21 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                     align: TextAlign::Left,
                     clip_y: None,
                 });
-                let meta = format!("{} · {} msgs", sess.model, sess.messages.len());
+                let meta = format!(
+                    "{}{} · {} {}",
+                    if is_active_sess {
+                        lang.pick("현재 대화 · ", "Current · ")
+                    } else {
+                        ""
+                    },
+                    sess.model,
+                    lang.pick("메시지", "Messages"), sess.messages.len()
+                );
                 ui_frame.texts.push(TextItem {
                     spans: Vec::new(),
-                    text: meta,
+                    text: fit_label(&meta, title_width, 10.5 * s * ui),
                     left: body_x + 10.0 * s,
-                    top: ry + 24.0 * s,
+                    top: ry + 23.0 * s * ui,
                     width: (load_w - 20.0 * s).max(60.0 * s),
                     height: 16.0 * s * ui,
                     font_size: 10.5 * s * ui,
@@ -356,17 +402,20 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
 
                 ui_frame.button_styled(
                     ButtonStyle::Ghost,
-                    body_x + load_w + 4.0 * s,
-                    ry + (row_h - 24.0 * s) * 0.5,
-                    del_w,
-                    24.0 * s,
-                    6.0 * s,
+                    [
+                        body_x + load_w + 4.0 * s,
+                        ry + (row_h - 24.0 * s) * 0.5,
+                        del_w,
+                        24.0 * s,
+                        6.0 * s,
+                    ],
                     "×",
-                    12.5 * s * ui,
-                    domain.theme.theme.text_secondary,
-                    false,
-                    false,
-                    false,
+                    (12.5 * s * ui, domain.theme.theme.text_secondary),
+                    crate::ui::ButtonFlags {
+                        active: false,
+                        force_hover: false,
+                        bold: false,
+                    },
                     ClickAction::AiDeleteSession(idx),
                 );
             }
@@ -379,137 +428,85 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     }
 
     let chat_my = ui_cfg.chat_margin_y.clamp(0.0, 48.0) * s;
-    let in_pad = ui_cfg.input_padding.clamp(14.0, 24.0) * s;
+    let in_pad = (ui_cfg.input_padding.clamp(14.0, 24.0) * s).min(avail_w * 0.06);
     let out_pad = ui_cfg.output_padding.clamp(4.0, 48.0) * s;
     let in_rad = 12.0 * s;
 
-    let has_messages = !domain.ai.messages.is_empty()
+    let has_messages = domain.ai.generating
+        || !domain.ai.messages.is_empty()
         || !domain.ai.streaming.trim().is_empty()
         || !domain.ai.error.trim().is_empty()
         || domain.ai.auth_prompt.is_some();
     let has_attachments = !domain.ai.attachments.is_empty();
-    let att_row_h = if has_attachments { 30.0 * s * ui } else { 0.0 };
-    let toolbar_h = 34.0 * s * ui;
-    let base_input_h = (ui_cfg.input_h * ui).clamp(108.0, 180.0) * s + att_row_h;
-
-    // Empty State: Animated AI Chat처럼 화면 중앙에 히어로 + 유리 입력 카드 + 4개 퀵 커맨드 배치
-    let is_wide_chips = avail_w >= 430.0 * s;
-    let qc_h = 30.0 * s * ui;
-    let qc_gap = 8.0 * s;
-    let qc_total_h = if is_wide_chips {
-        qc_h
+    let file_cols = if avail_w - 2.0 * in_pad >= 174.0 * s * ui {
+        2
     } else {
-        qc_h * 2.0 + qc_gap
+        1
     };
+    let file_rows = domain.ai.attachments.len().div_ceil(file_cols);
+    let att_row_h = file_rows as f32 * 30.0 * s * ui;
+    let toolbar_h = 34.0 * s * ui;
+    let min_h = in_pad * 1.75 + toolbar_h + 12.0 * s + 28.0 * s * ui;
+    use neuzot_ui::shell::ShellMetrics;
+    let composer = (ui_cfg.input_h * ui)
+        .clamp(ShellMetrics::COMPOSER_MIN, ShellMetrics::COMPOSER_MAX);
+    let input_h = (composer * s).max(min_h) + att_row_h;
+    let m = ctx.metrics;
+    let selector_y = body_y + body_h - m.button;
+    let (input_x, input_y, input_w) = (body_x, selector_y - m.tight - input_h, avail_w);
 
-    let (input_x, input_y, input_w, input_h) = if !has_messages {
-        let card_w = (avail_w * 0.85).max(620.0 * s).min(avail_w);
-        let card_h = (base_input_h - att_row_h).clamp(132.0 * s, 168.0 * s) + att_row_h;
-        let card_x = body_x + (avail_w - card_w) * 0.5;
-
-        let elapsed_s = domain.drawer.anim_hero_scramble_epoch.elapsed().as_secs_f32();
-        let loop_on = domain.theme.ui_config.ai_hero_loop_refresh;
-        let hero_words = &domain.theme.ui_config.ai_hero_words;
-        let active_t = (elapsed_s - 1.5).max(0.0);
-        let hero_target: &str = if !hero_words.is_empty() {
-            let w_idx = if loop_on && elapsed_s >= 1.5 {
-                ((active_t / 5.0) as usize) % hero_words.len()
-            } else {
-                0
-            };
-            hero_words[w_idx].as_str()
-        } else {
-            "Welcome to the Matrix, Neo."
-        };
-        let hero_chars = hero_target.chars().count().max(1) as f32;
-        let fit_fs = (card_w * 0.92) / (hero_chars * 0.62);
-        let hero_title_fs = (26.0 * s * ui).min(fit_fs).clamp(16.0 * s, 36.0 * s);
-        let hero_block_h = hero_title_fs * 1.35 + 24.0 * s;
-        let stack_h = hero_block_h + card_h + 16.0 * s + qc_total_h;
-        let stack_top = body_y + ((body_h - stack_h) * 0.44).max(18.0 * s);
-        let progress = if elapsed_s < 1.5 {
-            1.0
-        } else {
-            let cycle_s = if loop_on { active_t % 5.0 } else { active_t };
-            (cycle_s / 1.0).min(1.0)
-        };
-        let tick = ((elapsed_s * 30.0) as u64).wrapping_add(1);
-        let hero_disp = scramble_text(hero_target, progress, tick);
-
+    // Keep the composer and its actions anchored when the first message arrives.
+    let input_is_empty = domain.ai.input.text.is_empty() && ime_preedit.is_empty();
+    let hero_h = input_y - body_y;
+    if !has_messages && hero_h >= 64.0 * s * ui {
+        let elapsed = domain.drawer.anim_hero_scramble_epoch.elapsed().as_secs_f32();
+        let active = (elapsed - 1.5).max(0.0);
+        let words = &ui_cfg.ai_hero_words;
+        let looping = ui_cfg.ai_hero_loop_refresh;
+        let index = if looping { (active / 5.0) as usize % words.len().max(1) } else { 0 };
+        let target = words.get(index).map(String::as_str)
+            .filter(|word| !word.trim().is_empty()).unwrap_or("Welcome to the Matrix, Neo.");
+        let units = target.chars().map(|ch| if ch.is_ascii() { 0.62 } else { 1.05 }).sum::<f32>();
+        let fit = input_w * 0.92 / units.max(1.0);
+        let title_fs = (26.0 * s * ui).min(fit).clamp(13.0 * s, 36.0 * s);
+        let title = if fit < title_fs { fit_label(target, input_w, title_fs) } else { target.to_owned() };
+        let cycle = if looping { active % 5.0 } else { active };
+        let progress = if elapsed < 1.5 { 1.0 } else { cycle.min(1.0) };
+        let title_h = title_fs * 1.35;
         texts.push(TextItem {
-            spans: vec![crate::renderer::TextSpan {
-                text: hero_disp.clone(),
-                bold: false,
-                italic: false,
-                mono: false,
-                color: Some(domain.theme.theme.text_primary),
-            }],
-            text: hero_disp,
-            left: card_x,
-            top: stack_top,
-            width: card_w,
-            height: hero_title_fs * 1.35,
-            font_size: hero_title_fs,
+            spans: Vec::new(),
+            text: scramble_text(&title, progress, (elapsed * 30.0) as u64 + 1),
+            left: input_x,
+            top: body_y + (hero_h - title_h) * 0.5
+                + (hero_h * 0.12 - 60.0 * s).max(0.0),
+            width: input_w,
+            height: title_h,
+            font_size: title_fs,
             color: domain.theme.theme.text_primary,
             bold: false,
             align: TextAlign::Center,
             clip_y: None,
         });
-        /*
-        let hero_sub_fs = (12.0 * s * ui).clamp(10.5 * s, 16.0 * s);
-        texts.push(TextItem {
-            spans: Vec::new(),
-            text: "Type a command or ask a question".to_string(),
-            left: card_x,
-            top: stack_top + hero_title_fs * 1.35 + 4.0 * s,
-            width: card_w,
-            height: hero_sub_fs * 1.35,
-            font_size: hero_sub_fs,
-            color: domain.theme.theme.text_secondary,
-            bold: false,
-            align: TextAlign::Center,
-            clip_y: None,
-        });
-        */
-
-        let card_y = stack_top + hero_block_h;
-        (card_x, card_y, card_w, card_h)
-    } else {
-        (
-            body_x,
-            body_y + body_h - base_input_h,
-            avail_w,
-            base_input_h,
-        )
-    };
-
-    // Raycast-faithful whisper-soft translucent input surface (no heavy opaque box)
-    let is_light = domain.theme.theme.is_light > 0.5;
-    let input_bg = if is_light {
-        [0.0, 0.0, 0.0, 0.03]
-    } else {
-        [1.0, 1.0, 1.0, 0.008]
-    };
-    let card_border = if is_light {
-        [0.0, 0.0, 0.0, 0.10]
-    } else {
-        [1.0, 1.0, 1.0, 0.024]
-    };
-
+    }
+    // Share the outline with the selectors, keeping the editor's hit area unchanged.
+    let card_border = pal.card_border;
     ui_frame.surface(
         input_x,
         input_y,
         input_w,
-        input_h,
+        selector_y + m.button - input_y,
         in_rad,
         1.0 * s,
-        input_bg,
-        card_border,
+        pal.card_bg,
+        if focused {
+            domain.theme.theme.accent
+        } else {
+            card_border
+        },
         0.0,
         0.0,
     );
 
-    let input_is_empty = domain.ai.input.text.is_empty() && ime_preedit.is_empty();
     let has_sendable = !input_is_empty || has_attachments;
     let input_fs = (ui_cfg.input_font_size * ui).clamp(11.5, 22.0) * s;
     let toolbar_y = input_y + input_h - in_pad * 0.75 - toolbar_h;
@@ -528,9 +525,9 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     ));
     let (input_disp, input_cursor_byte) = if input_is_empty {
         let placeholder = if domain.ai.is_waiting_auth_code() {
-            "인증 코드를 붙여넣고 Enter를 누르세요...".to_string()
+            lang.pick("인증 코드를 붙여넣고 Enter를 누르세요...", "Paste the code and press Enter").to_string()
         } else {
-            format!("Ask {} a question...", domain.ai.model.display_name())
+            lang.pick("메시지를 입력하세요", "Type a message").to_owned()
         };
         (placeholder, 0)
     } else {
@@ -538,6 +535,8 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     };
     let (cx, cy) = if input_is_empty {
         domain.ai.input_scroll = 0.0;
+        domain.ai.input_scroll_max = 0.0;
+        domain.ai.manual_scroll_at = None;
         (0.0, 0.0)
     } else {
         let pos = measurer.measure_cursor_offset(
@@ -548,12 +547,15 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             input_fs,
         );
         let line_h = input_fs * 1.25;
-        if pos.1 < domain.ai.input_scroll {
-            domain.ai.input_scroll = pos.1;
-        } else if pos.1 + line_h > domain.ai.input_scroll + input_text_h {
-            domain.ai.input_scroll = pos.1 + line_h - input_text_h;
+        let lines = measurer.measure_wrapped_line_count(&input_disp, input_text_w, input_fs);
+        domain.ai.input_scroll_max = (lines as f32 * line_h - input_text_h).max(0.0);
+        let cursor = (domain.ai.input.cursor, domain.ai.input.text.len(), ime_preedit.len());
+        if domain.ai.manual_scroll_at != Some(cursor) {
+            domain.ai.manual_scroll_at = None;
+            domain.ai.input_scroll = domain.ai.input_scroll
+                .max(pos.1 + line_h - input_text_h).min(pos.1);
         }
-        domain.ai.input_scroll = domain.ai.input_scroll.max(0.0);
+        domain.ai.input_scroll = domain.ai.input_scroll.clamp(0.0, domain.ai.input_scroll_max);
         pos
     };
     let in_scroll = domain.ai.input_scroll;
@@ -633,51 +635,49 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
 
     // 첨부 파일 필 칩 행 (clip-1.txt ×)
     if has_attachments {
-        let mut ax = input_text_left;
+        let gap = 6.0 * s;
+        let aw = (input_text_w + gap) / file_cols as f32 - gap;
         let att_h = 22.0 * s * ui;
         let att_fs = 10.5 * s * ui;
         for (aidx, att) in domain.ai.attachments.iter().enumerate() {
-            let lbl = format!("{}  ×", att.label);
-            let aw = (lbl.chars().count() as f32 * att_fs * 0.62 + 16.0 * s).min(150.0 * s);
-            if ax + aw > input_x + input_w - in_pad {
-                break;
-            }
+            let ax = input_text_left + (aidx % file_cols) as f32 * (aw + gap);
+            let ay = att_y + (aidx / file_cols) as f32 * 30.0 * s * ui;
+            let limit = ((aw / att_fs) as usize).saturating_sub(5).max(1);
+            let lbl = if att.label.chars().count() > limit {
+                format!("{}… ×", att.label.chars().take(limit).collect::<String>())
+            } else {
+                format!("{} ×", att.label)
+            };
             ui_frame.button_styled(
                 ButtonStyle::Subtle,
-                ax,
-                att_y + 2.0 * s,
-                aw,
-                att_h,
-                6.0 * s,
+                [ax, ay + 2.0 * s, aw, att_h, 6.0 * s],
                 &lbl,
-                att_fs,
-                domain.theme.theme.text_secondary,
-                false,
-                false,
-                false,
+                (att_fs, domain.theme.theme.text_secondary),
+                crate::ui::ButtonFlags {
+                    active: false,
+                    force_hover: false,
+                    bold: false,
+                },
                 ClickAction::AiRemoveAttachment(aidx),
             );
-            ax += aw + 6.0 * s;
         }
     }
 
-    // 하단 컴포저 툴바: 좌측 초미니멀 Ghost 아이콘([+] [⌘]) · 미세 구분선 · [agy ▾] [General ▾] ([Clear]) / 우측 원형 CTA([↑] / [■])
-    let btn_h = (toolbar_h * 0.88).clamp(26.0 * s, 32.0 * s);
+    // 하단 컴포저 툴바: 첨부/명령 버튼, 백엔드·모델 선택기, 추론, 전송
+    let btn_h = (toolbar_h * 0.88).clamp(26.0 * s, 42.0 * s);
     let btn_y = toolbar_y + (toolbar_h - btn_h) * 0.5;
     let pill_rad = btn_h * 0.5;
     let accent = domain.theme.theme.accent;
-    let accent_pill_bg = [accent[0], accent[1], accent[2], 0.14];
-    let accent_pill_border = [accent[0], accent[1], accent[2], 0.30];
-    let sep_col = if is_light {
-        [0.0, 0.0, 0.0, 0.10]
-    } else {
-        [1.0, 1.0, 1.0, 0.10]
-    };
+    let sep_col = pal.divider;
+    ui_frame.surface(
+        input_x + in_pad, selector_y - m.tight * 0.5, input_w - 2.0 * in_pad, s,
+        0.0, 0.0, sep_col, [0.0; 4], 0.0, 0.0,
+    );
 
     // 우측 원형 전송/중지 버튼 좌표를 먼저 계산해 좌측 버튼과 겹치지 않게 보장
     let is_auth_inject =
         domain.ai.generating && domain.ai.is_waiting_auth_code() && !input_is_empty;
-    let send_h = (toolbar_h * 0.90).clamp(28.0 * s, 32.0 * s);
+    let send_h = (toolbar_h * 0.90).clamp(28.0 * s, 42.0 * s);
     let send_w = if is_auth_inject {
         (68.0 * s * ui).clamp(60.0 * s, 84.0 * s)
     } else {
@@ -691,13 +691,12 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
 
     // 1) 파일 첨부 (Lucide paperclip.svg) 원형 Ghost 아이콘 버튼
     let attach_hov = ui_frame.hover_factor(ClickAction::AiAttachFile, false);
-    let attach_fg = if domain.drawer.hovered_action == Some(ClickAction::AiAttachFile)
-        || has_attachments
-    {
-        domain.theme.theme.text_primary
-    } else {
-        domain.theme.theme.text_secondary
-    };
+    let attach_fg =
+        if domain.drawer.hovered_action == Some(ClickAction::AiAttachFile) || has_attachments {
+            domain.theme.theme.text_primary
+        } else {
+            domain.theme.theme.text_secondary
+        };
     ui_frame.surface(
         tx,
         btn_y,
@@ -710,7 +709,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         0.0,
         attach_hov,
     );
-    let tb_icon_sz = (14.5 * s * ui).clamp(13.0 * s, btn_h * 0.56);
+    let tb_icon_sz = m.icon.min(btn_h * 0.54);
     ui_frame.lucide_icon(
         "paperclip",
         attach_fg,
@@ -737,8 +736,9 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     tx += btn_h + 2.0 * s;
 
     // 2) 슬래시 커맨드 팔레트 (Lucide command.svg) 원형 Ghost / 활성 액센트 틴트 버튼
+    domain.ai.refresh_slash_query();
     let cmd_open = domain.ai.is_cmd_palette_visible();
-    let cmd_hov = ui_frame.hover_factor(ClickAction::AiToggleCmdPalette, false);
+
     let cmd_fg = if cmd_open {
         domain.theme.theme.text_accent
     } else if domain.drawer.hovered_action == Some(ClickAction::AiToggleCmdPalette) {
@@ -746,34 +746,9 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     } else {
         domain.theme.theme.text_secondary
     };
-    let cmd_icon_sz = (14.0 * s * ui).clamp(12.5 * s, btn_h * 0.54);
-    if cmd_open {
-        ui_frame.surface(
-            tx,
-            btn_y,
-            btn_h,
-            btn_h,
-            pill_rad,
-            1.0 * s,
-            accent_pill_bg,
-            accent_pill_border,
-            0.25,
-            cmd_hov,
-        );
-    } else {
-        ui_frame.surface(
-            tx,
-            btn_y,
-            btn_h,
-            btn_h,
-            pill_rad,
-            0.0,
-            [0.0, 0.0, 0.0, 0.0],
-            domain.theme.theme.hairline_border,
-            0.0,
-            cmd_hov,
-        );
-    }
+    let cmd_icon_sz = tb_icon_sz;
+    ui_frame.menu_highlight([tx, btn_y, btn_h, btn_h],
+        ClickAction::AiToggleCmdPalette, cmd_open, false, 1.0);
     ui_frame.lucide_icon(
         "command",
         cmd_fg,
@@ -784,198 +759,106 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     ui_frame.hitbox_px(tx, btn_y, btn_h, btn_h, ClickAction::AiToggleCmdPalette);
     tx += btn_h + 6.0 * s;
 
-    // 3) 아이콘 그룹과 모델/모드 그룹 사이 미세 1px 세로 구분선
-    let sep_h = 14.0 * s;
-    ui_frame.surface(
-        tx,
-        btn_y + (btn_h - sep_h) * 0.5,
-        1.0 * s,
-        sep_h,
-        0.5 * s,
-        0.0,
-        sep_col,
-        [0.0; 4],
-        0.0,
-        0.0,
-    );
-    tx += 7.0 * s;
-
-    // 4) LLM 모델 선택기 (예: Neon 4.0 ▾, Opus 5.5 ▾)
-    let chip_fs = (11.5 * s * ui).clamp(10.5 * s, btn_h * 0.46);
-    let model_lbl = format!("{} ▾", domain.ai.model.display_name());
-    let model_w = (model_lbl.chars().count() as f32 * chip_fs * 0.60 + 18.0 * s).max(66.0 * s);
-    let model_btn_x = tx;
-    let model_open = domain.ai.model_menu_open;
-    if tx + model_w <= left_limit_x {
-        if model_open {
-            let m_hov = ui_frame.hover_factor(ClickAction::AiToggleModelMenu, false);
-            ui_frame.surface(
-                tx,
-                btn_y,
-                model_w,
-                btn_h,
-                pill_rad,
-                1.0 * s,
-                accent_pill_bg,
-                accent_pill_border,
-                0.20,
-                m_hov,
-            );
-            ui_frame.texts.push(TextItem {
-                spans: Vec::new(),
-                text: model_lbl,
-                left: tx,
-                top: btn_y + (btn_h - chip_fs * 1.25) * 0.5,
-                width: model_w,
-                height: btn_h,
-                font_size: chip_fs,
-                color: domain.theme.theme.text_accent,
-                bold: true,
-                align: TextAlign::Center,
-                clip_y: None,
-            });
-            ui_frame.hitbox_px(tx, btn_y, model_w, btn_h, ClickAction::AiToggleModelMenu);
-        } else {
-            let model_fg = if domain.drawer.hovered_action == Some(ClickAction::AiToggleModelMenu) {
-                domain.theme.theme.text_primary
-            } else {
-                domain.theme.theme.text_secondary
-            };
-            ui_frame.button_styled(
-                ButtonStyle::Ghost,
-                tx,
-                btn_y,
-                model_w,
-                btn_h,
-                pill_rad,
-                &model_lbl,
-                chip_fs,
-                model_fg,
-                false,
-                false,
-                false,
-                ClickAction::AiToggleModelMenu,
-            );
-        }
-        tx += model_w + 2.0 * s;
-    }
-
-    // 5) 추론 깊이 선택기 (Low / Medium / High / XHigh ▾ — High/XHigh일 때 은은한 액센트 도트)
-    let effort = domain.ai.effort;
-    let effort_high = effort.is_high_tier();
-    let effort_open = domain.ai.effort_menu_open;
-    let effort_lbl = format!("{} ▾", effort.display_name());
-    let dot_extra = if effort_high { 10.0 * s } else { 0.0 };
-    let effort_w =
-        (effort_lbl.chars().count() as f32 * chip_fs * 0.60 + 16.0 * s + dot_extra).max(56.0 * s);
+    let chip_fs = m.label.min(btn_h * 0.46).min(19.0 * s);
     let effort_btn_x = tx;
-    if tx + effort_w <= left_limit_x {
-        if effort_high || effort_open {
-            let e_hov = ui_frame.hover_factor(ClickAction::AiToggleEffortMenu, false);
-            ui_frame.surface(
-                tx,
-                btn_y,
-                effort_w,
-                btn_h,
-                pill_rad,
-                1.0 * s,
-                accent_pill_bg,
-                accent_pill_border,
-                0.20,
-                e_hov,
-            );
-            if effort_high {
-                let dot_sz = 5.5 * s;
-                ui_frame.surface(
-                    tx + 9.0 * s,
-                    btn_y + (btn_h - dot_sz) * 0.5,
-                    dot_sz,
-                    dot_sz,
-                    dot_sz * 0.5,
-                    0.0,
-                    accent,
-                    [0.0; 4],
-                    0.0,
-                    0.0,
-                );
+    let effort_w = (left_limit_x - tx).clamp(0.0, 8.0 * chip_fs);
+    let agy_effort = domain.ai.agy_selection().and_then(|(model, level)| level.map(|e| (model, e)));
+    let effort = agy_effort.map(|(_, e)| format!("{} · {}", lang.pick("추론", "Effort"), effort_label(e, lang))).unwrap_or_default();
+
+    // The middle slot stays fixed as its model button changes width.
+    use AiSelector::{Model, Permission, Provider, Skills};
+    let provider = backend_display_name(&domain.ai.cli_backend);
+    let model = match domain.ai.cli_backend.as_str() {
+        "codex" => domain.ai.codex_model.as_deref().unwrap_or(lang.pick("기본 모델", "Default")),
+        "agy" => domain.ai.localized_model_label(lang),
+        _ => lang.pick("기본 모델", "Default"),
+    };
+    // Keep the model centered, reserving a separate hit target for each action.
+    let side_w = (input_w * 0.32).min(chip_fs * 11.0);
+    let provider_w = side_w - 0.25 * chip_fs;
+    let model_w = input_w - provider_w - side_w - 2.0 * m.tight;
+    let model_x = input_x + provider_w + m.tight;
+    let access_x = model_x + model_w + m.tight;
+    let access_w = (side_w - m.tight) * 0.58;
+    let skills_x = access_x + access_w + m.tight;
+    let skills_w = input_x + input_w - skills_x;
+    for x in [model_x, access_x, skills_x] {
+        ui_frame.surface(x - m.tight * 0.5, selector_y + m.button * 0.28,
+            s, m.button * 0.44, s * 0.5, 0.0, sep_col, [0.0; 4], 0.0, 0.0);
+    }
+
+    let codex = domain.ai.cli_backend == "codex";
+    let write = codex && domain.ai.sandbox == crate::services::ai_backend::CodexSandbox::WorkspaceWrite;
+    let toggle = ClickAction::AiSelectSandbox(domain.ai.sandbox.toggled());
+    let focused_permission = domain.ai.selector == Some(Permission);
+    let hover_permission = codex && ui_frame.is_hovered(toggle) && domain.ai.selector.is_none();
+    let access_rect = [access_x, selector_y, access_w, m.button];
+    let mut open_selector = None;
+    if codex {
+        ui_frame.menu_highlight(access_rect, toggle, write, focused_permission, 1.0);
+        ui_frame.hitbox_px(access_x, selector_y, access_w, m.button, toggle);
+    }
+    let track = if codex { (access_w * 0.31).min(23.0 * s) } else { 0.0 };
+    let label_w = access_w - track - if codex { 3.0 * s } else { 0.0 };
+    let fs = chip_fs.min(label_w / 3.4);
+    ui_frame.texts.push(TextItem {
+        spans: Vec::new(),
+        text: if !codex { lang.pick("CLI 관리", "CLI") } else if write { "Write" } else { "Read" }.into(),
+        left: access_x, top: selector_y + (m.button - fs * 1.25) * 0.5,
+        width: label_w, height: m.button, font_size: fs,
+        color: if write { domain.theme.theme.text_accent } else { domain.theme.theme.text_secondary },
+        bold: false, align: TextAlign::Center, clip_y: None,
+    });
+    if codex {
+        let track_h = track * 0.58;
+        let x = access_x + label_w;
+        let y = selector_y + (m.button - track_h) * 0.5;
+        let mut tint = if write { accent } else if is_light { [0.0; 4] } else { [1.0; 4] };
+        tint[3] = if write { 0.85 } else if is_light { 0.26 } else { 0.15 };
+        ui_frame.surface(x, y, track, track_h, track_h * 0.5, 0.0, tint, [0.0; 4], 0.0, 0.0);
+        let knob = track_h - 3.0 * s;
+        let kx = x + 1.5 * s + if write { track - track_h } else { 0.0 };
+        let color = if write && !is_light { [0.02, 0.02, 0.02, 1.0] } else { [1.0; 4] };
+        ui_frame.surface(kx, y + 1.5 * s, knob, knob, knob * 0.5, 0.0, color, [0.0; 4], 0.0, 0.0);
+    }
+    if hover_permission || focused_permission {
+        open_selector = Some((Permission, PopoverAnchor::new(access_x, selector_y, access_w, m.button)));
+    }
+    let skills_action = ClickAction::AiToggleSelector(Skills);
+    let skills_open = domain.ai.selector == Some(Skills);
+    ui_frame.menu_button([skills_x, selector_y, skills_w, m.button], skills_action,
+        "Skills", chip_fs.min(skills_w / 3.1), skills_open);
+    if skills_open {
+        open_selector = Some((Skills, PopoverAnchor::new(skills_x, selector_y, skills_w, m.button)));
+    }
+    for (x, width, label, kind) in [
+        (input_x, provider_w, provider, Some(Provider)),
+        (model_x, model_w, model, Some(Model)),
+        (effort_btn_x, effort_w, effort.as_str(), None),
+    ] {
+        let (action, active, y, h) = if let Some(kind) = kind {
+            let active = domain.ai.selector == Some(kind);
+            (ClickAction::AiToggleSelector(kind), active, selector_y, m.button)
+        } else {
+            if domain.ai.cli_backend != "agy" || agy_effort.is_none() || width < 30.0 * s {
+                continue;
             }
-            let txt_left = if effort_high { tx + 16.0 * s } else { tx };
-            let txt_w = if effort_high {
-                effort_w - 22.0 * s
-            } else {
-                effort_w
-            };
-            ui_frame.texts.push(TextItem {
-                spans: Vec::new(),
-                text: effort_lbl,
-                left: txt_left,
-                top: btn_y + (btn_h - chip_fs * 1.25) * 0.5,
-                width: txt_w,
-                height: btn_h,
-                font_size: chip_fs,
-                color: domain.theme.theme.text_accent,
-                bold: true,
-                align: TextAlign::Center,
-                clip_y: None,
-            });
-            ui_frame.hitbox_px(tx, btn_y, effort_w, btn_h, ClickAction::AiToggleEffortMenu);
-        } else {
-            let effort_fg = if domain.drawer.hovered_action == Some(ClickAction::AiToggleEffortMenu) {
-                domain.theme.theme.text_primary
-            } else {
-                domain.theme.theme.text_secondary
-            };
-            ui_frame.button_styled(
-                ButtonStyle::Ghost,
-                tx,
-                btn_y,
-                effort_w,
-                btn_h,
-                pill_rad,
-                &effort_lbl,
-                chip_fs,
-                effort_fg,
-                false,
-                false,
-                false,
-                ClickAction::AiToggleEffortMenu,
-            );
-        }
-        tx += effort_w + 2.0 * s;
-    }
-
-    // 6) 대화 초기화 (Lucide trash.svg) — 대화 있을 때만, 우측 버튼과 충돌 없을 때 표시
-    if has_messages && tx + btn_h <= left_limit_x {
-        let clr_hov = ui_frame.hover_factor(ClickAction::AiClear, false);
-        let clr_fg = if domain.drawer.hovered_action == Some(ClickAction::AiClear) {
-            domain.theme.theme.text_primary
-        } else {
-            domain.theme.theme.text_secondary
+            (ClickAction::AiToggleEffortMenu, domain.ai.effort_menu_open, btn_y, btn_h)
         };
-        ui_frame.surface(
-            tx,
-            btn_y,
-            btn_h,
-            btn_h,
-            pill_rad,
-            0.0,
-            [0.0, 0.0, 0.0, 0.0],
-            domain.theme.theme.hairline_border,
-            0.0,
-            clr_hov,
-        );
-        let trash_sz = (14.0 * s * ui).clamp(12.5 * s, btn_h * 0.54);
-        ui_frame.lucide_icon(
-            "trash",
-            clr_fg,
-            tx + (btn_h - trash_sz) * 0.5,
-            btn_y + (btn_h - trash_sz) * 0.5,
-            trash_sz,
-        );
-        ui_frame.hitbox_px(tx, btn_y, btn_h, btn_h, ClickAction::AiClear);
+        let mut dropdown = Dropdown {
+            anchor: PopoverAnchor::new(x, y, width, h),
+            action,
+            open: active,
+            primary: kind == Some(Model),
+            fit_content: kind == Some(Model),
+        };
+        dropdown.draw(&mut ui_frame, measurer, label, chip_fs, m.tight);
+        if active && let Some(selector) = kind {
+            open_selector = Some((selector, dropdown.anchor));
+        }
     }
 
-    // 7) 우측 원형 Primary CTA (Lucide arrow-up.svg / square.svg / [↳ 주입])
+    // New conversation stays in the header so it cannot be mistaken for deletion.
     let s_hover_f = ui_frame.hover_factor(ClickAction::AiSendOrStop, false);
     let solid_bg = if is_light {
         [0.10, 0.11, 0.13, 0.96]
@@ -1004,7 +887,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         let inj_fs = (11.5 * s * ui).clamp(10.5 * s, send_h * 0.44);
         texts.push(TextItem {
             spans: Vec::new(),
-            text: "↳ 주입".to_string(),
+            text: lang.pick("코드 전송", "Send code").to_string(),
             left: send_x,
             top: send_y + (send_h - inj_fs * 1.25) * 0.5,
             width: send_w,
@@ -1048,10 +931,14 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             0.0,
             solid_bg,
             [0.0; 4],
-            if domain.drawer.submit_armed { 1.0 } else { 0.45 },
+            if domain.drawer.submit_armed {
+                1.0
+            } else {
+                0.45
+            },
             s_hover_f,
         );
-        let arr_sz = (send_h * 0.54).clamp(14.0 * s, 18.0 * s);
+        let arr_sz = (send_h * 0.54).clamp(14.0 * s, 22.0 * s);
         ui_frame.lucide_icon(
             "arrow-up",
             solid_fg,
@@ -1078,7 +965,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             0.0,
             s_hover_f * 0.5,
         );
-        let arr_sz = (send_h * 0.52).clamp(13.5 * s, 17.5 * s);
+        let arr_sz = (send_h * 0.52).clamp(13.5 * s, 22.0 * s);
         ui_frame.lucide_icon(
             "arrow-up",
             domain.theme.theme.text_secondary,
@@ -1089,122 +976,10 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     }
     ui_frame.hitbox_px(send_x, send_y, send_w, send_h, ClickAction::AiSendOrStop);
 
-    // Empty State 하단 4개 퀵 커맨드 버튼 행 (Raycast 극세 반투명 글래스 칩)
-    if !has_messages {
-        let qc_y = input_y + input_h + 14.0 * s;
-        let qc_fs = (12.5 * s * ui).clamp(11.0 * s, 16.0 * s);
-        let chip_bg = if is_light {
-            [0.0, 0.0, 0.0, 0.03]
-        } else {
-            [1.0, 1.0, 1.0, 0.007]
-        };
-        let chip_bd = if is_light {
-            [0.0, 0.0, 0.0, 0.10]
-        } else {
-            [1.0, 1.0, 1.0, 0.022]
-        };
-        if is_wide_chips {
-            let max_chip_w = ((input_w - qc_gap * 3.0) / 4.0).max(60.0 * s);
-            let chip_widths: Vec<f32> = AI_SLASH_COMMANDS
-                .iter()
-                .map(|(icon, label, _, _)| {
-                    let lbl = format!("{icon}   {label}");
-                    (lbl.chars().count() as f32 * qc_fs * 0.62 + 24.0 * s)
-                        .clamp(82.0 * s, max_chip_w)
-                })
-                .collect();
-            let total_w: f32 =
-                chip_widths.iter().sum::<f32>() + qc_gap * ((AI_SLASH_COMMANDS.len() - 1) as f32);
-            let mut qx = input_x + ((input_w - total_w) * 0.5).max(0.0);
-            for (idx, (icon, label, _, _)) in AI_SLASH_COMMANDS.iter().enumerate() {
-                let cw = chip_widths[idx];
-                let action = ClickAction::AiQuickPrompt(idx);
-                let is_hovered = domain.drawer.hovered_action == Some(action);
-                let fg = if is_hovered {
-                    domain.theme.theme.text_primary
-                } else {
-                    domain.theme.theme.text_secondary
-                };
-                ui_frame.surface(
-                    qx,
-                    qc_y,
-                    cw,
-                    qc_h,
-                    8.0 * s,
-                    1.0 * s,
-                    chip_bg,
-                    chip_bd,
-                    0.0,
-                    if is_hovered { 0.5 } else { 0.0 },
-                );
-                ui_frame.button_styled(
-                    ButtonStyle::Ghost,
-                    qx,
-                    qc_y,
-                    cw,
-                    qc_h,
-                    8.0 * s,
-                    &format!("{icon}   {label}"),
-                    qc_fs,
-                    fg,
-                    false,
-                    false,
-                    false,
-                    action,
-                );
-                qx += cw + qc_gap;
-            }
-        } else {
-            let col_w = ((input_w - qc_gap) * 0.5).min(156.0 * s);
-            let row_w = col_w * 2.0 + qc_gap;
-            let base_x = input_x + ((input_w - row_w) * 0.5).max(0.0);
-            for (idx, (icon, label, _, _)) in AI_SLASH_COMMANDS.iter().enumerate() {
-                let col = idx % 2;
-                let row = idx / 2;
-                let qx = base_x + (col as f32) * (col_w + qc_gap);
-                let qy = qc_y + (row as f32) * (qc_h + qc_gap);
-                let action = ClickAction::AiQuickPrompt(idx);
-                let is_hovered = domain.drawer.hovered_action == Some(action);
-                let fg = if is_hovered {
-                    domain.theme.theme.text_primary
-                } else {
-                    domain.theme.theme.text_secondary
-                };
-                ui_frame.surface(
-                    qx,
-                    qy,
-                    col_w,
-                    qc_h,
-                    8.0 * s,
-                    1.0 * s,
-                    chip_bg,
-                    chip_bd,
-                    0.0,
-                    if is_hovered { 0.5 } else { 0.0 },
-                );
-                ui_frame.button_styled(
-                    ButtonStyle::Ghost,
-                    qx,
-                    qy,
-                    col_w,
-                    qc_h,
-                    8.0 * s,
-                    &format!("{icon}   {label}"),
-                    qc_fs,
-                    fg,
-                    false,
-                    false,
-                    false,
-                    action,
-                );
-            }
-        }
-    }
-
-    capsules.extend(ui_frame.capsules.drain(..));
-    icons.extend(ui_frame.icons.drain(..));
-    texts.extend(ui_frame.texts.drain(..));
-    hitboxes.extend(ui_frame.hitboxes.drain(..));
+    capsules.append(&mut ui_frame.capsules);
+    icons.append(&mut ui_frame.icons);
+    texts.append(&mut ui_frame.texts);
+    hitboxes.append(&mut ui_frame.hitboxes);
 
     // Liquid Glass 인라인 OAuth 인증 카드 (입력창 바로 위)
     let mut feed_bottom_y = input_y;
@@ -1213,7 +988,8 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         let auth_btn_h = (28.0 * s * ui).clamp(24.0 * s, 34.0 * s);
         let auth_title_fs = (11.5 * s * ui).clamp(10.0 * s, 15.0 * s);
         let auth_hint_fs = (10.5 * s * ui).clamp(9.5 * s, 13.5 * s);
-        let auth_h = auth_pad * 2.0 + auth_title_fs * 1.3 + auth_hint_fs * 1.25 + 10.0 * s + auth_btn_h;
+        let auth_h =
+            auth_pad * 2.0 + auth_title_fs * 1.3 + auth_hint_fs * 1.25 + 10.0 * s + auth_btn_h;
         let auth_x = input_x;
         let auth_w = input_w;
         let auth_y = (input_y - auth_h - 8.0 * s).max(body_y + 4.0 * s);
@@ -1226,15 +1002,21 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         let (status_col, status_title) = match auth.status {
             AuthPromptStatus::WaitingCode => (
                 domain.theme.theme.warning,
-                "󰌆  agy OAuth 인증 대기".to_string(),
+                format!(
+                    "󰌆  {} OAuth · {}",
+                    backend_display_name(&domain.ai.cli_backend), lang.pick("인증 대기", "Awaiting sign-in")
+                ),
             ),
             AuthPromptStatus::CodeSent => (
                 domain.theme.theme.success,
-                "✓  인증 코드 전송됨".to_string(),
+                lang.pick("✓  인증 코드 전송됨", "✓  Code sent").to_string(),
             ),
             AuthPromptStatus::ProcessExited => (
                 domain.theme.theme.danger,
-                "󰀦  agy 인증 세션 종료됨".to_string(),
+                format!(
+                    "󰀦  {} {}",
+                    backend_display_name(&domain.ai.cli_backend), lang.pick("인증 세션 종료됨", "sign-in ended")
+                ),
             ),
         };
         let auth_border = [status_col[0], status_col[1], status_col[2], 0.45];
@@ -1320,7 +1102,12 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         let hint_y = title_y + auth_title_fs * 1.3 + 2.0 * s;
         a_ui.texts.push(TextItem {
             spans: Vec::new(),
-            text: auth.hint,
+            text: lang.pick(&auth.hint, match auth.status {
+                AuthPromptStatus::WaitingCode if auth.url.is_some() => "Sign in, then paste your code.",
+                AuthPromptStatus::WaitingCode => "Paste the code and press Enter.",
+                AuthPromptStatus::CodeSent => "Waiting for a response…",
+                AuthPromptStatus::ProcessExited => "Finish signing in from the terminal.",
+            }).into(),
             left: auth_x + auth_pad,
             top: hint_y,
             width: (auth_w - auth_pad * 2.0).max(60.0 * s),
@@ -1361,17 +1148,14 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             };
             a_ui.button_styled(
                 style,
-                x,
-                y,
-                w,
-                h,
-                8.0 * s,
+                [x, y, w, h, 8.0 * s],
                 "",
-                btn_fs,
-                fg,
-                active,
-                false,
-                bold,
+                (btn_fs, fg),
+                crate::ui::ButtonFlags {
+                    active,
+                    force_hover: false,
+                    bold,
+                },
                 action,
             );
             let pad_l = 10.0 * s;
@@ -1399,7 +1183,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         };
 
         if auth.url.is_some() {
-            let lbl = "로그인 열기";
+            let lbl = lang.pick("로그인 열기", "Log in");
             let bw = (lbl.chars().count() as f32 * btn_fs * 0.90 + auth_ic_sz + 24.0 * s)
                 .clamp(92.0 * s, 148.0 * s);
             if bx + bw <= max_right {
@@ -1421,7 +1205,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
 
         let can_inject = domain.ai.generating && auth.status != AuthPromptStatus::ProcessExited;
         if can_inject {
-            let lbl = "클립보드 주입";
+            let lbl = lang.pick("클립보드 주입", "Paste code");
             let bw = (lbl.chars().count() as f32 * btn_fs * 0.90 + auth_ic_sz + 26.0 * s)
                 .clamp(104.0 * s, 166.0 * s);
             if bx + bw <= max_right {
@@ -1441,7 +1225,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             }
         }
 
-        let term_lbl = "터미널 로그인";
+        let term_lbl = lang.pick("터미널 로그인", "Terminal login");
         let term_bw = (term_lbl.chars().count() as f32 * btn_fs * 0.90 + auth_ic_sz + 24.0 * s)
             .clamp(98.0 * s, 158.0 * s)
             .min((max_right - bx).max(70.0 * s));
@@ -1473,20 +1257,18 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
 
     // 하단 플로팅 [Neon 4.0]  Thinking  • • • 필 (Animated AI Chat Thinking indicator)
     if domain.ai.generating && domain.ai.auth_prompt.is_none() {
-        let model_badge = domain.ai.model.display_name();
+        let model_badge = domain.ai.conversation_model.as_deref()
+            .unwrap_or_else(|| domain.ai.localized_model_label(lang));
         let pill_h = 30.0 * s * ui;
         let pill_fs = 11.5 * s * ui;
         let badge_fs = 9.5 * s * ui;
-        let badge_w = (model_badge.chars().count() as f32 * badge_fs * 0.62 + 14.0 * s).max(52.0 * s);
+        let badge_w =
+            (model_badge.chars().count() as f32 * badge_fs * 0.62 + 14.0 * s).max(52.0 * s);
         let badge_h = 18.0 * s * ui;
         let pill_w = (badge_w + 124.0 * s * ui).min(input_w);
         let pill_x = input_x + (input_w - pill_w) * 0.5;
-        let pill_y = if !has_messages {
-            (input_y + input_h + 16.0 * s + qc_total_h + 18.0 * s)
-                .min(body_y + body_h - pill_h - 6.0 * s)
-        } else {
-            input_y - pill_h - 10.0 * s
-        };
+        let pill_y = input_y - pill_h - 10.0 * s;
+        feed_bottom_y = pill_y;
         let mut p_ui = UiFrame::new(s, &domain.theme.theme, None);
         let mut pill_bg = domain.theme.theme.bg_surface_high;
         pill_bg[3] = pill_bg[3].max(0.92);
@@ -1584,7 +1366,8 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         body: String,
         md_blocks: Option<Vec<MdBlock>>,
     }
-    let ai_label = domain.ai.model.display_name().to_string();
+    let ai_label = domain.ai.conversation_model.clone()
+        .unwrap_or_else(|| domain.ai.localized_model_label(lang).into());
     let last_msg_idx = domain.ai.messages.len().checked_sub(1);
     let mut cards: Vec<ChatCard> = Vec::new();
     for (idx, m) in domain.ai.messages.iter().enumerate() {
@@ -1606,7 +1389,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             header: if m.is_user {
                 String::new()
             } else {
-                ai_label.clone()
+                m.model.clone().unwrap_or_else(|| ai_label.clone())
             },
             body: m.content.trim().to_string(),
             md_blocks,
@@ -1614,7 +1397,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     }
     if domain.ai.generating || !domain.ai.streaming.trim().is_empty() {
         let body = if domain.ai.streaming.trim().is_empty() {
-            "응답 생성 중...".to_string()
+            lang.pick("응답 생성 중...", "Generating…").to_string()
         } else {
             domain.ai.streaming.trim().to_string()
         };
@@ -1626,7 +1409,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             is_streaming_card: true,
             use_last_msg_fade: false,
             header: if domain.ai.generating {
-                format!("{ai_label} · 생성 중")
+                format!("{ai_label} · {}", lang.pick("생성 중", "Generating"))
             } else {
                 ai_label.clone()
             },
@@ -1656,13 +1439,16 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         let feed_inner_x = body_x + out_pad;
         let feed_inner_w = (avail_w - out_pad * 2.0).max(60.0 * s);
         let feed_col_w = feed_inner_w.min(ui_cfg.feed_max_width.clamp(200.0, 4000.0) * s);
-        let feed_col_x = feed_inner_x + (feed_inner_w - feed_col_w) * ui_cfg.feed_align.clamp(0.0, 1.0);
+        let feed_col_x =
+            feed_inner_x + (feed_inner_w - feed_col_w) * ui_cfg.feed_align.clamp(0.0, 1.0);
         let ai_right_pad = (feed_col_w * 0.05).clamp(16.0 * s, 24.0 * s);
         let user_pad_x = 13.0 * s;
         let user_pad_y = 9.0 * s;
         let err_pad = 12.0 * s;
         let ai_header_h = (out_fs * 1.35).max(20.0 * s);
-        let max_user_w = (feed_col_w * ui_cfg.user_bubble_ratio.clamp(0.3, 1.0)).max(120.0 * s).min(feed_col_w);
+        let max_user_w = (feed_col_w * ui_cfg.user_bubble_ratio.clamp(0.3, 1.0))
+            .max(120.0 * s)
+            .min(feed_col_w);
         let max_user_text_w = (max_user_w - user_pad_x * 2.0).max(40.0 * s);
 
         let gap_between = |prev_is_user: bool, next_is_user: bool| -> f32 {
@@ -1800,7 +1586,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         let mut card_ui = UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action)
             .with_hover_t(domain.drawer.anim_hover_t);
         let card_roles: Vec<bool> = cards.iter().map(|c| c.is_user).collect();
-        for (card_idx, (c, lay)) in cards.into_iter().zip(layouts.into_iter()).enumerate() {
+        for (card_idx, (c, lay)) in cards.into_iter().zip(layouts).enumerate() {
             let card_top = cur_y;
             let card_bottom = cur_y + lay.h;
             let next_gap = if card_idx + 1 < card_roles.len() {
@@ -1912,8 +1698,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 }
 
                 if let Some(m_idx) = c.msg_idx {
-                    let is_copied =
-                        copy_active_now && domain.drawer.copied_msg_idx == Some(m_idx);
+                    let is_copied = copy_active_now && domain.drawer.copied_msg_idx == Some(m_idx);
                     let cp_sz = (ai_header_h + 2.0 * s).clamp(20.0 * s, 26.0 * s);
                     let cp_x = cx + cw - cp_sz;
                     let cp_y = card_top + (ai_header_h - cp_sz) * 0.5;
@@ -2053,18 +1838,19 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     }
 
     // 슬래시 커맨드 팔레트 팝오버 (PopoverList 상속 + 오버레이 패스)
-    let cmd_t = domain.drawer.anim_cmd_palette_t.clamp(0.0, 1.0);
+    let cmd_t = domain.drawer.menu_progress(ClickAction::AiToggleCmdPalette);
     let filtered_cmds = domain.ai.filtered_slash_commands();
     if (cmd_open || cmd_t > 0.01) && !filtered_cmds.is_empty() {
         let sel_row = domain.ai.cmd_palette_selected.min(filtered_cmds.len() - 1);
         let popover = CommandPalettePopover {
+            lang,
             anchor: PopoverAnchor::new(input_x, input_y, input_w, input_h),
             filtered: &filtered_cmds,
             selected_row: sel_row,
-            open_t: if cmd_open { cmd_t.max(0.02) } else { cmd_t },
-            open: cmd_open,
         };
         let mut pop_ctx = PopoverRenderCtx {
+            progress: cmd_t.max(0.02),
+            interactive: cmd_open,
             theme: &domain.theme.theme,
             scale: s,
             ui,
@@ -2080,13 +1866,17 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         popover.render(&mut pop_ctx);
     }
 
-    // LLM 모델 선택 드롭다운 (PopoverList 상속 + Auto 배치 + 오버레이 패스)
-    if domain.ai.model_menu_open {
-        let popover = ModelPopover {
-            anchor: PopoverAnchor::new(model_btn_x, btn_y, model_w, btn_h),
-            selected: domain.ai.model,
+    if let Some((selector, anchor)) = open_selector {
+        let popover = SelectorPopover {
+            lang,
+            anchor, selector, ai: &domain.ai,
+            column: [input_x, input_x + input_w],
         };
         let mut pop_ctx = PopoverRenderCtx {
+            progress: if hover_permission { 1.0 } else {
+                domain.drawer.menu_progress(ClickAction::AiToggleSelector(selector)).max(0.02)
+            },
+            interactive: selector != Permission,
             theme: &domain.theme.theme,
             scale: s,
             ui,
@@ -2099,17 +1889,21 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             overlay_texts: ctx.overlay_texts,
             hitboxes,
         };
-        popover.render(&mut pop_ctx);
+        popover.render_measured(&mut pop_ctx, Some(measurer));
     }
 
     // 추론 깊이(Effort) 선택 드롭다운 (PopoverList 상속 + Auto 배치 + 오버레이 패스)
-    if domain.ai.effort_menu_open {
+    if domain.ai.cli_backend == "agy" && domain.ai.effort_menu_open
+        && let Some((model, Some(selected))) = domain.ai.agy_selection()
+    {
         let popover = EffortPopover {
+            lang,
             anchor: PopoverAnchor::new(effort_btn_x, btn_y, effort_w, btn_h),
-            selected: domain.ai.effort,
-            supports_xhigh: domain.ai.model.supports_xhigh(),
+            selected, model,
         };
         let mut pop_ctx = PopoverRenderCtx {
+            progress: domain.drawer.menu_progress(ClickAction::AiToggleEffortMenu).max(0.02),
+            interactive: true,
             theme: &domain.theme.theme,
             scale: s,
             ui,

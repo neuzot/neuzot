@@ -84,6 +84,7 @@ mod tests {
             comment: String::new(),
             keywords: String::new(),
             icon: String::new(),
+            startup_wm_class: String::new(),
         }
     }
 

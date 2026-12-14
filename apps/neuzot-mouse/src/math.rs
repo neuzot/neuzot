@@ -4,9 +4,6 @@ pub const R_CARD: f32 = 172.0;
 pub const R_DIAG: f32 = 140.0;
 pub const R_INNER: f32 = 72.0;
 pub const R_SYMBOL: f32 = 114.0;
-pub const DEADZONE: f32 = 35.0;
-pub const OPEN_DIST_PX: f32 = 12.0;
-pub const OPEN_HOLD_MS: u64 = 150;
 pub const SPAN_CARD: f32 = 54.0;
 pub const SPAN_DIAG: f32 = 36.0;
 
@@ -30,7 +27,7 @@ pub fn slot_center_deg(idx: usize) -> f32 {
 
 pub fn resolve_slot(dx: f32, dy: f32) -> i32 {
     let dist = (dx * dx + dy * dy).sqrt();
-    if dist < DEADZONE {
+    if dist < crate::settings::current().dead_px as f32 {
         return -1;
     }
 

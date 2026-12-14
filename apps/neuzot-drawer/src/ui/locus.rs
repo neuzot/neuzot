@@ -37,12 +37,8 @@ fn push_rect(
 fn push_text(
     out: &mut Vec<TextItem>,
     text: impl Into<String>,
-    left: f32,
-    top: f32,
-    width: f32,
-    height: f32,
-    font_size: f32,
-    color: TextColor,
+    [left, top, width, height]: [f32; 4],
+    (font_size, color): (f32, TextColor),
     bold: bool,
     align: TextAlign,
     clip_y: Option<[f32; 2]>,
@@ -74,6 +70,22 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
         out.push('…');
         out
     }
+}
+
+// Preserve the distinguishing suffix of long document titles, e.g. branch
+// names, and keep embedded line breaks out of the single-line title.
+fn window_title(title: &str, app: &str, max_chars: usize) -> String {
+    let title = if title.trim().is_empty() { app } else { title };
+    let line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let len = line.chars().count();
+    if len <= max_chars || max_chars < 5 {
+        return truncate_chars(&line, max_chars);
+    }
+    let tail = max_chars / 3;
+    line.chars().take(max_chars - tail - 1)
+        .chain(['…'])
+        .chain(line.chars().skip(len - tail))
+        .collect()
 }
 
 fn mime_lucide_icon(mime: &str, path: &str) -> &'static str {
@@ -110,9 +122,7 @@ fn draw_keycap(
     capsules: &mut Vec<CapsuleInstance>,
     texts: &mut Vec<TextItem>,
     label: &str,
-    right_x: f32,
-    center_y: f32,
-    s: f32,
+    [right_x, center_y, s]: [f32; 3],
     is_light: bool,
     text_col: TextColor,
     accent: [f32; 4],
@@ -137,12 +147,8 @@ fn draw_keycap(
     push_text(
         texts,
         label,
-        kx,
-        ky + (kh - fs * 1.25) * 0.5,
-        kw,
-        kh,
-        fs,
-        text_col,
+        [kx, ky + (kh - fs * 1.25) * 0.5, kw, kh],
+        (fs, text_col),
         false,
         TextAlign::Center,
         None,
@@ -152,14 +158,15 @@ fn draw_keycap(
 
 pub(crate) fn build_locus_scene(
     domain: &mut DomainState,
-    surface_w: u32,
-    surface_h: u32,
+    (surface_w, surface_h): (u32, u32),
+    scale: i32,
     hovered_action: Option<ClickAction>,
     cursor_visible: bool,
     ime_preedit: &str,
     measurer: &mut dyn TextMeasurer,
 ) -> DrawerScene {
-    let phys_s = domain.drawer.scale.max(1) as f32;
+    let lang = domain.theme.ui_config.language;
+    let phys_s = scale.max(1) as f32;
     let ui = (domain.drawer.font_size / 13.0).clamp(1.0, 1.65);
     let s = phys_s * ui;
     let w = (surface_w as f32) * phys_s;
@@ -179,12 +186,17 @@ pub(crate) fn build_locus_scene(
     let mut hitboxes = Vec::new();
     let mut desired_ime_rect: Option<[f32; 4]> = None;
 
-    // 1. Main Raycast-faithful translucent Liquid Glass palette (MangoWC blur_layer=1)
+    // Keep the underlying drawer text from competing with search results.
     let pal = neuzot_ui::GlassPalette::for_mode(is_light);
     let bg_main = if is_light {
-        [0.92, 0.92, 0.94, 0.78]
+        [0.92, 0.92, 0.94, 0.99]
     } else {
-        [pal.surface_main[0], pal.surface_main[1], pal.surface_main[2], 0.76]
+        [
+            pal.surface_main[0],
+            pal.surface_main[1],
+            pal.surface_main[2],
+            0.99,
+        ]
     };
     let border_outer = pal.border_outer;
     let divider_col = pal.divider;
@@ -220,13 +232,13 @@ pub(crate) fn build_locus_scene(
         accent,
     );
 
-    // Left: Minimal Raycast-style brand/space mark (no heavy pill box)
-    let mark_sz = 18.0 * s;
-    let mark_x = pad_x + 2.0 * s;
+    // The search field and active row use the same cues as the apps tab.
+    let mark_sz = 15.0 * s;
+    let mark_x = pad_x + 10.0 * s;
     let mark_y = (header_h - mark_sz) * 0.5;
     let scope_active = !matches!(domain.locus.scope, LocusScope::All);
     icons.push(IconItem::lucide(
-        "sparkles",
+        "search",
         if scope_active { text_acc } else { text_sec },
         mark_x,
         mark_y,
@@ -236,40 +248,59 @@ pub(crate) fn build_locus_scene(
     // Right: Raycast-style quiet scope hint + thin [Tab] keycap (e.g. "Inbox  [Tab]")
     let (prefix, _) = domain.locus.parse_query(&domain.locus.input.text);
     let scope_hint = match prefix {
-        QueryPrefix::Spaces => "Spaces".to_string(),
-        QueryPrefix::Flows => "Flows".to_string(),
-        QueryPrefix::Clipboard => "Clipboard".to_string(),
-        QueryPrefix::Commands => "Commands".to_string(),
-        QueryPrefix::Tag => "Tags".to_string(),
-        QueryPrefix::Shortcuts => "Shortcuts".to_string(),
+        QueryPrefix::Windows => lang.pick("열린 창", "Windows").to_string(),
+        QueryPrefix::Spaces => lang.pick("공간", "Spaces").to_string(),
+        QueryPrefix::Flows => lang.pick("흐름", "Flows").to_string(),
+        QueryPrefix::Clipboard => lang.pick("클립보드", "Clipboard").to_string(),
+        QueryPrefix::Commands => lang.pick("명령", "Commands").to_string(),
+        QueryPrefix::Tag => lang.pick("태그", "Tags").to_string(),
+        QueryPrefix::Shortcuts => lang.pick("단축키", "Shortcuts").to_string(),
         QueryPrefix::None => match &domain.locus.scope {
             LocusScope::All => truncate_chars(&domain.locus.active_space, 14),
-            LocusScope::ActiveSpace => format!("In {}", truncate_chars(&domain.locus.active_space, 12)),
-            LocusScope::Space(name) => format!("In {}", truncate_chars(name, 12)),
+            LocusScope::ActiveSpace => {
+                format!("{} {}", lang.pick("공간", "In"), truncate_chars(&domain.locus.active_space, 12))
+            }
+            LocusScope::Space(name) => format!("{} {}", lang.pick("공간", "In"), truncate_chars(name, 12)),
         },
     };
+    let close_w = 42.0 * s;
+    let close_x = w - pad_x - close_w;
+    let close_hover = hovered_action == Some(ClickAction::LocusClose);
+    push_text(
+        &mut texts,
+        lang.pick("닫기", "Close"),
+        [close_x, (header_h - 16.0 * s) * 0.5, close_w, 20.0 * s],
+        (13.0 * s, if close_hover { text_acc } else { text_pri }),
+        true,
+        TextAlign::Center,
+        None,
+    );
+    hitboxes.push(HitBox {
+        x: close_x,
+        y: 5.0 * s,
+        w: close_w,
+        h: header_h - 10.0 * s,
+        action: ClickAction::LocusClose,
+    });
+    let scope_end = close_x - 8.0 * s;
     let tab_kx = draw_keycap(
         &mut capsules,
         &mut texts,
         "Tab",
-        w - pad_x,
-        header_h * 0.5,
-        s,
+        [scope_end, header_h * 0.5, s],
         is_light,
         text_sec,
         accent,
     );
-    let hint_w = ((scope_hint.chars().count() as f32 * 6.6) + 8.0).clamp(36.0, 120.0) * s;
+    let hint_w = (scope_hint.chars()
+        .map(|c| if c.is_ascii() { 6.6 } else { 12.0 })
+        .sum::<f32>() + 8.0).clamp(36.0, 120.0) * s;
     let hint_x = tab_kx - hint_w - 6.0 * s;
     push_text(
         &mut texts,
         scope_hint,
-        hint_x,
-        (header_h - 12.0 * s * 1.25) * 0.5,
-        hint_w,
-        20.0 * s,
-        12.0 * s,
-        if scope_active { text_acc } else { text_sec },
+        [hint_x, (header_h - 12.0 * s * 1.25) * 0.5, hint_w, 20.0 * s],
+        (12.0 * s, if scope_active { text_acc } else { text_sec }),
         false,
         TextAlign::Center,
         None,
@@ -277,18 +308,31 @@ pub(crate) fn build_locus_scene(
     hitboxes.push(HitBox {
         x: hint_x,
         y: 10.0 * s,
-        w: (w - pad_x) - hint_x,
+        w: scope_end - hint_x,
         h: header_h - 20.0 * s,
         action: ClickAction::LocusToggleScope,
     });
 
-    // Center: Clean borderless 16.5px input immediately after left mark
-    let input_x = mark_x + mark_sz + 12.0 * s;
-    let input_w = (hint_x - 12.0 * s - input_x).max(100.0 * s);
-    let input_fs = 16.5 * s;
+    let search_right = hint_x - 6.0 * s;
+    let search_active = matches!(domain.locus.action_panel, ActionPanelMode::Closed);
+    push_rect(
+        &mut capsules,
+        [pad_x, 9.0*s, search_right - pad_x, 36.0*s],
+        8.0*s,
+        s,
+        pal.card_bg,
+        if search_active { accent } else { divider_col },
+        accent,
+    );
+    let input_x = mark_x + mark_sz + 8.0 * s;
+    let input_w = (search_right - input_x - 8.0*s).max(1.0);
+    let input_fs = 14.0 * s;
     let input_y = (header_h - input_fs * 1.32) * 0.5;
 
-    let is_create_form = matches!(domain.locus.action_panel, ActionPanelMode::CreateSpace { .. });
+    let is_create_form = matches!(
+        domain.locus.action_panel,
+        ActionPanelMode::CreateSpace { .. }
+    );
     let display_input = if !is_create_form && !ime_preedit.is_empty() {
         rice_input::format_input_text(
             &domain.locus.input.text,
@@ -300,55 +344,55 @@ pub(crate) fn build_locus_scene(
         domain.locus.input.text.clone()
     };
 
-    if display_input.is_empty() {
+    if display_input.is_empty() || display_input == "=" {
+        let hint = if display_input == "=" && input_w < 220.0*s {
+            lang.pick("=  창 검색", "=  Find windows")
+        } else if display_input == "=" {
+            lang.pick("=  제목, 앱, 작업 공간 검색", "=  Search titles, apps and workspaces")
+        } else if input_w < 245.0 * s {
+            lang.pick("앱, 파일, 열린 창 검색", "Search apps, files and windows")
+        } else {
+            lang.pick("= 열린 창  ·  앱, 파일 검색  ·  > 명령", "= Windows  ·  Apps and files  ·  > Commands")
+        };
         push_text(
             &mut texts,
-            "Search objects, spaces, apps, or > command...",
-            input_x,
-            input_y,
-            input_w,
-            input_fs * 1.4,
-            input_fs,
-            text_sec,
+            hint,
+            [input_x, input_y, input_w, input_fs * 1.4],
+            (input_fs, text_sec),
             false,
             TextAlign::Left,
             None,
         );
     } else {
-        if !is_create_form {
-            if let Some((sel_s, sel_e)) =
+        if !is_create_form
+            && let Some((sel_s, sel_e)) =
                 selection_range_for_display(&domain.locus.input, ime_preedit)
-            {
-                let sel_col = [accent[0], accent[1], accent[2], 0.30];
-                for [rx, ry, rw, rh] in measurer.measure_selection_range_rects(
-                    &display_input,
-                    input_w,
-                    input_fs * 1.4,
-                    input_fs,
-                    sel_s,
-                    sel_e,
-                ) {
-                    push_rect(
-                        &mut capsules,
-                        [input_x + rx, input_y + ry, rw, rh],
-                        3.0 * s,
-                        0.0,
-                        sel_col,
-                        [0.0; 4],
-                        accent,
-                    );
-                }
+        {
+            let sel_col = [accent[0], accent[1], accent[2], 0.30];
+            for [rx, ry, rw, rh] in measurer.measure_selection_range_rects(
+                &display_input,
+                input_w,
+                input_fs * 1.4,
+                input_fs,
+                sel_s,
+                sel_e,
+            ) {
+                push_rect(
+                    &mut capsules,
+                    [input_x + rx, input_y + ry, rw, rh],
+                    3.0 * s,
+                    0.0,
+                    sel_col,
+                    [0.0; 4],
+                    accent,
+                );
             }
         }
         push_text(
             &mut texts,
             &display_input,
-            input_x,
-            input_y,
-            input_w,
-            input_fs * 1.4,
-            input_fs,
-            text_pri,
+            [input_x, input_y, input_w, input_fs * 1.4],
+            (input_fs, text_pri),
             false,
             TextAlign::Left,
             None,
@@ -356,8 +400,9 @@ pub(crate) fn build_locus_scene(
     }
 
     if !is_create_form && matches!(domain.locus.action_panel, ActionPanelMode::Closed) {
-        let cur_byte = rice_input::clamp_cursor(&domain.locus.input.text, domain.locus.input.cursor)
-            + ime_preedit.len();
+        let cur_byte =
+            rice_input::clamp_cursor(&domain.locus.input.text, domain.locus.input.cursor)
+                + ime_preedit.len();
         let (cx, cy) = measurer.measure_cursor_offset(
             &display_input,
             cur_byte,
@@ -388,6 +433,7 @@ pub(crate) fn build_locus_scene(
     let body_bottom = body_top + body_h;
 
     let rows = domain.locus.build_rows(
+        lang,
         if is_create_form { "" } else { ime_preedit },
         &domain.apps.all_apps,
         &domain.apps.frecency,
@@ -421,13 +467,14 @@ pub(crate) fn build_locus_scene(
         );
         push_text(
             &mut texts,
-            "CREATE NEW SPACE",
-            card_x + 18.0 * s,
-            card_y + 16.0 * s,
-            card_w - 36.0 * s,
-            18.0 * s,
-            11.0 * s,
-            text_acc,
+            lang.pick("새 공간 만들기", "CREATE NEW SPACE"),
+            [
+                card_x + 18.0 * s,
+                card_y + 16.0 * s,
+                card_w - 36.0 * s,
+                18.0 * s,
+            ],
+            (11.0 * s, text_acc),
             true,
             TextAlign::Left,
             None,
@@ -442,13 +489,9 @@ pub(crate) fn build_locus_scene(
         let name_lbl_y = card_y + 42.0 * s;
         push_text(
             &mut texts,
-            "Space Name",
-            field_x,
-            name_lbl_y,
-            field_w,
-            16.0 * s,
-            11.5 * s,
-            text_sec,
+            lang.pick("공간 이름", "Space Name"),
+            [field_x, name_lbl_y, field_w, 16.0 * s],
+            (11.5 * s, text_sec),
             false,
             TextAlign::Left,
             None,
@@ -472,16 +515,24 @@ pub(crate) fn build_locus_scene(
         push_text(
             &mut texts,
             if name_disp.is_empty() {
-                "e.g. Research, Architecture, Design"
+                lang.pick("예시 · 연구, 건축, 디자인", "e.g. Research, Architecture, Design")
             } else {
                 &name_disp
             },
-            field_x + 10.0 * s,
-            name_box_y + (field_h - field_fs * 1.28) * 0.5,
-            field_w - 20.0 * s,
-            field_h,
-            field_fs,
-            if name_disp.is_empty() { text_sec } else { text_pri },
+            [
+                field_x + 10.0 * s,
+                name_box_y + (field_h - field_fs * 1.28) * 0.5,
+                field_w - 20.0 * s,
+                field_h,
+            ],
+            (
+                field_fs,
+                if name_disp.is_empty() {
+                    text_sec
+                } else {
+                    text_pri
+                },
+            ),
             false,
             TextAlign::Left,
             None,
@@ -498,13 +549,9 @@ pub(crate) fn build_locus_scene(
         let intent_lbl_y = name_box_y + field_h + 14.0 * s;
         push_text(
             &mut texts,
-            "Intent (optional)",
-            field_x,
-            intent_lbl_y,
-            field_w,
-            16.0 * s,
-            11.5 * s,
-            text_sec,
+            lang.pick("작업 목적 (선택)", "Intent (optional)"),
+            [field_x, intent_lbl_y, field_w, 16.0 * s],
+            (11.5 * s, text_sec),
             false,
             TextAlign::Left,
             None,
@@ -528,16 +575,24 @@ pub(crate) fn build_locus_scene(
         push_text(
             &mut texts,
             if intent_disp.is_empty() {
-                "What are you focusing on in this Space?"
+                lang.pick("이 공간에서 어떤 작업을 하시나요?", "What are you focusing on in this Space?")
             } else {
                 &intent_disp
             },
-            field_x + 10.0 * s,
-            intent_box_y + (field_h - field_fs * 1.28) * 0.5,
-            field_w - 20.0 * s,
-            field_h,
-            field_fs,
-            if intent_disp.is_empty() { text_sec } else { text_pri },
+            [
+                field_x + 10.0 * s,
+                intent_box_y + (field_h - field_fs * 1.28) * 0.5,
+                field_w - 20.0 * s,
+                field_h,
+            ],
+            (
+                field_fs,
+                if intent_disp.is_empty() {
+                    text_sec
+                } else {
+                    text_pri
+                },
+            ),
             false,
             TextAlign::Left,
             None,
@@ -556,7 +611,8 @@ pub(crate) fn build_locus_scene(
         } else {
             (&intent_disp, intent, intent_box_y)
         };
-        let cur_b = rice_input::clamp_cursor(&active_buf.text, active_buf.cursor) + ime_preedit.len();
+        let cur_b =
+            rice_input::clamp_cursor(&active_buf.text, active_buf.cursor) + ime_preedit.len();
         let (cx, _) = measurer.measure_cursor_offset(
             active_disp,
             cur_b,
@@ -595,13 +651,14 @@ pub(crate) fn build_locus_scene(
         );
         push_text(
             &mut texts,
-            "Create Space ↵",
-            create_x,
-            btn_y + (btn_h - 12.5 * s * 1.25) * 0.5,
-            create_w,
-            btn_h,
-            12.5 * s,
-            TextColor::rgba(0x14, 0x14, 0x16, 0xFF),
+            lang.pick("공간 만들기 ↵", "Create Space ↵"),
+            [
+                create_x,
+                btn_y + (btn_h - 12.5 * s * 1.25) * 0.5,
+                create_w,
+                btn_h,
+            ],
+            (12.5 * s, TextColor::rgba(0x14, 0x14, 0x16, 0xFF)),
             true,
             TextAlign::Center,
             None,
@@ -627,13 +684,14 @@ pub(crate) fn build_locus_scene(
         );
         push_text(
             &mut texts,
-            "Cancel",
-            cancel_x,
-            btn_y + (btn_h - 12.5 * s * 1.25) * 0.5,
-            cancel_w,
-            btn_h,
-            12.5 * s,
-            text_pri,
+            lang.pick("취소", "Cancel"),
+            [
+                cancel_x,
+                btn_y + (btn_h - 12.5 * s * 1.25) * 0.5,
+                cancel_w,
+                btn_h,
+            ],
+            (12.5 * s, text_pri),
             false,
             TextAlign::Center,
             None,
@@ -667,6 +725,7 @@ pub(crate) fn build_locus_scene(
         for row in &rows {
             let rh = match row {
                 LocusRow::Section(_) => sec_h,
+                LocusRow::Item(LocusItem::Window(_)) => 52.0 * s,
                 LocusRow::Item(_) => row_h,
             };
             row_ys.push((acc_y, rh));
@@ -692,26 +751,28 @@ pub(crate) fn build_locus_scene(
         if rows.is_empty() {
             push_text(
                 &mut texts,
-                "No matching spaces, objects, or apps",
-                20.0 * s,
-                body_top + body_h * 0.42,
-                list_w - 40.0 * s,
-                24.0 * s,
-                14.0 * s,
-                text_sec,
+                lang.pick("일치하는 공간이나 항목, 앱이 없습니다", "No matching spaces, objects, or apps"),
+                [
+                    20.0 * s,
+                    body_top + body_h * 0.42,
+                    list_w - 40.0 * s,
+                    24.0 * s,
+                ],
+                (14.0 * s, text_sec),
                 false,
                 TextAlign::Center,
                 clip,
             );
             push_text(
                 &mut texts,
-                "Try @ for Spaces, > for Commands, or # for Tags",
-                20.0 * s,
-                body_top + body_h * 0.42 + 24.0 * s,
-                list_w - 40.0 * s,
-                20.0 * s,
-                12.0 * s,
-                text_sec,
+                lang.pick("@ 공간 · > 명령 · # 태그로 검색하세요", "Try @ for Spaces, > for Commands, or # for Tags"),
+                [
+                    20.0 * s,
+                    body_top + body_h * 0.42 + 24.0 * s,
+                    list_w - 40.0 * s,
+                    20.0 * s,
+                ],
+                (12.0 * s, text_sec),
                 false,
                 TextAlign::Center,
                 clip,
@@ -733,12 +794,13 @@ pub(crate) fn build_locus_scene(
                         push_text(
                             &mut texts,
                             title,
-                            16.0 * s,
-                            y + (rh - 11.5 * s * 1.2) * 0.5 + 2.0 * s,
-                            list_w - 32.0 * s,
-                            rh,
-                            11.5 * s,
-                            text_sec,
+                            [
+                                16.0 * s,
+                                y + (rh - 11.5 * s * 1.2) * 0.5 + 2.0 * s,
+                                list_w - 32.0 * s,
+                                rh,
+                            ],
+                            (11.5 * s, text_sec),
                             false,
                             TextAlign::Left,
                             clip,
@@ -748,13 +810,15 @@ pub(crate) fn build_locus_scene(
                         let cur_idx = sel_idx;
                         sel_idx += 1;
                         let is_selected = cur_idx == domain.locus.selected;
-                        let is_hovered =
-                            hovered_action == Some(ClickAction::LocusActivateRow(cur_idx));
+                        let row_action = match item {
+                            LocusItem::Window(w) => ClickAction::LocusFocusWindow(w.id),
+                            _ => ClickAction::LocusActivateRow(cur_idx),
+                        };
+                        let is_hovered = hovered_action == Some(row_action);
                         let rx = 8.0 * s;
                         let rw = list_w - 16.0 * s;
 
                         if is_selected {
-                            // Raycast understated selection: single soft translucent fill, no border, no left bar
                             push_rect(
                                 &mut capsules,
                                 [rx, y + 1.0 * s, rw, rh - 2.0 * s],
@@ -764,6 +828,10 @@ pub(crate) fn build_locus_scene(
                                 row_sel_border,
                                 accent,
                             );
+                            let bar_h = (rh * 0.46).max(16.0*s);
+                            push_rect(&mut capsules,
+                                [rx + 3.0*s, y + (rh-bar_h)*0.5, 3.0*s, bar_h],
+                                1.5*s, 0.0, accent, [0.0; 4], accent);
                         } else if is_hovered {
                             push_rect(
                                 &mut capsules,
@@ -786,43 +854,72 @@ pub(crate) fn build_locus_scene(
                         let right_pad = rx + rw - 10.0 * s;
 
                         match item {
+                            LocusItem::Window(w) => {
+                                let width = (right_pad - title_x).max(1.0);
+                                let title = window_title(&w.title, &w.app_id, (width / title_fs) as usize);
+                                push_rect(&mut capsules, [tile_x, tile_y, tile_sz, tile_sz],
+                                    6.0*s, 0.0, pill_bg, [0.0; 4], accent);
+                                push_text(&mut texts, format!("T{}", w.workspace),
+                                    [tile_x, tile_y + (tile_sz - sub_fs*1.25)*0.5, tile_sz, tile_sz],
+                                    (sub_fs, if is_selected { text_acc } else { text_sec }),
+                                    true, TextAlign::Center, clip);
+                                push_text(&mut texts, title,
+                                    [title_x, y + 7.0*s, width, title_fs * 1.35],
+                                    (title_fs, text_pri), is_selected, TextAlign::Left, clip);
+                                let detail = format!("#{}  ·  {}", w.id, w.app_id);
+                                push_text(&mut texts, truncate_chars(&detail, (width / sub_fs) as usize),
+                                    [title_x, y + 27.0*s, width, sub_fs * 1.35],
+                                    (sub_fs, text_sec), false, TextAlign::Left, clip);
+                            }
                             LocusItem::ClipEntry(clip_item) => {
                                 icons.push(IconItem::lucide(
-                                    if clip_item.pinned { "star" } else { "clipboard" },
+                                    if clip_item.pinned {
+                                        "star"
+                                    } else {
+                                        "clipboard"
+                                    },
                                     if clip_item.pinned { text_acc } else { text_sec },
                                     tile_x + 4.5 * s,
                                     tile_y + 4.5 * s,
                                     15.0 * s,
                                 ));
-                                let acc_label = if clip_item.pinned { "Pinned · Clip" } else { "Clipboard" };
+                                let acc_label = if clip_item.pinned {
+                                    lang.pick("고정 · 클립", "Pinned · Clip")
+                                } else {
+                                    lang.pick("클립보드", "Clipboard")
+                                };
                                 let acc_fs = 11.5 * s;
                                 let acc_w = measurer
-                                    .measure_cursor_offset(acc_label, acc_label.len(), 120.0 * s, rh, acc_fs)
+                                    .measure_cursor_offset(
+                                        acc_label,
+                                        acc_label.len(),
+                                        120.0 * s,
+                                        rh,
+                                        acc_fs,
+                                    )
                                     .0
                                     .clamp(36.0 * s, 110.0 * s);
                                 push_text(
                                     &mut texts,
                                     acc_label,
-                                    right_pad - acc_w,
-                                    y + (rh - acc_fs * 1.25) * 0.5,
-                                    acc_w + 4.0 * s,
-                                    rh,
-                                    acc_fs,
-                                    text_sec,
+                                    [
+                                        right_pad - acc_w,
+                                        y + (rh - acc_fs * 1.25) * 0.5,
+                                        acc_w + 4.0 * s,
+                                        rh,
+                                    ],
+                                    (acc_fs, text_sec),
                                     false,
                                     TextAlign::Left,
                                     clip,
                                 );
-                                let avail_text_w = (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
+                                let avail_text_w =
+                                    (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
                                 push_text(
                                     &mut texts,
                                     truncate_chars(&clip_item.preview, 54),
-                                    title_x,
-                                    y + (rh - title_fs * 1.25) * 0.5,
-                                    avail_text_w,
-                                    rh,
-                                    title_fs,
-                                    text_pri,
+                                    [title_x, y + (rh - title_fs * 1.25) * 0.5, avail_text_w, rh],
+                                    (title_fs, text_pri),
                                     false,
                                     TextAlign::Left,
                                     clip,
@@ -836,35 +933,39 @@ pub(crate) fn build_locus_scene(
                                     tile_y + 4.5 * s,
                                     15.0 * s,
                                 ));
-                                let acc_label = format!("Snippet · {}", snip.keyword);
+                                let acc_label = format!("{} · {}", lang.pick("스니펫", "Snippet"), snip.keyword);
                                 let acc_fs = 11.5 * s;
                                 let acc_w = measurer
-                                    .measure_cursor_offset(&acc_label, acc_label.len(), 140.0 * s, rh, acc_fs)
+                                    .measure_cursor_offset(
+                                        &acc_label,
+                                        acc_label.len(),
+                                        140.0 * s,
+                                        rh,
+                                        acc_fs,
+                                    )
                                     .0
                                     .clamp(44.0 * s, 130.0 * s);
                                 push_text(
                                     &mut texts,
                                     acc_label,
-                                    right_pad - acc_w,
-                                    y + (rh - acc_fs * 1.25) * 0.5,
-                                    acc_w + 4.0 * s,
-                                    rh,
-                                    acc_fs,
-                                    text_acc,
+                                    [
+                                        right_pad - acc_w,
+                                        y + (rh - acc_fs * 1.25) * 0.5,
+                                        acc_w + 4.0 * s,
+                                        rh,
+                                    ],
+                                    (acc_fs, text_acc),
                                     false,
                                     TextAlign::Left,
                                     clip,
                                 );
-                                let avail_text_w = (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
+                                let avail_text_w =
+                                    (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
                                 push_text(
                                     &mut texts,
                                     truncate_chars(&snip.name, 42),
-                                    title_x,
-                                    y + (rh - title_fs * 1.25) * 0.5,
-                                    avail_text_w,
-                                    rh,
-                                    title_fs,
-                                    text_pri,
+                                    [title_x, y + (rh - title_fs * 1.25) * 0.5, avail_text_w, rh],
+                                    (title_fs, text_pri),
                                     false,
                                     TextAlign::Left,
                                     clip,
@@ -878,46 +979,62 @@ pub(crate) fn build_locus_scene(
                                     tile_y + 4.5 * s,
                                     15.0 * s,
                                 ));
-                                let acc_label = format!("Flow · {}", truncate_chars(&flow.space_name, 12));
+                                let acc_label =
+                                    format!("{} · {}", lang.pick("흐름", "Flow"), truncate_chars(&flow.space_name, 12));
                                 let acc_fs = 11.5 * s;
                                 let acc_w = measurer
-                                    .measure_cursor_offset(&acc_label, acc_label.len(), 150.0 * s, rh, acc_fs)
+                                    .measure_cursor_offset(
+                                        &acc_label,
+                                        acc_label.len(),
+                                        150.0 * s,
+                                        rh,
+                                        acc_fs,
+                                    )
                                     .0
                                     .clamp(36.0 * s, 140.0 * s);
                                 push_text(
                                     &mut texts,
                                     acc_label,
-                                    right_pad - acc_w,
-                                    y + (rh - acc_fs * 1.25) * 0.5,
-                                    acc_w + 4.0 * s,
-                                    rh,
-                                    acc_fs,
-                                    text_sec,
+                                    [
+                                        right_pad - acc_w,
+                                        y + (rh - acc_fs * 1.25) * 0.5,
+                                        acc_w + 4.0 * s,
+                                        rh,
+                                    ],
+                                    (acc_fs, text_sec),
                                     false,
                                     TextAlign::Left,
                                     clip,
                                 );
-                                let avail_text_w = (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
+                                let avail_text_w =
+                                    (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
                                 let title_str = truncate_chars(&flow.name, 26);
                                 let title_est = measurer
-                                    .measure_cursor_offset(&title_str, title_str.len(), avail_text_w, rh, title_fs)
+                                    .measure_cursor_offset(
+                                        &title_str,
+                                        title_str.len(),
+                                        avail_text_w,
+                                        rh,
+                                        title_fs,
+                                    )
                                     .0
                                     .min(avail_text_w * 0.55);
                                 push_text(
                                     &mut texts,
                                     title_str,
-                                    title_x,
-                                    y + (rh - title_fs * 1.25) * 0.5,
-                                    title_est + 6.0 * s,
-                                    rh,
-                                    title_fs,
-                                    text_pri,
+                                    [
+                                        title_x,
+                                        y + (rh - title_fs * 1.25) * 0.5,
+                                        title_est + 6.0 * s,
+                                        rh,
+                                    ],
+                                    (title_fs, text_pri),
                                     false,
                                     TextAlign::Left,
                                     clip,
                                 );
                                 let sub_str = if flow.description.is_empty() {
-                                    format!("{} command(s)", flow.commands.len())
+                                    format!("{} {}", lang.pick("명령", "Commands"), flow.commands.len())
                                 } else {
                                     truncate_chars(&flow.description, 38)
                                 };
@@ -927,12 +1044,8 @@ pub(crate) fn build_locus_scene(
                                     push_text(
                                         &mut texts,
                                         sub_str,
-                                        sub_x,
-                                        y + (rh - 12.0 * s * 1.25) * 0.5,
-                                        sub_w,
-                                        rh,
-                                        12.0 * s,
-                                        text_sec,
+                                        [sub_x, y + (rh - 12.0 * s * 1.25) * 0.5, sub_w, rh],
+                                        (12.0 * s, text_sec),
                                         false,
                                         TextAlign::Left,
                                         clip,
@@ -945,12 +1058,13 @@ pub(crate) fn build_locus_scene(
                                 push_text(
                                     &mut texts,
                                     if is_active { "◆" } else { "○" },
-                                    tile_x,
-                                    tile_y + (tile_sz - 14.0 * s * 1.2) * 0.5,
-                                    tile_sz,
-                                    tile_sz,
-                                    14.0 * s,
-                                    if is_active { text_acc } else { text_sec },
+                                    [
+                                        tile_x,
+                                        tile_y + (tile_sz - 14.0 * s * 1.2) * 0.5,
+                                        tile_sz,
+                                        tile_sz,
+                                    ],
+                                    (14.0 * s, if is_active { text_acc } else { text_sec }),
                                     is_active,
                                     TextAlign::Center,
                                     clip,
@@ -961,31 +1075,39 @@ pub(crate) fn build_locus_scene(
                                     .tag_for_space(&sp.name)
                                     .map(|t| format!("T{t}"));
                                 let acc_label = match (is_active, tag_prefix) {
-                                    (true, Some(t)) => format!("{t} · Active"),
-                                    (true, None) => "Active".to_string(),
+                                    (true, Some(t)) => format!("{t} · {}", lang.pick("활성", "Active")),
+                                    (true, None) => lang.pick("활성", "Active").to_string(),
                                     (false, Some(t)) => t,
-                                    (false, None) => "Space".to_string(),
+                                    (false, None) => lang.pick("공간", "Space").to_string(),
                                 };
                                 let acc_fs = 11.5 * s;
                                 let acc_w = measurer
-                                    .measure_cursor_offset(&acc_label, acc_label.len(), 120.0 * s, rh, acc_fs)
+                                    .measure_cursor_offset(
+                                        &acc_label,
+                                        acc_label.len(),
+                                        120.0 * s,
+                                        rh,
+                                        acc_fs,
+                                    )
                                     .0
                                     .clamp(18.0 * s, 110.0 * s);
                                 push_text(
                                     &mut texts,
                                     acc_label,
-                                    right_pad - acc_w,
-                                    y + (rh - acc_fs * 1.25) * 0.5,
-                                    acc_w + 4.0 * s,
-                                    rh,
-                                    acc_fs,
-                                    if is_active { text_acc } else { text_sec },
+                                    [
+                                        right_pad - acc_w,
+                                        y + (rh - acc_fs * 1.25) * 0.5,
+                                        acc_w + 4.0 * s,
+                                        rh,
+                                    ],
+                                    (acc_fs, if is_active { text_acc } else { text_sec }),
                                     false,
                                     TextAlign::Left,
                                     clip,
                                 );
 
-                                let avail_text_w = (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
+                                let avail_text_w =
+                                    (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
                                 let title_str = truncate_chars(&sp.name, 24);
                                 let title_est = measurer
                                     .measure_cursor_offset(
@@ -1000,29 +1122,22 @@ pub(crate) fn build_locus_scene(
                                 push_text(
                                     &mut texts,
                                     title_str,
-                                    title_x,
-                                    y + (rh - title_fs * 1.28) * 0.5,
-                                    avail_text_w,
-                                    rh,
-                                    title_fs,
-                                    text_pri,
+                                    [title_x, y + (rh - title_fs * 1.28) * 0.5, avail_text_w, rh],
+                                    (title_fs, text_pri),
                                     is_selected,
                                     TextAlign::Left,
                                     clip,
                                 );
                                 if !sp.intent.is_empty() && avail_text_w - title_est > 48.0 * s {
                                     let sub_x = title_x + title_est + 10.0 * s;
-                                    let sub_w = (right_pad - acc_w - 12.0 * s - sub_x).max(20.0 * s);
+                                    let sub_w =
+                                        (right_pad - acc_w - 12.0 * s - sub_x).max(20.0 * s);
                                     let max_c = (sub_w / (6.8 * s)).floor() as usize;
                                     push_text(
                                         &mut texts,
                                         truncate_chars(&sp.intent, max_c),
-                                        sub_x,
-                                        y + (rh - sub_fs * 1.28) * 0.5,
-                                        sub_w,
-                                        rh,
-                                        sub_fs,
-                                        text_sec,
+                                        [sub_x, y + (rh - sub_fs * 1.28) * 0.5, sub_w, rh],
+                                        (sub_fs, text_sec),
                                         false,
                                         TextAlign::Left,
                                         clip,
@@ -1053,18 +1168,25 @@ pub(crate) fn build_locus_scene(
                                     };
                                     let acc_fs = 11.5 * s;
                                     let bw = measurer
-                                        .measure_cursor_offset(&sp_txt, sp_txt.len(), 120.0 * s, rh, acc_fs)
+                                        .measure_cursor_offset(
+                                            &sp_txt,
+                                            sp_txt.len(),
+                                            120.0 * s,
+                                            rh,
+                                            acc_fs,
+                                        )
                                         .0
                                         .clamp(24.0 * s, 115.0 * s);
                                     push_text(
                                         &mut texts,
                                         sp_txt,
-                                        acc_right - bw,
-                                        y + (rh - acc_fs * 1.25) * 0.5,
-                                        bw + 4.0 * s,
-                                        rh,
-                                        acc_fs,
-                                        text_sec,
+                                        [
+                                            acc_right - bw,
+                                            y + (rh - acc_fs * 1.25) * 0.5,
+                                            bw + 4.0 * s,
+                                            rh,
+                                        ],
+                                        (acc_fs, text_sec),
                                         false,
                                         TextAlign::Left,
                                         clip,
@@ -1073,7 +1195,8 @@ pub(crate) fn build_locus_scene(
                                 }
 
                                 let avail_text_w = (acc_right - title_x).max(60.0 * s);
-                                let max_title_c = ((avail_text_w * 0.68) / (7.2 * s)).floor() as usize;
+                                let max_title_c =
+                                    ((avail_text_w * 0.68) / (7.2 * s)).floor() as usize;
                                 let title_str = truncate_chars(&obj.title, max_title_c.max(12));
                                 let title_est = measurer
                                     .measure_cursor_offset(
@@ -1088,12 +1211,8 @@ pub(crate) fn build_locus_scene(
                                 push_text(
                                     &mut texts,
                                     title_str,
-                                    title_x,
-                                    y + (rh - title_fs * 1.28) * 0.5,
-                                    avail_text_w,
-                                    rh,
-                                    title_fs,
-                                    text_pri,
+                                    [title_x, y + (rh - title_fs * 1.28) * 0.5, avail_text_w, rh],
+                                    (title_fs, text_pri),
                                     is_selected,
                                     TextAlign::Left,
                                     clip,
@@ -1113,12 +1232,8 @@ pub(crate) fn build_locus_scene(
                                     push_text(
                                         &mut texts,
                                         truncate_chars(&tag_str, max_c),
-                                        sub_x,
-                                        y + (rh - sub_fs * 1.28) * 0.5,
-                                        sub_w,
-                                        rh,
-                                        sub_fs,
-                                        text_sec,
+                                        [sub_x, y + (rh - sub_fs * 1.28) * 0.5, sub_w, rh],
+                                        (sub_fs, text_sec),
                                         false,
                                         TextAlign::Left,
                                         clip,
@@ -1159,24 +1274,26 @@ pub(crate) fn build_locus_scene(
 
                                 let acc_fs = 11.5 * s;
                                 let acc_w = measurer
-                                    .measure_cursor_offset("Application", 11, 100.0 * s, rh, acc_fs)
+                                    .measure_cursor_offset(lang.pick("앱", "Application"), lang.pick("앱", "Application").len(), 100.0 * s, rh, acc_fs)
                                     .0
                                     .clamp(56.0 * s, 90.0 * s);
                                 push_text(
                                     &mut texts,
-                                    "Application",
-                                    right_pad - acc_w,
-                                    y + (rh - acc_fs * 1.25) * 0.5,
-                                    acc_w + 4.0 * s,
-                                    rh,
-                                    acc_fs,
-                                    text_sec,
+                                    lang.pick("앱", "Application"),
+                                    [
+                                        right_pad - acc_w,
+                                        y + (rh - acc_fs * 1.25) * 0.5,
+                                        acc_w + 4.0 * s,
+                                        rh,
+                                    ],
+                                    (acc_fs, text_sec),
                                     false,
                                     TextAlign::Left,
                                     clip,
                                 );
 
-                                let avail_text_w = (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
+                                let avail_text_w =
+                                    (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
                                 let title_str = truncate_chars(name, 26);
                                 let title_est = measurer
                                     .measure_cursor_offset(
@@ -1191,29 +1308,22 @@ pub(crate) fn build_locus_scene(
                                 push_text(
                                     &mut texts,
                                     title_str,
-                                    title_x,
-                                    y + (rh - title_fs * 1.28) * 0.5,
-                                    avail_text_w,
-                                    rh,
-                                    title_fs,
-                                    text_pri,
+                                    [title_x, y + (rh - title_fs * 1.28) * 0.5, avail_text_w, rh],
+                                    (title_fs, text_pri),
                                     is_selected,
                                     TextAlign::Left,
                                     clip,
                                 );
                                 if !subtitle.is_empty() && avail_text_w - title_est > 44.0 * s {
                                     let sub_x = title_x + title_est + 10.0 * s;
-                                    let sub_w = (right_pad - acc_w - 12.0 * s - sub_x).max(20.0 * s);
+                                    let sub_w =
+                                        (right_pad - acc_w - 12.0 * s - sub_x).max(20.0 * s);
                                     let max_c = (sub_w / (6.6 * s)).floor() as usize;
                                     push_text(
                                         &mut texts,
                                         truncate_chars(subtitle, max_c),
-                                        sub_x,
-                                        y + (rh - sub_fs * 1.28) * 0.5,
-                                        sub_w,
-                                        rh,
-                                        sub_fs,
-                                        text_sec,
+                                        [sub_x, y + (rh - sub_fs * 1.28) * 0.5, sub_w, rh],
+                                        (sub_fs, text_sec),
                                         false,
                                         TextAlign::Left,
                                         clip,
@@ -1232,52 +1342,49 @@ pub(crate) fn build_locus_scene(
 
                                 let acc_fs = 11.5 * s;
                                 let acc_w = measurer
-                                    .measure_cursor_offset("Command", 7, 100.0 * s, rh, acc_fs)
+                                    .measure_cursor_offset(lang.pick("명령", "Command"), lang.pick("명령", "Command").len(), 100.0 * s, rh, acc_fs)
                                     .0
                                     .clamp(48.0 * s, 84.0 * s);
                                 push_text(
                                     &mut texts,
-                                    "Command",
-                                    right_pad - acc_w,
-                                    y + (rh - acc_fs * 1.25) * 0.5,
-                                    acc_w + 4.0 * s,
-                                    rh,
-                                    acc_fs,
-                                    text_sec,
+                                    lang.pick("명령", "Command"),
+                                    [
+                                        right_pad - acc_w,
+                                        y + (rh - acc_fs * 1.25) * 0.5,
+                                        acc_w + 4.0 * s,
+                                        rh,
+                                    ],
+                                    (acc_fs, text_sec),
                                     false,
                                     TextAlign::Left,
                                     clip,
                                 );
 
-                                let avail_text_w = (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
-                                let title_est = (def.title.chars().count() as f32 * 7.6 * s)
-                                    .min(avail_text_w * 0.62);
+                                let avail_text_w =
+                                    (right_pad - acc_w - 10.0 * s - title_x).max(60.0 * s);
+                                let title = def.title(lang);
+                                let title_est = measurer.measure_cursor_offset(
+                                    title, title.len(), avail_text_w, rh, title_fs,
+                                ).0;
                                 push_text(
                                     &mut texts,
-                                    def.title,
-                                    title_x,
-                                    y + (rh - title_fs * 1.28) * 0.5,
-                                    avail_text_w,
-                                    rh,
-                                    title_fs,
-                                    text_pri,
+                                    def.title(lang),
+                                    [title_x, y + (rh - title_fs * 1.28) * 0.5, avail_text_w, rh],
+                                    (title_fs, text_pri),
                                     is_selected,
                                     TextAlign::Left,
                                     clip,
                                 );
                                 if avail_text_w - title_est > 44.0 * s {
                                     let sub_x = title_x + title_est + 10.0 * s;
-                                    let sub_w = (right_pad - acc_w - 12.0 * s - sub_x).max(20.0 * s);
+                                    let sub_w =
+                                        (right_pad - acc_w - 12.0 * s - sub_x).max(20.0 * s);
                                     let max_c = (sub_w / (6.6 * s)).floor() as usize;
                                     push_text(
                                         &mut texts,
-                                        truncate_chars(def.subtitle, max_c),
-                                        sub_x,
-                                        y + (rh - sub_fs * 1.28) * 0.5,
-                                        sub_w,
-                                        rh,
-                                        sub_fs,
-                                        text_sec,
+                                        truncate_chars(def.subtitle(lang), max_c),
+                                        [sub_x, y + (rh - sub_fs * 1.28) * 0.5, sub_w, rh],
+                                        (sub_fs, text_sec),
                                         false,
                                         TextAlign::Left,
                                         clip,
@@ -1308,12 +1415,13 @@ pub(crate) fn build_locus_scene(
                                 push_text(
                                     &mut texts,
                                     cat_short,
-                                    right_pad - acc_w,
-                                    y + (rh - acc_fs * 1.25) * 0.5,
-                                    acc_w + 4.0 * s,
-                                    rh,
-                                    acc_fs,
-                                    text_sec,
+                                    [
+                                        right_pad - acc_w,
+                                        y + (rh - acc_fs * 1.25) * 0.5,
+                                        acc_w + 4.0 * s,
+                                        rh,
+                                    ],
+                                    (acc_fs, text_sec),
                                     false,
                                     TextAlign::Left,
                                     clip,
@@ -1326,12 +1434,8 @@ pub(crate) fn build_locus_scene(
                                 push_text(
                                     &mut texts,
                                     truncate_chars(&hk.keys, key_max_c),
-                                    title_x,
-                                    y + (rh - title_fs * 1.28) * 0.5,
-                                    key_col_w,
-                                    rh,
-                                    title_fs,
-                                    text_acc,
+                                    [title_x, y + (rh - title_fs * 1.28) * 0.5, key_col_w, rh],
+                                    (title_fs, text_acc),
                                     true,
                                     TextAlign::Left,
                                     clip,
@@ -1342,12 +1446,8 @@ pub(crate) fn build_locus_scene(
                                 push_text(
                                     &mut texts,
                                     truncate_chars(&hk.desc, max_c),
-                                    sub_x,
-                                    y + (rh - sub_fs * 1.28) * 0.5,
-                                    sub_w,
-                                    rh,
-                                    sub_fs,
-                                    text_pri,
+                                    [sub_x, y + (rh - sub_fs * 1.28) * 0.5, sub_w, rh],
+                                    (sub_fs, text_pri),
                                     is_selected,
                                     TextAlign::Left,
                                     clip,
@@ -1360,7 +1460,7 @@ pub(crate) fn build_locus_scene(
                             y,
                             w: rw,
                             h: rh,
-                            action: ClickAction::LocusActivateRow(cur_idx),
+                            action: row_action,
                         });
                     }
                 }
@@ -1386,13 +1486,9 @@ pub(crate) fn build_locus_scene(
 
             push_text(
                 &mut texts,
-                "INSPECTOR",
-                content_x,
-                cy,
-                content_w,
-                16.0 * s,
-                10.5 * s,
-                text_sec,
+                lang.pick("상세 정보", "INSPECTOR"),
+                [content_x, cy, content_w, 16.0 * s],
+                (10.5 * s, text_sec),
                 true,
                 TextAlign::Left,
                 None,
@@ -1405,12 +1501,8 @@ pub(crate) fn build_locus_scene(
                         push_text(
                             &mut texts,
                             truncate_chars(&obj.title, 34),
-                            content_x,
-                            cy,
-                            content_w,
-                            24.0 * s,
-                            15.0 * s,
-                            text_pri,
+                            [content_x, cy, content_w, 24.0 * s],
+                            (15.0 * s, text_pri),
                             true,
                             TextAlign::Left,
                             None,
@@ -1419,16 +1511,12 @@ pub(crate) fn build_locus_scene(
                         push_text(
                             &mut texts,
                             if obj.mime_type.is_empty() {
-                                "object"
+                                lang.pick("항목", "object")
                             } else {
                                 &obj.mime_type
                             },
-                            content_x,
-                            cy,
-                            content_w,
-                            18.0 * s,
-                            11.5 * s,
-                            text_sec,
+                            [content_x, cy, content_w, 18.0 * s],
+                            (11.5 * s, text_sec),
                             false,
                             TextAlign::Left,
                             None,
@@ -1438,13 +1526,9 @@ pub(crate) fn build_locus_scene(
                         // Mirrored Spaces
                         push_text(
                             &mut texts,
-                            "MIRRORED SPACES",
-                            content_x,
-                            cy,
-                            content_w,
-                            16.0 * s,
-                            10.0 * s,
-                            text_sec,
+                            lang.pick("함께 표시하는 공간", "MIRRORED SPACES"),
+                            [content_x, cy, content_w, 16.0 * s],
+                            (10.0 * s, text_sec),
                             true,
                             TextAlign::Left,
                             None,
@@ -1469,12 +1553,8 @@ pub(crate) fn build_locus_scene(
                             push_text(
                                 &mut texts,
                                 sp,
-                                px,
-                                cy + 4.0 * s,
-                                pw,
-                                18.0 * s,
-                                11.0 * s,
-                                text_acc,
+                                [px, cy + 4.0 * s, pw, 18.0 * s],
+                                (11.0 * s, text_acc),
                                 true,
                                 TextAlign::Center,
                                 None,
@@ -1486,13 +1566,9 @@ pub(crate) fn build_locus_scene(
                         if !obj.tags.is_empty() {
                             push_text(
                                 &mut texts,
-                                "TAGS",
-                                content_x,
-                                cy,
-                                content_w,
-                                16.0 * s,
-                                10.0 * s,
-                                text_sec,
+                                lang.pick("태그", "TAGS"),
+                                [content_x, cy, content_w, 16.0 * s],
+                                (10.0 * s, text_sec),
                                 true,
                                 TextAlign::Left,
                                 None,
@@ -1507,12 +1583,8 @@ pub(crate) fn build_locus_scene(
                             push_text(
                                 &mut texts,
                                 truncate_chars(&tags_line, 44),
-                                content_x,
-                                cy,
-                                content_w,
-                                20.0 * s,
-                                12.0 * s,
-                                text_pri,
+                                [content_x, cy, content_w, 20.0 * s],
+                                (12.0 * s, text_pri),
                                 false,
                                 TextAlign::Left,
                                 None,
@@ -1522,13 +1594,9 @@ pub(crate) fn build_locus_scene(
 
                         push_text(
                             &mut texts,
-                            "BACKING POSIX PATH",
-                            content_x,
-                            cy,
-                            content_w,
-                            16.0 * s,
-                            10.0 * s,
-                            text_sec,
+                            lang.pick("원본 파일 경로", "BACKING POSIX PATH"),
+                            [content_x, cy, content_w, 16.0 * s],
+                            (10.0 * s, text_sec),
                             true,
                             TextAlign::Left,
                             None,
@@ -1537,12 +1605,8 @@ pub(crate) fn build_locus_scene(
                         push_text(
                             &mut texts,
                             truncate_chars(&obj.backing_path, 76),
-                            content_x,
-                            cy,
-                            content_w,
-                            44.0 * s,
-                            11.0 * s,
-                            text_sec,
+                            [content_x, cy, content_w, 44.0 * s],
+                            (11.0 * s, text_sec),
                             false,
                             TextAlign::Left,
                             None,
@@ -1551,13 +1615,13 @@ pub(crate) fn build_locus_scene(
                     LocusItem::ClipEntry(clip_item) => {
                         push_text(
                             &mut texts,
-                            if clip_item.pinned { "★ Pinned Clip" } else { "⎘ Clipboard Item" },
-                            content_x,
-                            cy,
-                            content_w,
-                            24.0 * s,
-                            14.5 * s,
-                            text_pri,
+                            if clip_item.pinned {
+                                lang.pick("★ 고정한 항목", "★ Pinned Clip")
+                            } else {
+                                lang.pick("⎘ 클립보드 항목", "⎘ Clipboard Item")
+                            },
+                            [content_x, cy, content_w, 24.0 * s],
+                            (14.5 * s, text_pri),
                             true,
                             TextAlign::Left,
                             None,
@@ -1566,12 +1630,8 @@ pub(crate) fn build_locus_scene(
                         push_text(
                             &mut texts,
                             truncate_chars(&clip_item.content, 240),
-                            content_x,
-                            cy,
-                            content_w,
-                            140.0 * s,
-                            12.0 * s,
-                            text_sec,
+                            [content_x, cy, content_w, 140.0 * s],
+                            (12.0 * s, text_sec),
                             false,
                             TextAlign::Left,
                             None,
@@ -1581,12 +1641,8 @@ pub(crate) fn build_locus_scene(
                         push_text(
                             &mut texts,
                             format!("✂ {}  ({})", snip.name, snip.keyword),
-                            content_x,
-                            cy,
-                            content_w,
-                            24.0 * s,
-                            14.5 * s,
-                            text_pri,
+                            [content_x, cy, content_w, 24.0 * s],
+                            (14.5 * s, text_pri),
                             true,
                             TextAlign::Left,
                             None,
@@ -1595,12 +1651,8 @@ pub(crate) fn build_locus_scene(
                         push_text(
                             &mut texts,
                             truncate_chars(&snip.content, 240),
-                            content_x,
-                            cy,
-                            content_w,
-                            140.0 * s,
-                            12.0 * s,
-                            text_sec,
+                            [content_x, cy, content_w, 140.0 * s],
+                            (12.0 * s, text_sec),
                             false,
                             TextAlign::Left,
                             None,
@@ -1610,12 +1662,8 @@ pub(crate) fn build_locus_scene(
                         push_text(
                             &mut texts,
                             format!("⚡ {}", flow.name),
-                            content_x,
-                            cy,
-                            content_w,
-                            24.0 * s,
-                            15.5 * s,
-                            text_pri,
+                            [content_x, cy, content_w, 24.0 * s],
+                            (15.5 * s, text_pri),
                             true,
                             TextAlign::Left,
                             None,
@@ -1623,13 +1671,13 @@ pub(crate) fn build_locus_scene(
                         cy += 28.0 * s;
                         push_text(
                             &mut texts,
-                            format!("Space: {}  ·  {} command(s)", flow.space_name, flow.commands.len()),
-                            content_x,
-                            cy,
-                            content_w,
-                            18.0 * s,
-                            11.5 * s,
-                            text_acc,
+                            format!(
+                                "{}: {}  ·  {} {}", lang.pick("공간", "Space"),
+                                flow.space_name,
+                                lang.pick("명령", "Commands"), flow.commands.len()
+                            ),
+                            [content_x, cy, content_w, 18.0 * s],
+                            (11.5 * s, text_acc),
                             false,
                             TextAlign::Left,
                             None,
@@ -1638,16 +1686,12 @@ pub(crate) fn build_locus_scene(
                         push_text(
                             &mut texts,
                             if flow.description.is_empty() {
-                                "No description."
+                                lang.pick("설명이 없습니다.", "No description.")
                             } else {
                                 flow.description.as_str()
                             },
-                            content_x,
-                            cy,
-                            content_w,
-                            44.0 * s,
-                            12.0 * s,
-                            text_sec,
+                            [content_x, cy, content_w, 44.0 * s],
+                            (12.0 * s, text_sec),
                             false,
                             TextAlign::Left,
                             None,
@@ -1657,12 +1701,8 @@ pub(crate) fn build_locus_scene(
                         push_text(
                             &mut texts,
                             format!("◆ {}", sp.name),
-                            content_x,
-                            cy,
-                            content_w,
-                            24.0 * s,
-                            15.5 * s,
-                            text_pri,
+                            [content_x, cy, content_w, 24.0 * s],
+                            (15.5 * s, text_pri),
                             true,
                             TextAlign::Left,
                             None,
@@ -1670,13 +1710,9 @@ pub(crate) fn build_locus_scene(
                         cy += 30.0 * s;
                         push_text(
                             &mut texts,
-                            "INTENT",
-                            content_x,
-                            cy,
-                            content_w,
-                            16.0 * s,
-                            10.0 * s,
-                            text_sec,
+                            lang.pick("작업 목적", "INTENT"),
+                            [content_x, cy, content_w, 16.0 * s],
+                            (10.0 * s, text_sec),
                             true,
                             TextAlign::Left,
                             None,
@@ -1685,31 +1721,31 @@ pub(crate) fn build_locus_scene(
                         push_text(
                             &mut texts,
                             if sp.intent.is_empty() {
-                                "No intent description set."
+                                lang.pick("작업 목적이 없습니다.", "No intent description set.")
                             } else {
                                 &sp.intent
                             },
-                            content_x,
-                            cy,
-                            content_w,
-                            48.0 * s,
-                            12.5 * s,
-                            text_pri,
+                            [content_x, cy, content_w, 48.0 * s],
+                            (12.5 * s, text_pri),
                             false,
                             TextAlign::Left,
                             None,
                         );
                     }
+                    LocusItem::Window(w) => {
+                        for label in [truncate_chars(&w.title, 34), truncate_chars(&w.app_id, 34),
+                            format!("{} {}  ·  #{}", lang.pick("작업 공간", "Workspace"), w.workspace, w.id)] {
+                            push_text(&mut texts, label, [content_x, cy, content_w, 24.0 * s],
+                                (14.0 * s, text_pri), true, TextAlign::Left, None);
+                            cy += 26.0 * s;
+                        }
+                    }
                     LocusItem::App { name, subtitle, .. } => {
                         push_text(
                             &mut texts,
                             name,
-                            content_x,
-                            cy,
-                            content_w,
-                            24.0 * s,
-                            15.5 * s,
-                            text_pri,
+                            [content_x, cy, content_w, 24.0 * s],
+                            (15.5 * s, text_pri),
                             true,
                             TextAlign::Left,
                             None,
@@ -1718,12 +1754,8 @@ pub(crate) fn build_locus_scene(
                         push_text(
                             &mut texts,
                             subtitle,
-                            content_x,
-                            cy,
-                            content_w,
-                            48.0 * s,
-                            12.5 * s,
-                            text_sec,
+                            [content_x, cy, content_w, 48.0 * s],
+                            (12.5 * s, text_sec),
                             false,
                             TextAlign::Left,
                             None,
@@ -1733,13 +1765,9 @@ pub(crate) fn build_locus_scene(
                         let def = command_def(*id);
                         push_text(
                             &mut texts,
-                            def.title,
-                            content_x,
-                            cy,
-                            content_w,
-                            24.0 * s,
-                            15.0 * s,
-                            text_pri,
+                            def.title(lang),
+                            [content_x, cy, content_w, 24.0 * s],
+                            (15.0 * s, text_pri),
                             true,
                             TextAlign::Left,
                             None,
@@ -1747,13 +1775,9 @@ pub(crate) fn build_locus_scene(
                         cy += 28.0 * s;
                         push_text(
                             &mut texts,
-                            def.subtitle,
-                            content_x,
-                            cy,
-                            content_w,
-                            48.0 * s,
-                            12.5 * s,
-                            text_sec,
+                            def.subtitle(lang),
+                            [content_x, cy, content_w, 48.0 * s],
+                            (12.5 * s, text_sec),
                             false,
                             TextAlign::Left,
                             None,
@@ -1763,12 +1787,8 @@ pub(crate) fn build_locus_scene(
                         push_text(
                             &mut texts,
                             &hk.keys,
-                            content_x,
-                            cy,
-                            content_w,
-                            24.0 * s,
-                            15.0 * s,
-                            text_acc,
+                            [content_x, cy, content_w, 24.0 * s],
+                            (15.0 * s, text_acc),
                             true,
                             TextAlign::Left,
                             None,
@@ -1777,12 +1797,8 @@ pub(crate) fn build_locus_scene(
                         push_text(
                             &mut texts,
                             format!("[{}] {}", hk.category, hk.desc),
-                            content_x,
-                            cy,
-                            content_w,
-                            60.0 * s,
-                            13.0 * s,
-                            text_pri,
+                            [content_x, cy, content_w, 60.0 * s],
+                            (13.0 * s, text_pri),
                             false,
                             TextAlign::Left,
                             None,
@@ -1820,31 +1836,24 @@ pub(crate) fn build_locus_scene(
     // Left status or flash
     let left_status = if let Some(flash) = domain.locus.active_flash() {
         (format!("✓ {flash}"), text_acc)
+    } else if prefix == QueryPrefix::Windows {
+        (format!("{} · {}", lang.pick("열린 창", "Windows"), selectables.len()), text_sec)
     } else if !domain.locus.store_online {
-        ("○ Store offline · Apps & Commands ready".to_string(), text_sec)
+        (
+            lang.pick("○ 저장소 오프라인 · 앱과 명령 사용 가능", "○ Store offline · Apps & Commands ready").to_string(),
+            text_sec,
+        )
     } else {
         (
             format!(
-                "◆ {} · {} objects",
+                "◆ {} · {} {}",
                 domain.locus.active_space,
-                domain.locus.objects.len()
+                lang.pick("항목", "Objects"), domain.locus.objects.len()
             ),
             text_sec,
         )
     };
-    push_text(
-        &mut texts,
-        left_status.0,
-        pad_x,
-        footer_cy - footer_fs * 0.62,
-        w * 0.45,
-        20.0 * s,
-        footer_fs,
-        left_status.1,
-        domain.locus.active_flash().is_some(),
-        TextAlign::Left,
-        None,
-    );
+
 
     // Right action hints with keycaps
     let mut rx = w - pad_x;
@@ -1854,9 +1863,7 @@ pub(crate) fn build_locus_scene(
         &mut capsules,
         &mut texts,
         "^I",
-        rx,
-        footer_cy,
-        s,
+        [rx, footer_cy, s],
         is_light,
         text_sec,
         accent,
@@ -1865,13 +1872,16 @@ pub(crate) fn build_locus_scene(
     let insp_x = insp_kx - insp_lbl_w - 4.0 * s;
     push_text(
         &mut texts,
-        "Inspect",
-        insp_x,
-        footer_cy - footer_fs * 0.62,
-        insp_lbl_w,
-        20.0 * s,
-        footer_fs,
-        if domain.locus.inspector_open { text_acc } else { text_sec },
+        lang.pick("상세", "Details"),
+        [insp_x, footer_cy - footer_fs * 0.62, insp_lbl_w, 20.0 * s],
+        (
+            footer_fs,
+            if domain.locus.inspector_open {
+                text_acc
+            } else {
+                text_sec
+            },
+        ),
         false,
         TextAlign::Center,
         None,
@@ -1902,9 +1912,7 @@ pub(crate) fn build_locus_scene(
         &mut capsules,
         &mut texts,
         "^K",
-        rx,
-        footer_cy,
-        s,
+        [rx, footer_cy, s],
         is_light,
         text_pri,
         accent,
@@ -1913,13 +1921,9 @@ pub(crate) fn build_locus_scene(
     let act_x = act_kx - act_lbl_w - 4.0 * s;
     push_text(
         &mut texts,
-        "Actions",
-        act_x,
-        footer_cy - footer_fs * 0.62,
-        act_lbl_w,
-        20.0 * s,
-        footer_fs,
-        text_pri,
+        lang.pick("작업", "Actions"),
+        [act_x, footer_cy - footer_fs * 0.62, act_lbl_w, 20.0 * s],
+        (footer_fs, text_pri),
         false,
         TextAlign::Center,
         None,
@@ -1947,44 +1951,56 @@ pub(crate) fn build_locus_scene(
 
     // Primary Action [↵]
     let primary_lbl = if is_create_form {
-        "Create"
+        lang.pick("만들기", "Create")
     } else {
         selected_item
             .as_ref()
-            .map(LocusItem::primary_action_label)
-            .unwrap_or("Open")
+            .map(|item| item.primary_action_label(lang))
+            .unwrap_or(lang.pick("열기", "Open"))
     };
     let ret_kx = draw_keycap(
         &mut capsules,
         &mut texts,
         "↵",
-        rx,
-        footer_cy,
-        s,
+        [rx, footer_cy, s],
         is_light,
         text_pri,
         accent,
     );
-    let pri_w = (primary_lbl.chars().count() as f32 * 6.8 + 8.0) * s;
+    let pri_w = (primary_lbl.chars().map(|c| if c.is_ascii() { 6.8 } else { 12.0 }).sum::<f32>() + 8.0) * s;
     push_text(
         &mut texts,
         primary_lbl,
-        ret_kx - pri_w - 4.0 * s,
-        footer_cy - footer_fs * 0.62,
-        pri_w,
-        20.0 * s,
-        footer_fs,
-        text_pri,
+        [
+            ret_kx - pri_w - 4.0 * s,
+            footer_cy - footer_fs * 0.62,
+            pri_w,
+            20.0 * s,
+        ],
+        (footer_fs, text_pri),
         true,
         TextAlign::Center,
         None,
     );
 
+    let status_w = (ret_kx - pri_w - 16.0*s - pad_x).max(0.0);
+    if status_w >= footer_fs * 4.0 {
+        push_text(
+            &mut texts,
+            truncate_chars(&left_status.0, (status_w / footer_fs) as usize),
+            [pad_x, footer_cy - footer_fs * 0.62, status_w, 20.0 * s],
+            (footer_fs, left_status.1),
+            domain.locus.active_flash().is_some(),
+            TextAlign::Left,
+            None,
+        );
+    }
+
     // 5. Floating Action Panel Popover (Ctrl+K / Ctrl+M)
     match &domain.locus.action_panel {
         ActionPanelMode::Root { selected } => {
             if let Some(ref item) = selected_item {
-                let actions = LocusState::actions_for_item(item);
+                let actions = LocusState::actions_for_item(item, lang);
                 let pop_w = 272.0 * s;
                 let row_h = 34.0 * s;
                 let hdr_h = 28.0 * s;
@@ -2008,13 +2024,14 @@ pub(crate) fn build_locus_scene(
                 );
                 push_text(
                     &mut overlay_texts,
-                    "ACTIONS",
-                    pop_x + 12.0 * s,
-                    pop_y + 8.0 * s,
-                    pop_w - 24.0 * s,
-                    16.0 * s,
-                    10.0 * s,
-                    text_sec,
+                    lang.pick("작업", "ACTIONS"),
+                    [
+                        pop_x + 12.0 * s,
+                        pop_y + 8.0 * s,
+                        pop_w - 24.0 * s,
+                        16.0 * s,
+                    ],
+                    (10.0 * s, text_sec),
                     true,
                     TextAlign::Left,
                     None,
@@ -2026,7 +2043,12 @@ pub(crate) fn build_locus_scene(
                     if is_sel {
                         push_rect(
                             &mut overlay_capsules,
-                            [pop_x + 6.0 * s, ay + 1.0 * s, pop_w - 12.0 * s, row_h - 2.0 * s],
+                            [
+                                pop_x + 6.0 * s,
+                                ay + 1.0 * s,
+                                pop_w - 12.0 * s,
+                                row_h - 2.0 * s,
+                            ],
                             7.0 * s,
                             1.0 * s,
                             row_sel_bg,
@@ -2037,12 +2059,13 @@ pub(crate) fn build_locus_scene(
                     push_text(
                         &mut overlay_texts,
                         act.label,
-                        pop_x + 14.0 * s,
-                        ay + (row_h - 12.5 * s * 1.25) * 0.5,
-                        pop_w - 72.0 * s,
-                        row_h,
-                        12.5 * s,
-                        text_pri,
+                        [
+                            pop_x + 14.0 * s,
+                            ay + (row_h - 12.5 * s * 1.25) * 0.5,
+                            pop_w - 72.0 * s,
+                            row_h,
+                        ],
+                        (12.5 * s, text_pri),
                         is_sel,
                         TextAlign::Left,
                         None,
@@ -2051,9 +2074,7 @@ pub(crate) fn build_locus_scene(
                         &mut overlay_capsules,
                         &mut overlay_texts,
                         act.shortcut,
-                        pop_x + pop_w - 12.0 * s,
-                        ay + row_h * 0.5,
-                        s,
+                        [pop_x + pop_w - 12.0 * s, ay + row_h * 0.5, s],
                         is_light,
                         text_sec,
                         accent,
@@ -2103,13 +2124,14 @@ pub(crate) fn build_locus_scene(
             );
             push_text(
                 &mut overlay_texts,
-                "MIRROR TO SPACE",
-                pop_x + 12.0 * s,
-                pop_y + 8.0 * s,
-                pop_w - 24.0 * s,
-                16.0 * s,
-                10.0 * s,
-                text_acc,
+                lang.pick("다른 공간에 표시", "MIRROR TO SPACE"),
+                [
+                    pop_x + 12.0 * s,
+                    pop_y + 8.0 * s,
+                    pop_w - 24.0 * s,
+                    16.0 * s,
+                ],
+                (10.0 * s, text_acc),
                 true,
                 TextAlign::Left,
                 None,
@@ -2124,7 +2146,12 @@ pub(crate) fn build_locus_scene(
                 if is_sel {
                     push_rect(
                         &mut overlay_capsules,
-                        [pop_x + 6.0 * s, ay + 1.0 * s, pop_w - 12.0 * s, row_h - 2.0 * s],
+                        [
+                            pop_x + 6.0 * s,
+                            ay + 1.0 * s,
+                            pop_w - 12.0 * s,
+                            row_h - 2.0 * s,
+                        ],
                         7.0 * s,
                         1.0 * s,
                         row_sel_bg,
@@ -2135,12 +2162,13 @@ pub(crate) fn build_locus_scene(
                 push_text(
                     &mut overlay_texts,
                     format!("◆ {}", sp.name),
-                    pop_x + 14.0 * s,
-                    ay + (row_h - 12.5 * s * 1.25) * 0.5,
-                    pop_w - 56.0 * s,
-                    row_h,
-                    12.5 * s,
-                    text_pri,
+                    [
+                        pop_x + 14.0 * s,
+                        ay + (row_h - 12.5 * s * 1.25) * 0.5,
+                        pop_w - 56.0 * s,
+                        row_h,
+                    ],
+                    (12.5 * s, text_pri),
                     is_sel,
                     TextAlign::Left,
                     None,
@@ -2178,5 +2206,22 @@ pub(crate) fn build_locus_scene(
         overlay_texts,
         hitboxes,
         desired_ime_rect,
+    }
+}
+
+
+#[cfg(test)]
+mod window_tests {
+    use super::window_title;
+
+    #[test]
+    fn window_labels_keep_distinguishing_suffix_and_fallback() {
+        assert_eq!(window_title("   ", "Browser", 10), "Browser");
+        assert_eq!(window_title("plan\n2026", "Writer", 12), "plan 2026");
+        let first = window_title("문서 작업 환경 - 개인", "Writer", 8);
+        let second = window_title("문서 작업 환경 - 회사", "Writer", 8);
+        assert_ne!(first, second);
+        assert_eq!(first.chars().count(), 8);
+        assert!(first.ends_with("개인"));
     }
 }

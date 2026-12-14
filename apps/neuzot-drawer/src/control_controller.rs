@@ -1,69 +1,62 @@
-//! Event-loop controller for `SurfaceMode::ControlCenter`.
-
-use smithay_client_toolkit::shell::{
-    WaylandSurface,
-    wlr_layer::{Anchor, KeyboardInteractivity, Layer},
-};
+//! System tab control actions and background updates.
 
 use crate::AppState;
 use crate::services::control_backend::{ControlEvent, ControlRequest};
-use crate::state::control_state::{CONTROL_HEIGHT, CONTROL_WIDTH, ControlSection};
+use crate::state::control_state::ControlSection;
 use crate::state::drawer::SurfaceMode;
 use crate::ui::ClickAction;
 
 impl AppState {
-    pub(crate) fn open_control_center(&mut self, section: Option<ControlSection>) {
-        if let Some(sec) = section {
-            self.domain.control.set_section(sec);
-        }
-        if self.domain.drawer.surface_mode == SurfaceMode::ControlCenter {
-            self.runtime.control_client.send(ControlRequest::RefreshAll);
-            self.domain.drawer.dirty = true;
-            return;
-        }
-        if self.domain.drawer.surface_mode != SurfaceMode::None {
-            self.close_drawer();
-        }
-
+    pub(crate) fn refresh_control(&mut self) {
         self.domain.control.loading = true;
         self.runtime.control_client.send(ControlRequest::RefreshAll);
-
-        let surface = self
-            .runtime
-            .wl
-            .compositor_state
-            .create_surface(&self.runtime.wl.qh);
-        let layer_surface = self.runtime.wl.layer_shell.create_layer_surface(
-            &self.runtime.wl.qh,
-            surface,
-            Layer::Overlay,
-            Some("neuzot-control-center"),
-            None,
-        );
-        let ui = (self.domain.drawer.font_size / 13.0).clamp(1.0, 1.65);
-        layer_surface.set_anchor(Anchor::empty());
-        layer_surface.set_size(
-            (CONTROL_WIDTH as f32 * ui).round() as u32,
-            (CONTROL_HEIGHT as f32 * ui).round() as u32,
-        );
-        layer_surface.set_exclusive_zone(-1);
-        layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-        layer_surface.commit();
-
-        self.runtime.wl.layer_surface = Some(layer_surface);
-        self.domain.drawer.configured = false;
-        self.domain.drawer.surface_mode = SurfaceMode::ControlCenter;
-        self.domain.drawer.drawer_focused = true;
         self.domain.drawer.dirty = true;
+    }
+
+    pub(crate) fn refresh_sidebar(&mut self) {
+        // SAFETY: localtime_r writes to caller-owned memory and we check for failure.
+        let time = unsafe {
+            let now = libc::time(std::ptr::null_mut());
+            let mut local = std::mem::MaybeUninit::uninit();
+            if libc::localtime_r(&now, local.as_mut_ptr()).is_null() {
+                return;
+            }
+            local.assume_init()
+        };
+        let clock = format!("{:02}:{:02}", time.tm_hour, time.tm_min);
+        let day = match self.domain.theme.ui_config.language {
+            crate::config::UiLanguage::Ko => ["일", "월", "화", "수", "목", "금", "토"],
+            crate::config::UiLanguage::En => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+        }[time.tm_wday as usize];
+        let date = format!("{:02}.{:02} {day}", time.tm_mon + 1, time.tm_mday);
+        if self.domain.control.sidebar_time != clock || self.domain.control.sidebar_date != date {
+            self.domain.control.sidebar_date = date;
+            self.domain.control.sidebar_time = clock;
+            self.domain.drawer.dirty = true;
+        }
+        if !self.domain.control.sidebar_pending {
+            self.domain.control.sidebar_pending = true;
+            self.runtime.control_client.send(ControlRequest::RefreshSidebar);
+        }
     }
 
     pub(crate) fn handle_control_event(&mut self, ev: ControlEvent) {
         match ev {
+            ControlEvent::Sidebar(notes, media) => {
+                self.domain.control.sidebar_pending = false;
+                let snap = &mut self.domain.control.snapshot;
+                if self.domain.drawer.sidebar_open && self.domain.drawer.surface_mode == SurfaceMode::Drawer
+                    && (notes != snap.notifications || media != snap.media) {
+                    snap.notifications = notes;
+                    snap.media = media;
+                    self.domain.drawer.dirty = true;
+                }
+            }
             ControlEvent::Snapshot(snap) => {
-                self.domain.control.snapshot = snap;
+                self.domain.control.snapshot = *snap;
                 self.domain.control.loading = false;
                 self.domain.control.clamp_selection();
-                if self.domain.drawer.surface_mode == SurfaceMode::ControlCenter {
+                if self.domain.control_active() || self.domain.drawer.sidebar_open {
                     self.domain.drawer.dirty = true;
                 }
             }
@@ -72,7 +65,7 @@ impl AppState {
                 if refresh {
                     self.runtime.control_client.send(ControlRequest::RefreshAll);
                 }
-                if self.domain.drawer.surface_mode == SurfaceMode::ControlCenter {
+                if self.domain.control_active() {
                     self.domain.drawer.dirty = true;
                 }
             }
@@ -81,6 +74,7 @@ impl AppState {
 
     pub(crate) fn handle_control_click(&mut self, act: ClickAction) {
         match act {
+            ClickAction::ControlRefresh => self.refresh_control(),
             ClickAction::ControlSelectSection(idx) => {
                 self.domain
                     .control
@@ -89,6 +83,7 @@ impl AppState {
             }
             ClickAction::ControlActivateItem(idx) => {
                 self.domain.control.selected = idx;
+                self.domain.drawer.dirty = true;
                 self.activate_control_selected();
             }
             ClickAction::ControlAudioVol(id, delta_pct) => {
@@ -172,15 +167,15 @@ impl AppState {
                 }
             }
             ControlSection::Display => {
-                if let Some(out) = self.domain.control.snapshot.displays.first() {
-                    if let Some(mode) = out.modes.get(self.domain.control.selected) {
-                        self.runtime
-                            .control_client
-                            .send(ControlRequest::SetDisplayMode {
-                                output: out.name.clone(),
-                                mode_arg: mode.wlr_arg(),
-                            });
-                    }
+                if let Some(out) = self.domain.control.snapshot.displays.first()
+                    && let Some(mode) = out.modes.get(self.domain.control.selected)
+                {
+                    self.runtime
+                        .control_client
+                        .send(ControlRequest::SetDisplayMode {
+                            output: out.name.clone(),
+                            mode_arg: mode.wlr_arg(),
+                        });
                 }
             }
             ControlSection::Network => {}
@@ -196,7 +191,7 @@ impl AppState {
     pub(crate) fn handle_control_key(&mut self, key: u32) {
         let shift = self.runtime.wl.shift_down;
         match key {
-            1 => self.close_drawer(), // Esc
+            1 => self.dispatch(crate::app::AppCommand::ControlClose),
             2 => {
                 self.domain.control.set_section(ControlSection::Audio);
                 self.domain.drawer.dirty = true;
@@ -214,7 +209,9 @@ impl AppState {
                 self.domain.drawer.dirty = true;
             }
             6 => {
-                self.domain.control.set_section(ControlSection::Notifications);
+                self.domain
+                    .control
+                    .set_section(ControlSection::Notifications);
                 self.domain.drawer.dirty = true;
             }
             15 => {
@@ -283,23 +280,22 @@ impl AppState {
             }
             50 => {
                 // M -> mute toggle in Audio
-                if self.domain.control.section == ControlSection::Audio {
-                    if let Some(node) = self
+                if self.domain.control.section == ControlSection::Audio
+                    && let Some(node) = self
                         .domain
                         .control
                         .selected_audio_node()
                         .or_else(|| self.domain.control.default_sink())
-                    {
-                        self.runtime
-                            .control_client
-                            .send(ControlRequest::ToggleAudioMute(node.id));
-                    }
+                {
+                    self.runtime
+                        .control_client
+                        .send(ControlRequest::ToggleAudioMute(node.id));
                 }
             }
             19 => {
                 // R -> refresh all
                 self.runtime.control_client.send(ControlRequest::RefreshAll);
-                self.domain.control.set_flash("Refreshing...");
+                self.domain.control.set_flash(self.domain.theme.ui_config.language.pick("새로고침 중…", "Refreshing..."));
                 self.domain.drawer.dirty = true;
             }
             28 | 96 => {

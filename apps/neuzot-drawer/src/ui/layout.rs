@@ -15,30 +15,34 @@ pub(crate) struct DrawerScene {
     pub desired_ime_rect: Option<[f32; 4]>,
 }
 
-/// Builds the full drawer frame (background + header + 4-tab bar + active tab + modals)
+/// Builds the full drawer frame (background + header + 5-tab bar + active tab + modals)
 /// without depending on Wayland or wgpu handles.
 pub(crate) fn build_drawer_scene(
     domain: &mut DomainState,
     ime_preedit: &str,
     measurer: &mut dyn TextMeasurer,
 ) -> DrawerScene {
-    let s = domain.drawer.scale.max(1) as f32;
-    let width_ui_cap = if domain.drawer.width < 560 {
-        1.15
-    } else if domain.drawer.width < 760 {
-        1.45
-    } else {
-        1.8
-    };
-    let ui = (domain.drawer.font_size / 13.0).clamp(0.8, width_ui_cap);
-    let w = (domain.drawer.width as f32) * s;
-    let h = (domain.drawer.height as f32) * s;
-    let inner_pad = domain.theme.ui_config.inner_pad.clamp(4.0, 48.0) * s;
-
-    let panel_x = 0.0;
-    let panel_y = 0.0;
-    let panel_w = w.max(200.0 * s);
-    let panel_h = h.max(200.0 * s);
+    let lang = domain.theme.ui_config.language;
+    if domain.apps.cached_icon_theme != domain.theme.theme.icon_theme {
+        domain.apps.icon_path_cache.clear();
+        measurer.clear_icon_cache();
+        domain.apps.cached_icon_theme = domain.theme.theme.icon_theme.clone();
+    }
+    let shell = neuzot_ui::shell::ShellLayout::new(
+        [if domain.drawer.compact { domain.drawer.expanded_width() } else { domain.drawer.width }, domain.drawer.height],
+        domain.drawer.scale,
+        domain.drawer.sidebar_open,
+        domain.drawer.font_size,
+        domain.theme.ui_config.inner_pad,
+        domain.theme.theme.is_light > 0.5,
+    );
+    let s = shell.scale;
+    let ui = shell.ui;
+    let metrics = shell.metrics;
+    let sidebar_w = shell.sidebar_width;
+    let inner_pad = shell.content.y;
+    let panel_h = shell.height;
+    let shell_w = if domain.drawer.compact { sidebar_w } else { shell.width };
 
     let mut capsules = Vec::new();
     let mut icons: Vec<IconItem> = Vec::new();
@@ -48,38 +52,28 @@ pub(crate) fn build_drawer_scene(
     let mut overlay_texts = Vec::new();
     let mut hitboxes = Vec::new();
 
-    // 1. 메인 Liquid Glass 드로어 배경 패널
-    let mut base_bg = domain.theme.theme.bg_base;
-    if domain.theme.theme.is_light < 0.5 || domain.theme.ui_config.colors.use_custom_colors {
-        let unfocused_a = domain.theme.ui_config.drawer_bg_alpha.clamp(0.0, 1.0);
-        let focused_a = (unfocused_a + 0.36).clamp(0.88, 0.96);
-        let f = domain.drawer.anim_focus_t.clamp(0.0, 1.0);
-        base_bg[3] = unfocused_a + (focused_a - unfocused_a) * f;
-        if domain.theme.theme.is_light < 0.5 {
-            base_bg[0] *= 1.0 - 0.55 * f;
-            base_bg[1] *= 1.0 - 0.55 * f;
-            base_bg[2] *= 1.0 - 0.55 * f;
-        }
-    }
+    // One glass surface shares the theme and focus animation across both columns.
+    let base_bg = shell.background(
+        domain.theme.theme.bg_base,
+        domain.theme.ui_config.drawer_bg_alpha,
+        domain.theme.ui_config.colors.use_custom_colors,
+        domain.drawer.anim_focus_t,
+    );
     capsules.push(CapsuleInstance {
-        rect: [panel_x, panel_y, panel_w, panel_h],
+        rect: [0., 0., shell_w, panel_h],
         params: [0.0, 0.0, -1.0, 0.0],
         bg_color: base_bg,
         border_color: domain.theme.theme.hairline_border,
         accent_color: domain.theme.theme.accent,
     });
     // 드로어 안쪽 유리 림 하이라이트 (인접 창과의 미세한 깊이 분리)
-    let rim_col = if domain.theme.theme.is_light > 0.5 {
-        [0.0, 0.0, 0.0, 0.10]
-    } else {
-        [1.0, 1.0, 1.0, 0.14]
-    };
+    let rim_col = shell.rim_color();
     let rim_x = match domain.drawer.side {
-        crate::state::drawer::DrawerSide::Right => panel_x,
-        crate::state::drawer::DrawerSide::Left => panel_x + panel_w - 1.0 * s,
+        crate::state::drawer::DrawerSide::Right => 0.0,
+        crate::state::drawer::DrawerSide::Left => shell_w - s,
     };
     capsules.push(CapsuleInstance {
-        rect: [rim_x, panel_y, 1.0 * s, panel_h],
+        rect: [rim_x, 0.0, s, panel_h],
         params: [0.0, 0.0, 0.0, 0.0],
         bg_color: rim_col,
         border_color: [0.0, 0.0, 0.0, 0.0],
@@ -87,10 +81,11 @@ pub(crate) fn build_drawer_scene(
     });
 
     let pill_fs = domain.theme.ui_config.pill_font_size.clamp(9.0, 24.0) * s * ui;
+    let avail_w = shell.content.width;
 
     // 2. 상단 헤더
-    let header_y = panel_y + inner_pad;
-    let header_h = domain.theme.ui_config.header_h.clamp(26.0, 48.0) * s * ui;
+    let header_y = shell.content.y;
+    let header_h = (domain.theme.ui_config.header_h.clamp(26.0, 48.0) * s * ui).max(24.0 * s);
 
     let mut desired_ime_rect: Option<[f32; 4]> = None;
     domain.drawer.output_text_boxes.clear();
@@ -101,212 +96,151 @@ pub(crate) fn build_drawer_scene(
     let mut ui_frame = UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action)
         .with_hover_t(domain.drawer.anim_hover_t);
 
+    if domain.drawer.compact {
+        domain.drawer.active_input_box = None;
+        let unit = super::workspace::unit(sidebar_w, s);
+        let pad = (8. * unit).min(sidebar_w * 0.05);
+        super::workspace::draw(&mut ui_frame, &domain.mango, &domain.control, &mut domain.apps,
+            &domain.drawer, metrics, lang,
+            [pad, header_y, sidebar_w - 2.0 * pad, panel_h - header_y - pad]);
+        capsules.append(&mut ui_frame.capsules);
+        return DrawerScene {
+            capsules, icons: ui_frame.icons, texts: ui_frame.texts, overlay_capsules,
+            overlay_icons, overlay_texts, hitboxes: ui_frame.hitboxes, desired_ime_rect: None,
+        };
+    }
+
     // 좌측 상단 햄버거 메뉴 버튼 (Lucide menu.svg)
-    let menu_btn_w = header_h;
-    let menu_btn_x = panel_x + inner_pad;
-    let menu_icon_sz = (header_h * 0.52).clamp(14.0 * s, 22.0 * s);
-    let menu_hover_f = ui_frame.hover_factor(ClickAction::ToggleMenu, domain.drawer.menu_open);
-    let menu_bg = if domain.drawer.menu_open {
-        domain.theme.theme.bg_surface_high
-    } else {
-        [0.0, 0.0, 0.0, 0.0]
-    };
-    ui_frame.surface(
-        menu_btn_x,
-        header_y,
-        menu_btn_w,
-        header_h,
-        ui_frame.radius_sm,
-        0.0,
-        menu_bg,
-        domain.theme.theme.hairline_border,
-        if domain.drawer.menu_open { 0.35 } else { 0.0 },
-        menu_hover_f,
-    );
-    ui_frame.lucide_icon(
-        "menu",
-        domain.theme.theme.text_primary,
-        menu_btn_x + (menu_btn_w - menu_icon_sz) * 0.5,
-        header_y + (header_h - menu_icon_sz) * 0.5,
-        menu_icon_sz,
-    );
-    ui_frame.hitbox_px(
-        menu_btn_x,
-        header_y,
-        menu_btn_w,
-        header_h,
-        ClickAction::ToggleMenu,
-    );
+    let menu_btn_w = header_h.min(avail_w * 0.16);
+    let menu_btn_x = shell.content.x;
+    let expanded = sidebar_w > 0.;
+    if !expanded {
+        ui_frame.ghost_icon_button(
+            &metrics,
+            [menu_btn_x, header_y, menu_btn_w, header_h],
+            "menu",
+            domain.theme.theme.text_primary,
+            ClickAction::ToggleSidebar,
+        );
+    }
 
     // 우측 상단 드로어 좌/우 위치 전환 아이콘 버튼 (Lucide panel-left / panel-right)
-    let side_btn_w = header_h;
-    let focus_x = panel_x + panel_w - inner_pad - side_btn_w;
+    let side_btn_w = menu_btn_w;
+    let focus_x = shell_w - inner_pad - side_btn_w;
     let side_icon = match domain.drawer.side {
         crate::state::drawer::DrawerSide::Right => "panel-left",
         crate::state::drawer::DrawerSide::Left => "panel-right",
     };
-    let side_hov = ui_frame.hover_factor(ClickAction::ToggleDrawerSide, false);
-    let side_fg = if domain.drawer.hovered_action == Some(ClickAction::ToggleDrawerSide) {
-        domain.theme.theme.text_primary
-    } else {
-        domain.theme.theme.text_secondary
-    };
-    ui_frame.surface(
-        focus_x,
-        header_y,
-        side_btn_w,
-        header_h,
-        ui_frame.radius_sm,
-        0.0,
-        [0.0, 0.0, 0.0, 0.0],
-        domain.theme.theme.hairline_border,
-        0.0,
-        side_hov,
-    );
-    let side_icon_sz = (header_h * 0.50).clamp(14.0 * s, 21.0 * s);
-    ui_frame.lucide_icon(
+    ui_frame.ghost_icon_button(
+        &metrics,
+        [focus_x, header_y, side_btn_w, header_h],
         side_icon,
-        side_fg,
-        focus_x + (side_btn_w - side_icon_sz) * 0.5,
-        header_y + (header_h - side_icon_sz) * 0.5,
-        side_icon_sz,
-    );
-    ui_frame.hitbox_px(
-        focus_x,
-        header_y,
-        side_btn_w,
-        header_h,
+        domain.theme.theme.text_secondary,
         ClickAction::ToggleDrawerSide,
     );
 
-    // 상태 칩과 시스템 액션 사이 세로 구분선
-    let sep_h = (header_h * 0.44).max(10.0 * s);
-    let sep_x = focus_x - (6.0 * s);
+    // Keep workspace and layout controls anchored to the right.
+    let th = &domain.theme.theme;
+    let group_start = if expanded { menu_btn_x } else { menu_btn_x + menu_btn_w + metrics.tight };
+    let fold_x = focus_x - side_btn_w - metrics.tight;
+    ui_frame.menu_button(
+        [fold_x, header_y, side_btn_w, header_h],
+        ClickAction::ToggleCompact,
+        match domain.drawer.side {
+            crate::state::drawer::DrawerSide::Right => "»",
+            crate::state::drawer::DrawerSide::Left => "«",
+        },
+        metrics.heading, false,
+    );
+    let group_end = fold_x - metrics.gap;
+    let room = group_end - group_start - metrics.gap;
+    let compact = room < 18.0 * metrics.label;
+    let badge_fs = (pill_fs * 0.92).clamp(metrics.caption, metrics.body)
+        .min(header_h * 0.54)
+        .min(room / 12.0);
+    let tag_w = if expanded { 0. } else if compact { 3.2 } else { 5.0 } * badge_fs;
+    let layout_w = (if compact { 4.0 } else { 5.0 }) * badge_fs;
+    let layout_x = group_end - layout_w;
+    let tag_x = layout_x - tag_w;
+    let tag = if compact {
+        format!("#{}", domain.mango.active_tag)
+    } else {
+        format!("{} {}", lang.pick("공간", "Space"), domain.mango.active_tag)
+    };
+    let layout = match domain.mango.layout.as_str() {
+        "tile" | "T" => lang.pick("타일", "Tile"),
+        "center_tile" => lang.pick("중앙", "Center"),
+        "monocle" => lang.pick("단일", "Solo"),
+        "scroller" | "scrolling" => lang.pick("스크롤", "Scroll"),
+        "floating" => lang.pick("자유", "Float"),
+        "grid" => lang.pick("격자", "Grid"),
+        "deck" => lang.pick("데크", "Deck"),
+        other => other,
+    };
+    let layout: String = layout.chars().take(if compact { 5 } else { 7 }).collect();
     ui_frame.surface(
-        sep_x,
-        header_y + (header_h - sep_h) * 0.5,
-        1.0 * s,
-        sep_h,
-        0.0,
-        0.0,
-        domain.theme.theme.hairline_border,
-        domain.theme.theme.hairline_border,
-        0.0,
-        0.0,
+        tag_x, header_y, tag_w + layout_w, header_h, ui_frame.radius_sm, 0.0,
+        th.bg_elevated, th.hairline_border, 0.0, 0.0,
     );
+    if !expanded {
+        ui_frame.surface(
+            layout_x, header_y + header_h * 0.25, s, header_h * 0.5, 0.0, 0.0,
+            rim_col, [0.0; 4], 0.0, 0.0,
+        );
+    }
+    for (action, x, width, label) in [
+        (ClickAction::CycleTag, tag_x, tag_w, tag),
+        (ClickAction::CycleLayout, layout_x, layout_w, layout),
+    ] {
+        if width <= 0. { continue; }
+        let hover = ui_frame.hover_factor(action, false);
+        if hover > 0.0 {
+            ui_frame.surface(
+                x, header_y, width, header_h, ui_frame.radius_sm, 0.0,
+                th.bg_surface_high, th.hairline_border, 0.0, hover,
+            );
+        }
+        ui_frame.button_styled(
+            ButtonStyle::Ghost,
+            [x, header_y, width, header_h, 0.0],
+            &label,
+            (badge_fs, th.text_secondary),
+            crate::ui::ButtonFlags { active: false, force_hover: false, bold: false },
+            action,
+        );
+    }
+    if domain.drawer.drawer_focused && !expanded {
+        let mark = metrics.focus_line * 2.5;
+        ui_frame.surface(
+            menu_btn_x + menu_btn_w - mark, header_y + 2.0 * s, mark, mark,
+            mark * 0.5, 0.0, th.accent, [0.0; 4], 0.0, 0.0,
+        );
+    }
 
-    // 워크스페이스 태그 & 레이아웃 상태 칩
-    let chip_h = (header_h * 0.78).max(20.0 * s);
-    let chip_y = header_y + (header_h - chip_h) * 0.5;
-    let chip_r = (6.0 * s).min(chip_h * 0.5);
-    let badge_fs = (pill_fs * 0.92).max(10.0 * s);
-    let layout_label = domain.mango.layout.as_str();
-    let layout_w = (30.0 * ui).clamp(26.0, 48.0) * s;
-    let layout_x = sep_x - (8.0 * s) - layout_w;
-    ui_frame.button_styled(
-        ButtonStyle::Subtle,
-        layout_x,
-        chip_y,
-        layout_w,
-        chip_h,
-        chip_r,
-        layout_label,
-        badge_fs,
-        domain.theme.theme.text_secondary,
-        false,
-        false,
-        true,
-        ClickAction::CycleLayout,
-    );
-
-    let tag_label = format!("T{}", domain.mango.active_tag);
-    let tag_w = (34.0 * ui).clamp(28.0, 52.0) * s;
-    let tag_x = layout_x - (6.0 * s) - tag_w;
-    ui_frame.button_styled(
-        ButtonStyle::Subtle,
-        tag_x,
-        chip_y,
-        tag_w,
-        chip_h,
-        chip_r,
-        &tag_label,
-        badge_fs,
-        domain.theme.theme.text_primary,
-        false,
-        false,
-        true,
-        ClickAction::CycleTag,
-    );
-
-    capsules.extend(ui_frame.capsules.drain(..));
-    icons.extend(ui_frame.icons.drain(..));
-    texts.extend(ui_frame.texts.drain(..));
-    hitboxes.extend(ui_frame.hitboxes.drain(..));
+    capsules.append(&mut ui_frame.capsules);
+    icons.append(&mut ui_frame.icons);
+    texts.append(&mut ui_frame.texts);
+    hitboxes.append(&mut ui_frame.hitboxes);
 
     // 3. 상단 탭 바
     let tabs_y = header_y + header_h + (domain.theme.ui_config.tabs_gap.clamp(4.0, 32.0) * s);
     let tabs_h = domain.theme.ui_config.tabs_h.clamp(28.0, 44.0) * s * ui;
-    let avail_w = panel_w - inner_pad * 2.0;
-    let tab_w = panel_w / (TabId::ALL.len() as f32);
-    let tab_bar_bg = if domain.theme.theme.is_light > 0.5 {
-        domain.theme.theme.bg_elevated
-    } else {
-        theme::srgb_hex_to_linear(0x1E, 0x1E, 0x1E, 0.78)
-    };
-    let tab_active_bg = if domain.theme.theme.is_light > 0.5 {
-        domain.theme.theme.bg_surface_high
-    } else {
-        theme::srgb_hex_to_linear(0x26, 0x26, 0x26, 0.92)
-    };
-
+    let tab_x = shell.content.x;
+    let tab_w = avail_w / TabId::ALL.len() as f32;
     ui_frame.surface(
-        panel_x,
-        tabs_y,
-        panel_w,
-        tabs_h,
-        0.0,
-        0.0,
-        tab_bar_bg,
-        domain.theme.theme.hairline_border,
-        0.0,
-        0.0,
+        tab_x, tabs_y + tabs_h - s, avail_w, s, 0.0, 0.0,
+        rim_col, [0.0; 4], 0.0, 0.0,
     );
-
-    let active_x = panel_x + domain.drawer.anim_tab_pos * tab_w;
-    ui_frame.surface(
-        active_x,
-        tabs_y,
-        tab_w,
-        tabs_h,
-        0.0,
-        0.0,
-        tab_active_bg,
-        domain.theme.theme.hairline_border,
-        0.0,
-        0.0,
-    );
-
-    ui_frame.surface(
-        panel_x,
-        tabs_y + tabs_h - 1.0 * s,
-        panel_w,
-        1.0 * s,
-        0.0,
-        0.0,
-        domain.theme.theme.hairline_border,
-        domain.theme.theme.hairline_border,
-        0.0,
-        0.0,
-    );
+    let active_x = tab_x + domain.drawer.anim_tab_pos.clamp(0.0, (TabId::ALL.len()-1) as f32) * tab_w;
 
     // 활성 탭 슬라이딩 액센트 인디케이터 바
-    let ind_inset = (12.0 * s).min(tab_w * 0.22);
-    let ind_h = (2.0 * s).max(2.0);
+    let ind_inset = (tab_w - 4.0 * metrics.body).max(0.0) * 0.5 + metrics.tight;
+    let ind_h = metrics.focus_line;
     let ind_col = [
         domain.theme.theme.accent[0],
         domain.theme.theme.accent[1],
         domain.theme.theme.accent[2],
-        0.95,
+        if domain.drawer.drawer_focused { 0.95 } else { 0.45 },
     ];
     ui_frame.surface(
         active_x + ind_inset,
@@ -321,10 +255,10 @@ pub(crate) fn build_drawer_scene(
         0.0,
     );
 
-    let tab_fs = domain.theme.ui_config.tab_font_size.clamp(11.0, 20.0) * s * ui;
+    let tab_fs = (domain.theme.ui_config.tab_font_size.clamp(11.0, 20.0) * s * ui).min(tab_w / if lang == crate::config::UiLanguage::En { 4.95 } else { 3.9 });
     for tab in TabId::ALL {
         let i = tab.index();
-        let tx = panel_x + (i as f32) * tab_w;
+        let tx = tab_x + (i as f32) * tab_w;
         let is_active = domain.drawer.active_tab == tab;
         let action = ClickAction::SelectTab(i);
         let hover_f = ui_frame.hover_factor(action, false);
@@ -334,10 +268,10 @@ pub(crate) fn build_drawer_scene(
                 tx,
                 tabs_y,
                 tab_w,
-                tabs_h,
+                tabs_h - metrics.tight,
+                ui_frame.radius_sm,
                 0.0,
-                0.0,
-                tab_bar_bg,
+                th.bg_elevated,
                 domain.theme.theme.hairline_border,
                 0.0,
                 hover_f,
@@ -345,16 +279,18 @@ pub(crate) fn build_drawer_scene(
         }
         texts.push(TextItem {
             spans: Vec::new(),
-            text: tab.label().to_string(),
+            text: tab.label(lang).to_string(),
             left: tx,
             top: tabs_y + (tabs_h - tab_fs * 1.25) * 0.5,
             width: tab_w,
             height: tabs_h,
             font_size: tab_fs,
             color: if is_active {
-                domain.theme.theme.text_accent
+                th.text_accent
+            } else if hover_f > 0.1 {
+                th.text_primary
             } else {
-                domain.theme.theme.text_secondary
+                th.text_secondary
             },
             bold: is_active,
             align: TextAlign::Center,
@@ -362,10 +298,10 @@ pub(crate) fn build_drawer_scene(
         });
         ui_frame.hitbox_px(tx, tabs_y, tab_w, tabs_h, action);
     }
-    capsules.extend(ui_frame.capsules.drain(..));
-    icons.extend(ui_frame.icons.drain(..));
-    texts.extend(ui_frame.texts.drain(..));
-    hitboxes.extend(ui_frame.hitboxes.drain(..));
+    capsules.append(&mut ui_frame.capsules);
+    icons.append(&mut ui_frame.icons);
+    texts.append(&mut ui_frame.texts);
+    hitboxes.append(&mut ui_frame.hitboxes);
 
     // 4. 탭 본문 (Fade Slide Tabs: 탭 전환 시 스프링 방향에 맞춰 부드럽게 슬라이드)
     let body_y = tabs_y + tabs_h + (domain.theme.ui_config.body_gap.clamp(0.0, 48.0) * s);
@@ -373,8 +309,9 @@ pub(crate) fn build_drawer_scene(
         .clamp(-1.0, 1.0)
         * 18.0
         * s;
-    let body_x = panel_x + inner_pad + tab_slide_px;
-    let body_h = (panel_y + panel_h - inner_pad - body_y).max(120.0 * s);
+    let slide = if sidebar_w > 0.0 { tab_slide_px.clamp(-inner_pad, inner_pad) } else { tab_slide_px };
+    let body_x = shell.content.x + slide;
+    let body_h = (shell.content.y + shell.content.height - body_y).max(120.0 * s);
     let mut glass_card_bg = domain.theme.theme.bg_chat_olive;
     if domain.theme.theme.is_light < 0.5 || domain.theme.ui_config.colors.use_custom_colors {
         glass_card_bg[3] = domain.theme.ui_config.input_bg_alpha.clamp(0.0, 1.0);
@@ -396,9 +333,10 @@ pub(crate) fn build_drawer_scene(
     draw_tab_body(
         domain,
         TabDrawCtx {
+            metrics,
             s,
             ui,
-            panel_w,
+            panel_w: shell_w,
             panel_h,
             avail_w,
             body_x,
@@ -422,10 +360,31 @@ pub(crate) fn build_drawer_scene(
         },
     );
 
-    if domain.drawer.info_modal_open || domain.drawer.settings_modal_open {
+    if sidebar_w > 0.0 {
+        let th = &domain.theme.theme;
+        let mut ui_frame = UiFrame::new(s, th, domain.drawer.hovered_action)
+            .with_hover_t(domain.drawer.anim_hover_t);
+        let unit = super::workspace::unit(sidebar_w, s);
+        let pad = (8. * unit).min(sidebar_w * 0.05);
+        let mut divider = th.hairline_border;
+        divider[3] *= 0.5;
+        ui_frame.surface(
+            sidebar_w - s, header_y, s, shell.content.height,
+            0.0, 0.0, divider, [0.0; 4], 0.0, 0.0,
+        );
+        super::workspace::draw(&mut ui_frame, &domain.mango, &domain.control, &mut domain.apps,
+            &domain.drawer, metrics, lang,
+            [pad, header_y, sidebar_w - 2.0 * pad, panel_h - header_y - pad]);
+        capsules.append(&mut ui_frame.capsules);
+        icons.append(&mut ui_frame.icons);
+        texts.append(&mut ui_frame.texts);
+        hitboxes.append(&mut ui_frame.hitboxes);
+    }
+
+    if domain.drawer.info_modal_open {
         hitboxes.clear();
         overlay_capsules.push(CapsuleInstance {
-            rect: [panel_x, panel_y, panel_w, panel_h],
+            rect: shell.bounds(),
             params: [0.0, 0.0, 0.0, 0.0],
             bg_color: [0.0, 0.0, 0.0, 0.42],
             border_color: [0.0, 0.0, 0.0, 0.0],
@@ -437,8 +396,8 @@ pub(crate) fn build_drawer_scene(
         domain,
         s,
         ui,
-        panel_x,
-        panel_w,
+        0.0,
+        shell_w,
         panel_h,
         inner_pad,
         header_y,
@@ -465,6 +424,7 @@ pub(crate) fn build_drawer_scene(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::UiConfig;
     use crate::mango_ipc::MangoState;
     use crate::renderer::TextSpan;
     use crate::services::qmk_service::KbdKeymapData;
@@ -474,10 +434,10 @@ mod tests {
     };
     use crate::theme::{Theme, ThemeMode};
     use crate::tr_popup::PopupTranslateConfig;
-    use crate::config::UiConfig;
     use crate::ui::cheatsheet;
 
     struct StubTextMeasurer;
+    include!("scene_review.rs");
 
     impl TextMeasurer for StubTextMeasurer {
         fn measure_cursor_offset(
@@ -504,7 +464,12 @@ mod tests {
             vec![[0.0, 0.0, font_size * 2.0, font_size * 1.2]]
         }
 
-        fn measure_wrapped_line_count(&mut self, text: &str, _max_w: f32, _font_size: f32) -> usize {
+        fn measure_wrapped_line_count(
+            &mut self,
+            text: &str,
+            _max_w: f32,
+            _font_size: f32,
+        ) -> usize {
             text.lines().count().max(1)
         }
 
@@ -545,8 +510,46 @@ mod tests {
             apps: AppsState::new(vec![]),
             locus: crate::state::locus_state::LocusState::new(),
             control: crate::state::control_state::ControlState::new(),
+            hub: Default::default(),
             kbd: KbdState::new(KbdKeymapData::default(), "keyboard-us".into()),
         }
+    }
+
+    #[test]
+    fn component_name_uses_topmost_target_at_double_scale() {
+        let mut domain = test_domain();
+        domain.drawer.scale = 2;
+        domain.drawer.height = 600;
+        let mut measure = StubTextMeasurer;
+        let mut scene = build_drawer_scene(&mut domain, "", &mut measure);
+        let right = domain.drawer.width as f32;
+        for action in [ClickAction::ToggleMenu, ClickAction::SelectTab(2)] {
+            scene.hitboxes.push(HitBox {
+                x: right - 20.0,
+                y: 580.0,
+                w: 20.0,
+                h: 20.0,
+                action,
+            });
+        }
+        let count = scene.hitboxes.len();
+        let before = scene.overlay_texts.len();
+        let mut inspector = crate::services::component_inspector::ComponentInspector::default();
+        domain.drawer.drawer_focused = true;
+        inspector.set_pointer(Some([right - 1.0, 599.0]));
+        inspector.draw(&mut scene, &domain, false, &mut measure);
+        assert_eq!(scene.overlay_texts.len(), before);
+        inspector.draw(&mut scene, &domain, true, &mut measure);
+        assert_eq!(scene.overlay_texts.last().unwrap().text, "SelectTab");
+        assert_eq!(scene.hitboxes.len(), count);
+        domain.drawer.drawer_focused = false;
+        inspector.draw(&mut scene, &domain, true, &mut measure);
+        domain.drawer.drawer_focused = true;
+        inspector.set_pointer(None);
+        inspector.draw(&mut scene, &domain, true, &mut measure);
+        assert_eq!(scene.overlay_texts.len(), before + 1);
+        let [x, y, w, h] = scene.overlay_capsules.last().unwrap().rect;
+        assert!(x >= 0.0 && x + w <= right * 2.0 && y >= 0.0 && y + h <= 1200.0);
     }
 
     #[test]
@@ -557,10 +560,12 @@ mod tests {
         let mut domain = test_domain();
         domain.drawer.active_tab = TabId::Ai;
         domain.ai.messages.push(ChatMessage {
+            model: None,
             is_user: true,
             content: "hello".into(),
         });
         domain.ai.messages.push(ChatMessage {
+            model: None,
             is_user: false,
             content: "line one\n\nline two".into(),
         });
@@ -596,6 +601,357 @@ mod tests {
     }
 
     #[test]
+    fn all_attachments_have_remove_buttons() {
+        let mut domain = test_domain();
+        domain.drawer.active_tab = TabId::Ai;
+        for i in 0..4 {
+            domain.ai.push_attachment(crate::state::ai_state::AiAttachment {
+                label: format!("{i}-긴파일이름이들어있는문서.txt"),
+                content: String::new(),
+            });
+        }
+        let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
+        for i in 0..4 {
+            assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::AiRemoveAttachment(i)));
+        }
+    }
+
+    #[test]
+    fn window_picker_close_target_is_separate_from_scope() {
+        let mut domain = test_domain();
+        domain.locus.input.text = "=".into();
+        domain.locus.input.cursor = 1;
+        for scale in [1, 2] {
+            let scene = crate::ui::locus::build_locus_scene(
+                &mut domain, (780, 520), scale, None, true, "", &mut StubTextMeasurer,
+            );
+            let target = |action| scene.hitboxes.iter().find(|h| h.action == action).unwrap();
+            let close = target(ClickAction::LocusClose);
+            let scope = target(ClickAction::LocusToggleScope);
+            assert!(scope.x + scope.w < close.x);
+            assert!(close.x + close.w <= (780 * scale) as f32);
+        }
+    }
+
+    #[test]
+    fn translation_controls_stay_in_their_rows() {
+        use ClickAction::*;
+        let mut domain = test_domain();
+        domain.drawer.active_tab = TabId::Translate;
+        domain.drawer.height = 720;
+        domain.translate.input.text = "hello".into();
+        domain.translate.result = "안녕".into();
+        domain.translate.history.push(("hello".into(), "안녕".into(), "ko".into()));
+        for width in [320, 480] {
+            domain.drawer.width = width;
+            for settings in [false, true] {
+                domain.translate.settings_open = settings;
+                let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
+                let get = |action| scene.hitboxes.iter().find(|h| h.action == action).unwrap();
+                for row in [
+                    &[TranslateClear, TranslatePaste][..],
+                    &[TranslateCycleTarget, TranslateSwap, TranslateCopy],
+                    &[TranslateToggleSettings, TranslateToggleHistory, TranslateRetryDeep, TranslateRun],
+                ] {
+                    for pair in row.windows(2) {
+                        let (a, b) = (get(pair[0]), get(pair[1]));
+                        assert!((a.y - b.y).abs() < 1.0 && a.x + a.w <= b.x + 0.1);
+                    }
+                }
+                assert!(get(TranslatePaste).y < get(TranslateCopy).y);
+                assert!(get(TranslateCopy).y < get(TranslateRun).y);
+            }
+        }
+    }
+
+    #[test]
+    fn translation_actions_follow_content_and_settings() {
+        use ClickAction::*;
+        let mut domain = test_domain();
+        domain.drawer.active_tab = TabId::Translate;
+        domain.drawer.height = 800;
+        let actions = |d: &mut DomainState| {
+            build_drawer_scene(d, "", &mut StubTextMeasurer)
+                .hitboxes.into_iter().map(|h| h.action).collect::<Vec<_>>()
+        };
+        let empty = actions(&mut domain);
+        for action in [TranslatePaste, TranslateRun, TranslateCycleTarget, TranslateToggleSettings] {
+            assert!(empty.contains(&action));
+        }
+        for action in [TranslateCopy, TranslateClear, TranslateSwap, TranslateRetryDeep, TranslateToggleMode] {
+            assert!(!empty.contains(&action));
+        }
+        domain.translate.input.text = "hello".into();
+        domain.translate.result = "안녕".into();
+        let ready = actions(&mut domain);
+        for action in [TranslateCopy, TranslateClear, TranslateSwap, TranslateRetryDeep] {
+            assert!(ready.contains(&action));
+        }
+        domain.translate.settings_open = true;
+        let settings = actions(&mut domain);
+        for action in [TranslateToggleMode, TranslateCycleTone, TranslateToggleAlt, TranslateToggleGlossary, PopupCycleMode] {
+            assert!(settings.contains(&action));
+        }
+        domain.translate.glossary_open = true;
+        assert!(actions(&mut domain).contains(&TranslateToggleGlossary));
+    }
+
+    #[test]
+    fn translation_panels_are_optional_and_mutually_exclusive() {
+        use crate::app::{AppCommand, reducer::reduce};
+        use ClickAction::*;
+        let mut domain = test_domain();
+        domain.drawer.active_tab = TabId::Translate;
+        domain.drawer.height = 800;
+        domain.translate.history.push(("a".into(), "b".into(), "ko".into()));
+        let panels = |d: &mut DomainState| {
+            let scene = build_drawer_scene(d, "", &mut StubTextMeasurer);
+            let has = |action| scene.hitboxes.iter().any(|h| h.action == action);
+            assert!(has(TranslateToggleHistory) && has(TranslateToggleSettings));
+            (has(TranslateHistoryPick(0)), has(PopupCycleMode))
+        };
+        assert_eq!(panels(&mut domain), (false, false));
+        for (action, expected) in [
+            (TranslateToggleHistory, (true, false)),
+            (TranslateToggleSettings, (false, true)),
+            (TranslateToggleSettings, (false, false)),
+        ] {
+            reduce(&mut domain, AppCommand::Click(action));
+            assert_eq!(panels(&mut domain), expected);
+        }
+    }
+
+    #[test]
+    fn narrow_terminal_keeps_last_active_session_visible() {
+        let mut domain = test_domain();
+        domain.drawer.active_tab = TabId::Term;
+        domain.drawer.width = 320;
+        domain.drawer.height = 800;
+        domain.kbd.term_snapshot.sessions = vec![("Shell".into(), true); 5];
+        domain.kbd.term_snapshot.active_session = 4;
+        let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
+        for index in 0..5 {
+            assert!(scene.hitboxes.iter().any(|h| {
+                h.action == ClickAction::TermSelectSession(index) && h.w > 0.0 && h.x + h.w <= 320.0
+            }));
+        }
+    }
+
+    #[test]
+    fn compact_only_exposes_workspace_controls() {
+        let mut domain = test_domain();
+        domain.drawer.compact = true;
+        domain.drawer.sidebar_open = true;
+        domain.drawer.width_preset = 2;
+        domain.drawer.width = 360;
+        for scale in [1, 2] {
+            domain.drawer.scale = scale;
+            let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
+            assert_eq!(scene.capsules[0].rect[2], 360. * scale as f32);
+            assert!(scene.desired_ime_rect.is_none() && domain.drawer.active_input_box.is_none());
+            use neuzot_ui::accessibility::{Frame, Rect};
+            let mut f = Frame::window("probe", Rect::ZERO);
+            crate::accessibility::build(&domain, &scene, &mut f);
+            assert!(f.id("sidebar").is_some() && f.id("ToggleCompact").is_some());
+            assert!(f.id("tabs").is_none() && f.id("ai.input").is_none());
+            assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::ToggleCompact));
+            assert!(scene.hitboxes.iter().all(|h| !matches!(h.action,
+                ClickAction::SelectTab(_) | ClickAction::ToggleDrawerSide | ClickAction::CycleLayout)));
+        }
+    }
+
+    #[test]
+    fn header_controls_fit_next_to_the_sidebar() {
+        use ClickAction::*;
+        let mut domain = test_domain();
+        domain.drawer.height = 720;
+        domain.drawer.anim_focus_t = 1.0;
+        domain.mango.layout = "center_tile".into();
+        for width in [320, 360, 440, 900] {
+            for sidebar in [true, false] {
+                domain.drawer.width = width;
+                domain.drawer.sidebar_open = sidebar;
+                for font in [13.0, 18.0] {
+                    domain.drawer.font_size = font;
+                    let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
+                    assert_eq!(scene.capsules[0].bg_color[3], 1.0);
+                    let mut right = domain.drawer.sidebar_width() as f32;
+                    assert!(!scene.hitboxes.iter().any(|h| h.action == OpenWindows));
+                    let controls: &[ClickAction] = if sidebar {
+                        assert!(!scene.hitboxes.iter().any(|h| h.action == CycleTag));
+                        assert!(!scene.hitboxes.iter().any(|h| h.action == ToggleSidebar));
+                        &[CycleLayout, ToggleDrawerSide]
+                    } else {
+                        &[ToggleSidebar, CycleTag, CycleLayout, ToggleDrawerSide]
+                    };
+                    for &action in controls {
+                        let hit = scene.hitboxes.iter().find(|h| h.action == action).unwrap();
+                        assert!(hit.x + 0.01 >= right && hit.h >= 24.0 && hit.w >= 24.0);
+                        right = hit.x + hit.w;
+                    }
+                    assert!(right <= width as f32);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn search_clear_target_fits_before_input_even_with_no_results() {
+        let mut d = test_domain();
+        d.drawer.active_tab = TabId::Apps;
+        d.drawer.height = 800;
+        d.drawer.font_size = 32.0;
+        for width in [320, 360, 400, 440, 480, 600, 900, 1400] {
+            d.drawer.width = width;
+            for scale in [1, 2] {
+                d.drawer.scale = scale;
+                for sidebar in [true, false] {
+                    d.drawer.sidebar_open = sidebar;
+                    d.apps.input.text.clear();
+                    d.apps.input.cursor = 0;
+                    let empty = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                    let clear = ClickAction::AppsClearSearch;
+                    assert!(!empty.hitboxes.iter().any(|hit| hit.action == clear));
+                    let before = d.drawer.active_input_box.unwrap();
+                    d.apps.input.text = "검색 결과 없는 이름".into();
+                    d.apps.input.cursor = d.apps.input.text.len();
+                    let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                    let hit = scene.hitboxes.iter().find(|hit| hit.action == clear).unwrap();
+                    assert!(hit.w >= 24.0 && hit.h >= 24.0);
+                    assert!((hit.x + hit.w) * scale as f32 <= before.0 + 0.01);
+                    assert_eq!(d.drawer.active_input_box.unwrap(), before);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shortcut_search_ignores_key_spacing_and_keeps_localized_labels() {
+        use crate::config::UiLanguage::{En, Ko};
+        let mut d = test_domain();
+        d.drawer.active_tab = TabId::System;
+        d.kbd.system_tab = crate::state::kbd_state::SystemSubTab::Keyboard;
+        d.drawer.width = 440;
+        d.drawer.height = 800;
+        d.drawer.sidebar_open = true;
+        for (lang, title, next) in [(Ko, "단축키", "다음 탭"), (En, "Shortcuts", "Next tab")] {
+            d.theme.ui_config.language = lang;
+            d.kbd.cheatsheet_sections = vec![crate::cheatsheet::drawer_shortcuts(lang)];
+            for query in ["ctrl+tab", "Ctrl + TAB"] {
+                d.kbd.input.text = query.into();
+                d.kbd.input.cursor = query.len();
+                let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                for expected in [title, next, "Ctrl + Tab"] {
+                    assert!(scene.texts.iter().any(|t| t.text == expected), "{expected}");
+                }
+                assert!(!scene.texts.iter().any(|t| t.text == "Ctrl + Shift + Tab"));
+            }
+        }
+    }
+
+    #[test]
+    fn sidebar_reflows_every_tab_inside_fixed_drawer() {
+        use crate::state::drawer::DrawerSide;
+        let mut domain = test_domain();
+        domain.drawer.height = 800;
+        for side in [DrawerSide::Left, DrawerSide::Right] {
+            domain.drawer.side = side;
+            for width in [320, 360, 400, 440, 480, 600, 900, 1400] {
+                domain.drawer.width = width;
+                for scale in [1, 2] {
+                    domain.drawer.scale = scale;
+                    domain.drawer.sidebar_open = true;
+                    let sw = domain.drawer.sidebar_width();
+                    let body = sw;
+                    assert!(domain.drawer.in_sidebar(0.0));
+                    assert!(!domain.drawer.in_sidebar(sw as f32));
+                    let s = scale as f32;
+                    for tab in TabId::ALL {
+                        domain.drawer.active_tab = tab;
+                        domain.drawer.anim_tab_pos = tab.index() as f32;
+                        let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
+                        assert_eq!(scene.capsules[0].rect, [0.0, 0.0, width as f32*s, 800.0*s]);
+                        let edge = if side == DrawerSide::Right { 0.0 } else { (width - 1) as f32*s };
+                        assert_eq!(scene.capsules[1].rect[0], edge);
+                        assert!(!scene.capsules.iter().any(|c|
+                            c.rect == [0.0, 0.0, sw as f32*s, 800.0*s]));
+                        let mut tabs = 0;
+                        for hit in &scene.hitboxes {
+                            if matches!(hit.action, ClickAction::SelectTab(_)) {
+                                tabs += 1;
+                                assert!(hit.x >= body as f32 && hit.x + hit.w <= (body + width - sw) as f32);
+                            }
+                        }
+                        assert_eq!(tabs, TabId::ALL.len());
+                        if let Some((bx, _, bw, _, _)) = domain.drawer.active_input_box {
+                            assert!(bx >= body as f32*s && bx + bw <= (body+width-sw) as f32*s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sidebar_tracks_window_geometry_and_move_targets() {
+        use ClickAction::*;
+        let mut domain = test_domain();
+        domain.drawer.height = 800;
+        domain.drawer.width = 600;
+        domain.drawer.sidebar_open = true;
+        domain.mango.windows = [(7, -800, true), (8, 0, false)].into_iter()
+            .map(|(id, x, is_focused)| crate::mango_ipc::OpenWindow {
+                id, x, width: 800, height: 600, is_focused, is_visible: true, workspace: 1,
+                title: format!("창{id}"), app_id: "editor".into(), ..Default::default()
+            }).collect();
+        domain.mango.windows.push(crate::mango_ipc::OpenWindow {
+            id: 9, workspace: 3, is_visible: false, ..Default::default()
+        });
+        for scale in [1, 2] {
+            domain.drawer.scale = scale;
+            domain.mango.moving = None;
+            domain.drawer.hovered_action = None;
+            let idle = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
+            assert!(!idle.texts.iter().any(|t| t.text == "창7"));
+            assert!(!idle.hitboxes.iter().any(|h| matches!(h.action, BeginMove(_))));
+            domain.drawer.hovered_action = Some(MapFocus(7));
+            let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
+            let get = |action| scene.hitboxes.iter().find(|h| h.action == action).unwrap();
+            assert!(scene.texts.iter().any(|text| text.text == "창7"));
+            assert!(get(MapFocus(7)).x + get(MapFocus(7)).w <= get(MapFocus(8)).x + 0.01);
+            assert!(get(MapFocus(8)).x < get(BeginMove(7)).x);
+            assert!(!scene.hitboxes.iter().any(|h| h.action == Workspace(9)));
+            assert!(get(Workspace(2)).y > get(MapFocus(7)).y);
+            assert!(get(MapFocus(9)).y < 240.);
+            for frame in [&idle, &scene] {
+                assert!(!frame.hitboxes.iter().any(|h| h.action == MenuLocus));
+                assert!(!frame.texts.iter().any(|t| {
+                    t.left < domain.drawer.sidebar_width() as f32 * scale as f32
+                        && matches!(t.text.as_str(), "1" | "2" | "3" | "+")
+                }));
+            }
+            assert!(get(MapFocus(9)).y > get(MapFocus(8)).y);
+            assert!(domain.drawer.in_sidebar(get(MapFocus(7)).x));
+            assert!(get(ToggleMenu).w > 0.0);
+            domain.mango.drag = Some((7, 0., 0.));
+            domain.drawer.hovered_action = Some(MapFocus(9));
+            let drag = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
+            assert!(drag.texts.iter().any(|t| t.text == "창7"));
+            domain.mango.drag = None;
+            domain.drawer.hovered_action = None;
+            domain.mango.moving = Some(7);
+            let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
+            assert!(scene.hitboxes.iter().any(|h| h.action == MoveHere(7, 9)));
+            for frame in [&drag, &scene] {
+                assert!(!frame.texts.iter().any(|t| {
+                    t.left < domain.drawer.sidebar_width() as f32 * scale as f32
+                        && (t.text.parse::<u8>().is_ok() || t.text.contains(" · "))
+                }));
+            }
+        }
+    }
+
+    #[test]
     fn drawer_scene_builds_all_tabs_and_modals_headlessly() {
         let mut domain = test_domain();
         let mut measurer = StubTextMeasurer;
@@ -603,44 +959,71 @@ mod tests {
         for tab in TabId::ALL {
             domain.drawer.active_tab = tab;
             let scene = build_drawer_scene(&mut domain, "", &mut measurer);
-            assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::ToggleMenu));
-            assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::SelectTab(0)));
-            assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::SelectTab(3)));
+            assert!(!scene.hitboxes.iter().any(|h| h.action == ClickAction::OpenWindows));
+            assert!(
+                scene
+                    .hitboxes
+                    .iter()
+                    .any(|h| h.action == if domain.drawer.sidebar_open { ClickAction::ToggleMenu } else { ClickAction::ToggleSidebar })
+            );
+            assert!(
+                scene
+                    .hitboxes
+                    .iter()
+                    .any(|h| h.action == ClickAction::SelectTab(0))
+            );
+            assert!(
+                scene
+                    .hitboxes
+                    .iter()
+                    .any(|h| h.action == ClickAction::SelectTab(3))
+            );
             assert!(!scene.capsules.is_empty());
         }
 
-        // Settings modal masks background hitboxes and renders into overlay pass
-        domain.drawer.settings_modal_open = true;
+        // Info modal masks background hitboxes and renders into overlay pass
+        domain.drawer.info_modal_open = true;
         let modal_scene = build_drawer_scene(&mut domain, "", &mut measurer);
-        assert!(modal_scene
-            .hitboxes
-            .iter()
-            .any(|h| h.action == ClickAction::CloseSettingsModal));
-        assert!(!modal_scene
-            .hitboxes
-            .iter()
-            .any(|h| h.action == ClickAction::SelectTab(0)));
+        assert!(
+            modal_scene
+                .hitboxes
+                .iter()
+                .any(|h| h.action == ClickAction::CloseInfoModal)
+        );
+        assert!(
+            !modal_scene
+                .hitboxes
+                .iter()
+                .any(|h| h.action == ClickAction::SelectTab(0))
+        );
         assert!(!modal_scene.overlay_capsules.is_empty());
         assert!(!modal_scene.overlay_texts.is_empty());
 
         // AI model popover renders into overlay pass with Lucide check icon
-        domain.drawer.settings_modal_open = false;
+        domain.drawer.info_modal_open = false;
         domain.drawer.active_tab = TabId::Ai;
-        domain.ai.model_menu_open = true;
+        domain.ai.cli_backend = "agy".into();
+        domain.ai.agy_models = crate::services::ai_backend::parse_agy_models("test\tTest");
+        domain.ai.select_agy_model(0);
+        domain.ai.selector = Some(crate::state::ai_state::AiSelector::Model);
         let pop_scene = build_drawer_scene(&mut domain, "", &mut measurer);
         assert!(!pop_scene.overlay_capsules.is_empty());
         assert!(!pop_scene.overlay_texts.is_empty());
         assert!(!pop_scene.overlay_icons.is_empty());
-        assert!(pop_scene
-            .hitboxes
-            .iter()
-            .any(|h| h.action == ClickAction::AiSelectModel(0)));
+        assert!(
+            pop_scene
+                .hitboxes
+                .iter()
+                .any(|h| h.action == ClickAction::AiSelectModel(0))
+        );
 
         // Cheatsheet overlay builds without GPU
         let cs_frame = cheatsheet::build_cheatsheet_frame(&domain);
-        assert!(cs_frame
-            .hitboxes
-            .iter()
-            .any(|h| h.action == ClickAction::CloseDrawer));
+        assert!(
+            cs_frame
+                .hitboxes
+                .iter()
+                .any(|h| h.action == ClickAction::CloseDrawer)
+        );
     }
 }

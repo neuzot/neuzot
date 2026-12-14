@@ -24,24 +24,26 @@ use crate::services::clipboard_store::ClipboardHistoryHandle;
 use crate::services::control_backend::ControlClientHandle;
 use crate::services::store_client::StoreClientHandle;
 use crate::services::term_pty::TermPtyService;
-use crate::tr_popup::TranslatePopup;
 use crate::wayland::WaylandHandles;
 
 pub(crate) struct ShellRuntime {
+    pub(crate) accessibility_tx: channel::Sender<neuzot_ui::accessibility::Event>,
+    pub(crate) accessibility: Option<neuzot_ui::accessibility::Window<crate::accessibility::Target>>,
+    pub(crate) inspector: crate::services::component_inspector::ComponentInspector,
     pub(crate) renderer: Option<GlassRenderer>,
     pub(crate) osd: VolumeOsd,
-    pub(crate) tr_popup: TranslatePopup,
     pub(crate) locus_surface: LocusSurface,
     pub(crate) wl: WaylandHandles,
     pub(crate) pending_drawer_close: bool,
     pub(crate) drawer_watch_active: Arc<AtomicBool>,
+    pub(crate) hub_tx: channel::Sender<crate::state::keyhub::Reply>,
     pub(crate) ai_tx: channel::Sender<AiEvent>,
     pub(crate) ai_stdin_tx: Option<mpsc::Sender<String>>,
     pub(crate) ipc_tx: channel::Sender<IpcCommand>,
     pub(crate) store_client: StoreClientHandle,
     pub(crate) control_client: ControlClientHandle,
     pub(crate) clipboard_history: ClipboardHistoryHandle,
-    pub(crate) clipboard_requests: HashMap<u64, ClipboardRequestKind>,
+    pub(crate) clipboard_requests: HashMap<u64, (ClipboardRequestKind, crate::app::clipboard::Destination)>,
     pub(crate) clipboard_next_id: u64,
     pub(crate) term_pty: TermPtyService,
 }

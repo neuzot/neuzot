@@ -1,0 +1,663 @@
+// Included only in layout tests. Export layout primitives, never user content.
+#[test]
+fn drawer_scene_review() {
+    let export = std::env::var_os("NEUZOT_SCENE_DIR").map(std::path::PathBuf::from);
+    for (width, height) in [(320, 560), (360, 720), (480, 900)] {
+        for light in [false, true] {
+            for font in [13, 17] {
+                for case in [
+                    "empty", "short", "long", "settings", "history", "ai", "apps", "term", "system",
+                ] {
+                    let mut d = test_domain();
+                    d.drawer.width = width;
+                    d.drawer.height = height;
+                    d.drawer.font_size = font as f32;
+                    d.drawer.drawer_focused = true;
+                    d.drawer.anim_focus_t = 1.0;
+                    d.theme.theme = Theme::from_mode(if light {
+                        ThemeMode::Light
+                    } else {
+                        ThemeMode::Dark
+                    });
+                    d.drawer.active_tab = match case {
+                        "ai" => TabId::Ai,
+                        "apps" => TabId::Apps,
+                        "term" => TabId::Term,
+                        "system" => TabId::System,
+                        _ => TabId::Translate,
+                    };
+                    d.drawer.anim_tab_pos = d.drawer.active_tab.index() as f32;
+                    if case != "empty" {
+                        d.translate.input.text = "The meeting has moved to Friday.".into();
+                        if case == "long" {
+                            d.translate.input.text =
+                                "The meeting has moved to Friday.\nPlease review the agenda.\n"
+                                    .repeat(12);
+                        }
+                        d.translate.result =
+                            "회의가 금요일로 변경되었습니다.\n변경된 일정을 확인해 주세요.\n"
+                                .repeat(10);
+                        d.translate.target_lang = "ko".into();
+                        d.translate.active_mode = "fast".into();
+                        d.translate.history =
+                            vec![("Meeting".into(), "회의".into(), "ko".into()); 8];
+                    }
+                    d.translate.settings_open = case == "settings";
+                    d.translate.history_open = case == "history";
+                    let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                    assert!(scene.hitboxes.iter().all(|h| h.x.is_finite()
+                        && h.y.is_finite()
+                        && h.w >= 0.
+                        && h.h >= 0.
+                        && h.x >= -0.1
+                        && h.y >= -0.1
+                        && h.x + h.w <= width as f32 + 0.1
+                        && h.y + h.h <= height as f32 + 0.1));
+                    if d.drawer.active_tab == TabId::Translate {
+                        let run = scene
+                            .hitboxes
+                            .iter()
+                            .find(|h| h.action == ClickAction::TranslateRun)
+                            .unwrap();
+                        let settings = scene
+                            .hitboxes
+                            .iter()
+                            .find(|h| h.action == ClickAction::TranslateToggleSettings)
+                            .unwrap();
+                        assert_eq!(run.y, settings.y);
+                        assert!(run.y + run.h >= height as f32 - 20.);
+                        assert_eq!(
+                            d.active_input().is_none(),
+                            matches!(case, "settings" | "history")
+                        );
+                    }
+                    let Some(dir) = &export else { continue };
+                    let rects: Vec<_> = scene
+                        .capsules
+                        .iter()
+                        .chain(&scene.overlay_capsules)
+                        .map(|c| serde_json::json!([c.rect, c.params[0], c.bg_color]))
+                        .collect();
+                    let labels: Vec<_> = scene
+                        .texts
+                        .iter()
+                        .chain(&scene.overlay_texts)
+                        .map(|t| {
+                            serde_json::json!([
+                                t.text,
+                                t.left,
+                                t.top,
+                                t.width,
+                                t.height,
+                                t.font_size,
+                                t.bold,
+                                matches!(t.align, TextAlign::Center),
+                                t.color.r(),
+                                t.color.g(),
+                                t.color.b(),
+                                t.clip_y
+                            ])
+                        })
+                        .collect();
+                    let actions: Vec<_> = scene
+                        .hitboxes
+                        .iter()
+                        .map(|h| serde_json::json!([format!("{:?}", h.action), h.x, h.y, h.w, h.h]))
+                        .collect();
+                    let path = dir.join(format!("{width}-{font}-{light}-{case}.json"));
+                    std::fs::write(path,serde_json::to_vec(&serde_json::json!({"width":width,"height":height,"rects":rects,"labels":labels,"actions":actions})).unwrap()).unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ai_send_anchor_survives_first_message_and_attachment() {
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Ai;
+    d.drawer.width = 360;
+    d.drawer.height = 720;
+    let anchor = |d: &mut DomainState| {
+        let scene = build_drawer_scene(d, "", &mut StubTextMeasurer);
+        let send = scene
+            .hitboxes
+            .iter()
+            .find(|h| h.action == ClickAction::AiSendOrStop)
+            .unwrap();
+        (send.x, send.y)
+    };
+    let before = anchor(&mut d);
+    d.ai.messages
+        .push(crate::services::ai_backend::ChatMessage {
+            model: None,
+            is_user: true,
+            content: "hello".into(),
+        });
+    assert_eq!(anchor(&mut d), before);
+    d.ai.push_attachment(crate::state::ai_state::AiAttachment {
+        label: "note.txt".into(),
+        content: "hi".into(),
+    });
+    assert_eq!(anchor(&mut d), before);
+}
+
+#[test]
+fn translation_panels_protect_drafts_and_result_scroll() {
+    use crate::app::{AppCommand, reducer::reduce};
+    use crate::state::drawer::SurfaceMode;
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Translate;
+    d.drawer.surface_mode = SurfaceMode::Drawer;
+    d.translate.input.text = "draft".into();
+    d.translate.history = vec![("a".into(), "b".into(), "ko".into()); 8];
+    d.translate.scroll = 3;
+    for panel in [
+        ClickAction::TranslateToggleHistory,
+        ClickAction::TranslateToggleSettings,
+    ] {
+        reduce(&mut d, AppCommand::Click(panel));
+        assert!(d.active_input_mut().is_none());
+        reduce(&mut d, AppCommand::ScrollWheel { delta: 1 });
+        assert_eq!(d.translate.scroll, 3);
+        let close = d.translation_panel().unwrap();
+        reduce(&mut d, AppCommand::Click(close));
+        assert_eq!(d.active_input().unwrap().text, "draft");
+    }
+}
+
+#[test]
+fn wheel_routing_obeys_scale_and_overlay_bounds() {
+    let mut d = test_domain();
+    d.drawer.scale = 2;
+    d.drawer.active_input_box = Some((20., 80., 300., 80., 28.));
+    d.drawer.active_tab = TabId::Translate;
+    d.translate.input_scroll_max = 60.;
+    assert!(d.route_editor_wheel(24., 52., 1, 0));
+    assert_eq!(d.translate.input_scroll, 60.);
+    assert!(!d.route_editor_wheel(24., 80., -1, 0));
+    d.translate.settings_open = true;
+    d.translate.panel_rect = Some([10., 220., 300., 120.]);
+    assert!(d.route_editor_wheel(24., 52., -1, 0));
+    assert_eq!(d.translate.input_scroll, 60.);
+    assert!(!d.route_editor_wheel(24., 230., -1, 0));
+    d.drawer.active_tab = TabId::Ai;
+    d.ai.input_scroll_max = 150.;
+    assert!(d.route_editor_wheel(24., 52., 1, 0));
+    assert_eq!(d.ai.input_scroll, 70.);
+    d.ai.selector = Some(crate::state::ai_state::AiSelector::Model);
+    assert!(d.route_editor_wheel(24., 52., 1, 0));
+    assert_eq!(d.ai.input_scroll, 70.);
+}
+
+#[test]
+fn empty_chat_keeps_commands_in_the_palette() {
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Ai;
+    d.drawer.sidebar_open = true;
+    for (width, height) in [(440, 800), (1400, 2160)] {
+        d.drawer.width = width;
+        d.drawer.height = height;
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::AiToggleCmdPalette));
+        assert!(!scene.hitboxes.iter().any(|h| matches!(h.action, ClickAction::AiQuickPrompt(_))));
+    }
+}
+
+#[test]
+fn ai_selectors_have_distinct_targets_and_menus() {
+    use crate::state::ai_state::AiSelector::{Model, Permission, Provider};
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Ai;
+    d.drawer.height = 720;
+    d.ai.cli_backend = "codex".into();
+    d.ai.codex_model = Some("a-long-model-name".repeat(5));
+    for (width, sidebar) in [(320, false), (360, true), (480, false), (1400, true)] {
+        d.drawer.width = width;
+        d.drawer.sidebar_open = sidebar;
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        let targets = [
+            ClickAction::AiToggleSelector(Provider),
+            ClickAction::AiToggleSelector(Model),
+            ClickAction::AiSelectSandbox(d.ai.sandbox.toggled()),
+            ClickAction::AiToggleSelector(crate::state::ai_state::AiSelector::Skills),
+        ]
+        .map(|action| scene.hitboxes.iter().find(|h| h.action == action).unwrap());
+        assert!(targets.iter().all(|h| h.w > 0.0 && h.y == targets[0].y));
+        assert!(
+            targets
+                .windows(2)
+                .all(|pair| pair[0].x + pair[0].w < pair[1].x)
+        );
+    }
+    for kind in [Provider, Model, Permission] {
+        let items = crate::ui::ai_tab::selector_items(&d.ai, kind, d.theme.ui_config.language);
+        assert!(!items.is_empty());
+        assert!(items.iter().all(|item| matches!(
+            (kind, item.action),
+            (Provider, ClickAction::AiSelectBackend(_))
+                | (Model, ClickAction::AiSelectModel(_))
+                | (Permission, ClickAction::AiSelectSandbox(_))
+        )));
+    }
+}
+
+#[test]
+fn model_button_fits_label_without_shifting_selectors() {
+    use crate::state::ai_state::AiSelector::{Model, Permission, Provider};
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Ai;
+    d.drawer.width = 440;
+    d.drawer.height = 800;
+    d.ai.cli_backend = "codex".into();
+    let mut targets = |label: &str| {
+        d.ai.codex_model = Some(label.into());
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        [Provider, Model, Permission].map(|kind| {
+            let action = if kind == Permission {
+                ClickAction::AiSelectSandbox(d.ai.sandbox.toggled())
+            } else {
+                ClickAction::AiToggleSelector(kind)
+            };
+            let h = scene.hitboxes.iter().find(|h| h.action == action).unwrap();
+            (h.x + h.w * 0.5, h.y, h.w, h.h)
+        })
+    };
+    let [provider, short, permission] = targets("gpt-5");
+    let [left, long, right] = targets(&"long-model".repeat(8));
+    assert_eq!((provider, permission), (left, right));
+    assert!(short.2 < long.2);
+    assert!((short.0 - long.0).abs() < 0.01);
+    assert_eq!((short.1, short.3), (long.1, long.3));
+}
+
+#[test]
+fn accessible_tabs_and_private_auth_input() {
+    use neuzot_ui::accessibility::{Frame, Rect, Role};
+    let mut d = test_domain();
+    d.drawer.height = 800;
+    d.drawer.drawer_focused = true;
+    for tab in TabId::ALL {
+        d.drawer.active_tab = tab;
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        let mut f = Frame::window("probe", Rect::ZERO);
+        crate::accessibility::build(&d, &scene, &mut f);
+        let tabs = f.node(f.id("tabs").unwrap()).children();
+        assert_eq!(tabs.len(), TabId::ALL.len());
+        for (i, id) in tabs.iter().enumerate() {
+            assert_eq!(f.node(*id).role(), Role::Tab);
+            assert_eq!(f.node(*id).is_selected(), Some(i == tab.index()));
+        }
+    }
+    d.drawer.active_tab = TabId::Ai;
+    d.ai = AiState::new("agy".into());
+    d.ai.input.text = "한글".into();
+    d.ai.input.cursor = 6;
+    for auth in [false, true] {
+        if auth {
+            d.ai.gen_id = 5;
+            d.ai.generating = true;
+            assert!(d.ai.push_stderr(
+                5,
+                "Open this URL: https://accounts.google.com/o/oauth2/auth?code=1\nEnter code: "
+            ));
+            assert!(d.ai.is_waiting_auth_code());
+        }
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        let mut f = Frame::window("probe", Rect::ZERO);
+        crate::accessibility::build(&d, &scene, &mut f);
+        assert_eq!(f.id("ai.input").is_none(), auth);
+        assert_eq!(f.id("ai.input.text").is_none(), auth);
+        if let Some(id) = f.id("ai.input") {
+            assert_eq!(
+                f.node(id).text_selection().unwrap().focus.character_index,
+                2
+            );
+        }
+    }
+}
+
+#[test]
+fn sidebar_context_keeps_targets_stable_and_limits_notification_details() {
+    use crate::services::control_backend::{MediaSnapshot, NotificationItem};
+    use ClickAction::*;
+    let mut d = test_domain();
+    d.drawer.sidebar_open = true;
+    d.drawer.font_size = 32.;
+    d.control.sidebar_time = "16:40".into();
+    d.control.sidebar_date = "12.13 일".into();
+    d.control.snapshot.notifications.push(NotificationItem {
+        timestamp_unix: 0,
+        id: 1,
+        app_name: "Mail".into(),
+        desktop_entry: String::new(),
+        summary: "Hello".into(),
+        body: "private".into(),
+    });
+    d.control.snapshot.media = Some(MediaSnapshot {
+        status: "Playing".into(),
+        player: "Music".into(),
+        title: "Track".into(),
+        artist: "Artist".into(),
+    });
+    for (width, sidebar) in [
+        (360, 80),
+        (440, 120),
+        (600, 200),
+        (900, 275),
+        (1000, 300),
+        (1400, 360),
+    ] {
+        for scale in [1, 2] {
+            d.drawer.width = width;
+            d.drawer.height = if width == 1400 { 2160 } else { 720 };
+            d.drawer.scale = scale;
+            assert_eq!(d.drawer.sidebar_width(), sidebar);
+            let mut previous = None;
+            for hover in [None, Some(SidebarAlerts)] {
+                d.drawer.hovered_action = hover;
+                let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                let get = |a| scene.hitboxes.iter().find(|h| h.action == a).unwrap();
+                let play = get(ControlMediaPlayPause);
+                let bounds = (play.x, play.y, play.w, play.h);
+                if let Some(old) = previous {
+                    assert_eq!(old, bounds);
+                }
+                previous = Some(bounds);
+                let alerts = get(SidebarAlerts);
+                assert!(alerts.y >= play.y + play.h);
+                let count = scene.texts.iter().find(|t| {
+                    t.text == "1" && t.top >= alerts.y * scale as f32
+                }).unwrap();
+                assert!(count.bold);
+                assert!(count.left + count.width <= (alerts.x + alerts.w) * scale as f32);
+                assert!(!scene.hitboxes.iter().any(|h| matches!(h.action, MenuSettings | ToggleSidebar)));
+                assert!(get(ToggleMenu).x < sidebar as f32);
+                assert_eq!(
+                    scene.texts.iter().any(|t| t.text == "12.13 일"),
+                    width >= 900
+                );
+                assert!(!scene.texts.iter().any(|t| t.text.contains("private")));
+                assert_eq!(
+                    scene.texts.iter().any(|t| t.text == "Hello"),
+                    sidebar >= 200 && alerts.h > play.h
+                );
+                if width == 1400 {
+                    assert!(play.h >= 60.);
+                    assert!(
+                        scene
+                            .texts
+                            .iter()
+                            .any(|t| t.text == "16:40" && t.font_size >= 36. * scale as f32)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_alerts_keep_the_header_and_show_only_three_summaries() {
+    use crate::config::UiLanguage;
+    use crate::services::control_backend::{MediaSnapshot, NotificationItem};
+    let mut d = test_domain();
+    d.drawer.enter_compact();
+    d.drawer.width_preset = 2;
+    d.drawer.width = 360;
+    d.drawer.height = 2160;
+    d.drawer.font_size = 32.;
+    for lang in [UiLanguage::Ko, UiLanguage::En] {
+        d.theme.ui_config.language = lang;
+        d.control.snapshot.media = None;
+        d.control.snapshot.notifications.clear();
+        let empty = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        let header = empty.hitboxes.iter().find(|h| h.action == ClickAction::SidebarAlerts).unwrap();
+        assert!(empty.texts.iter().any(|t| t.text == lang.pick("알림", "Alerts")));
+        d.control.snapshot.media = Some(MediaSnapshot {
+            status: "Playing".into(), player: "Music".into(), title: "Track".into(), artist: "Artist".into(),
+        });
+        d.control.snapshot.notifications = (0..20).map(|id| NotificationItem {
+            id, timestamp_unix: u64::MAX, app_name: "Mail".into(), desktop_entry: String::new(),
+            summary: format!("Message {id}"), body: "private".into(),
+        }).collect();
+        let full = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        let alerts = full.hitboxes.iter().find(|h| h.action == ClickAction::SidebarAlerts).unwrap();
+        assert_eq!(header.y, alerts.y);
+        let has = |text: &str| full.texts.iter().any(|t| t.text == text);
+        assert!(has("20+") && has(lang.pick("방금", "Now")));
+        assert!(has("Message 0") && has("Message 1") && has("Message 2"));
+        assert!(!has("Message 3") && !has("private"));
+        let footer = full.texts.iter().find(|t| t.text == lang.pick("모두 보기  ›", "View all  ›")).unwrap();
+        assert!(footer.top + footer.height <= (alerts.y + alerts.h) * d.drawer.scale as f32);
+    }
+}
+
+#[test]
+fn header_icons_stay_centered_in_their_click_targets_during_hover() {
+    use neuzot_ui::glass::IconSource;
+    use crate::state::drawer::DrawerSide;
+    use ClickAction::{ToggleDrawerSide, ToggleSidebar};
+    let mut d = test_domain();
+    d.drawer.height = 800;
+    d.drawer.side = DrawerSide::Left;
+    for (width, open) in [(360, false), (440, true), (1400, true)] {
+        d.drawer.width = width;
+        d.drawer.sidebar_open = open;
+        for scale in [1, 2] {
+            d.drawer.scale = scale;
+            let s = scale as f32;
+            for (action, glyph) in [(ToggleSidebar, "menu"), (ToggleDrawerSide, "panel-right")] {
+                if open && action == ToggleSidebar {
+                    continue;
+                }
+                let mut previous = None;
+                for hover in [None, Some(action)] {
+                    d.drawer.hovered_action = hover;
+                    let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                    let hit = scene.hitboxes.iter().find(|h| h.action == action).unwrap();
+                    let icon = scene.icons.iter().find(|icon| {
+                        matches!(icon.source, IconSource::Lucide { name, .. } if name == glyph)
+                    }).unwrap();
+                    let bounds = [hit.x, hit.y, hit.w, hit.h];
+                    if let Some(idle) = previous {
+                        assert_eq!(bounds, idle);
+                    }
+                    previous = Some(bounds);
+                    assert!(icon.size <= hit.w.min(hit.h) * s);
+                    assert!((icon.left + icon.size * 0.5 - (hit.x + hit.w * 0.5) * s).abs() < 0.01);
+                    assert!((icon.top + icon.size * 0.5 - (hit.y + hit.h * 0.5) * s).abs() < 0.01);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn minimap_icon_keeps_its_target_and_has_no_idle_disc() {
+    use crate::mango_ipc::OpenWindow;
+    use neuzot_ui::glass::IconSource;
+    let mut d = test_domain();
+    d.drawer.sidebar_open = true;
+    d.drawer.anim_hover_t = 1.;
+    d.apps.all_apps = vec![crate::apps::AppEntry {
+        id: "probe".into(),
+        icon: "probe".into(),
+        ..Default::default()
+    }];
+    d.mango.windows = vec![OpenWindow {
+        id: 7, workspace: 1, app_id: "probe".into(), ..Default::default()
+    }];
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        d.theme.theme = Theme::from_mode(mode);
+        d.apps.cached_icon_theme = d.theme.theme.icon_theme.clone();
+        d.apps.icon_path_cache.insert("probe".into(), Some("probe.png".into()));
+        for (width, height) in [(440, 800), (1400, 2160)] {
+            d.drawer.width = width;
+            d.drawer.height = height;
+            for scale in [1, 2] {
+                d.drawer.scale = scale;
+                let mut idle = None;
+                for (focus, hover) in [(false, false), (false, true), (true, false), (true, true)] {
+                    d.mango.windows[0].is_focused = focus;
+                    d.drawer.hovered_action = hover.then_some(ClickAction::MapFocus(7));
+                    let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                    let hit = scene.hitboxes.iter().find(|h| h.action == ClickAction::MapFocus(7)).unwrap();
+                    let icon = scene.icons.iter().find(|i| matches!(i.source, IconSource::File(_))).unwrap();
+                    let geometry = [hit.x, hit.y, hit.w, hit.h, icon.left, icon.top, icon.size];
+                    assert_eq!(*idle.get_or_insert(geometry), geometry);
+                    let cx = (hit.x + hit.w * 0.5) * scale as f32;
+                    let cy = (hit.y + hit.h * 0.5) * scale as f32;
+                    let disc = scene.capsules.iter().any(|c| {
+                        let [x, y, w, h] = c.rect;
+                        (w - h).abs() < 0.01 && (x + w * 0.5 - cx).abs() < 0.01
+                            && (y + h * 0.5 - cy).abs() < 0.01
+                    });
+                    assert_eq!(disc, focus || hover);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn keyhub_actions_fit_both_sidebar_widths() {
+    use crate::state::{kbd_state::SystemSubTab, keyhub::Action};
+    use neuzot_shell_common::keyhub::Provider;
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::System;
+    d.drawer.sidebar_open = true;
+    d.kbd.system_tab = SystemSubTab::KeyHub;
+    d.hub.snapshot.providers = ["Codex", "Antigravity", "Gemini", "Claude"]
+        .into_iter()
+        .map(|name| Provider {
+            id: name.to_lowercase(), name: name.into(), installed: name != "Claude",
+        }).collect();
+    use crate::config::UiLanguage;
+    for lang in [UiLanguage::Ko, UiLanguage::En] {
+        d.theme.ui_config.language = lang;
+        for (width, height) in [(440, 800), (1400, 2160)] {
+            d.drawer.width = width;
+            d.drawer.height = height;
+            for scale in [1, 2] {
+                d.drawer.scale = scale;
+                let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                let buttons: Vec<_> = scene.hitboxes.iter()
+                    .filter(|h| matches!(h.action, ClickAction::KeyHub(_))).collect();
+                assert_eq!(buttons.len(), 13);
+                if lang == UiLanguage::En {
+                    for text in &scene.texts {
+                        assert!(text.text == "한국어" || !text.text.chars().any(|c| ('가'..='힣').contains(&c)), "{}", text.text);
+                    }
+                }
+                assert_eq!(scene.texts.iter().filter(|t| t.text == lang.pick("설치됨", "Installed")).count(), 3);
+                assert!(scene.texts.iter().any(|t| t.text == lang.pick("미설치", "Not installed")));
+                assert!(buttons.iter().any(|h| h.action == ClickAction::KeyHub(Action::Login(3))));
+                for (i, a) in buttons.iter().enumerate() {
+                    assert!(a.x >= 0. && a.x + a.w <= width as f32 && a.y + a.h <= height as f32);
+                    for b in &buttons[i+1..] {
+                        assert!(a.x+a.w <= b.x || b.x+b.w <= a.x || a.y+a.h <= b.y || b.y+b.h <= a.y);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn english_app_search_uses_a_short_placeholder_in_the_compact_drawer() {
+    let mut d = test_domain();
+    d.theme.ui_config.language = crate::config::UiLanguage::En;
+    d.drawer.active_tab = TabId::Apps;
+    d.drawer.sidebar_open = true;
+    d.drawer.width = 440;
+    d.drawer.height = 800;
+    for scale in [1, 2] {
+        d.drawer.scale = scale;
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        assert!(scene.texts.iter().any(|t| t.text == "Search"));
+    }
+}
+
+
+#[test]
+fn shell_surfaces_switch_language_without_changing_locus_results() {
+    use crate::config::UiLanguage::{Ko, En};
+    use crate::state::control_state::ControlSection;
+    use crate::state::locus_state::{LocusCommandId, LocusItem, LocusState};
+    let mut d = test_domain();
+    d.drawer.width = 760;
+    d.drawer.height = 510;
+    d.drawer.font_size = 13.;
+    for lang in [Ko, En] {
+        d.theme.ui_config.language = lang;
+        for section in ControlSection::ALL {
+            d.control.section = section;
+            d.drawer.active_tab = TabId::System;
+            d.kbd.system_tab = crate::state::kbd_state::SystemSubTab::Control;
+            let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+            assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::ControlRefresh));
+            assert!(scene.texts.iter().any(|t| t.text == section.label(lang)));
+        }
+        let shortcuts = crate::ui::cheatsheet::build_cheatsheet_frame(&d);
+        assert!(shortcuts.texts[0].text.starts_with(lang.pick("키보드 단축키", "Keyboard shortcuts")));
+        for query in [">제어 센터", ">control center"] {
+            d.locus.input.text = query.into();
+            d.locus.input.cursor = query.len();
+            let rows = d.locus.build_rows(lang, "", &[], &Default::default());
+            let items = LocusState::selectable_items(&rows);
+            assert!(matches!(items[0].1, LocusItem::Command(LocusCommandId::OpenControlCenter)));
+            let scene = crate::ui::locus::build_locus_scene(
+                &mut d, (780, 520), 1, None, true, "", &mut StubTextMeasurer,
+            );
+            assert!(scene.texts.iter().any(|t| t.text == lang.pick("제어 센터 열기", "Open Control Center")));
+            assert_eq!(d.locus.input.text, query);
+        }
+    }
+}
+
+#[test]
+fn control_panel_keeps_all_section_targets_inside_drawer() {
+    use crate::config::UiLanguage;
+    use crate::state::{control_state::ControlSection, kbd_state::SystemSubTab};
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::System;
+    d.drawer.anim_tab_pos = TabId::System.index() as f32;
+    d.kbd.system_tab = SystemSubTab::Control;
+    d.drawer.font_size = 20.;
+    for lang in [UiLanguage::Ko, UiLanguage::En] {
+        d.theme.ui_config.language = lang;
+        for (w, h) in [(320, 560), (440, 800), (1400, 2160)] {
+            d.drawer.width = w;
+            d.drawer.height = h;
+            for scale in [1, 2] {
+                d.drawer.scale = scale;
+                for sidebar in [false, true] {
+                    d.drawer.sidebar_open = sidebar;
+                    for section in ControlSection::ALL {
+                        // Exercise both the entering frame and settled layout.
+                        d.drawer.anim_tab_pos = if section == ControlSection::Audio {
+                            0.
+                        } else {
+                            TabId::System.index() as f32
+                        };
+                        d.control.set_section(section);
+                        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                        let mut sections = 0;
+                        for hit in &scene.hitboxes {
+                            if matches!(hit.action, ClickAction::ControlSelectSection(_)) {
+                                sections += 1;
+                                assert!(hit.x >= 0. && hit.x + hit.w <= w as f32 + 0.01
+                                    && hit.y >= 0. && hit.y + hit.h <= h as f32, "{hit:?}");
+                            }
+                        }
+                        assert_eq!(sections, 5, "{lang:?} {w} {scale} {sidebar}");
+                        if section == ControlSection::Notifications {
+                            assert!(scene.hitboxes.iter().any(|hit| hit.action == ClickAction::ControlClearNotifications),
+                                "{lang:?} {w} {scale} {sidebar}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

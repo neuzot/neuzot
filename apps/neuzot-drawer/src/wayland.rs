@@ -28,13 +28,13 @@ use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_v3::{self, ContentHint, ContentPurpose, ZwpTextInputV3},
 };
 
-use crate::app::{AppCommand, ClipboardRequestKind, PopupOption};
+use crate::app::{AppCommand, ClipboardRequestKind};
 use crate::renderer::GlassRenderer;
 use crate::services::process::copy_to_clipboard;
 use crate::state::TabId;
 use crate::state::translate_state::TranslateMode;
 use crate::ui::ClickAction;
-use crate::{AppState, CHEATSHEET_HEIGHT, CHEATSHEET_WIDTH, DRAWER_WIDTH, SurfaceMode};
+use crate::{AppState, CHEATSHEET_HEIGHT, CHEATSHEET_WIDTH, SurfaceMode};
 
 pub(crate) struct WaylandHandles {
     pub(crate) registry_state: RegistryState,
@@ -50,6 +50,7 @@ pub(crate) struct WaylandHandles {
     pub(crate) cursor_shape_manager: Option<CursorShapeManager>,
     pub(crate) cursor_shape_device: Option<WpCursorShapeDeviceV1>,
     pub(crate) pointer_enter_serial: u32,
+    pub(crate) drawer_pointer: crate::ipc::PointerHistory,
     pub(crate) current_cursor_shape: Shape,
     pub(crate) keyboard: Option<wl_keyboard::WlKeyboard>,
     pub(crate) text_input_manager: Option<ZwpTextInputManagerV3>,
@@ -65,205 +66,23 @@ pub(crate) struct WaylandHandles {
     pub(crate) ime_cursor_rect: [i32; 4],
 }
 
-fn evdev_to_ascii(keycode: u32, shift: bool) -> Option<char> {
-    let ch = match keycode {
-        2 => {
-            if shift {
-                '!'
-            } else {
-                '1'
-            }
-        }
-        3 => {
-            if shift {
-                '@'
-            } else {
-                '2'
-            }
-        }
-        4 => {
-            if shift {
-                '#'
-            } else {
-                '3'
-            }
-        }
-        5 => {
-            if shift {
-                '$'
-            } else {
-                '4'
-            }
-        }
-        6 => {
-            if shift {
-                '%'
-            } else {
-                '5'
-            }
-        }
-        7 => {
-            if shift {
-                '^'
-            } else {
-                '6'
-            }
-        }
-        8 => {
-            if shift {
-                '&'
-            } else {
-                '7'
-            }
-        }
-        9 => {
-            if shift {
-                '*'
-            } else {
-                '8'
-            }
-        }
-        10 => {
-            if shift {
-                '('
-            } else {
-                '9'
-            }
-        }
-        11 => {
-            if shift {
-                ')'
-            } else {
-                '0'
-            }
-        }
-        12 => {
-            if shift {
-                '_'
-            } else {
-                '-'
-            }
-        }
-        13 => {
-            if shift {
-                '+'
-            } else {
-                '='
-            }
-        }
-        16 => 'q',
-        17 => 'w',
-        18 => 'e',
-        19 => 'r',
-        20 => 't',
-        21 => 'y',
-        22 => 'u',
-        23 => 'i',
-        24 => 'o',
-        25 => 'p',
-        26 => {
-            if shift {
-                '{'
-            } else {
-                '['
-            }
-        }
-        27 => {
-            if shift {
-                '}'
-            } else {
-                ']'
-            }
-        }
-        30 => 'a',
-        31 => 's',
-        32 => 'd',
-        33 => 'f',
-        34 => 'g',
-        35 => 'h',
-        36 => 'j',
-        37 => 'k',
-        38 => 'l',
-        39 => {
-            if shift {
-                ':'
-            } else {
-                ';'
-            }
-        }
-        40 => {
-            if shift {
-                '"'
-            } else {
-                '\''
-            }
-        }
-        41 => {
-            if shift {
-                '~'
-            } else {
-                '`'
-            }
-        }
-        43 => {
-            if shift {
-                '|'
-            } else {
-                '\\'
-            }
-        }
-        44 => 'z',
-        45 => 'x',
-        46 => 'c',
-        47 => 'v',
-        48 => 'b',
-        49 => 'n',
-        50 => 'm',
-        51 => {
-            if shift {
-                '<'
-            } else {
-                ','
-            }
-        }
-        52 => {
-            if shift {
-                '>'
-            } else {
-                '.'
-            }
-        }
-        53 => {
-            if shift {
-                '?'
-            } else {
-                '/'
-            }
-        }
-        57 => ' ',
-        _ => return None,
-    };
-    Some(if shift && ch.is_ascii_alphabetic() {
-        ch.to_ascii_uppercase()
-    } else {
-        ch
-    })
+use neuzot_shell_common::keyboard::evdev_to_ascii;
+
+// The drawer, Locus and OSD may all be on different outputs.
+pub(crate) fn layer_scale(layer: Option<&LayerSurface>) -> i32 {
+    layer
+        .and_then(|l| {
+            l.wl_surface()
+                .data::<smithay_client_toolkit::compositor::SurfaceData<()>>()
+        })
+        .map_or(1, |data| data.scale_factor().max(1))
 }
 
-impl AppState {
-    fn copy_popup_and_close(&mut self) {
-        let out = self.runtime.tr_popup.result.trim().to_string();
-        if !out.is_empty() {
-            copy_to_clipboard(&out);
-            self.runtime.osd.trigger_toast(
-                "✓",
-                &self.runtime.wl.compositor_state,
-                &self.runtime.wl.layer_shell,
-                &self.runtime.wl.qh,
-                &self.runtime.wl.conn,
-            );
-        }
-        self.runtime.tr_popup.request_close();
+impl WaylandHandles {
+    fn matches_drawer(&self, surface: &wl_surface::WlSurface) -> bool {
+        self.layer_surface
+            .as_ref()
+            .is_some_and(|l| l.wl_surface().id() == surface.id())
     }
 }
 
@@ -272,20 +91,25 @@ impl CompositorHandler for AppState {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         new_factor: i32,
     ) {
-        self.domain.drawer.scale = new_factor.max(1);
-        if let Some(ref mut r) = self.runtime.renderer {
-            r.resize(
-                self.domain.drawer.width * self.domain.drawer.scale as u32,
-                self.domain.drawer.height * self.domain.drawer.scale as u32,
-            );
+        let scale = new_factor.max(1);
+        if self.runtime.osd.matches_surface(surface) {
+            self.runtime.osd.resize_scale(scale);
+        } else if self.runtime.locus_surface.matches_surface(surface) {
+            self.runtime.locus_surface.resize_scale(scale);
+        } else if self.runtime.wl.matches_drawer(surface) {
+            self.domain.drawer.scale = scale;
+            surface.set_buffer_scale(scale);
+            if let Some(ref mut r) = self.runtime.renderer {
+                r.resize(
+                    self.domain.drawer.width * scale as u32,
+                    self.domain.drawer.height * scale as u32,
+                );
+            }
+            self.domain.drawer.dirty = true;
         }
-        self.runtime.osd.resize_scale(self.domain.drawer.scale);
-        self.runtime.tr_popup.resize_scale(self.domain.drawer.scale);
-        self.runtime.locus_surface.resize_scale(self.domain.drawer.scale);
-        self.domain.drawer.dirty = true;
     }
 
     fn transform_changed(
@@ -319,8 +143,22 @@ impl OutputHandler for AppState {
     fn output_state(&mut self) -> &mut OutputState {
         &mut self.runtime.wl.output_state
     }
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn new_output(&mut self, conn: &Connection, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        self.update_output(conn, qh, output);
+    }
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        let outputs = &self.runtime.wl.output_state;
+        let Some(info) = outputs.info(&output) else { return };
+        if info.location != (0, 0) { return; }
+        let width = info.logical_size.map(|s| s.0).or_else(|| {
+            info.modes.iter().find(|m| m.current).map(|m| m.dimensions.0 / info.scale_factor.max(1))
+        });
+        let previous = self.domain.drawer.dock_width();
+        self.domain.drawer.output_width = width.filter(|w| *w > 0).map(|w| w as u32);
+        if previous != self.domain.drawer.dock_width() {
+            self.sync_drawer_size();
+        }
+    }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 }
 
@@ -330,11 +168,11 @@ impl LayerShellHandler for AppState {
             self.runtime.osd.request_close();
             return;
         }
-        if self.runtime.tr_popup.matches_surface(layer.wl_surface()) {
-            self.runtime.tr_popup.request_close();
-            return;
-        }
-        if self.runtime.locus_surface.matches_surface(layer.wl_surface()) {
+        if self
+            .runtime
+            .locus_surface
+            .matches_surface(layer.wl_surface())
+        {
             self.runtime.locus_surface.request_close();
             return;
         }
@@ -362,36 +200,35 @@ impl LayerShellHandler for AppState {
                 &self.runtime.wl.conn,
                 layer,
                 configure,
-                self.domain.drawer.scale,
+                layer_scale(Some(layer)),
                 &self.domain.theme.theme,
+                self.domain.theme.ui_config.language,
             );
             return;
         }
-        if self.runtime.tr_popup.matches_surface(layer.wl_surface()) {
-            self.runtime.tr_popup.handle_configure(
-                layer,
-                configure,
-                &self.runtime.wl.conn,
-                self.domain.drawer.scale,
-                &self.domain.theme.theme,
-            );
-            return;
-        }
-        if self.runtime.locus_surface.matches_surface(layer.wl_surface()) {
+        if self
+            .runtime
+            .locus_surface
+            .matches_surface(layer.wl_surface())
+        {
             self.handle_locus_configure(layer, configure);
             return;
         }
-        if self.domain.drawer.surface_mode == SurfaceMode::None {
+        // A queued configure can outlive a replaced layer. Never bind a new
+        // renderer to a surface the shell no longer owns.
+        if self.domain.drawer.surface_mode == SurfaceMode::None
+            || self.runtime.pending_drawer_close
+            || !self.runtime.wl.matches_drawer(layer.wl_surface())
+        {
             return;
         }
+        self.domain.drawer.scale = layer_scale(Some(layer));
         let default_w = match self.domain.drawer.surface_mode {
             SurfaceMode::Cheatsheet => CHEATSHEET_WIDTH,
-            SurfaceMode::ControlCenter => crate::state::control_state::CONTROL_WIDTH,
-            _ => DRAWER_WIDTH,
+            _ => self.domain.drawer.dock_width(),
         };
         let default_h = match self.domain.drawer.surface_mode {
             SurfaceMode::Cheatsheet => CHEATSHEET_HEIGHT,
-            SurfaceMode::ControlCenter => crate::state::control_state::CONTROL_HEIGHT,
             _ => 1080,
         };
         let w = if configure.new_size.0 == 0 {
@@ -455,13 +292,14 @@ impl SeatHandler for AppState {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
-        if capability == Capability::Pointer && self.runtime.wl.pointer.is_none() {
-            if let Ok(pointer) = self.runtime.wl.seat_state.get_pointer(qh, &seat) {
-                if let Some(ref mgr) = self.runtime.wl.cursor_shape_manager {
-                    self.runtime.wl.cursor_shape_device = Some(mgr.get_shape_device(&pointer, qh));
-                }
-                self.runtime.wl.pointer = Some(pointer);
+        if capability == Capability::Pointer
+            && self.runtime.wl.pointer.is_none()
+            && let Ok(pointer) = self.runtime.wl.seat_state.get_pointer(qh, &seat)
+        {
+            if let Some(ref mgr) = self.runtime.wl.cursor_shape_manager {
+                self.runtime.wl.cursor_shape_device = Some(mgr.get_shape_device(&pointer, qh));
             }
+            self.runtime.wl.pointer = Some(pointer);
         }
         if capability == Capability::Keyboard && self.runtime.wl.keyboard.is_none() {
             self.runtime.wl.keyboard = Some(seat.get_keyboard(qh, ()));
@@ -530,24 +368,21 @@ impl Dispatch<ZwpTextInputV3, ()> for AppState {
                 if let Some(committed) = state.runtime.wl.ime_pending_commit.take()
                     && !committed.is_empty()
                 {
-                    if state.runtime.tr_popup.is_open() && state.runtime.tr_popup.context_editing {
-                        state.runtime.tr_popup.context_input.push_str(&committed);
-                        state.runtime.tr_popup.dirty = true;
-                    } else if state.domain.locus.is_open {
+                    if state.domain.locus.is_open {
                         state.insert_at_cursor(&committed);
                         state.sync_locus_query();
                         state.runtime.locus_surface.reset_cursor_blink();
                         state.runtime.locus_surface.dirty = true;
                     } else if state.domain.drawer.active_tab == TabId::System
-                        && state.domain.kbd.system_tab == crate::state::kbd_state::SystemSubTab::Appearance
+                        && state.domain.kbd.system_tab
+                            == crate::state::kbd_state::SystemSubTab::Appearance
                         && state.domain.kbd.color_edit_field.is_some()
                     {
                         state.domain.kbd.color_edit_buf.push_str(&committed);
                         state.domain.drawer.dirty = true;
-                    } else if (state.domain.drawer.settings_modal_open
-                        || (state.domain.drawer.active_tab == TabId::System
-                            && state.domain.kbd.system_tab
-                                == crate::state::kbd_state::SystemSubTab::Appearance))
+                    } else if state.domain.drawer.active_tab == TabId::System
+                        && state.domain.kbd.system_tab
+                            == crate::state::kbd_state::SystemSubTab::Appearance
                         && state.domain.drawer.settings_word_focused
                     {
                         state.domain.drawer.settings_word_input.push_str(&committed);
@@ -571,12 +406,7 @@ impl Dispatch<ZwpTextInputV3, ()> for AppState {
                     }
                 }
                 if let Some(pre) = state.runtime.wl.ime_pending_preedit.take() {
-                    if state.runtime.tr_popup.is_open() && state.runtime.tr_popup.context_editing {
-                        if state.runtime.wl.ime_preedit != pre {
-                            state.runtime.wl.ime_preedit = pre;
-                            state.runtime.tr_popup.dirty = true;
-                        }
-                    } else if state.domain.locus.is_open {
+                    if state.domain.locus.is_open {
                         if state.runtime.wl.ime_preedit != pre {
                             state.runtime.wl.ime_preedit = pre;
                             state.runtime.locus_surface.dirty = true;
@@ -592,9 +422,7 @@ impl Dispatch<ZwpTextInputV3, ()> for AppState {
                     }
                 } else if !state.runtime.wl.ime_preedit.is_empty() {
                     state.runtime.wl.ime_preedit.clear();
-                    if state.runtime.tr_popup.is_open() && state.runtime.tr_popup.context_editing {
-                        state.runtime.tr_popup.dirty = true;
-                    } else if state.domain.locus.is_open {
+                    if state.domain.locus.is_open {
                         state.runtime.locus_surface.dirty = true;
                     } else {
                         state.domain.drawer.dirty = true;
@@ -617,17 +445,17 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
     ) {
         match event {
             wl_keyboard::Event::Enter { surface, .. } => {
-                if state.runtime.tr_popup.matches_surface(&surface) {
-                    if state.runtime.tr_popup.is_wiki()
-                        && let Some(ref ti) = state.runtime.wl.text_input
-                    {
-                        ti.enable();
-                        ti.set_content_type(ContentHint::None, ContentPurpose::Normal);
-                        ti.commit();
+                if state.domain.drawer.surface_mode == SurfaceMode::Drawer
+                    && state
+                        .runtime
+                        .wl
+                        .layer_surface
+                        .as_ref()
+                        .is_some_and(|layer| layer.wl_surface().id() == surface.id())
+                {
+                    if state.domain.drawer.compact {
+                        return;
                     }
-                    return;
-                }
-                if state.domain.drawer.surface_mode == SurfaceMode::Drawer {
                     state.domain.drawer.drawer_focused = true;
                     state.domain.drawer.dirty = true;
                 }
@@ -640,24 +468,32 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                 }
             }
             wl_keyboard::Event::Leave { surface, .. } => {
-                if state.runtime.tr_popup.matches_surface(&surface) {
-                    state.runtime.tr_popup.request_close();
-                    return;
-                }
-                if state.domain.drawer.surface_mode == SurfaceMode::Drawer {
+                state.runtime.clipboard_requests.retain(|_, (kind, _)| {
+                    *kind != ClipboardRequestKind::PasteIntoActiveInput
+                });
+                if state.domain.drawer.surface_mode == SurfaceMode::Drawer
+                    && state
+                        .runtime
+                        .wl
+                        .layer_surface
+                        .as_ref()
+                        .is_some_and(|layer| layer.wl_surface().id() == surface.id())
+                {
+                    state.runtime.wl.alt_down = false;
+                    state.domain.preserve_drawer_preedit(&state.runtime.wl.ime_preedit);
                     state.domain.drawer.drawer_focused = false;
                     state.domain.drawer.dirty = true;
                 }
-                if let Some(ref ti) = state.runtime.wl.text_input {
-                    ti.disable();
-                    ti.commit();
-                }
-                state.runtime.wl.ime_preedit.clear();
+                state.deactivate_text_input();
             }
             wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
                 state.runtime.wl.shift_down = (mods_depressed & 1) != 0;
                 state.runtime.wl.ctrl_down = (mods_depressed & 4) != 0;
-                state.runtime.wl.alt_down = (mods_depressed & 8) != 0;
+                let alt = (mods_depressed & 8) != 0;
+                if state.runtime.wl.alt_down != alt {
+                    state.runtime.wl.alt_down = alt;
+                    state.domain.drawer.dirty = true;
+                }
                 state.runtime.wl.super_down = (mods_depressed & 64) != 0;
             }
             wl_keyboard::Event::Key {
@@ -665,125 +501,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                 state: WEnum::Value(wl_keyboard::KeyState::Pressed),
                 ..
             } => {
-                if state.runtime.tr_popup.is_open() {
-                    let is_wiki = state.runtime.tr_popup.is_wiki();
-                    if is_wiki && state.runtime.tr_popup.context_editing {
-                        match key {
-                            1 => {
-                                state.runtime.tr_popup.context_editing = false;
-                                state.runtime.wl.ime_preedit.clear();
-                                state.runtime.tr_popup.dirty = true;
-                            }
-                            28 | 96 => {
-                                if !state.runtime.wl.ime_preedit.is_empty() {
-                                    let pre = std::mem::take(&mut state.runtime.wl.ime_preedit);
-                                    state.runtime.tr_popup.context_input.push_str(&pre);
-                                }
-                                state.runtime.tr_popup.context_editing = false;
-                                let src = state.runtime.tr_popup.source.clone();
-                                if !src.is_empty() {
-                                    state.run_popup_translate(src);
-                                }
-                            }
-                            14 => {
-                                if !state.runtime.wl.ime_preedit.is_empty() {
-                                    state.runtime.wl.ime_preedit.clear();
-                                } else {
-                                    state.runtime.tr_popup.context_input.pop();
-                                }
-                                state.runtime.tr_popup.dirty = true;
-                            }
-                            _ => {
-                                if !state.runtime.wl.ctrl_down
-                                    && !state.runtime.wl.alt_down
-                                    && !state.runtime.wl.super_down
-                                    && let Some(ch) = evdev_to_ascii(key, state.runtime.wl.shift_down)
-                                {
-                                    state.runtime.tr_popup.context_input.push(ch);
-                                    state.runtime.tr_popup.dirty = true;
-                                }
-                            }
-                        }
-                        return;
-                    }
-
-                    if key == 1 {
-                        state.runtime.tr_popup.request_close();
-                    } else if state.runtime.wl.ctrl_down && key == 46 {
-                        let txt =
-                            state.runtime.tr_popup.selected_text().unwrap_or_else(|| {
-                                state.runtime.tr_popup.result.trim().to_string()
-                            });
-                        if !txt.is_empty() {
-                            copy_to_clipboard(&txt);
-                            state.runtime.osd.trigger_toast(
-                                "✓",
-                                &state.runtime.wl.compositor_state,
-                                &state.runtime.wl.layer_shell,
-                                &state.runtime.wl.qh,
-                                &state.runtime.wl.conn,
-                            );
-                        }
-                    } else if key == 28 || key == 96 || (!is_wiki && key == 46) {
-                        state.copy_popup_and_close();
-                    } else if is_wiki && (key == 53 || key == 37) {
-                        // '/' (53) or 'K' (37): 문맥/키워드 보강 입력 모드 진입
-                        state.runtime.tr_popup.context_editing = true;
-                        state.runtime.tr_popup.dirty = true;
-                    } else if is_wiki && key == 31 {
-                        // 'S' (31): MyDic 영구 저장
-                        let msg = match state.runtime.tr_popup.save_to_mydic() {
-                            Ok(_) => "★ Saved to MyDic",
-                            Err(_) => "✗ MyDic save failed",
-                        };
-                        state.runtime.osd.trigger_toast(
-                            msg,
-                            &state.runtime.wl.compositor_state,
-                            &state.runtime.wl.layer_shell,
-                            &state.runtime.wl.qh,
-                            &state.runtime.wl.conn,
-                        );
-                    } else if is_wiki && key == 35 {
-                        // 'H' (35): 선택 구절 제텔카스텐 [[링크]] 하이라이트 + MyDic 저장
-                        let added = state.runtime.tr_popup.add_selection_highlight();
-                        let msg = match state.runtime.tr_popup.save_to_mydic() {
-                            Ok(_) if added => "★ [[Link]] Highlighted & Saved",
-                            Ok(_) => "★ Saved to MyDic",
-                            Err(_) => "✗ MyDic save failed",
-                        };
-                        state.runtime.tr_popup.fit_to_content(&state.runtime.wl.conn);
-                        state.runtime.osd.trigger_toast(
-                            msg,
-                            &state.runtime.wl.compositor_state,
-                            &state.runtime.wl.layer_shell,
-                            &state.runtime.wl.qh,
-                            &state.runtime.wl.conn,
-                        );
-                    } else {
-                        // M(50): Mode, L(38): Target, T(20): Tone, A(30): Alt
-                        let opt = match key {
-                            50 => Some(PopupOption::Mode),
-                            38 => Some(PopupOption::Target),
-                            20 => Some(PopupOption::Tone),
-                            30 => Some(PopupOption::Alt),
-                            _ => None,
-                        };
-                        if let Some(opt) = opt {
-                            state.dispatch(AppCommand::PopupCycleOption(opt));
-                        }
-                    }
-                    return;
-                }
                 if state.domain.locus.is_open {
                     state.handle_locus_key(key, evdev_to_ascii(key, state.runtime.wl.shift_down));
                     state.runtime.locus_surface.reset_cursor_blink();
                     return;
                 }
                 if state.domain.drawer.surface_mode == SurfaceMode::None {
-                    return;
-                }
-                if state.domain.drawer.surface_mode == SurfaceMode::ControlCenter {
-                    state.handle_control_key(key);
                     return;
                 }
                 if state.domain.drawer.surface_mode == SurfaceMode::Cheatsheet {
@@ -795,24 +518,93 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                                 state.domain.drawer.dirty = true;
                             }
                         }
-                        108 => {
-                            if state.domain.kbd.cheatsheet_scroll + 1
-                                < state.domain.kbd.cheatsheet_sections.len()
-                            {
-                                state.domain.kbd.cheatsheet_scroll += 1;
-                                state.domain.drawer.dirty = true;
-                            }
+                        108 if state.domain.kbd.cheatsheet_scroll + 1
+                            < state.domain.kbd.cheatsheet_sections.len() =>
+                        {
+                            state.domain.kbd.cheatsheet_scroll += 1;
+                            state.domain.drawer.dirty = true;
                         }
                         _ => {}
                     }
                     return;
                 }
 
+                if state.domain.drawer.info_modal_open || state.domain.drawer.menu_open {
+                    if key == 1 {
+                        if state.domain.drawer.info_modal_open {
+                            state.domain.drawer.info_modal_open = false;
+                        } else {
+                            state.domain.drawer.menu_open = false;
+                        }
+                        state.domain.drawer.dirty = true;
+                    }
+                    return;
+                }
+                if state.domain.drawer.compact {
+                    return;
+                }
+                if key == 1 && state.runtime.wl.ctrl_down {
+                    state.dispatch(AppCommand::Click(ClickAction::ToggleCompact));
+                    return;
+                }
+                // Plain Tab belongs to the tool, including the terminal.
+                if key == 15 && state.runtime.wl.ctrl_down
+                    && !state.runtime.wl.alt_down && !state.runtime.wl.super_down
+                    && state.domain.drawer.surface_mode == SurfaceMode::Drawer
+                {
+                    if matches!(state.domain.drawer.active_tab, TabId::Term | TabId::System)
+                        && !state.domain.keyboard_search_active()
+                        && !state.runtime.wl.ime_preedit.is_empty()
+                    {
+                        return;
+                    }
+                    state.dispatch(AppCommand::CycleTab { reverse: state.runtime.wl.shift_down });
+                    return;
+                }
+                if state.domain.control_active() && !state.runtime.wl.ctrl_down
+                    && !state.runtime.wl.alt_down && !state.runtime.wl.super_down
+                {
+                    state.handle_control_key(key);
+                    return;
+                }
+                if key == 1 {
+                    if state.domain.drawer.active_tab == TabId::Ai
+                        && (state.domain.ai.selector.is_some() || state.domain.ai.effort_menu_open)
+                    {
+                        state.domain.ai.close_popups();
+                        state.domain.drawer.dirty = true;
+                        return;
+                    }
+                    if let Some(action) = state.domain.tab_escape_action() {
+                        state.dispatch(AppCommand::Click(action));
+                        return;
+                    }
+                    // Keep the workspace visible while dismissing a search in the tool.
+                    if !state.runtime.wl.shift_down
+                        && state.domain.mango.drag.is_none()
+                        && state.domain.mango.moving.is_none()
+                        && (state.domain.drawer.active_tab == TabId::Apps
+                            || state.domain.keyboard_search_active())
+                    {
+                        if !state.runtime.wl.ime_preedit.is_empty() {
+                            state.reset_ime_input();
+                            state.domain.drawer.dirty = true;
+                            return;
+                        }
+                        if state.domain.active_input().is_some_and(|input| !input.text.is_empty()) {
+                            let clear = if state.domain.drawer.active_tab == TabId::Apps {
+                                ClickAction::AppsClearSearch
+                            } else {
+                                ClickAction::ClearTermSearch
+                            };
+                            state.dispatch(AppCommand::Click(clear));
+                            return;
+                        }
+                    }
+                }
                 if state.domain.drawer.active_tab == TabId::System
                     && state.domain.kbd.system_tab
                         == crate::state::kbd_state::SystemSubTab::Appearance
-                    && !state.domain.drawer.info_modal_open
-                    && !state.domain.drawer.settings_modal_open
                 {
                     if state.domain.kbd.color_edit_field.is_some() {
                         match key {
@@ -834,7 +626,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                                 if !state.runtime.wl.ctrl_down
                                     && !state.runtime.wl.alt_down
                                     && !state.runtime.wl.super_down
-                                    && let Some(ch) = evdev_to_ascii(key, state.runtime.wl.shift_down)
+                                    && let Some(ch) =
+                                        evdev_to_ascii(key, state.runtime.wl.shift_down)
                                 {
                                     state.domain.kbd.color_edit_buf.push(ch);
                                     state.domain.drawer.dirty = true;
@@ -861,7 +654,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                                 if !state.runtime.wl.ctrl_down
                                     && !state.runtime.wl.alt_down
                                     && !state.runtime.wl.super_down
-                                    && let Some(ch) = evdev_to_ascii(key, state.runtime.wl.shift_down)
+                                    && let Some(ch) =
+                                        evdev_to_ascii(key, state.runtime.wl.shift_down)
                                 {
                                     state.domain.drawer.settings_word_input.push(ch);
                                     state.domain.drawer.dirty = true;
@@ -872,51 +666,43 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     }
                 }
 
-                if state.domain.drawer.info_modal_open || state.domain.drawer.settings_modal_open {
-                    if state.domain.drawer.settings_modal_open
-                        && state.domain.drawer.settings_word_focused
-                    {
-                        match key {
-                            1 => {
-                                state.domain.drawer.settings_word_focused = false;
-                                state.domain.drawer.settings_word_editing = None;
-                                state.domain.drawer.dirty = true;
-                            }
-                            28 | 96 => {
-                                state.dispatch(AppCommand::Click(ClickAction::SettingsWordSave));
-                            }
-                            14 => {
-                                state.domain.drawer.settings_word_input.pop();
-                                state.domain.drawer.dirty = true;
-                            }
-                            _ => {
-                                if !state.runtime.wl.ctrl_down
-                                    && !state.runtime.wl.alt_down
-                                    && !state.runtime.wl.super_down
-                                    && let Some(ch) = evdev_to_ascii(key, state.runtime.wl.shift_down)
-                                {
-                                    state.domain.drawer.settings_word_input.push(ch);
-                                    state.domain.drawer.dirty = true;
-                                }
-                            }
-                        }
-                        return;
-                    }
-                    if key == 1 {
-                        state.domain.drawer.info_modal_open = false;
-                        state.domain.drawer.settings_modal_open = false;
-                        state.domain.drawer.settings_word_focused = false;
-                        state.domain.drawer.settings_word_editing = None;
+                if key == 1 && state.domain.drawer.sidebar_open {
+                    if state.domain.mango.drag.is_some() || state.domain.mango.moving.is_some() {
+                        state.domain.mango.drag = None;
+                        state.domain.mango.moving = None;
                         state.domain.drawer.dirty = true;
+                    } else {
+                        state.dispatch(AppCommand::Click(ClickAction::ToggleSidebar));
                     }
                     return;
                 }
-                if state.domain.drawer.menu_open && key == 1 {
-                    state.domain.drawer.menu_open = false;
+
+                if key == 1 && state.domain.mango.moving.take().is_some() {
                     state.domain.drawer.dirty = true;
                     return;
                 }
-
+                if state.domain.drawer.surface_mode == SurfaceMode::Drawer
+                    && state.runtime.wl.alt_down && !state.runtime.wl.ctrl_down
+                    && !state.runtime.wl.super_down && (2..=10).contains(&key)
+                    && state.runtime.wl.ime_preedit.is_empty() && !state.domain.drawer.menu_open
+                {
+                    let tag = (key - 1) as usize;
+                    if state.runtime.wl.shift_down && state.domain.mango.moving.is_none() {
+                        let Some(win) = state.domain.mango.windows.iter().find(|w| w.is_focused)
+                        else { return; };
+                        state.dispatch(AppCommand::Click(ClickAction::BeginMove(win.id)));
+                        if state.domain.mango.moving.is_none() {
+                            return;
+                        }
+                    }
+                    let action = if let Some(id) = state.domain.mango.moving {
+                        ClickAction::MoveHere(id, tag)
+                    } else {
+                        ClickAction::Workspace(tag)
+                    };
+                    state.dispatch(AppCommand::Click(action));
+                    return;
+                }
                 // Ctrl+Shift+0/1/2: 위젯 너비 프리셋 전환
                 if state.domain.drawer.surface_mode == SurfaceMode::Drawer
                     && state.runtime.wl.ctrl_down
@@ -983,9 +769,6 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     // Route keys to search bar while terminal search is open
                     if state.domain.kbd.term_search_open {
                         match key {
-                            1 => {
-                                state.dispatch(AppCommand::Click(ClickAction::TermToggleSearch));
-                            }
                             14 => {
                                 state.domain.kbd.term_search_query.pop();
                                 state.refresh_term_snapshot();
@@ -1007,7 +790,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                             _ => {
                                 if !state.runtime.wl.ctrl_down
                                     && !state.runtime.wl.alt_down
-                                    && let Some(ch) = evdev_to_ascii(key, state.runtime.wl.shift_down)
+                                    && let Some(ch) =
+                                        evdev_to_ascii(key, state.runtime.wl.shift_down)
                                 {
                                     state.domain.kbd.term_search_query.push(ch);
                                     state.refresh_term_snapshot();
@@ -1017,21 +801,23 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         }
                         return;
                     }
-                    // Ctrl+Shift+C: copy selected terminal text to clipboard
-                    if state.runtime.wl.ctrl_down && state.runtime.wl.shift_down && key == 46 {
-                        if let Some((a, b)) = state.domain.kbd.normalized_term_sel() {
-                            let text = state.runtime.term_pty.extract_selection(a, b);
-                            if !text.is_empty() {
-                                copy_to_clipboard(&text);
-                                state.domain.kbd.clear_term_selection();
-                                state.dispatch(AppCommand::Toast("복사됨".to_string()));
-                                state.domain.drawer.dirty = true;
-                            }
+                    // Ctrl+C: copy selected terminal text; otherwise forward Ctrl+C as SIGINT.
+                    if state.runtime.wl.ctrl_down
+                        && !state.runtime.wl.shift_down
+                        && key == 46
+                        && let Some((a, b)) = state.domain.kbd.normalized_term_sel()
+                    {
+                        let text = state.runtime.term_pty.extract_selection(a, b);
+                        if !text.is_empty() {
+                            copy_to_clipboard(&text);
+                            state.domain.kbd.clear_term_selection();
+                            state.dispatch(AppCommand::Toast(state.domain.theme.ui_config.language.pick("복사됨", "Copied").to_string()));
+                            state.domain.drawer.dirty = true;
                         }
                         return;
                     }
-                    // Ctrl+Shift+V: paste clipboard into PTY (Bracketed Paste aware)
-                    if state.runtime.wl.ctrl_down && state.runtime.wl.shift_down && key == 47 {
+                    // Ctrl+V: paste clipboard into PTY (Bracketed Paste aware)
+                    if state.runtime.wl.ctrl_down && !state.runtime.wl.shift_down && key == 47 {
                         state.request_clipboard(
                             false,
                             crate::app::ClipboardRequestKind::PasteIntoActiveInput,
@@ -1069,8 +855,67 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     return;
                 }
 
+                if let Some(panel) = state.domain.translation_panel() {
+                    match key {
+                        103 | 108 if panel != ClickAction::TranslateToggleSettings => {
+                            state.dispatch(AppCommand::ScrollWheel { delta: if key == 103 { -1 } else { 1 } });
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+                if state.domain.drawer.active_tab == TabId::Ai && state.domain.ai.history_open {
+                    match key {
+                        103 | 108 => {
+                            state.domain.ai.move_history(if key == 103 { -1 } else { 1 });
+                            state.domain.drawer.dirty = true;
+                        }
+                        28 | 96 => {
+                            if let Some(idx) = state.domain.ai.history_selection() {
+                                state.dispatch(AppCommand::Click(ClickAction::AiLoadSession(idx)));
+                            }
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
                 if !matches!(key, 28 | 96 | 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126) {
                     state.disarm_submit();
+                }
+                if state.domain.drawer.active_tab == TabId::Ai {
+                    use crate::state::ai_state::AiSelector::{Model, Permission, Provider, Skills};
+                    if state.runtime.wl.ctrl_down && key == 50 {
+                        state.dispatch(AppCommand::Click(ClickAction::AiToggleSelector(Model)));
+                        state.domain.ai.selector_row = state.domain.ai.selector.map(|_| 0);
+                        return;
+                    }
+                    if let Some(selector) = state.domain.ai.selector {
+                        let items = crate::ui::ai_tab::selector_items(&state.domain.ai, selector, state.domain.theme.ui_config.language);
+                        let row = state.domain.ai.selector_row.unwrap_or(0).min(items.len() - 1);
+                        match key {
+                            105 | 106 => {
+                                let next = match (selector, key) {
+                                    (Model, 105) | (Skills, 106) => Provider,
+                                    (Permission, 106) | (Provider, 105) => Skills,
+                                    (Model, 106) | (Skills, 105) => Permission,
+                                    _ => Model,
+                                };
+                                state.dispatch(AppCommand::Click(ClickAction::AiToggleSelector(next)));
+                                state.domain.ai.selector_row = Some(0);
+                            }
+                            104 | 109 if selector == Skills => {
+                                state.dispatch(AppCommand::Click(ClickAction::AiSkillsPage(
+                                    if key == 104 { -1 } else { 1 }
+                                )));
+                            }
+                            103 => state.domain.ai.selector_row = Some(row.saturating_sub(1)),
+                            108 => state.domain.ai.selector_row = Some((row + 1).min(items.len() - 1)),
+                            28 | 96 => state.dispatch(AppCommand::Click(items[row].action)),
+                            _ => {}
+                        }
+                        state.domain.drawer.dirty = true;
+                        return;
+                    }
                 }
                 if state.runtime.wl.ctrl_down && key == 30 {
                     state.commit_ime_preedit();
@@ -1161,17 +1006,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     && key == 46
                     && state.domain.drawer.active_tab == TabId::Translate
                 {
-                    if !state.domain.translate.result.trim().is_empty() {
-                        copy_to_clipboard(state.domain.translate.result.trim());
-                        state.domain.drawer.set_copied_feedback(None);
-                    }
+                    state.dispatch(AppCommand::Click(ClickAction::TranslateCopy));
                     return;
                 }
-                // Ctrl+F: Term 탭 단축키 검색창으로 이동
+                // The shortcut search lives in System > Keyboard. PTYs own Ctrl+F.
                 if state.runtime.wl.ctrl_down
                     && key == 33
-                    && state.domain.drawer.active_tab == TabId::Term
+                    && state.domain.drawer.active_tab == TabId::System
                 {
+                    state.dispatch(AppCommand::OpenSystemKeyboard);
                     state.domain.kbd.term_scroll = 0.0;
                     state.domain.drawer.dirty = true;
                     return;
@@ -1218,51 +1061,24 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                 }
 
                 match key {
-                    1 if state.runtime.wl.shift_down => state.set_drawer_focus(false),
-                    1 if state.domain.drawer.active_tab == TabId::Term
-                        && !state.domain.kbd.input.text.is_empty() =>
-                    {
-                        state.domain.kbd.input.text.clear();
-                        state.domain.kbd.input.cursor = 0;
-                        state.domain.kbd.term_scroll = 0.0;
-                        state.clear_selection();
-                        state.domain.drawer.dirty = true;
-                    }
-                    1 => {
-                        if state.domain.drawer.active_tab == TabId::Ai
-                            && (state.domain.ai.model_menu_open || state.domain.ai.effort_menu_open)
-                        {
-                            state.domain.ai.model_menu_open = false;
-                            state.domain.ai.effort_menu_open = false;
-                            state.domain.drawer.dirty = true;
-                        } else if state.domain.drawer.active_tab == TabId::Ai
-                            && state.domain.ai.is_cmd_palette_visible()
-                        {
-                            state.domain.ai.cmd_palette_open = false;
-                            if state.domain.ai.input.text.starts_with('/') {
-                                state.domain.ai.input.text.clear();
-                                state.domain.ai.input.cursor = 0;
-                                state.domain.ai.input.sel_anchor = None;
-                            }
-                            state.domain.drawer.dirty = true;
-                        } else {
-                            state.set_drawer_focus(false);
-                        }
-                    }
+                    1 => state.set_drawer_focus(false),
                     15 => {
                         if state.domain.drawer.active_tab == TabId::Ai
                             && state.domain.ai.is_cmd_palette_visible()
                         {
                             let filtered = state.domain.ai.filtered_slash_commands();
                             if !filtered.is_empty() {
-                                let pick = filtered[state.domain.ai.cmd_palette_selected.min(filtered.len() - 1)];
+                                let pick = filtered
+                                    [state.domain.ai.cmd_palette_selected.min(filtered.len() - 1)];
                                 state.dispatch(AppCommand::Click(ClickAction::AiQuickPrompt(pick)));
                             }
                         }
                     }
                     103 => match state.domain.drawer.active_tab {
                         TabId::Apps => {
-                            let step = if state.domain.apps.view_mode == crate::state::apps_state::AppsViewMode::Grid {
+                            let step = if state.domain.apps.view_mode
+                                == crate::state::apps_state::AppsViewMode::Grid
+                            {
                                 state.domain.apps.last_grid_cols.max(1)
                             } else {
                                 1
@@ -1287,11 +1103,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         TabId::Ai if state.domain.ai.is_cmd_palette_visible() => {
                             let len = state.domain.ai.filtered_slash_commands().len();
                             if len > 0 {
-                                state.domain.ai.cmd_palette_selected = if state.domain.ai.cmd_palette_selected == 0 {
-                                    len - 1
-                                } else {
-                                    state.domain.ai.cmd_palette_selected - 1
-                                };
+                                state.domain.ai.cmd_palette_selected =
+                                    if state.domain.ai.cmd_palette_selected == 0 {
+                                        len - 1
+                                    } else {
+                                        state.domain.ai.cmd_palette_selected - 1
+                                    };
                                 state.domain.drawer.dirty = true;
                             }
                         }
@@ -1302,13 +1119,16 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     },
                     108 => match state.domain.drawer.active_tab {
                         TabId::Apps => {
-                            let step = if state.domain.apps.view_mode == crate::state::apps_state::AppsViewMode::Grid {
+                            let step = if state.domain.apps.view_mode
+                                == crate::state::apps_state::AppsViewMode::Grid
+                            {
                                 state.domain.apps.last_grid_cols.max(1)
                             } else {
                                 1
                             };
                             state.domain.apps.follow_selected = true;
-                            state.domain.apps.selected = state.domain.apps.selected.saturating_add(step);
+                            state.domain.apps.selected =
+                                state.domain.apps.selected.saturating_add(step);
                             state.domain.drawer.dirty = true;
                         }
                         TabId::Term | TabId::System => {
@@ -1332,11 +1152,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     },
                     105 => {
                         if state.domain.drawer.active_tab == TabId::Apps
-                            && state.domain.apps.view_mode == crate::state::apps_state::AppsViewMode::Grid
+                            && state.domain.apps.view_mode
+                                == crate::state::apps_state::AppsViewMode::Grid
                             && state.domain.apps.input.text.is_empty()
                         {
                             state.domain.apps.follow_selected = true;
-                            state.domain.apps.selected = state.domain.apps.selected.saturating_sub(1);
+                            state.domain.apps.selected =
+                                state.domain.apps.selected.saturating_sub(1);
                         } else if state.runtime.wl.ctrl_down {
                             state.move_cursor_word_left(state.runtime.wl.shift_down);
                         } else {
@@ -1346,11 +1168,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     }
                     106 => {
                         if state.domain.drawer.active_tab == TabId::Apps
-                            && state.domain.apps.view_mode == crate::state::apps_state::AppsViewMode::Grid
+                            && state.domain.apps.view_mode
+                                == crate::state::apps_state::AppsViewMode::Grid
                             && state.domain.apps.input.text.is_empty()
                         {
                             state.domain.apps.follow_selected = true;
-                            state.domain.apps.selected = state.domain.apps.selected.saturating_add(1);
+                            state.domain.apps.selected =
+                                state.domain.apps.selected.saturating_add(1);
                         } else if state.runtime.wl.ctrl_down {
                             state.move_cursor_word_right(state.runtime.wl.shift_down);
                         } else {
@@ -1380,10 +1204,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         }
                     }
                     28 | 96 => match state.domain.drawer.active_tab {
-                        TabId::Ai if state.domain.ai.is_cmd_palette_visible() && !state.runtime.wl.ctrl_down => {
+                        TabId::Ai
+                            if state.domain.ai.is_cmd_palette_visible()
+                                && !state.runtime.wl.ctrl_down =>
+                        {
                             let filtered = state.domain.ai.filtered_slash_commands();
                             if !filtered.is_empty() {
-                                let pick = filtered[state.domain.ai.cmd_palette_selected.min(filtered.len() - 1)];
+                                let pick = filtered
+                                    [state.domain.ai.cmd_palette_selected.min(filtered.len() - 1)];
                                 state.dispatch(AppCommand::Click(ClickAction::AiQuickPrompt(pick)));
                             }
                         }
@@ -1450,7 +1278,6 @@ impl AppState {
         if has_hitbox
             || self.domain.drawer.menu_open
             || self.domain.drawer.info_modal_open
-            || self.domain.drawer.settings_modal_open
         {
             return false;
         }
@@ -1468,10 +1295,7 @@ impl AppState {
         self.domain.drawer.output_text_boxes.iter().any(|b| {
             let vis_top = b.top.max(b.clip_top);
             let vis_bot = b.bottom.min(b.clip_bottom);
-            x >= b.left - 4.0 * s
-                && x <= b.left + b.width + 4.0 * s
-                && y >= vis_top
-                && y <= vis_bot
+            x >= b.left - 4.0 * s && x <= b.left + b.width + 4.0 * s && y >= vis_top && y <= vis_bot
         })
     }
 
@@ -1497,166 +1321,8 @@ impl PointerHandler for AppState {
         events: &[PointerEvent],
     ) {
         for event in events {
-            if self.runtime.tr_popup.matches_surface(&event.surface) {
-                let is_wiki = self.runtime.tr_popup.is_wiki();
-                let s = self.domain.drawer.scale.max(1) as f32;
-                let (px, py) = (event.position.0 as f32, event.position.1 as f32);
-                match event.kind {
-                    PointerEventKind::Enter { serial } => {
-                        self.runtime.wl.pointer_enter_serial = serial;
-                        let shape = if is_wiki { Shape::Default } else { Shape::Pointer };
-                        self.update_cursor_shape(shape, true);
-                    }
-                    PointerEventKind::Motion { .. } => {
-                        if !is_wiki {
-                            self.update_cursor_shape(Shape::Pointer, false);
-                        } else {
-                            let [rx, ry, rw, rbot] = self.runtime.tr_popup.res_box;
-                            if self.runtime.tr_popup.selecting
-                                && let Some((anchor, focus)) = self.runtime.tr_popup.sel
-                                && let Some(ref mut r) = self.runtime.tr_popup.renderer
-                            {
-                                let body = self.runtime.tr_popup.result.trim();
-                                let pos = r.hit_test_cursor(
-                                    body,
-                                    rw,
-                                    100_000.0,
-                                    self.runtime.tr_popup.font_size * s,
-                                    px * s - rx,
-                                    py * s - ry,
-                                );
-                                if pos != focus {
-                                    self.runtime.tr_popup.sel = Some((anchor, pos));
-                                    self.runtime.tr_popup.dirty = true;
-                                }
-                            }
-                            let over_hb = self.runtime.tr_popup.hitboxes.iter().any(
-                                |&(hx, hy, hw, hh, _)| {
-                                    px >= hx && px <= hx + hw && py >= hy && py <= hy + hh
-                                },
-                            );
-                            let over_res =
-                                px * s >= rx && px * s <= rx + rw && py * s >= ry && py * s <= rbot;
-                            let shape = if over_hb {
-                                Shape::Pointer
-                            } else if over_res || self.runtime.tr_popup.selecting {
-                                Shape::Text
-                            } else {
-                                Shape::Default
-                            };
-                            self.update_cursor_shape(shape, false);
-                        }
-                    }
-                    PointerEventKind::Press { button: 0x110, .. } => {
-                        if !is_wiki {
-                            self.copy_popup_and_close();
-                        } else {
-                            let hit = self
-                                .runtime
-                                .tr_popup
-                                .hitboxes
-                                .iter()
-                                .rev()
-                                .find(|&&(hx, hy, hw, hh, _)| {
-                                    px >= hx && px <= hx + hw && py >= hy && py <= hy + hh
-                                })
-                                .map(|h| h.4);
-                            if let Some(act) = hit {
-                                match act {
-                                    crate::tr_popup::PopupHitAction::ToggleTag(idx) => {
-                                        self.runtime.tr_popup.toggle_wiki_tag(idx);
-                                        let src = self.runtime.tr_popup.source.clone();
-                                        if !src.is_empty() {
-                                            self.run_popup_translate(src);
-                                        }
-                                    }
-                                    crate::tr_popup::PopupHitAction::FocusContextInput => {
-                                        self.runtime.tr_popup.context_editing = true;
-                                        self.runtime.tr_popup.sel = None;
-                                        self.runtime.tr_popup.dirty = true;
-                                    }
-                                    crate::tr_popup::PopupHitAction::SaveMyDic => {
-                                        let had_sel = self.runtime.tr_popup.selected_text().is_some();
-                                        let msg = match self.runtime.tr_popup.save_to_mydic() {
-                                            Ok(_) if had_sel => "★ [[Link]] Highlighted & Saved",
-                                            Ok(_) => "★ Saved to MyDic",
-                                            Err(_) => "✗ MyDic save failed",
-                                        };
-                                        self.runtime.tr_popup.fit_to_content(&self.runtime.wl.conn);
-                                        self.runtime.osd.trigger_toast(
-                                            msg,
-                                            &self.runtime.wl.compositor_state,
-                                            &self.runtime.wl.layer_shell,
-                                            &self.runtime.wl.qh,
-                                            &self.runtime.wl.conn,
-                                        );
-                                    }
-                                    crate::tr_popup::PopupHitAction::OpenWikiLink(lidx) => {
-                                        if let Some(target) =
-                                            self.runtime.tr_popup.highlights.get(lidx).cloned()
-                                            && !self.runtime.tr_popup.load_saved_note_into_popup(
-                                                &target,
-                                                &self.runtime.wl.conn,
-                                            )
-                                        {
-                                            self.run_popup_translate(target);
-                                        }
-                                    }
-                                }
-                            } else {
-                                let [rx, ry, rw, rbot] = self.runtime.tr_popup.res_box;
-                                self.runtime.tr_popup.context_editing = false;
-                                if px * s >= rx
-                                    && px * s <= rx + rw
-                                    && py * s >= ry
-                                    && py * s <= rbot
-                                    && !self.runtime.tr_popup.result.trim().is_empty()
-                                {
-                                    let body = self.runtime.tr_popup.result.trim();
-                                    let pos = self
-                                        .runtime
-                                        .tr_popup
-                                        .renderer
-                                        .as_mut()
-                                        .map(|r| {
-                                            r.hit_test_cursor(
-                                                body,
-                                                rw,
-                                                100_000.0,
-                                                self.runtime.tr_popup.font_size * s,
-                                                px * s - rx,
-                                                py * s - ry,
-                                            )
-                                        })
-                                        .unwrap_or(0);
-                                    self.runtime.tr_popup.sel = Some((pos, pos));
-                                    self.runtime.tr_popup.selecting = true;
-                                    self.runtime.tr_popup.dirty = true;
-                                } else {
-                                    self.runtime.tr_popup.sel = None;
-                                    self.runtime.tr_popup.selecting = false;
-                                    self.runtime.tr_popup.dirty = true;
-                                }
-                            }
-                        }
-                    }
-                    PointerEventKind::Release { button: 0x110, .. } => {
-                        if self.runtime.tr_popup.selecting {
-                            self.runtime.tr_popup.selecting = false;
-                            if let Some((a, b)) = self.runtime.tr_popup.sel
-                                && a == b
-                            {
-                                self.runtime.tr_popup.sel = None;
-                                self.runtime.tr_popup.dirty = true;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                continue;
-            }
             if self.runtime.locus_surface.matches_surface(&event.surface) {
-                let s = self.domain.drawer.scale.max(1) as f32;
+                let s = layer_scale(self.runtime.locus_surface.layer_surface.as_ref()) as f32;
                 let (px, py) = (event.position.0 as f32 * s, event.position.1 as f32 * s);
                 match event.kind {
                     PointerEventKind::Enter { serial } => {
@@ -1678,13 +1344,12 @@ impl PointerHandler for AppState {
                         }
                     }
                     PointerEventKind::Motion { .. } => {
-                        if let Some(ref mut r) = self.runtime.locus_surface.renderer {
-                            if (r.pointer_pos[0] - px).abs() > 1.5
-                                || (r.pointer_pos[1] - py).abs() > 1.5
-                            {
-                                r.pointer_pos = [px, py];
-                                self.runtime.locus_surface.dirty = true;
-                            }
+                        if let Some(ref mut r) = self.runtime.locus_surface.renderer
+                            && ((r.pointer_pos[0] - px).abs() > 1.5
+                                || (r.pointer_pos[1] - py).abs() > 1.5)
+                        {
+                            r.pointer_pos = [px, py];
+                            self.runtime.locus_surface.dirty = true;
                         }
                         let hovered = self
                             .runtime
@@ -1735,8 +1400,13 @@ impl PointerHandler for AppState {
                 }
                 continue;
             }
+            if !self.runtime.wl.matches_drawer(&event.surface) || self.runtime.pending_drawer_close
+            {
+                continue;
+            }
             match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    self.runtime.wl.drawer_pointer.record(true);
                     let is_enter = if let PointerEventKind::Enter { serial } = event.kind {
                         self.runtime.wl.pointer_enter_serial = serial;
                         true
@@ -1744,17 +1414,37 @@ impl PointerHandler for AppState {
                         false
                     };
                     let (px, py) = (event.position.0 as f32, event.position.1 as f32);
+                    self.runtime.inspector.set_pointer(Some([px, py]));
                     let s = self.domain.drawer.scale.max(1) as f32;
+                    if let Some(last) = self.domain.kbd.term_app_drag
+                        && self.is_term_cli_active()
+                        && let Some(cell) = self.domain.kbd.term_viewport.cell_from_px(px * s, py * s)
+                        && cell != last
+                    {
+                        self.runtime.term_pty.send_mouse_sgr(32, cell.1, cell.0, true);
+                        self.domain.kbd.term_app_drag = Some(cell);
+                    }
+                    if let Some((anchor, (start_x, start_y))) = self.domain.kbd.term_mouse_pending
+                        && (px - start_x).hypot(py - start_y) >= 4.0
+                    {
+                        self.domain.kbd.term_mouse_pending = None;
+                        if let Some(cell) =
+                            self.domain.kbd.term_viewport.cell_from_px(px * s, py * s)
+                        {
+                            self.domain.kbd.drag_term_selection(anchor, cell);
+                            self.domain.drawer.dirty = true;
+                        }
+                    }
                     let sel_buf_copy = if self.domain.drawer.mouse_selecting {
-                        self.active_input_with_cursor()
-                            .map(|(b, _)| b.to_string())
+                        self.active_input_with_cursor().map(|(b, _)| b.to_string())
                     } else {
                         None
                     };
                     let mut dragged_pos = None;
                     if let Some(ref mut renderer) = self.runtime.renderer {
                         let new_pos = [px * s, py * s];
-                        if (renderer.pointer_pos[0] - new_pos[0]).abs() > 1.5
+                        if self.runtime.wl.alt_down
+                            || (renderer.pointer_pos[0] - new_pos[0]).abs() > 1.5
                             || (renderer.pointer_pos[1] - new_pos[1]).abs() > 1.5
                         {
                             renderer.pointer_pos = new_pos;
@@ -1854,25 +1544,27 @@ impl PointerHandler for AppState {
                             self.domain.kbd.term_viewport.cell_from_px(px * s, py * s)
                         && cell != focus
                     {
-                        self.domain.kbd.term_sel = Some((anchor, cell));
+                        self.domain.kbd.drag_term_selection(anchor, cell);
                         self.domain.drawer.dirty = true;
                     }
                     if self.domain.drawer.active_tab == TabId::Apps
                         && self.domain.apps.scrollbar_dragging
+                        && self.domain.apps.set_scroll_from_pointer_y(py * s)
                     {
-                        if self.domain.apps.set_scroll_from_pointer_y(py * s) {
-                            self.domain.drawer.dirty = true;
-                        }
+                        self.domain.drawer.dirty = true;
                     }
                     let sb_hovered = self.domain.drawer.active_tab == TabId::Apps
                         && !self.domain.drawer.menu_open
                         && !self.domain.drawer.info_modal_open
-                        && !self.domain.drawer.settings_modal_open
-                        && self.domain.apps.scrollbar_rect.is_some_and(|[sx, sy, sw, sh]| {
-                            let pxs = px * s;
-                            let pys = py * s;
-                            pxs >= sx && pxs <= sx + sw && pys >= sy && pys <= sy + sh
-                        });
+                        && self
+                            .domain
+                            .apps
+                            .scrollbar_rect
+                            .is_some_and(|[sx, sy, sw, sh]| {
+                                let pxs = px * s;
+                                let pys = py * s;
+                                pxs >= sx && pxs <= sx + sw && pys >= sy && pys <= sy + sh
+                            });
                     if sb_hovered != self.domain.apps.scrollbar_hovered {
                         self.domain.apps.scrollbar_hovered = sb_hovered;
                         self.domain.drawer.dirty = true;
@@ -1912,6 +1604,9 @@ impl PointerHandler for AppState {
                     self.update_cursor_shape(desired_shape, is_enter);
                 }
                 PointerEventKind::Leave { .. } => {
+                    self.domain.mango.drag = None;
+                    self.runtime.wl.drawer_pointer.record(false);
+                    self.runtime.inspector.set_pointer(None);
                     self.runtime.wl.current_cursor_shape = Shape::Default;
                     if let Some(ref mut renderer) = self.runtime.renderer {
                         renderer.pointer_pos = [-1000.0, -1000.0];
@@ -1939,7 +1634,49 @@ impl PointerHandler for AppState {
                         0
                     };
                     if delta != 0 {
+                        let (x, y) = (event.position.0 as f32, event.position.1 as f32);
+                        let s = self.domain.drawer.scale.max(1) as f32;
+                        if self.domain.drawer.in_sidebar(x) {
+                            let drawer = &self.domain.drawer;
+                            let over_map = drawer.hitboxes.iter().any(|h| h.contains(x,y)
+                                && matches!(h.action, ClickAction::Workspace(_)));
+                            if over_map && !drawer.menu_open
+                                && !drawer.info_modal_open && self.domain.mango.drag.is_none()
+                            {
+                                let map = &self.domain.mango;
+                                if self.runtime.wl.shift_down {
+                                    let row: Vec<_> = map.windows.iter()
+                                        .filter(|v| v.workspace == map.active_tag).collect();
+                                    if let Some(i) = row.iter().position(|v| v.is_focused)
+                                        && let Some(next) = i.checked_add_signed(delta.signum() as isize)
+                                        && let Some(win) = row.get(next)
+                                    {
+                                        self.dispatch(AppCommand::Click(ClickAction::MapFocus(win.id)));
+                                    }
+                                } else {
+                                    let tag = (map.active_tag as i32 + delta.signum()).clamp(1,9);
+                                    self.dispatch(AppCommand::Click(ClickAction::Workspace(tag as usize)));
+                                }
+                            }
+                            continue;
+                        }
+                        if self.domain.drawer.active_tab == TabId::Ai
+                            && self.domain.ai.selector == Some(crate::state::ai_state::AiSelector::Skills)
+                            && !self.domain.drawer.menu_open
+                            && !self.domain.drawer.info_modal_open
+                        {
+                            self.dispatch(AppCommand::Click(ClickAction::AiSkillsPage(delta.signum() as isize)));
+                            continue;
+                        }
+                        if self.domain.drawer.surface_mode == SurfaceMode::Drawer
+                            && self.domain.route_editor_wheel(x, y, delta, self.runtime.wl.ime_preedit.len())
+                        {
+                            continue;
+                        }
                         if self.is_term_cli_active() {
+                            if self.domain.kbd.term_viewport.cell_from_px(x*s,y*s).is_none() {
+                                continue;
+                            }
                             let snap = &self.domain.kbd.term_snapshot;
                             if snap.mouse_reporting {
                                 let (px, py) = (event.position.0 as f32, event.position.1 as f32);
@@ -1967,9 +1704,10 @@ impl PointerHandler for AppState {
                         }
                     }
                 }
-                PointerEventKind::Press { button: 272, .. } => {
+                PointerEventKind::Press { button: 272, time, .. } => {
                     if self.domain.drawer.surface_mode == SurfaceMode::Drawer
                         && !self.domain.drawer.drawer_focused
+                        && !self.domain.drawer.compact
                     {
                         self.set_drawer_focus(true);
                     }
@@ -1983,11 +1721,23 @@ impl PointerHandler for AppState {
                         .rev()
                         .find(|hb| hb.contains(px, py))
                         .map(|hb| hb.action);
+                    if self.domain.drawer.in_sidebar(px)
+                        && !self.domain.drawer.info_modal_open && !self.domain.drawer.menu_open
+                    {
+                        match has_hitbox {
+                            Some(ClickAction::MapFocus(id)) => {
+                                self.domain.mango.drag = Some((id,px,py));
+                                self.domain.drawer.dirty = true;
+                            }
+                            Some(action) => self.dispatch(AppCommand::Click(action)),
+                            None => {}
+                        }
+                        continue;
+                    }
                     if has_hitbox.is_none()
                         && (self.domain.drawer.menu_open
                             || self.domain.drawer.info_modal_open
-                            || self.domain.drawer.settings_modal_open
-                            || self.domain.ai.model_menu_open
+                            || self.domain.ai.selector.is_some()
                             || self.domain.ai.effort_menu_open)
                     {
                         self.dispatch(AppCommand::DismissOverlays);
@@ -1996,7 +1746,6 @@ impl PointerHandler for AppState {
                     if has_hitbox.is_none()
                         && !self.domain.drawer.menu_open
                         && !self.domain.drawer.info_modal_open
-                        && !self.domain.drawer.settings_modal_open
                         && self.domain.drawer.active_tab == TabId::Apps
                         && let Some([sx, sy, sw, sh]) = self.domain.apps.scrollbar_rect
                         && px * s >= sx
@@ -2012,15 +1761,29 @@ impl PointerHandler for AppState {
                     if has_hitbox.is_none()
                         && !self.domain.drawer.menu_open
                         && !self.domain.drawer.info_modal_open
-                        && !self.domain.drawer.settings_modal_open
                         && self.is_term_cli_active()
                         && self.domain.kbd.term_viewport.contains_px(px * s, py * s)
-                        && let Some(cell) = self.domain.kbd.term_viewport.cell_from_px(px * s, py * s)
+                        && let Some(cell) =
+                            self.domain.kbd.term_viewport.cell_from_px(px * s, py * s)
                     {
-                        if self.domain.kbd.term_snapshot.mouse_reporting && !self.runtime.wl.shift_down {
+                        // A TUI with motion tracking owns the entire gesture, including
+                        // double clicks. Only it knows the bounds of its text panes.
+                        if self.domain.kbd.term_snapshot.mouse_drag && !self.runtime.wl.shift_down {
+                            self.domain.kbd.clear_term_selection();
+                            self.domain.kbd.term_app_drag = Some(cell);
                             self.runtime.term_pty.send_mouse_sgr(0, cell.1, cell.0, true);
-                            self.refresh_term_snapshot();
+                        } else if self.domain.kbd.begin_term_press(cell, time)
+                            && let Some(bounds) = self.runtime.term_pty.word_bounds(cell)
+                        {
+                            self.domain.kbd.select_term_word(bounds);
+                        } else if self.domain.kbd.term_snapshot.mouse_reporting
+                            && !self.runtime.wl.shift_down
+                        {
+                            // Delay the app click until release. If the pointer moves,
+                            // treat the gesture as terminal text selection instead.
+                            self.domain.kbd.term_mouse_pending = Some((cell, (px, py)));
                         } else {
+                            self.domain.kbd.term_mouse_pending = None;
                             self.domain.kbd.term_sel = Some((cell, cell));
                             self.domain.kbd.term_selecting = true;
                         }
@@ -2030,7 +1793,6 @@ impl PointerHandler for AppState {
                     if has_hitbox.is_none()
                         && !self.domain.drawer.menu_open
                         && !self.domain.drawer.info_modal_open
-                        && !self.domain.drawer.settings_modal_open
                         && let Some((bx, by, bw, bh, bfs)) = self.domain.drawer.active_input_box
                         && px * s >= bx - 6.0 * s
                         && px * s <= bx + bw + 6.0 * s
@@ -2076,7 +1838,6 @@ impl PointerHandler for AppState {
                     if has_hitbox.is_none()
                         && !self.domain.drawer.menu_open
                         && !self.domain.drawer.info_modal_open
-                        && !self.domain.drawer.settings_modal_open
                         && let Some(obox) = self
                             .domain
                             .drawer
@@ -2129,6 +1890,9 @@ impl PointerHandler for AppState {
                     }
                 }
                 PointerEventKind::Press { button: 273, .. } => {
+                    if self.domain.drawer.in_sidebar(event.position.0 as f32) {
+                        continue;
+                    }
                     // Windows PowerShell / Terminal style right-click: copy if selected, else paste
                     if self.is_term_cli_active() {
                         let (px, py) = (event.position.0 as f32, event.position.1 as f32);
@@ -2142,7 +1906,7 @@ impl PointerHandler for AppState {
                                 if !text.is_empty() {
                                     copy_to_clipboard(&text);
                                     self.domain.kbd.clear_term_selection();
-                                    self.dispatch(AppCommand::Toast("복사됨".to_string()));
+                                    self.dispatch(AppCommand::Toast(self.domain.theme.ui_config.language.pick("복사됨", "Copied").to_string()));
                                     self.domain.drawer.dirty = true;
                                 }
                             } else {
@@ -2155,17 +1919,52 @@ impl PointerHandler for AppState {
                     }
                 }
                 PointerEventKind::Release { button: 272, .. } => {
-                    if self.is_term_cli_active()
-                        && self.domain.kbd.term_snapshot.mouse_reporting
-                        && !self.domain.kbd.term_selecting
-                    {
-                        let (px, py) = (event.position.0 as f32, event.position.1 as f32);
-                        let s = self.domain.drawer.scale.max(1) as f32;
-                        if let Some((row, col)) = self.domain.kbd.term_viewport.cell_from_px(px * s, py * s) {
-                            self.runtime.term_pty.send_mouse_sgr(0, col, row, false);
-                            self.refresh_term_snapshot();
-                            self.domain.drawer.dirty = true;
+                    if let Some((id,sx,sy)) = self.domain.mango.drag.take() {
+                        let (x,y) = (event.position.0 as f32,event.position.1 as f32);
+                        self.domain.drawer.dirty = true;
+                        let action = self.domain.drawer.hitboxes.iter().rev()
+                            .find(|hb| hb.contains(x,y)).map(|hb|hb.action);
+                        if (x-sx).hypot(y-sy) < 4.0 {
+                            if action == Some(ClickAction::MapFocus(id)) {
+                                self.dispatch(AppCommand::Click(ClickAction::MapFocus(id)));
+                            }
+                        } else {
+                            let target = match action {
+                                Some(ClickAction::Workspace(tag)) => Some((tag,"end".to_string())),
+                                Some(ClickAction::MapFocus(other)) if other != id => self.domain.mango.windows.iter()
+                                    .find(|win|win.id==other).map(|win|(win.workspace,other.to_string())),
+                                _ => None,
+                            };
+                            if let Some((tag,anchor)) = target {
+                                self.domain.mango.move_failed = crate::mango_ipc::send_comp_ipc(
+                                    &format!("map-drop {id} {tag} {anchor}")).as_deref()!=Some("ok");
+                            }
                         }
+                        continue;
+                    }
+                    if let Some(last) = self.domain.kbd.term_app_drag.take()
+                        && self.is_term_cli_active()
+                    {
+                        let s = self.domain.drawer.scale.max(1) as f32;
+                        let (x, y) = event.position;
+                        let cell = self.domain.kbd.term_viewport
+                            .cell_from_px(x as f32 * s, y as f32 * s)
+                            .unwrap_or(last);
+                        self.runtime.term_pty.send_mouse_sgr(0, cell.1, cell.0, false);
+                        self.refresh_term_snapshot();
+                        self.domain.drawer.dirty = true;
+                    }
+                    if self.is_term_cli_active()
+                        && let Some((cell, _)) = self.domain.kbd.term_mouse_pending.take()
+                    {
+                        self.runtime
+                            .term_pty
+                            .send_mouse_sgr(0, cell.1, cell.0, true);
+                        self.runtime
+                            .term_pty
+                            .send_mouse_sgr(0, cell.1, cell.0, false);
+                        self.refresh_term_snapshot();
+                        self.domain.drawer.dirty = true;
                     }
                     if self.domain.kbd.term_selecting {
                         self.domain.kbd.term_selecting = false;

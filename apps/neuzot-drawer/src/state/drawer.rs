@@ -12,7 +12,6 @@ pub enum SurfaceMode {
     None,
     Drawer,
     Cheatsheet,
-    ControlCenter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -138,8 +137,8 @@ pub struct DrawerWindowState {
     pub anim_ai_scroll_px: f32,
     pub anim_hist_page: f32,
     pub anim_app_sel_vis: f32,
-    pub anim_menu_t: f32,
-    pub anim_cmd_palette_t: f32,
+    anim_menu_t: f32,
+    anim_menu_owner: Option<ClickAction>,
     pub anim_copy_t: f32,
     pub anim_apps_view_t: f32,
     pub anim_clock: f32,
@@ -159,12 +158,28 @@ pub struct DrawerWindowState {
     pub hitboxes: Vec<HitBox>,
 
     // Menus & modals
+    pub output_width: Option<u32>,
+    pub compact: bool,
+    pub sidebar_open: bool,
     pub menu_open: bool,
     pub info_modal_open: bool,
-    pub settings_modal_open: bool,
     pub settings_word_input: String,
     pub settings_word_editing: Option<usize>,
     pub settings_word_focused: bool,
+}
+
+pub struct AnimationInput {
+    pub ai_scroll: usize,
+    pub output_font_size: f32,
+    pub hist_page: usize,
+    pub app_sel_vis: usize,
+    pub ai_generating: bool,
+    pub ai_stream_fading: bool,
+    pub ai_empty_hero: bool,
+    pub ai_hero_loop: bool,
+    pub translate_running: bool,
+    pub menu_trigger: Option<ClickAction>,
+    pub apps_is_grid: bool,
 }
 
 impl DrawerWindowState {
@@ -196,7 +211,7 @@ impl DrawerWindowState {
             anim_hist_page: 0.0,
             anim_app_sel_vis: 0.0,
             anim_menu_t: 0.0,
-            anim_cmd_palette_t: 0.0,
+            anim_menu_owner: None,
             anim_copy_t: 0.0,
             anim_apps_view_t: 0.0,
             anim_clock: 0.0,
@@ -212,13 +227,49 @@ impl DrawerWindowState {
             output_selecting: false,
             submit_armed: false,
             hitboxes: Vec::new(),
+            output_width: None,
+            compact: false,
+            sidebar_open: false,
             menu_open: false,
             info_modal_open: false,
-            settings_modal_open: false,
             settings_word_input: String::new(),
             settings_word_editing: None,
             settings_word_focused: false,
         }
+    }
+
+    pub fn enter_compact(&mut self) {
+        self.compact = true;
+        self.sidebar_open = true;
+        self.drawer_focused = false;
+        self.active_input_box = None;
+        self.hitboxes.clear();
+        self.disarm_submit();
+    }
+
+    pub fn expanded_width(&self) -> u32 {
+        let preset = self.effective_width();
+        // Keep room for a client when a wide preset follows a smaller output.
+        self.output_width.map_or(preset, |w| preset.min(w.saturating_sub(320).max(w / 2)))
+    }
+
+    pub fn dock_width(&self) -> u32 {
+        if self.compact {
+            neuzot_ui::shell::ShellLayout::sidebar_width(self.expanded_width(), true)
+        } else {
+            self.expanded_width()
+        }
+    }
+
+    pub fn sidebar_width(&self) -> u32 {
+        if self.compact {
+            return self.width;
+        }
+        neuzot_ui::shell::ShellLayout::sidebar_width(self.width, self.sidebar_open)
+    }
+
+    pub fn in_sidebar(&self, x: f32) -> bool {
+        (0.0..self.sidebar_width() as f32).contains(&x)
     }
 
     pub fn effective_width(&self) -> u32 {
@@ -279,32 +330,58 @@ impl DrawerWindowState {
         self.dirty = true;
     }
 
+    pub fn menu_progress(&self, trigger: ClickAction) -> f32 {
+        if self.anim_menu_owner == Some(trigger) { self.anim_menu_t } else { 0.0 }
+    }
+
+    fn step_menu(&mut self, trigger: Option<ClickAction>, dt: f32) -> bool {
+        const DURATION: f32 = 0.140;
+        let previous = self.anim_menu_t;
+        if trigger.is_some() && trigger != self.anim_menu_owner {
+            self.anim_menu_owner = trigger;
+            self.anim_menu_t = 0.0;
+        }
+        let direction = if trigger.is_some() { 1.0 } else { -1.0 };
+        self.anim_menu_t = (self.anim_menu_t + direction * dt / DURATION).clamp(0.0, 1.0);
+        if self.anim_menu_t == 0.0 {
+            self.anim_menu_owner = None;
+        }
+        previous != self.anim_menu_t || (self.anim_menu_t > 0.0 && self.anim_menu_t < 1.0)
+    }
+
     pub fn step_animations(
         &mut self,
-        ai_scroll: usize,
-        output_font_size: f32,
-        hist_page: usize,
-        app_sel_vis: usize,
-        ai_generating: bool,
-        ai_stream_fading: bool,
-        ai_empty_hero: bool,
-        ai_hero_loop: bool,
-        translate_running: bool,
-        ai_cmd_palette_open: bool,
-        apps_is_grid: bool,
+        crate::state::drawer::AnimationInput {
+            ai_scroll,
+            output_font_size,
+            hist_page,
+            app_sel_vis,
+            ai_generating,
+            ai_stream_fading,
+            ai_empty_hero,
+            ai_hero_loop,
+            translate_running,
+            menu_trigger,
+            apps_is_grid,
+        }: crate::state::drawer::AnimationInput,
     ) -> bool {
         let now = Instant::now();
         let dt = (now - self.anim_last_tick).as_secs_f32().clamp(0.001, 0.05);
         self.anim_last_tick = now;
 
         let target_tab = self.active_tab.index() as f32;
-        let target_hover = if self.hovered_action.is_some() { 1.0 } else { 0.0 };
+        let target_hover = if self.hovered_action.is_some() {
+            1.0
+        } else {
+            0.0
+        };
         let target_focus = if self.drawer_focused { 1.0 } else { 0.0 };
         let target_hist = hist_page as f32;
         let target_app_sel = app_sel_vis as f32;
 
-        let hover_alpha = 1.0 - (-24.0 * dt).exp();
-        let focus_alpha = 1.0 - (-18.0 * dt).exp();
+        use neuzot_ui::motion::ShellTransition;
+        let hover_alpha = ShellTransition::Hover.alpha(dt);
+        let focus_alpha = ShellTransition::Focus.alpha(dt);
         let scroll_alpha = 1.0 - (-22.0 * dt).exp();
 
         let mut animating = false;
@@ -339,26 +416,8 @@ impl DrawerWindowState {
             self.anim_app_sel_vis = target_app_sel;
         }
 
-        // 3.5. Animated Dropdown smooth expand / collapse (Emerald UI / 21st.dev)
-        let target_menu = if self.menu_open { 1.0 } else { 0.0 };
-        let menu_alpha = 1.0 - (-22.0 * dt).exp();
-        let menu_diff = target_menu - self.anim_menu_t;
-        if menu_diff.abs() > 0.003 {
-            self.anim_menu_t += menu_diff * menu_alpha;
-            animating = true;
-        } else {
-            self.anim_menu_t = target_menu;
-        }
-
-        // 3.6. Animated AI Chat command palette smooth expand / collapse
-        let target_cmd = if ai_cmd_palette_open { 1.0 } else { 0.0 };
-        let cmd_diff = target_cmd - self.anim_cmd_palette_t;
-        if cmd_diff.abs() > 0.003 {
-            self.anim_cmd_palette_t += cmd_diff * menu_alpha;
-            animating = true;
-        } else {
-            self.anim_cmd_palette_t = target_cmd;
-        }
+        let trigger = if self.menu_open { Some(ClickAction::ToggleMenu) } else { menu_trigger };
+        animating |= self.step_menu(trigger, dt);
 
         // 3.7. Animated Copy Icon spring morph (copy icon <-> green check circle)
         let target_copy = if self.copied_feedback_until.is_some_and(|u| now < u) {
@@ -393,11 +452,11 @@ impl DrawerWindowState {
         } else {
             self.anim_ai_gen_started = None;
         }
-        let hero_elapsed = now.duration_since(self.anim_hero_scramble_epoch).as_secs_f32();
-        let hero_scrambling = self.active_tab == TabId::Ai
-            && ai_empty_hero
-            && hero_elapsed >= 1.5
-            && {
+        let hero_elapsed = now
+            .duration_since(self.anim_hero_scramble_epoch)
+            .as_secs_f32();
+        let hero_scrambling =
+            self.active_tab == TabId::Ai && ai_empty_hero && hero_elapsed >= 1.5 && {
                 let active_t = hero_elapsed - 1.5;
                 if ai_hero_loop {
                     (active_t % 5.0) < 1.05
@@ -405,10 +464,11 @@ impl DrawerWindowState {
                     active_t < 1.05
                 }
             };
-        let tab_active_clock = (self.active_tab == TabId::Ai && (ai_generating || ai_stream_fading))
+        let tab_active_clock = (self.active_tab == TabId::Ai
+            && (ai_generating || ai_stream_fading))
             || (self.active_tab == TabId::Translate && translate_running)
             || hero_scrambling;
-        if tab_active_clock {
+        if !self.compact && tab_active_clock {
             self.anim_clock = (self.anim_clock + dt) % 3600.0;
             animating = true;
         }
@@ -501,6 +561,35 @@ mod tests {
     }
 
     #[test]
+    fn switching_menus_restarts_the_transition_and_stops_at_140_ms() {
+        let mut drawer = DrawerWindowState::new(14.0, 440, 0);
+        let first = ClickAction::ToggleMenu;
+        let second = ClickAction::AiToggleEffortMenu;
+        assert!(drawer.step_menu(Some(first), 0.140));
+        assert_eq!(drawer.menu_progress(first), 1.0);
+        assert!(drawer.step_menu(Some(second), 0.070));
+        assert_eq!(drawer.menu_progress(first), 0.0);
+        assert_eq!(drawer.menu_progress(second), 0.5);
+        assert!(drawer.step_menu(Some(second), 0.070));
+        assert_eq!(drawer.menu_progress(second), 1.0);
+        assert!(!drawer.step_menu(Some(second), 0.016));
+        assert!(drawer.step_menu(None, 0.140));
+        assert!(!drawer.step_menu(None, 0.016));
+    }
+
+    #[test]
+    fn startup_compact_follows_output_without_overwriting_preset() {
+        let mut d = DrawerWindowState::new(20., 440, 2);
+        d.enter_compact();
+        assert!(d.sidebar_open && !d.drawer_focused);
+        assert_eq!(d.dock_width(), 360);
+        d.output_width = Some(1280);
+        assert_eq!((d.dock_width(), d.expanded_width()), (290, 960));
+        d.output_width = Some(5120);
+        assert_eq!((d.dock_width(), d.expanded_width()), (360, 1400));
+    }
+
+    #[test]
     fn width_presets_and_ipc_state_contract() {
         let mut d = DrawerWindowState::new(20.0, 520, 0);
         assert_eq!(d.effective_width(), 520);
@@ -527,16 +616,29 @@ mod tests {
         let mut active_frames = 0;
         for _ in 0..80 {
             d.anim_last_tick = Instant::now() - std::time::Duration::from_millis(16);
-            let still_anim = d.step_animations(
-                0, 14.0, 0, 0, false, false, false, false, false, false, false,
-            );
+            let still_anim = d.step_animations(crate::state::drawer::AnimationInput {
+                ai_scroll: 0,
+                output_font_size: 14.0,
+                hist_page: 0,
+                app_sel_vis: 0,
+                ai_generating: false,
+                ai_stream_fading: false,
+                ai_empty_hero: false,
+                ai_hero_loop: false,
+                translate_running: false,
+                menu_trigger: None,
+                apps_is_grid: false,
+            });
             if still_anim {
                 active_frames += 1;
             } else {
                 break;
             }
         }
-        assert!(active_frames > 0 && active_frames < 40, "expected crisp spring settle, got {active_frames} frames");
+        assert!(
+            active_frames > 0 && active_frames < 40,
+            "expected crisp spring settle, got {active_frames} frames"
+        );
         assert!((d.anim_tab_pos - TabId::Translate.index() as f32).abs() < 0.005);
         assert_eq!(d.anim_tab_vel, 0.0);
     }

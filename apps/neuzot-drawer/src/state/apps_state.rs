@@ -47,6 +47,38 @@ pub struct AppsState {
     pub cached_icon_theme: String,
 }
 
+/// Prefer the desktop ID. A shared executable or window class alone may
+/// describe several launchers, so only accept an unambiguous alias.
+pub(crate) fn window_app<'a>(apps: &'a [AppEntry], id: &str) -> Option<&'a AppEntry> {
+    let id = id.trim().strip_suffix(".desktop").unwrap_or(id.trim());
+    if id.is_empty() { return None; }
+    if let Some(app) = apps.iter().find(|app| app.id.eq_ignore_ascii_case(id)) {
+        return Some(app);
+    }
+    let mut classes = apps.iter().filter(|app| app.startup_wm_class.eq_ignore_ascii_case(id));
+    if let Some(app) = classes.next() {
+        return classes.next().is_none().then_some(app);
+    }
+    let mut aliases = apps.iter().filter(|app| {
+        [&app.exec_bin, &app.name, &app.local_name, &app.icon]
+            .iter().any(|alias| alias.eq_ignore_ascii_case(id))
+    });
+    let app = aliases.next()?;
+    aliases.next().is_none().then_some(app)
+}
+
+pub(crate) fn cached_icon(
+    cache: &mut HashMap<String, Option<PathBuf>>,
+    icon: &str,
+    theme: &str,
+) -> Option<PathBuf> {
+    if icon.is_empty() { return None; }
+    if let Some(path) = cache.get(icon) { return path.clone(); }
+    let path = crate::apps::resolve_icon_path(icon, theme);
+    cache.insert(icon.to_owned(), path.clone());
+    path
+}
+
 impl AppsState {
     pub fn new(all_apps: Vec<AppEntry>) -> Self {
         Self {
@@ -587,6 +619,7 @@ mod tests {
             comment: comment.into(),
             keywords: keywords.into(),
             icon: String::new(),
+            startup_wm_class: String::new(),
         }
     }
 

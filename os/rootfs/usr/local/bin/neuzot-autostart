@@ -12,11 +12,6 @@ ENV_VARS=(
 dbus-update-activation-environment --systemd "${ENV_VARS[@]}" 2>/dev/null || true
 systemctl --user import-environment "${ENV_VARS[@]}" 2>/dev/null || true
 
-# Clean obsidian backdrop for frosted Liquid Glass contrast
-if command -v swaybg &>/dev/null; then
-    swaybg -c '#10131a' &
-fi
-
 # Start all Neuzot 0S user daemons (shell, store, portal, polkit, notify, tray)
 systemctl --user start --no-block neuzot-session.target
 

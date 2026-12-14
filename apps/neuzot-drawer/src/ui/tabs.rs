@@ -3,6 +3,7 @@ use crate::state::{DomainState, TabId};
 use crate::ui::{self, ButtonStyle, ClickAction, HitBox, TextMeasurer, UiFrame};
 
 pub(crate) struct TabDrawCtx<'a> {
+    pub metrics: neuzot_ui::shell::ShellMetrics,
     pub s: f32,
     pub ui: f32,
     pub panel_w: f32,
@@ -38,7 +39,22 @@ pub(crate) fn draw_tab_body(domain: &mut DomainState, mut ctx: TabDrawCtx<'_>) {
     }
 }
 
+/// Keep all five shell slots selectable, including while searching. Reserve the
+/// second row for shell state and commands, independent of the selected session.
+fn session_widths(avail_w: f32, s: f32, ui: f32, count: usize) -> (f32, f32, f32) {
+    let gap = 4.0 * s;
+    let plus = if count < 5 { 28.0 * s * ui } else { 0.0 };
+    let slot = ((avail_w - plus) / count.max(1) as f32 - gap).clamp(0.0, 108.0 * s * ui);
+    let close = if count > 1 {
+        (20.0 * s * ui).min(slot * 0.45)
+    } else {
+        0.0
+    };
+    (slot - close, close, plus)
+}
+
 fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
+    let lang = domain.theme.ui_config.language;
     let s = ctx.s;
     let ui = ctx.ui;
     let avail_w = ctx.avail_w;
@@ -56,68 +72,57 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     let mut ui_frame = UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action)
         .with_hover_t(domain.drawer.anim_hover_t);
 
-    // ── Term 탭 (CLI 전용): Raycast-style minimal top strip ──
     {
-        let is_light_top = domain.theme.theme.is_light > 0.5;
-        let top_hairline = if is_light_top {
-            [0.0, 0.0, 0.0, 0.08]
-        } else {
-            [1.0, 1.0, 1.0, 0.08]
-        };
-        let ind_col = [
-            domain.theme.theme.accent[0],
-            domain.theme.theme.accent[1],
-            domain.theme.theme.accent[2],
-            0.95,
-        ];
+        let top_hairline =
+            neuzot_ui::GlassPalette::for_mode(domain.theme.theme.is_light > 0.5).divider;
+        let ind_col = domain.theme.theme.accent;
         let sess_bar_y = body_y;
-        let sess_bar_h = 28.0 * s * ui;
-        let top_div_y = sess_bar_y + sess_bar_h + 3.0 * s;
-        let restart_w = 58.0 * s * ui;
-        let find_w = 44.0 * s * ui;
-        let right_reserved = restart_w + find_w + 18.0 * s;
-
-        let sessions = domain.kbd.term_snapshot.sessions.clone();
+        let sess_bar_h = ctx.metrics.button;
+        let actions_y = sess_bar_y + sess_bar_h + ctx.metrics.gap;
+        let top_div_y = actions_y + sess_bar_h + 3.0 * s;
+        let restart_w = 56.0 * s * ui;
+        let find_w = 42.0 * s * ui;
+        let sessions = &domain.kbd.term_snapshot.sessions;
         let active_sess = domain.kbd.term_snapshot.active_session;
+        let (pill_w, close_w, plus_w) = session_widths(avail_w, s, ui, sessions.len());
+        let total_w = pill_w + close_w;
         let mut sx = body_x;
         for (idx, (title, alive)) in sessions.iter().enumerate() {
             let is_act = idx == active_sess;
-            let pill_w = 56.0 * s * ui;
-            let close_w = if sessions.len() > 1 { 18.0 * s * ui } else { 0.0 };
-            let total_w = pill_w + close_w;
-            if sx + total_w > body_x + avail_w - right_reserved {
-                break;
-            }
-            let label = if *alive {
+            let label = if pill_w < 48.0 * s * ui
+                || title.chars().count() as f32 * 11.0 * s * ui > pill_w
+            {
+                format!("{}{}", idx + 1, if *alive { "" } else { "×" })
+            } else if *alive {
                 title.clone()
             } else {
                 format!("{title}·")
             };
             ui_frame.button_styled(
                 ButtonStyle::Ghost,
-                sx,
-                sess_bar_y,
-                pill_w,
-                sess_bar_h,
-                6.0 * s,
+                [sx, sess_bar_y, pill_w, sess_bar_h, 6.0 * s],
                 &label,
-                11.0 * s * ui,
-                if is_act {
-                    domain.theme.theme.text_accent
-                } else {
-                    domain.theme.theme.text_secondary
+                (
+                    11.0 * s * ui,
+                    if is_act {
+                        domain.theme.theme.text_accent
+                    } else {
+                        domain.theme.theme.text_secondary
+                    },
+                ),
+                crate::ui::ButtonFlags {
+                    active: is_act,
+                    force_hover: false,
+                    bold: is_act,
                 },
-                is_act,
-                false,
-                is_act,
                 ClickAction::TermSelectSession(idx),
             );
             if is_act {
-                let ind_inset = 8.0 * s;
-                let ind_h = (2.0 * s).max(2.0);
+                let ind_inset = (8.0 * s).min(total_w * 0.2);
+                let ind_h = ctx.metrics.focus_line;
                 ui_frame.surface(
                     sx + ind_inset,
-                    top_div_y - ind_h + 1.0 * s,
+                    sess_bar_y + sess_bar_h + s,
                     (total_w - ind_inset * 2.0).max(14.0 * s),
                     ind_h,
                     ind_h * 0.5,
@@ -153,75 +158,93 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             sx += total_w + 4.0 * s;
         }
         // '+' new session button (up to 5 sessions)
-        if sessions.len() < 5 {
-            let plus_w = 24.0 * s * ui;
+        if plus_w > 0.0 {
             ui_frame.button_styled(
                 ButtonStyle::Ghost,
-                sx,
-                sess_bar_y,
-                plus_w,
-                sess_bar_h,
-                6.0 * s,
+                [sx, sess_bar_y, plus_w, sess_bar_h, 6.0 * s],
                 "+",
-                12.0 * s * ui,
-                domain.theme.theme.text_secondary,
-                false,
-                false,
-                false,
+                (12.0 * s * ui, domain.theme.theme.text_secondary),
+                crate::ui::ButtonFlags {
+                    active: false,
+                    force_hover: false,
+                    bold: false,
+                },
                 ClickAction::TermNewSession,
             );
         }
 
         let restart_x = body_x + avail_w - restart_w;
         let find_x = restart_x - find_w - 4.0 * s;
-        if domain.kbd.term_snapshot.scrollback > 0 {
-            let sb_text = format!("↑{}", domain.kbd.term_snapshot.scrollback);
+        let terminal_focus = focused && !domain.kbd.term_search_open;
+        if let Some((title, alive)) = sessions.get(active_sess) {
+            let status = if !alive {
+                lang.pick("종료", "Exited")
+            } else if !focused {
+                lang.pick("입력 대기", "Ready")
+            } else if domain.kbd.term_search_open {
+                lang.pick("검색 중", "Finding")
+            } else {
+                lang.pick("입력 중", "Typing")
+            };
+            let status_w = (find_x - body_x - 8.0 * s).max(0.0);
+            let status_fs = ctx.metrics.caption;
+            let scrollback = domain.kbd.term_snapshot.scrollback;
+            let suffix = if scrollback > 0 {
+                format!("   ↑{scrollback}")
+            } else {
+                String::new()
+            };
+            let mut label = format!("{title} · {status}{suffix}");
+            if label.chars().count() as f32 * status_fs > status_w {
+                label = format!("#{} · {status}", active_sess + 1);
+            }
             ui_frame.texts.push(TextItem {
                 spans: Vec::new(),
-                text: sb_text,
-                left: find_x - 48.0 * s,
-                top: sess_bar_y + (sess_bar_h - 11.0 * s * ui * 1.25) * 0.5,
-                width: 44.0 * s,
+                text: label,
+                left: body_x + 4.0 * s,
+                top: actions_y + (sess_bar_h - status_fs * 1.25) * 0.5,
+                width: status_w,
                 height: sess_bar_h,
-                font_size: 11.0 * s * ui,
-                color: domain.theme.theme.text_primary,
-                bold: true,
-                align: TextAlign::Center,
+                font_size: status_fs,
+                color: if terminal_focus && *alive {
+                    domain.theme.theme.text_primary
+                } else {
+                    domain.theme.theme.text_secondary
+                },
+                bold: terminal_focus,
+                align: TextAlign::Left,
                 clip_y: None,
             });
         }
         ui_frame.button_styled(
             ButtonStyle::Ghost,
-            find_x,
-            sess_bar_y,
-            find_w,
-            sess_bar_h,
-            6.0 * s,
-            "Find",
-            11.0 * s * ui,
-            if domain.kbd.term_search_open {
-                domain.theme.theme.text_accent
-            } else {
-                domain.theme.theme.text_secondary
+            [find_x, actions_y, find_w, sess_bar_h, 6.0 * s],
+            lang.pick("검색", "Find"),
+            (
+                11.0 * s * ui,
+                if domain.kbd.term_search_open {
+                    domain.theme.theme.text_accent
+                } else {
+                    domain.theme.theme.text_secondary
+                },
+            ),
+            crate::ui::ButtonFlags {
+                active: domain.kbd.term_search_open,
+                force_hover: false,
+                bold: domain.kbd.term_search_open,
             },
-            domain.kbd.term_search_open,
-            false,
-            domain.kbd.term_search_open,
             ClickAction::TermToggleSearch,
         );
         ui_frame.button_styled(
             ButtonStyle::Ghost,
-            restart_x,
-            sess_bar_y,
-            restart_w,
-            sess_bar_h,
-            6.0 * s,
-            "Restart",
-            11.0 * s * ui,
-            domain.theme.theme.text_secondary,
-            false,
-            false,
-            false,
+            [restart_x, actions_y, restart_w, sess_bar_h, 6.0 * s],
+            lang.pick("재시작", "Restart"),
+            (11.0 * s * ui, domain.theme.theme.text_secondary),
+            crate::ui::ButtonFlags {
+                active: false,
+                force_hover: false,
+                bold: false,
+            },
             ClickAction::TermRestart,
         );
 
@@ -244,7 +267,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             0.0
         };
         if domain.kbd.term_search_open {
-            let sby = sess_bar_y + sess_bar_h + 5.0 * s;
+            let sby = actions_y + sess_bar_h + 5.0 * s;
             ui_frame.surface(
                 body_x,
                 sby,
@@ -252,13 +275,13 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 search_bar_h,
                 6.0 * s,
                 1.0 * s,
-                [0.06, 0.07, 0.06, 0.94],
-                [0.53, 0.59, 0.52, 0.55],
+                domain.theme.theme.bg_elevated,
+                if focused { ind_col } else { top_hairline },
                 0.0,
                 0.0,
             );
             let match_info = if domain.kbd.term_search_query.is_empty() {
-                "Ctrl+Shift+F · 검색어 입력".to_string()
+                String::new()
             } else if domain.kbd.term_search_matches.is_empty() {
                 "0/0".to_string()
             } else {
@@ -269,12 +292,12 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 )
             };
             let q_display = if domain.kbd.term_search_query.is_empty() {
-                if cursor_vis {
-                    "|  Search terminal...".to_string()
+                if focused && cursor_vis {
+                    lang.pick("|  터미널 검색", "|  Find in terminal").to_string()
                 } else {
-                    "   Search terminal...".to_string()
+                    lang.pick("   터미널 검색", "   Find in terminal").to_string()
                 }
-            } else if cursor_vis {
+            } else if focused && cursor_vis {
                 format!("{}|", domain.kbd.term_search_query)
             } else {
                 domain.kbd.term_search_query.clone()
@@ -288,9 +311,9 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 height: search_bar_h,
                 font_size: 11.5 * s * ui,
                 color: if domain.kbd.term_search_query.is_empty() {
-                    glyphon::Color::rgb(140, 165, 200)
+                    domain.theme.theme.text_secondary
                 } else {
-                    glyphon::Color::rgb(250, 252, 255)
+                    domain.theme.theme.text_primary
                 },
                 bold: false,
                 align: TextAlign::Left,
@@ -304,7 +327,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 width: 96.0 * s,
                 height: search_bar_h,
                 font_size: 10.5 * s * ui,
-                color: glyphon::Color::rgb(249, 241, 165),
+                color: domain.theme.theme.text_accent,
                 bold: false,
                 align: TextAlign::Center,
                 clip_y: None,
@@ -317,7 +340,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 width: 20.0 * s,
                 height: search_bar_h,
                 font_size: 12.0 * s * ui,
-                color: glyphon::Color::rgb(190, 210, 240),
+                color: domain.theme.theme.text_secondary,
                 bold: false,
                 align: TextAlign::Center,
                 clip_y: None,
@@ -331,7 +354,13 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             );
         }
 
-        let term_y = top_div_y + 8.0 * s + if search_bar_h > 0.0 { search_bar_h + 5.0 * s } else { 0.0 };
+        let term_y = top_div_y
+            + 8.0 * s
+            + if search_bar_h > 0.0 {
+                search_bar_h + 5.0 * s
+            } else {
+                0.0
+            };
         let term_h = (body_y + body_h - term_y).max(80.0 * s);
         // 5-layer exponential "Perfect Dark Shadow" + 1px subtle rim highlight
         ui_frame.perfect_dark_shadow(body_x, term_y, avail_w, term_h, ui_frame.radius_lg, 0.35);
@@ -345,7 +374,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             ui_frame.radius_lg,
             1.0 * s,
             term_bg,
-            term_border,
+            if terminal_focus { ind_col } else { term_border },
             0.0,
             0.0,
         );
@@ -416,30 +445,31 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 }
             }
             // Draw selection highlight behind text for this row
-            if let Some(((sr, sc), (er, ec))) = term_sel {
-                if r_u16 >= sr && r_u16 <= er {
-                    let c0 = if r_u16 == sr { sc } else { 0 };
-                    let c1 = if r_u16 == er {
-                        ec
-                    } else {
-                        snap.cols.saturating_sub(1)
-                    };
-                    if c1 >= c0 {
-                        let sx = inner_x + (c0 as f32) * cell_w;
-                        let sw = ((c1 - c0 + 1) as f32) * cell_w;
-                        ui_frame.surface(
-                            sx,
-                            ry,
-                            sw.min(inner_w - (sx - inner_x)).max(cell_w),
-                            line_h,
-                            2.0 * s,
-                            0.0,
-                            [0.224, 0.239, 0.208, 0.78],
-                            [0.0; 4],
-                            0.0,
-                            0.0,
-                        );
-                    }
+            if let Some(((sr, sc), (er, ec))) = term_sel
+                && r_u16 >= sr
+                && r_u16 <= er
+            {
+                let c0 = if r_u16 == sr { sc } else { 0 };
+                let c1 = if r_u16 == er {
+                    ec
+                } else {
+                    snap.cols.saturating_sub(1)
+                };
+                if c1 >= c0 {
+                    let sx = inner_x + (c0 as f32) * cell_w;
+                    let sw = ((c1 - c0 + 1) as f32) * cell_w;
+                    ui_frame.surface(
+                        sx,
+                        ry,
+                        sw.min(inner_w - (sx - inner_x)).max(cell_w),
+                        line_h,
+                        2.0 * s,
+                        0.0,
+                        [0.224, 0.239, 0.208, 0.78],
+                        [0.0; 4],
+                        0.0,
+                        0.0,
+                    );
                 }
             }
             if row.runs.is_empty() {
@@ -540,9 +570,9 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         // PowerShell block cursor & IME preedit overlay
         let cur_x = inner_x + (snap.cursor_col as f32) * cell_w;
         let cur_y = inner_y + (snap.cursor_row as f32) * line_h;
-        *desired_ime_rect_ref = Some([cur_x, cur_y, cell_w, line_h]);
+        *desired_ime_rect_ref = terminal_focus.then_some([cur_x, cur_y, cell_w, line_h]);
         if snap.cursor_visible && cur_y + line_h <= inner_y + inner_h + 2.0 * s {
-            if focused && !ime_preedit.is_empty() {
+            if terminal_focus && !ime_preedit.is_empty() {
                 let pre_cols: f32 = ime_preedit
                     .chars()
                     .map(|c| if c.is_ascii() { 1.0 } else { 2.0 })
@@ -579,7 +609,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                     align: TextAlign::Left,
                     clip_y: clip,
                 });
-            } else if focused && cursor_vis {
+            } else if terminal_focus && cursor_vis {
                 // Solid translucent cursor synced with kitty #eef0f2
                 ui_frame.surface(
                     cur_x,
@@ -593,7 +623,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                     0.0,
                     0.0,
                 );
-            } else if !focused {
+            } else if !terminal_focus {
                 // Unfocused hollow outline block cursor
                 ui_frame.surface(
                     cur_x,
@@ -613,7 +643,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         if !snap.alive && !snap.lines.is_empty() {
             ui_frame.texts.push(TextItem {
                 spans: Vec::new(),
-                text: "Shell exited — Restart 클릭 또는 아무 키나 누르세요".to_string(),
+                text: lang.pick("셸이 종료되었습니다. 재시작을 누르세요.", "Shell exited. Select Restart.").to_string(),
                 left: inner_x,
                 top: term_y + term_h - 22.0 * s,
                 width: inner_w,
@@ -626,8 +656,28 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             });
         }
 
-        capsules.extend(ui_frame.capsules.drain(..));
-        texts.extend(ui_frame.texts.drain(..));
-        hitboxes.extend(ui_frame.hitboxes.drain(..));
+        capsules.append(&mut ui_frame.capsules);
+        texts.append(&mut ui_frame.texts);
+        hitboxes.append(&mut ui_frame.hitboxes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_terminal_session_fits_next_to_its_close_target() {
+        for width in [276.0, 316.0, 436.0] {
+            for ui in [0.8, 1.0, 1.15] {
+                for count in 1..=5 {
+                    let (label, close, plus) = session_widths(width, 1.0, ui, count);
+                    assert!(label >= 24.0);
+                    assert_eq!(close > 0.0, count > 1);
+                    assert_eq!(plus > 0.0, count < 5);
+                    assert!((label + close + 4.0) * count as f32 + plus <= width + 0.1);
+                }
+            }
+        }
     }
 }

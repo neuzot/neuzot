@@ -3,7 +3,7 @@ use crate::renderer::{TextAlign, TextItem};
 use crate::services::qmk_service::{KbdKeymapData, PhysicalKey};
 use crate::theme::Theme;
 use crate::ui::popover::PopoverAnchor;
-use crate::ui::{ButtonStyle, ClickAction, UiFrame};
+use crate::ui::{ClickAction, UiFrame};
 
 struct ClipCtx {
     top: f32,
@@ -54,6 +54,7 @@ pub(crate) fn draw_term_tab(
     body_h: f32,
     glass_card_bg: [f32; 4],
 ) -> Option<PopoverAnchor> {
+    let lang = ui_cfg.language;
     let clip = ClipCtx {
         top: body_y,
         bottom: body_y + body_h,
@@ -97,7 +98,7 @@ pub(crate) fn draw_term_tab(
                 let dot = if k.connected { "●" } else { "○" };
                 format!("{dot} {} ▾", k.name)
             })
-            .unwrap_or_else(|| "Keyboard ▾".to_string());
+            .unwrap_or_else(|| lang.pick("키보드 ▾", "Keyboard ▾").to_string());
         let kb_drop_w =
             ((active_kb_label.chars().count() as f32 * 6.8) + 18.0).clamp(86.0, 146.0) * s * ui;
         let hdr_gap = 4.0 * s;
@@ -106,24 +107,9 @@ pub(crate) fn draw_term_tab(
 
         if clip.intersects(kbd_hdr_sy, hdr_h) {
             // 우측: 키보드 기기 드롭다운 트리거
-            ui_frame.button_styled(
-                ButtonStyle::Ghost,
-                kb_drop_x,
-                kbd_hdr_sy,
-                kb_drop_w,
-                hdr_h,
-                6.0 * s,
-                &active_kb_label,
-                10.5 * s * ui,
-                if kbd_menu_open {
-                    theme.text_accent
-                } else {
-                    theme.text_primary
-                },
-                kbd_menu_open,
-                false,
-                kbd_menu_open,
-                ClickAction::ToggleKbdMenu,
+            ui_frame.menu_button(
+                [kb_drop_x, kbd_hdr_sy, kb_drop_w, hdr_h],
+                ClickAction::ToggleKbdMenu, &active_kb_label, 10.5 * s * ui, kbd_menu_open,
             );
             kbd_menu_anchor = Some(PopoverAnchor {
                 x: kb_drop_x,
@@ -327,12 +313,7 @@ pub(crate) fn draw_term_tab(
                 } else {
                     // Single unibody keyboard housing
                     ui_frame.perfect_dark_shadow(
-                        plate_left,
-                        plate_top,
-                        plate_w,
-                        plate_h,
-                        bezel_r,
-                        0.22,
+                        plate_left, plate_top, plate_w, plate_h, bezel_r, 0.22,
                     );
                     if let Some((rcy, rch)) = clip.clamp_rect(plate_top, plate_h) {
                         ui_frame.surface(
@@ -697,7 +678,7 @@ pub(crate) fn draw_term_tab(
                 ui_frame.texts.push(TextItem {
                     spans: Vec::new(),
                     text: format!(
-                        "키맵 파일({})을 찾을 수 없습니다.",
+                        "{} · {}", lang.pick("키맵 파일을 찾을 수 없습니다", "Keymap file not found"),
                         kbd_keymap.keymap_path.display()
                     ),
                     left: body_x + inner_pad,
@@ -719,6 +700,7 @@ pub(crate) fn draw_term_tab(
     let filtered_sections: Vec<KeybindSection> = if !is_searching {
         cheatsheet_sections.to_vec()
     } else {
+        let combo_query = query_lower.replace(char::is_whitespace, "");
         cheatsheet_sections
             .iter()
             .filter_map(|sec| {
@@ -729,7 +711,9 @@ pub(crate) fn draw_term_tab(
                         .items
                         .iter()
                         .filter(|it| {
-                            it.combo.to_lowercase().contains(&query_lower)
+                            let mut combo = it.combo.to_lowercase();
+                            combo.retain(|ch| !ch.is_whitespace());
+                            combo.contains(&combo_query)
                                 || it.desc.to_lowercase().contains(&query_lower)
                                 || it
                                     .qmk_hint
@@ -772,7 +756,7 @@ pub(crate) fn draw_term_tab(
     ));
 
     let (search_text, search_cursor_byte) = if query_is_empty {
-        ("단축키 검색...".to_string(), 0)
+        (lang.pick("단축키 검색...", "Search shortcuts…").to_string(), 0)
     } else {
         rice_input::format_input_text(
             search_ctx.raw_text,
@@ -802,7 +786,7 @@ pub(crate) fn draw_term_tab(
         let sc_title_w = (avail_w - search_w - (10.0 * s)).max(60.0 * s);
         ui_frame.texts.push(TextItem {
             spans: Vec::new(),
-            text: truncate_to_width("Configured Shortcuts", sc_title_w, sec_fs),
+            text: truncate_to_width(lang.pick("단축키", "Shortcuts"), sc_title_w, sec_fs),
             left: body_x + (4.0 * s),
             top: sc_hdr_sy + (search_h - sec_fs * 1.25) * 0.5,
             width: sc_title_w,
@@ -883,7 +867,7 @@ pub(crate) fn draw_term_tab(
         }
         ui_frame.texts.push(TextItem {
             spans: Vec::new(),
-            text: format!("{total_matches}개"),
+            text: total_matches.to_string(),
             left: search_x + search_w - count_w - 4.0 * s,
             top: sc_hdr_sy + (search_h - 10.0 * s * ui * 1.25) * 0.5,
             width: count_w,
@@ -901,9 +885,9 @@ pub(crate) fn draw_term_tab(
         let empty_sy = body_y + cur_y - scroll;
         if clip.intersects(empty_sy, 24.0 * s * ui) {
             let empty_msg = if is_searching {
-                format!("'{term_q_raw}'에 해당하는 단축키가 없습니다.")
+                format!("{} · {term_q_raw}", lang.pick("해당하는 단축키가 없습니다", "No matching shortcuts"))
             } else {
-                "설정된 단축키(mango/bind.conf)가 없습니다.".to_string()
+                lang.pick("설정된 단축키(mango/bind.conf)가 없습니다.", "No shortcuts configured (mango/bind.conf).").to_string()
             };
             ui_frame.texts.push(TextItem {
                 spans: Vec::new(),
@@ -945,8 +929,7 @@ pub(crate) fn draw_term_tab(
             };
             let cx = body_x + (col as f32) * (sc_col_w + sc_gap);
             let cy_virtual = col_y[col];
-            let card_h_sec =
-                header_block_h + (sec.items.len() as f32) * item_step + (8.0 * s);
+            let card_h_sec = header_block_h + (sec.items.len() as f32) * item_step + (8.0 * s);
             let sy_sec = body_y + cy_virtual - scroll;
             let inner_x = cx + (12.0 * s);
             let inner_w = (sc_col_w - (24.0 * s)).max(60.0 * s);
@@ -1039,8 +1022,7 @@ pub(crate) fn draw_term_tab(
                         (max_badge_w - 14.0 * s).max(28.0 * s),
                         combo_fs,
                     );
-                    let est_combo_w =
-                        estimate_text_px(&combo_txt, combo_fs) + (16.0 * s);
+                    let est_combo_w = estimate_text_px(&combo_txt, combo_fs) + (16.0 * s);
                     let badge_w = est_combo_w.clamp(38.0 * s, max_badge_w);
 
                     if let Some((rcy, rch)) = clip.clamp_rect(badge_y, badge_h) {
@@ -1148,7 +1130,10 @@ fn detect_split_halves(geom: &[PhysicalKey]) -> Option<(f32, f32, f32, f32, f32)
             continue;
         }
         // Check if any key straddles `edge`
-        if geom.iter().any(|o| o.x < edge - 0.01 && (o.x + o.w) > edge + 0.01) {
+        if geom
+            .iter()
+            .any(|o| o.x < edge - 0.01 && (o.x + o.w) > edge + 0.01)
+        {
             continue;
         }
         let mut l_min = f32::INFINITY;

@@ -124,8 +124,7 @@ pub fn render_lock_frame(
         };
 
         for x in card_x..=card_right {
-            let on_border =
-                x == card_x || x == card_right || y == card_y || y == card_bottom;
+            let on_border = x == card_x || x == card_right || y == card_y || y == card_bottom;
 
             let color = if on_border {
                 blend_rgb(background, BORDER, 0.55)
@@ -202,15 +201,15 @@ mod tests {
         let height = 300_u32;
         let mut buffer = vec![0_u8; width as usize * height as usize * 4];
 
-        render_lock_frame(
-            &mut buffer,
-            width,
-            height,
-            LockVisualState::Typing,
-            5,
-        );
+        render_lock_frame(&mut buffer, width, height, LockVisualState::Typing, 5);
 
         assert!(buffer.iter().any(|&byte| byte != 0));
-        assert!(buffer.chunks_exact(4).all(|pixel| pixel[3] == 0xff));
+        assert!(
+            buffer
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 0xff)
+        );
     }
 }

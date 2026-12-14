@@ -1,7 +1,14 @@
+pub mod browser;
 use serde::{Deserialize, Serialize};
 
 pub const BUS_STORE: &str = "org.neuzot.Store";
 pub const PATH_STORE: &str = "/org/neuzot/Store";
+
+/// User-session clipboard API. Binary payloads travel over D-Bus file descriptors;
+/// these shared types describe only the metadata returned by the API.
+pub const BUS_CLIPBOARD: &str = "org.neuzot.Clipboard";
+pub const PATH_CLIPBOARD: &str = "/org/neuzot/Clipboard";
+pub const IFACE_CLIPBOARD: &str = "org.neuzot.Clipboard";
 
 pub const BUS_TRAY: &str = "org.neuzot.Tray";
 pub const PATH_TRAY: &str = "/org/neuzot/Tray";
@@ -47,6 +54,40 @@ pub struct TrayItem {
     pub full_id: String,
 }
 
+/// One advertised clipboard format and the byte length of its payload.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClipboardFormatInfo {
+    pub mime_type: String,
+    pub size_bytes: u64,
+}
+
+/// Metadata for the current regular clipboard selection.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClipboardSnapshot {
+    /// Increments whenever the current selection is set, cleared, or restored.
+    pub revision: u64,
+    pub formats: Vec<ClipboardFormatInfo>,
+}
+
+/// Notification metadata for a current clipboard change shared across sessions.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClipboardChanged {
+    pub snapshot: ClipboardSnapshot,
+    /// Opaque registered session token that imported the selection; `None` for
+    /// changes initiated through the application-facing `SetCurrent` method.
+    pub origin_session_id: Option<String>,
+}
+
+/// A persisted clipboard-history item. Payload bytes are read separately by MIME type.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClipboardHistoryEntry {
+    pub id: u64,
+    pub preview: String,
+    pub pinned: bool,
+    pub copied_at: i64,
+    pub formats: Vec<ClipboardFormatInfo>,
+}
+
 /// Relative path under `$XDG_CONFIG_HOME` (typically `~/.config/neuzot/comp.json`).
 pub const COMP_SETTINGS_REL_PATH: &str = "neuzot/comp.json";
 
@@ -68,6 +109,7 @@ pub enum WindowDecorationMode {
 #[serde(rename_all = "snake_case")]
 pub enum CompLayoutMode {
     #[default]
+    Floating,
     CenterTile,
     Tile,
     Scroller,
@@ -94,7 +136,7 @@ impl Default for CompSettings {
     fn default() -> Self {
         Self {
             decoration_mode: WindowDecorationMode::ServerSide,
-            default_layout: CompLayoutMode::CenterTile,
+            default_layout: CompLayoutMode::Floating,
             gap_inner: 8,
             gap_outer: 8,
             master_ratio: 0.52,

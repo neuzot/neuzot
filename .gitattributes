@@ -1,0 +1,3 @@
+# Preserve upstream formatting in the vendored dependency.
+smithay/** -whitespace
+os/out/** binary

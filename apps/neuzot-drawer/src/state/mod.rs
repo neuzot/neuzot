@@ -3,9 +3,10 @@ pub mod apps_state;
 pub mod control_state;
 pub mod drawer;
 pub mod kbd_state;
+pub mod keyhub;
 pub mod locus_state;
 pub mod theme_state;
-pub mod translate_state;
+pub use neuzot_shell_common::translate_state;
 
 use crate::mango_ipc::MangoState;
 use ai_state::AiState;
@@ -49,13 +50,13 @@ impl TabId {
         self as usize
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self, lang: crate::config::UiLanguage) -> &'static str {
         match self {
             Self::Ai => "AI",
-            Self::Translate => "Translate",
-            Self::Apps => "Apps",
-            Self::Term => "Term",
-            Self::System => "System",
+            Self::Translate => lang.pick("번역", "Translate"),
+            Self::Apps => lang.pick("앱", "Apps"),
+            Self::Term => lang.pick("터미널", "Terminal"),
+            Self::System => lang.pick("시스템", "System"),
         }
     }
 
@@ -76,12 +77,116 @@ pub struct DomainState {
     pub ai: AiState,
     pub translate: TranslateState,
     pub apps: AppsState,
+    pub hub: keyhub::Hub,
     pub kbd: KbdState,
     pub locus: LocusState,
     pub control: ControlState,
 }
 
 impl DomainState {
+    /// Return true when the wheel belongs to an overlay or editor.
+    /// Pointer and panel coordinates are logical, editor geometry is physical.
+    pub fn route_editor_wheel(&mut self, x: f32, y: f32, delta: i32, preedit: usize) -> bool {
+        if self.drawer.info_modal_open
+            || self.drawer.menu_open
+            || (self.drawer.active_tab == TabId::Ai
+                && (self.ai.selector.is_some() || self.ai.effort_menu_open))
+        {
+            return true;
+        }
+        if self.translation_panel().is_some() {
+            return !self
+                .translate
+                .panel_rect
+                .is_some_and(|[l, t, w, h]| x >= l && x < l + w && y >= t && y < t + h);
+        }
+        let Some((l, t, w, h, fs)) = self.drawer.active_input_box else {
+            return false;
+        };
+        let s = self.drawer.scale.max(1) as f32;
+        if x * s < l || x * s >= l + w || y * s < t || y * s >= t + h {
+            return false;
+        }
+        let movement = delta as f32 * fs * 2.5;
+        match self.drawer.active_tab {
+            TabId::Translate => {
+                let tr = &mut self.translate;
+                tr.manual_scroll = true;
+                tr.input_scroll = (tr.input_scroll + movement).clamp(0.0, tr.input_scroll_max);
+            }
+            TabId::Ai if !self.ai.history_open => {
+                let ai = &mut self.ai;
+                ai.manual_scroll_at = Some((ai.input.cursor, ai.input.text.len(), preedit));
+                ai.input_scroll = (ai.input_scroll + movement).clamp(0.0, ai.input_scroll_max);
+            }
+            _ => return false,
+        }
+        self.drawer.dirty = true;
+        true
+    }
+
+    pub fn control_active(&self) -> bool {
+        self.drawer.surface_mode == drawer::SurfaceMode::Drawer
+            && !self.drawer.compact
+            && self.drawer.active_tab == TabId::System
+            && self.kbd.system_tab == kbd_state::SystemSubTab::Control
+    }
+
+    pub fn keyboard_search_active(&self) -> bool {
+        self.drawer.active_tab == TabId::System
+            && self.kbd.system_tab == kbd_state::SystemSubTab::Keyboard
+            && !self.kbd.kbd_menu_open
+            && !self.locus.is_open
+    }
+
+    /// Preserve the last composing syllable in its original draft, never in a PTY.
+    pub fn preserve_drawer_preedit(&mut self, text: &str) -> bool {
+        if text.is_empty() || self.drawer.surface_mode != drawer::SurfaceMode::Drawer || self.locus.is_open {
+            return false;
+        }
+        let Some(input) = self.active_input_mut() else {
+            return false;
+        };
+        input.insert_text(text);
+        if self.drawer.active_tab == TabId::Apps {
+            self.apps.reset_selection();
+        } else if self.keyboard_search_active() {
+            self.kbd.term_scroll = 0.0;
+        }
+        self.drawer.disarm_submit();
+        self.drawer.reset_cursor_blink();
+        self.drawer.dirty = true;
+        true
+    }
+
+    /// The active tool gets to dismiss its own temporary UI before the sidebar.
+    pub fn tab_escape_action(&self) -> Option<crate::ui::ClickAction> {
+        use crate::ui::ClickAction::*;
+        match self.drawer.active_tab {
+            TabId::Ai if self.ai.history_open => Some(AiToggleHistory),
+            TabId::Ai if self.ai.is_cmd_palette_visible() => Some(AiToggleCmdPalette),
+            TabId::Translate => self.translation_panel(),
+            TabId::Term if self.kbd.term_search_open => Some(TermToggleSearch),
+            TabId::System if self.kbd.kbd_menu_open => Some(ToggleKbdMenu),
+            _ => None,
+        }
+    }
+
+    pub fn translation_panel(&self) -> Option<crate::ui::ClickAction> {
+        use crate::ui::ClickAction::*;
+        if self.drawer.active_tab != TabId::Translate {
+            None
+        } else if self.translate.glossary_open {
+            Some(TranslateToggleGlossary)
+        } else if self.translate.settings_open {
+            Some(TranslateToggleSettings)
+        } else if self.translate.history_open && !self.translate.history.is_empty() {
+            Some(TranslateToggleHistory)
+        } else {
+            None
+        }
+    }
+
     pub fn active_input(&self) -> Option<&rice_input::InputBuffer> {
         if self.locus.is_open {
             return match &self.locus.action_panel {
@@ -94,11 +199,13 @@ impl DomainState {
             };
         }
         match self.drawer.active_tab {
+            TabId::Ai if self.ai.history_open => None,
             TabId::Ai => Some(&self.ai.input),
+            TabId::Translate if self.translation_panel().is_some() => None,
             TabId::Translate => Some(&self.translate.input),
             TabId::Apps => Some(&self.apps.input),
-            TabId::Term => None,
-            TabId::System => Some(&self.kbd.input),
+            TabId::System if self.keyboard_search_active() => Some(&self.kbd.input),
+            TabId::Term | TabId::System => None,
         }
     }
 
@@ -114,11 +221,13 @@ impl DomainState {
             };
         }
         match self.drawer.active_tab {
+            TabId::Ai if self.ai.history_open => None,
             TabId::Ai => Some(&mut self.ai.input),
+            TabId::Translate if self.translation_panel().is_some() => None,
             TabId::Translate => Some(&mut self.translate.input),
             TabId::Apps => Some(&mut self.apps.input),
-            TabId::Term => None,
-            TabId::System => Some(&mut self.kbd.input),
+            TabId::System if self.keyboard_search_active() => Some(&mut self.kbd.input),
+            TabId::Term | TabId::System => None,
         }
     }
 }

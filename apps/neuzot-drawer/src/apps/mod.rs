@@ -1,3 +1,6 @@
+mod appimage;
+mod monitor;
+pub use monitor::watch_apps;
 mod catalog;
 mod frecency;
 mod icon;

@@ -2,9 +2,6 @@ use std::time::{Duration, Instant};
 
 use evdev::Key;
 
-/// Hold threshold matching previous `xremap-mouse.yml` (`alone_timeout_millis: 300`).
-pub const SIDE_HOLD_THRESHOLD: Duration = Duration::from_millis(300);
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChordAction {
     /// Emit a single key press (`value = 1`) or release (`value = 0`).
@@ -59,7 +56,10 @@ impl SideChordMachine {
             if self.side_super_active {
                 self.side_super_active = false;
                 out.push(ChordAction::KeyEvent(Key::KEY_LEFTMETA, 0));
-            } else if !self.side_chord_used && now.duration_since(down_at) < SIDE_HOLD_THRESHOLD {
+            } else if !self.side_chord_used
+                && now.duration_since(down_at)
+                    < Duration::from_millis(crate::settings::current().side_ms)
+            {
                 out.push(ChordAction::TapKey(Key::BTN_SIDE));
             }
             self.side_chord_used = false;
@@ -161,7 +161,8 @@ impl SideChordMachine {
         if let Some(down_at) = self.side_down_at
             && !self.side_super_active
             && !self.side_chord_used
-            && now.duration_since(down_at) >= SIDE_HOLD_THRESHOLD
+            && now.duration_since(down_at)
+                >= Duration::from_millis(crate::settings::current().side_ms)
         {
             self.side_super_active = true;
             out.push(ChordAction::KeyEvent(Key::KEY_LEFTMETA, 1));
@@ -203,7 +204,10 @@ mod tests {
         );
 
         // Side released before right: no BTN_SIDE tap, and right up still swallowed.
-        assert!(m.on_side_button(0, t0 + Duration::from_millis(50)).is_empty());
+        assert!(
+            m.on_side_button(0, t0 + Duration::from_millis(50))
+                .is_empty()
+        );
         assert_eq!(m.on_right_button(0), Some(Vec::new()));
         // Subsequent normal right click passes through.
         assert_eq!(m.on_right_button(1), None);
@@ -228,7 +232,10 @@ mod tests {
             ]
         );
         assert_eq!(m.on_left_button(0), Some(Vec::new()));
-        assert!(m.on_side_button(0, t0 + Duration::from_millis(400)).is_empty());
+        assert!(
+            m.on_side_button(0, t0 + Duration::from_millis(400))
+                .is_empty()
+        );
     }
 
     #[test]
@@ -274,7 +281,10 @@ mod tests {
 
         // Alone tap
         assert!(m.on_extra_button(1).is_empty());
-        assert_eq!(m.on_extra_button(0), vec![ChordAction::TapKey(Key::BTN_EXTRA)]);
+        assert_eq!(
+            m.on_extra_button(0),
+            vec![ChordAction::TapKey(Key::BTN_EXTRA)]
+        );
     }
 
     #[test]

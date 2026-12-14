@@ -1,8 +1,9 @@
 [Unit]
 Description=Neuzot Desktop Shell
-PartOf=graphical-session.target
+PartOf=graphical-session.target neuzot-session.target
 After=graphical-session.target
-Restart=on-failure
 
 [Service]
+Restart=on-failure
+RestartSec=1s
 ExecStart=/usr/local/bin/neuzot-drawer

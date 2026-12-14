@@ -113,6 +113,8 @@ pub fn launch_app_with_fallback(exec_argv: Option<&[String]>, fallback_cmd: Opti
             Ok(_) => return,
             Err(e) => {
                 eprintln!("[apps] argv launch failed ({:?}): {e}", argv.first());
+                // Never reinterpret a parsed filename as shell code after a launch error.
+                return;
             }
         }
     }

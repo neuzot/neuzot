@@ -16,6 +16,7 @@ const CLOSE_REASON_EXPIRED: u32 = 1;
 const CLOSE_REASON_CLOSED: u32 = 3;
 
 pub struct SharedState {
+    active: Mutex<HashMap<u32, Arc<()>>>,
     next_id: AtomicU32,
     dnd: AtomicBool,
     history: Mutex<HistoryStore>,
@@ -25,6 +26,7 @@ pub struct SharedState {
 impl SharedState {
     pub fn new(sink: Arc<dyn NotificationSink>) -> Self {
         Self {
+            active: Mutex::default(),
             next_id: AtomicU32::new(1),
             dnd: AtomicBool::new(false),
             history: Mutex::new(HistoryStore::new()),
@@ -43,11 +45,51 @@ impl NotificationsService {
     }
 }
 
+fn expire_current(active: &mut HashMap<u32, Arc<()>>, id: u32, token: &Arc<()>) -> bool {
+    if active.get(&id).is_some_and(|t| Arc::ptr_eq(t, token)) {
+        active.remove(&id);
+        return true;
+    }
+    false
+}
+
+#[test]
+fn only_current_timer_can_close_once() {
+    let old = Arc::new(());
+    let new = Arc::new(());
+    let mut active = HashMap::from([(1, new.clone())]);
+    assert!(!expire_current(&mut active, 1, &old));
+    assert!(expire_current(&mut active, 1, &new));
+    assert!(!expire_current(&mut active, 1, &new));
+}
+
 fn extract_urgency(hints: &HashMap<String, OwnedValue>) -> u8 {
     hints
         .get("urgency")
         .and_then(|v| u8::try_from(v).ok())
         .unwrap_or(1)
+}
+
+fn extract_desktop_entry(hints: &HashMap<String, OwnedValue>) -> String {
+    hints
+        .get("desktop-entry")
+        .and_then(|value| <&str>::try_from(value).ok())
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn desktop_entry_accepts_only_string_hints() {
+    let mut hints = HashMap::new();
+    assert!(extract_desktop_entry(&hints).is_empty());
+    hints.insert("desktop-entry".into(), OwnedValue::from(1u8));
+    assert!(extract_desktop_entry(&hints).is_empty());
+    hints.insert(
+        "desktop-entry".into(),
+        OwnedValue::from(zbus::zvariant::Str::from("org.example.Mail")),
+    );
+    assert_eq!(extract_desktop_entry(&hints), "org.example.Mail");
 }
 
 #[interface(name = "org.freedesktop.Notifications")]
@@ -78,13 +120,18 @@ impl NotificationsService {
         hints: HashMap<String, OwnedValue>,
         expire_timeout: i32,
     ) -> u32 {
-        let id = if replaces_id != 0 {
+        let token = Arc::new(());
+        let mut active = self.state.active.lock().await;
+        let id = if active.contains_key(&replaces_id) {
             replaces_id
         } else {
             self.state.next_id.fetch_add(1, Ordering::Relaxed)
         };
+        active.insert(id, token.clone());
+        drop(active);
         let urgency = extract_urgency(&hints);
-        let record = NotificationRecord::new(id, app_name, summary, body, urgency);
+        let mut record = NotificationRecord::new(id, app_name, summary, body, urgency);
+        record.desktop_entry = extract_desktop_entry(&hints);
 
         {
             let mut store = self.state.history.lock().await;
@@ -101,9 +148,15 @@ impl NotificationsService {
             expire_timeout
         };
         if timeout_ms > 0 {
+            let state = self.state.clone();
             let conn = conn.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(timeout_ms as u64)).await;
+                let mut active = state.active.lock().await;
+                if !expire_current(&mut active, id, &token) {
+                    return;
+                }
+                drop(active);
                 if let Ok(iface) = conn
                     .object_server()
                     .interface::<_, NotificationsService>("/org/freedesktop/Notifications")
@@ -127,6 +180,9 @@ impl NotificationsService {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
         id: u32,
     ) {
+        if self.state.active.lock().await.remove(&id).is_none() {
+            return;
+        }
         let _ = Self::notification_closed(&emitter, id, CLOSE_REASON_CLOSED).await;
     }
 
@@ -164,9 +220,9 @@ impl NeuzotNotifyControl {
         serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_string())
     }
 
-    async fn clear_history(&self) {
+    async fn clear_history(&self) -> zbus::fdo::Result<()> {
         let mut store = self.state.history.lock().await;
-        store.clear();
+        store.clear().map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
     }
 
     async fn set_dnd(&self, enabled: bool) {

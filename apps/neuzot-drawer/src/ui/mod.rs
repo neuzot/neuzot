@@ -9,6 +9,7 @@ pub mod modals;
 pub mod popover;
 pub mod system_tab;
 pub mod tabs;
+mod workspace;
 pub mod term;
 pub mod translate_tab;
 
@@ -53,6 +54,14 @@ pub enum ClickAction {
     ToggleTheme,
     ToggleDrawerSide,
     CycleTag,
+    Workspace(usize),
+    BeginMove(u64),
+    MoveHere(u64, usize),
+    MapFocus(u64),
+    ToggleCompact,
+    ToggleSidebar,
+    MenuLocus,
+    SidebarAlerts,
     CycleLayout,
     CloseDrawer,
     ToggleMenu,
@@ -61,7 +70,6 @@ pub enum ClickAction {
     MenuInfo,
     MenuQuit,
     CloseInfoModal,
-    CloseSettingsModal,
     ModalCard,
     SettingsToggleColorScheme,
     SettingsSyncMatugen,
@@ -82,11 +90,15 @@ pub enum ClickAction {
     SettingsCompGapStep(i32),
     SettingsCompToggleBlur,
     LaunchApp(usize),
+    AppsClearSearch,
     AppsSetViewMode(bool),
-    AiToggleModelMenu,
+    AiToggleSelector(crate::state::ai_state::AiSelector),
+    AiSkillsPage(isize),
     AiSelectModel(usize),
+    AiSelectSandbox(crate::services::ai_backend::CodexSandbox),
     AiToggleEffortMenu,
     AiSelectEffort(usize),
+    AiSelectBackend(usize),
     AiToggleCmdPalette,
     AiAttachFile,
     AiRemoveAttachment(usize),
@@ -106,6 +118,8 @@ pub enum ClickAction {
     TranslateCycleTarget,
     TranslateCycleTone,
     TranslateToggleAlt,
+    TranslateToggleHistory,
+    TranslateToggleSettings,
     TranslateToggleGlossary,
     PopupCycleMode,
     PopupCycleTarget,
@@ -126,6 +140,8 @@ pub enum ClickAction {
     TranslateHistoryPick(usize),
     TranslateHistoryPage(usize),
     ClearTermSearch,
+    SetLanguage(crate::config::UiLanguage),
+    KeyHub(crate::state::keyhub::Action),
     SetSystemSubTab(crate::state::kbd_state::SystemSubTab),
     SettingsToggleSection(u8),
     SettingsUiNumStep(crate::config::UiNumField, i8),
@@ -142,7 +158,10 @@ pub enum ClickAction {
     ToggleKbdMenu,
     SelectKeyboard(usize),
     RefreshKbdKeymap,
+    OpenWindows,
+    LocusFocusWindow(u64),
     LocusActivateRow(usize),
+    LocusClose,
     LocusToggleScope,
     LocusToggleActions,
     LocusToggleInspector,
@@ -151,6 +170,7 @@ pub enum ClickAction {
     LocusCreateSpaceFocus(bool),
     LocusCreateSpaceSubmit,
     LocusCreateSpaceCancel,
+    ControlRefresh,
     ControlSelectSection(usize),
     ControlActivateItem(usize),
     ControlAudioVol(u32, i32),
@@ -221,7 +241,29 @@ impl<'a> UiFrame<'a> {
         top: f32,
         size: f32,
     ) {
-        self.icons.push(IconItem::lucide(name, color, left, top, size));
+        self.icons
+            .push(IconItem::lucide(name, color, left, top, size));
+    }
+
+    /// One physical rect drives the hover surface, glyph and logical click target.
+    pub fn ghost_icon_button(
+        &mut self,
+        metrics: &neuzot_ui::shell::ShellMetrics,
+        rect: [f32; 4],
+        icon: &'static str,
+        idle: glyphon::Color,
+        action: ClickAction,
+    ) {
+        let [x, y, w, h] = rect;
+        let [left, top, size] = metrics.icon_bounds(rect);
+        let hover = self.hover_factor(action, false);
+        self.surface(
+            x, y, w, h, self.radius_sm, 0.0, [0.0; 4],
+            self.theme.hairline_border, 0.0, hover,
+        );
+        let color = if self.is_hovered(action) { self.theme.text_primary } else { idle };
+        self.lucide_icon(icon, color, left, top, size);
+        self.hitbox_px(x, y, w, h, action);
     }
 
     pub fn with_hover_t(mut self, hover_t: f32) -> Self {
@@ -315,17 +357,14 @@ impl<'a> UiFrame<'a> {
     pub fn button_styled(
         &mut self,
         style: ButtonStyle,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        radius: f32,
+        [x, y, w, h, radius]: [f32; 5],
         label: &str,
-        font_size: f32,
-        text_color: glyphon::Color,
-        active: bool,
-        force_hover: bool,
-        bold: bool,
+        (font_size, text_color): (f32, glyphon::Color),
+        crate::ui::ButtonFlags {
+            active,
+            force_hover,
+            bold,
+        }: crate::ui::ButtonFlags,
         action: ClickAction,
     ) {
         let hover_f = self.hover_factor(action, force_hover);
@@ -356,12 +395,7 @@ impl<'a> UiFrame<'a> {
                     // Codely Dark (Blur): subtle element surface (#3C3C3C @ 52%)
                     crate::theme::srgb_hex_to_linear(0x3C, 0x3C, 0x3C, 0.52)
                 };
-                (
-                    fill,
-                    0.0,
-                    text_color,
-                    if active { 0.45 } else { 0.0 },
-                )
+                (fill, 0.0, text_color, if active { 0.45 } else { 0.0 })
             }
             ButtonStyle::Subtle => (
                 self.theme.bg_elevated,
@@ -441,17 +475,14 @@ impl<'a> UiFrame<'a> {
     ) {
         self.button_styled(
             ButtonStyle::Secondary,
-            x,
-            y,
-            w,
-            h,
-            radius,
+            [x, y, w, h, radius],
             label,
-            font_size,
-            text_color,
-            active,
-            force_hover,
-            bold,
+            (font_size, text_color),
+            crate::ui::ButtonFlags {
+                active,
+                force_hover,
+                bold,
+            },
             action,
         );
     }
@@ -620,4 +651,10 @@ impl<'a> UiFrame<'a> {
             accent_color: self.theme.accent,
         });
     }
+}
+
+pub struct ButtonFlags {
+    pub active: bool,
+    pub force_hover: bool,
+    pub bold: bool,
 }

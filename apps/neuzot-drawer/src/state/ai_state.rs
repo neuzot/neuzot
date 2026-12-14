@@ -1,7 +1,7 @@
 use std::sync::{Arc, atomic::AtomicU32};
 use std::time::Instant;
 
-use crate::services::ai_backend::{AiEffort, AiModel, ChatMessage, resolve_agy_model_id};
+use crate::services::ai_backend::{AgyModel, AiEffort, ChatMessage};
 use crate::services::ai_history::{AiSessionRecord, upsert_session};
 use crate::ui::markdown::{MdBlock, parse_markdown};
 
@@ -57,7 +57,10 @@ fn strip_ansi_escapes(input: &str) -> String {
 fn extract_oauth_url(clean: &str) -> Option<String> {
     for raw_tok in clean.split_whitespace() {
         let trimmed = raw_tok.trim_matches(|c: char| {
-            matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | '.' | ';' | ':')
+            matches!(
+                c,
+                '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | '.' | ';' | ':'
+            )
         });
         let start = trimmed
             .find("https://")
@@ -130,17 +133,62 @@ pub fn detect_auth_prompt(raw: &str) -> Option<(Option<String>, String)> {
 }
 
 pub const AI_SLASH_COMMANDS: [(&str, &str, &str, &str); 4] = [
-    ("󰍉", "Summary", "/summary", "현재 화면과 작업 상태를 요약해줘."),
-    ("󰆍", "Review", "/review", "현재 작업 중인 코드의 구조와 개선점을 리뷰해줘."),
-    ("󰌌", "Keymap", "/keymap", "Corne v4 키맵과 MangoWM 단축키·설정 팁을 알려줘."),
-    ("✦", "Improve", "/improve", "현재 UI/UX나 코드의 개선 방안을 제안해줘."),
+    (
+        "󰍉",
+        "Summary",
+        "/summary",
+        "현재 화면과 작업 상태를 요약해줘.",
+    ),
+    (
+        "󰆍",
+        "Review",
+        "/review",
+        "현재 작업 중인 코드의 구조와 개선점을 리뷰해줘.",
+    ),
+    (
+        "󰌌",
+        "Keymap",
+        "/keymap",
+        "Corne v4 키맵과 MangoWM 단축키·설정 팁을 알려줘.",
+    ),
+    (
+        "✦",
+        "Improve",
+        "/improve",
+        "현재 UI/UX나 코드의 개선 방안을 제안해줘.",
+    ),
 ];
 
+struct Draft {
+    input: rice_input::InputBuffer,
+    files: Vec<AiAttachment>,
+    scroll: f32,
+    conversation_scroll: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiSelector {
+    Provider,
+    Model,
+    Permission,
+    Skills,
+}
+
 pub struct AiState {
+    // Unsent files never enter the persisted conversation history.
+    drafts: std::collections::HashMap<Option<String>, Draft>,
     pub cli_backend: String,
-    pub model: AiModel,
-    pub effort: AiEffort,
-    pub model_menu_open: bool,
+    pub sandbox: crate::services::ai_backend::CodexSandbox,
+    pub codex_models: Vec<String>,
+    pub codex_model: Option<String>,
+    pub selector_row: Option<usize>,
+    pub skills: Vec<String>,
+    pub skills_page: usize,
+    pub conversation_model: Option<String>,
+    pub agy_models: Vec<AgyModel>,
+    pub agy_loading: bool,
+    pub agy_id: String,
+    pub selector: Option<AiSelector>,
     pub effort_menu_open: bool,
     pub messages: Vec<ChatMessage>,
     pub md_cache: Vec<Option<Vec<MdBlock>>>,
@@ -154,22 +202,46 @@ pub struct AiState {
     pub auth_prompt: Option<AiAuthPrompt>,
     pub scroll: usize,
     pub input_scroll: f32,
+    pub input_scroll_max: f32,
+    pub manual_scroll_at: Option<(usize, usize, usize)>,
     pub input: rice_input::InputBuffer,
     pub cmd_palette_open: bool,
+    dismissed_slash: Option<String>,
     pub cmd_palette_selected: usize,
     pub attachments: Vec<AiAttachment>,
     pub sessions: Vec<AiSessionRecord>,
     pub active_session_id: Option<String>,
     pub history_open: bool,
+    history_index: usize,
+    history_offset: usize,
 }
 
 impl AiState {
+    pub const SKILLS_PER_PAGE: usize = 7;
+    pub fn from_config() -> Self {
+        let config = crate::config::load_app_config().ai;
+        let mut ai = Self::new(config.backend);
+        ai.agy_id = config.agy_model;
+        ai.codex_models = crate::services::ai_backend::codex_models();
+        ai.codex_model = config.codex_model.filter(|id| ai.codex_models.contains(id));
+        ai
+    }
+
     pub fn new(cli_backend: String) -> Self {
         Self {
+            drafts: Default::default(),
             cli_backend,
-            model: AiModel::Neon40,
-            effort: AiEffort::Medium,
-            model_menu_open: false,
+            sandbox: Default::default(),
+            codex_models: Vec::new(),
+            codex_model: None,
+            selector_row: None,
+            skills: Vec::new(),
+            skills_page: 0,
+            conversation_model: None,
+            agy_models: Vec::new(),
+            agy_loading: false,
+            agy_id: String::new(),
+            selector: None,
             effort_menu_open: false,
             messages: Vec::new(),
             md_cache: Vec::new(),
@@ -183,13 +255,18 @@ impl AiState {
             auth_prompt: None,
             scroll: 0,
             input_scroll: 0.0,
+            input_scroll_max: 0.0,
+            manual_scroll_at: None,
             input: rice_input::InputBuffer::new(),
             cmd_palette_open: false,
+            dismissed_slash: None,
             cmd_palette_selected: 0,
             attachments: Vec::new(),
             sessions: Vec::new(),
             active_session_id: None,
             history_open: false,
+            history_index: 0,
+            history_offset: 0,
         }
     }
 
@@ -198,14 +275,57 @@ impl AiState {
         self
     }
 
+    pub fn toggle_history(&mut self) {
+        self.history_open = !self.history_open;
+        if self.history_open {
+            self.history_index = self
+                .sessions
+                .iter()
+                .position(|r| Some(&r.id) == self.active_session_id.as_ref())
+                .unwrap_or(0);
+        }
+    }
+
+    pub fn move_history(&mut self, delta: isize) {
+        self.history_index = self
+            .history_index
+            .saturating_add_signed(delta)
+            .min(self.sessions.len().saturating_sub(1));
+    }
+
+    pub fn history_selection(&self) -> Option<usize> {
+        (self.history_open && self.history_index < self.sessions.len())
+            .then_some(self.history_index)
+    }
+
+    pub fn history_viewport(&mut self, rows: usize) -> usize {
+        self.move_history(0);
+        let count = rows.max(1);
+        self.history_offset = self
+            .history_offset
+            .min(self.history_index)
+            .max((self.history_index + 1).saturating_sub(count))
+            .min(self.sessions.len().saturating_sub(count));
+        self.history_offset
+    }
+
     pub fn archive_current_session(&mut self) -> bool {
-        let model_name = self.model.display_name().to_string();
-        upsert_session(
+        // A response can finish while the user is browsing older conversations.
+        // Preserve their selection by ID when the archive moves the updated row.
+        let selected = self
+            .history_selection()
+            .map(|idx| self.sessions[idx].id.clone());
+        let model_name = self.conversation_model.clone().unwrap_or_else(|| self.model_label().into());
+        let archived = upsert_session(
             &mut self.sessions,
             &mut self.active_session_id,
             &model_name,
             &self.messages,
-        )
+        );
+        if let Some(idx) = selected.and_then(|id| self.sessions.iter().position(|r| r.id == id)) {
+            self.history_index = idx;
+        }
+        archived
     }
 
     pub fn load_session(&mut self, idx: usize) -> bool {
@@ -215,14 +335,13 @@ impl AiState {
         if !self.messages.is_empty() && self.active_session_id.as_deref() != Some(rec.id.as_str()) {
             self.archive_current_session();
         }
+        self.park_draft();
+        self.clear_conversation();
+        self.conversation_model = Some(rec.model);
         self.messages = rec.messages;
         self.active_session_id = Some(rec.id);
-        self.md_cache.clear();
+        self.restore_draft();
         self.sync_md_cache();
-        self.streaming.clear();
-        self.error.clear();
-        self.scroll = 0;
-        self.history_open = false;
         true
     }
 
@@ -231,18 +350,59 @@ impl AiState {
             return false;
         }
         let removed = self.sessions.remove(idx);
+        if idx < self.history_index {
+            self.history_index -= 1;
+        }
+        self.move_history(0);
+        self.drafts.remove(&Some(removed.id.clone()));
         if self.active_session_id.as_deref() == Some(removed.id.as_str()) {
             self.active_session_id = None;
         }
         true
     }
 
-    pub fn resolved_model_id(&self) -> String {
-        resolve_agy_model_id(self.model, self.effort)
+    pub fn agy_selection(&self) -> Option<(&AgyModel, Option<AiEffort>)> {
+        self.agy_models.iter().find_map(|model| {
+            model.variants.iter().find(|(_, id)| id == &self.agy_id)
+                .map(|(effort, _)| (model, *effort))
+        })
+    }
+
+    pub fn select_agy_model(&mut self, idx: usize) {
+        let Some(model) = self.agy_models.get(idx) else { return };
+        let current = self.agy_selection().and_then(|(_, level)| level);
+        if let Some(id) = model.variant(current)
+            .or_else(|| model.variant(Some(AiEffort::Medium)))
+            .or_else(|| model.variants.first().map(|(_, id)| id.as_str()))
+        {
+            self.agy_id = id.to_owned();
+        }
+    }
+
+    pub fn model_label(&self) -> &str {
+        self.localized_model_label(crate::config::UiLanguage::Ko)
+    }
+
+    pub fn localized_model_label(&self, lang: crate::config::UiLanguage) -> &str {
+        match self.cli_backend.as_str() {
+            "codex" => self.codex_model.as_deref().unwrap_or("Codex"),
+            "agy" if self.agy_loading => lang.pick("조회 중…", "Loading…"),
+            "agy" if self.agy_models.is_empty() => lang.pick("다시 조회", "Retry"),
+            "agy" => self.agy_selection().map_or(lang.pick("모델 선택", "Select model"), |(model, _)| model.name.as_str()),
+            id => crate::services::ai_backend::backend_display_name(id),
+        }
+    }
+
+    pub fn resolved_model_id(&self) -> Option<String> {
+        match self.cli_backend.as_str() {
+            "codex" => self.codex_model.clone(),
+            "agy" => self.agy_selection().map(|_| self.agy_id.clone()),
+            _ => None,
+        }
     }
 
     pub fn close_popups(&mut self) {
-        self.model_menu_open = false;
+        self.selector = None;
         self.effort_menu_open = false;
         self.cmd_palette_open = false;
         self.cmd_palette_selected = 0;
@@ -325,27 +485,47 @@ impl AiState {
     pub fn has_active_stream_fade(&self) -> bool {
         let now = Instant::now();
         let active = |marks: &[StreamChunkMark]| {
-            marks
-                .last()
-                .is_some_and(|m| now.duration_since(m.arrived_at).as_secs_f32() * 1000.0 < STREAM_FADE_MS + 20.0)
+            marks.last().is_some_and(|m| {
+                now.duration_since(m.arrived_at).as_secs_f32() * 1000.0 < STREAM_FADE_MS + 20.0
+            })
         };
         active(&self.stream_marks) || active(&self.last_msg_marks)
     }
 
     fn prune_expired_marks(marks: &mut Vec<StreamChunkMark>, now: Instant) {
         // 만료된 오래된 마크는 정리해 메모리 유지
-        marks.retain(|m| now.duration_since(m.arrived_at).as_secs_f32() * 1000.0 < STREAM_FADE_MS + 60.0);
+        marks.retain(|m| {
+            now.duration_since(m.arrived_at).as_secs_f32() * 1000.0 < STREAM_FADE_MS + 60.0
+        });
+    }
+
+    fn slash_query(&self) -> bool {
+        self.input.text.starts_with('/') && !self.input.text.contains(char::is_whitespace)
     }
 
     pub fn is_cmd_palette_visible(&self) -> bool {
-        self.cmd_palette_open
-            || (self.input.text.starts_with('/')
-                && !self.input.text.contains(' ')
-                && !self.filtered_slash_commands().is_empty())
+        !self.history_open && self.selector.is_none() && !self.effort_menu_open
+            && (self.cmd_palette_open
+                || (self.slash_query() && self.dismissed_slash.as_ref() != Some(&self.input.text)))
+            && !self.filtered_slash_commands().is_empty()
+    }
+
+    pub fn toggle_cmd_palette(&mut self) {
+        let visible = self.is_cmd_palette_visible();
+        self.close_popups();
+        self.cmd_palette_open = !visible;
+        // Escape must hide automatic suggestions without modifying the draft.
+        self.dismissed_slash = (visible && self.slash_query()).then(|| self.input.text.clone());
+    }
+
+    pub fn refresh_slash_query(&mut self) {
+        if self.dismissed_slash.as_ref().is_some_and(|q| q != &self.input.text) {
+            self.dismissed_slash = None;
+        }
     }
 
     pub fn filtered_slash_commands(&self) -> Vec<usize> {
-        let q = if self.input.text.starts_with('/') && !self.input.text.contains(' ') {
+        let q = if self.slash_query() {
             self.input.text.to_lowercase()
         } else {
             String::new()
@@ -402,9 +582,50 @@ impl AiState {
         out
     }
 
+    fn park_draft(&mut self) {
+        self.drafts.retain(|id, _| {
+            id.as_ref()
+                .is_none_or(|id| self.sessions.iter().any(|r| &r.id == id))
+        });
+        if self.is_waiting_auth_code() {
+            return;
+        }
+        if self.scroll > 0 || !self.input.text.is_empty() || !self.attachments.is_empty() {
+            self.drafts.insert(
+                self.active_session_id.clone(),
+                Draft {
+                    input: std::mem::replace(&mut self.input, rice_input::InputBuffer::new()),
+                    files: std::mem::take(&mut self.attachments),
+                    scroll: self.input_scroll,
+                    conversation_scroll: self.scroll,
+                },
+            );
+        }
+    }
+
+    fn restore_draft(&mut self) {
+        if let Some(draft) = self.drafts.remove(&self.active_session_id) {
+            self.input = draft.input;
+            self.attachments = draft.files;
+            self.input_scroll = draft.scroll;
+            self.scroll = draft.conversation_scroll;
+        }
+    }
+
+    pub fn new_conversation(&mut self) {
+        self.park_draft();
+        self.clear_conversation();
+        self.restore_draft();
+    }
+
     pub fn clear_conversation(&mut self) {
+        self.input = rice_input::InputBuffer::new();
+        self.dismissed_slash = None;
+        self.input_scroll = 0.0;
+        self.manual_scroll_at = None;
         self.generating = false;
         self.gen_id = self.gen_id.wrapping_add(1);
+        self.conversation_model = None;
         self.messages.clear();
         self.md_cache.clear();
         self.streaming.clear();
@@ -419,11 +640,26 @@ impl AiState {
         self.close_popups();
     }
 
-    pub fn quick_prompt(&self, idx: usize) -> &'static str {
-        AI_SLASH_COMMANDS
-            .get(idx)
-            .map(|(_, _, prefix, _)| *prefix)
-            .unwrap_or("/summary")
+    pub fn apply_quick_prompt(&mut self, idx: usize) {
+        let Some(&(_, _, prefix, _)) = AI_SLASH_COMMANDS.get(idx) else { return; };
+        let text = &self.input.text;
+        // Complete a partial command, or replace only a known command prefix.
+        let end = if self.slash_query() && !self.filtered_slash_commands().is_empty() {
+            text.len()
+        } else if let Some((first, _)) = text.split_once(' ')
+            && AI_SLASH_COMMANDS.iter().any(|cmd| cmd.2 == first)
+        {
+            first.len() + 1
+        } else {
+            0
+        };
+        self.input.push_undo();
+        self.input.text.replace_range(..end, &format!("{prefix} "));
+        self.input.cursor = self.input.text.len();
+        self.input.sel_anchor = None;
+        self.manual_scroll_at = None;
+        self.dismissed_slash = None;
+        self.close_popups();
     }
 
     pub fn cancel_streaming(&mut self) {
@@ -432,6 +668,7 @@ impl AiState {
         let partial = self.streaming.trim().to_string();
         if !partial.is_empty() {
             self.messages.push(ChatMessage {
+                model: self.conversation_model.clone(),
                 is_user: false,
                 content: format!("{partial}\n[중단됨]"),
             });
@@ -486,13 +723,12 @@ impl AiState {
         }
         if !out.is_empty() {
             self.messages.push(ChatMessage {
+                model: self.conversation_model.clone(),
                 is_user: false,
                 content: out,
             });
             self.sync_md_cache();
-        } else if !ok
-            && let Some(e) = err
-        {
+        } else if !ok && let Some(e) = err {
             self.error = e;
             self.last_msg_marks.clear();
         }
@@ -518,13 +754,104 @@ mod tests {
         assert_eq!(ai.messages.len(), 1);
         assert_eq!(ai.messages[0].content, "hello world");
 
-        ai.model = ai.model.next();
-        assert_eq!(ai.model, AiModel::Carbon40);
-        ai.effort = ai.effort.next();
-        assert_eq!(ai.effort, AiEffort::High);
-        assert_eq!(ai.resolved_model_id(), "gemini-4-carbon-high");
+        ai.agy_models = crate::services::ai_backend::parse_agy_models("foo-high\tFoo (High)");
+        ai.select_agy_model(0);
+        assert_eq!(ai.resolved_model_id(), None);
+        ai.cli_backend = "agy".into();
+        assert_eq!(ai.resolved_model_id().as_deref(), Some("foo-high"));
+        ai.agy_models.clear();
+        assert_eq!(ai.resolved_model_id(), None);
         ai.clear_conversation();
         assert!(ai.messages.is_empty());
+    }
+
+    #[test]
+    fn switching_conversations_isolates_files_and_rejects_old_chunks() {
+        let mut ai = AiState::new("agy".into());
+        ai.messages.push(ChatMessage {
+            model: None,
+            is_user: true,
+            content: "history".into(),
+        });
+        assert!(ai.archive_current_session());
+        ai.new_conversation();
+        ai.input.text = "unsent".into();
+        ai.push_attachment(AiAttachment {
+            label: "a".into(),
+            content: "private".into(),
+        });
+        ai.new_conversation();
+        assert_eq!(ai.input.text, "unsent");
+        let old = ai.gen_id;
+        assert!(ai.load_session(0));
+        assert!(!ai.push_chunk(old, "late"));
+        assert!(ai.input.text.is_empty());
+        assert_eq!(ai.expand_prompt("new"), "new");
+        ai.input.text = "second".into();
+        ai.new_conversation();
+        assert_eq!(ai.input.text, "unsent");
+        assert_eq!(ai.attachments.len(), 1);
+        assert!(ai.load_session(0));
+        assert_eq!(ai.input.text, "second");
+        assert!(ai.attachments.is_empty());
+    }
+
+    #[test]
+    fn late_reply_keeps_the_highlight_on_the_same_history_item() {
+        let mut ai = AiState::new("codex".into());
+        for title in ["first", "second"] {
+            ai.new_conversation();
+            ai.messages.push(ChatMessage {
+                model: None,
+                is_user: true,
+                content: title.into(),
+            });
+            assert!(ai.archive_current_session());
+        }
+        ai.new_conversation();
+        ai.toggle_history();
+        ai.move_history(1);
+        ai.messages.push(ChatMessage {
+            model: None,
+            is_user: false,
+            content: "late reply".into(),
+        });
+        assert!(ai.archive_current_session());
+        assert_eq!(ai.sessions[ai.history_selection().unwrap()].title, "first");
+        assert_eq!(ai.sessions[0].model, "Codex");
+    }
+
+    #[test]
+    fn history_selection_stays_visible_without_scrolling_the_conversation() {
+        let mut ai = AiState::new("agy".into());
+        ai.sessions = (0..10)
+            .map(|n| AiSessionRecord {
+                id: n.to_string(),
+                title: n.to_string(),
+                model: "test".into(),
+                updated_at: 0,
+                messages: vec![],
+            })
+            .collect();
+        ai.active_session_id = Some("8".into());
+        ai.scroll = 13;
+        ai.toggle_history();
+        assert_eq!(ai.history_selection(), Some(8));
+        assert_eq!(ai.history_viewport(3), 6);
+        ai.move_history(1);
+        assert_eq!(ai.history_viewport(3), 7);
+        ai.delete_session(9);
+        assert_eq!(ai.history_selection(), Some(8));
+        assert_eq!(ai.history_viewport(3), 6);
+        ai.move_history(-100);
+        assert_eq!(ai.history_viewport(3), 0);
+        ai.toggle_history();
+        assert_eq!(ai.history_selection(), None);
+        assert_eq!(ai.scroll, 13);
+        assert!(ai.load_session(0));
+        assert_eq!(ai.scroll, 0);
+        assert!(ai.load_session(8));
+        assert_eq!(ai.scroll, 13);
     }
 
     #[test]
@@ -602,7 +929,10 @@ mod tests {
             false,
             Some("Authentication required: https://auth.example.com/oauth/login".into())
         ));
-        let prompt = ai.auth_prompt.as_ref().expect("fallback auth prompt expected");
+        let prompt = ai
+            .auth_prompt
+            .as_ref()
+            .expect("fallback auth prompt expected");
         assert_eq!(prompt.status, AuthPromptStatus::ProcessExited);
         assert_eq!(
             prompt.url.as_deref(),

@@ -1,0 +1,12 @@
+[package]
+name = "neuzot-keyhub"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+neuzot-shell-common = { path = "../../crates/neuzot-shell-common" }
+serde_json = "1"
+rustix = { version = "1", features = ["event"] }
+
+[dev-dependencies]
+calloop = "0.14"

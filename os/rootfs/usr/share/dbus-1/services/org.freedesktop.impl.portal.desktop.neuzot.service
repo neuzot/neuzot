@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.neuzot
+Exec=/usr/local/bin/neuzot-portal
+SystemdService=neuzot-portal.service

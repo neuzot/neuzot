@@ -15,10 +15,11 @@ use std::thread;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use smithay_client_toolkit::reexports::calloop::channel;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TermEvent {
     Output,
     Exited,
+    Clipboard(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +48,7 @@ pub struct TermSnapshot {
     pub alt_screen: bool,
     pub app_cursor: bool,
     pub mouse_reporting: bool,
+    pub mouse_drag: bool,
     pub scrollback: usize,
     pub alive: bool,
     pub sessions: Vec<(String, bool)>,
@@ -65,6 +67,7 @@ impl Default for TermSnapshot {
             alt_screen: false,
             app_cursor: false,
             mouse_reporting: false,
+            mouse_drag: false,
             scrollback: 0,
             alive: false,
             sessions: Vec::new(),
@@ -109,6 +112,7 @@ pub struct TermPtyService {
     sessions: Vec<TermSession>,
     active_idx: usize,
     next_id: usize,
+    input_epoch: u64,
     cols: u16,
     rows: u16,
 }
@@ -120,9 +124,14 @@ impl TermPtyService {
             sessions: vec![TermSession::new("PS 1".to_string(), 24, 80)],
             active_idx: 0,
             next_id: 2,
+            input_epoch: 0,
             cols: 80,
             rows: 24,
         }
+    }
+
+    pub fn input_epoch(&self) -> Option<u64> {
+        self.is_alive().then_some(self.input_epoch)
     }
 
     fn current(&self) -> &TermSession {
@@ -167,6 +176,7 @@ impl TermPtyService {
 
     pub fn select_session(&mut self, idx: usize, cols: u16, rows: u16) {
         if idx < self.sessions.len() {
+            self.input_epoch = self.input_epoch.wrapping_add(1);
             self.active_idx = idx;
             self.ensure_started(cols, rows);
         }
@@ -180,6 +190,7 @@ impl TermPtyService {
             self.restart(cols, rows);
             return;
         }
+        self.input_epoch = self.input_epoch.wrapping_add(1);
         self.sessions.remove(idx);
         if self.active_idx >= self.sessions.len() {
             self.active_idx = self.sessions.len() - 1;
@@ -190,6 +201,7 @@ impl TermPtyService {
     }
 
     fn spawn_shell_in(&mut self, idx: usize, cols: u16, rows: u16) {
+        self.input_epoch = self.input_epoch.wrapping_add(1);
         let cols = cols.clamp(20, 240);
         let rows = rows.clamp(6, 120);
         self.cols = cols;
@@ -215,7 +227,7 @@ impl TermPtyService {
             cmd.arg(
                 "function fish_greeting; \
                  set_color brcyan; echo 'Neuzot PowerShell (Fish)'; \
-                 set_color brblack; echo 'Drag/Right-Click copy·paste · Ctrl+Shift+C/V · Shift+PgUp/Dn scroll'; \
+                 set_color brblack; echo 'Drag/Right-Click copy·paste · Ctrl+C/V · Shift+PgUp/Dn scroll'; \
                  set_color normal; end",
             );
         }
@@ -252,11 +264,15 @@ impl TermPtyService {
             .spawn(move || {
                 let mut buf = [0u8; 4096];
                 let mut query_scanner = PtyQueryScanner::default();
+                let mut osc52_scanner = Osc52Scanner::default();
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
                             let chunk = &buf[..n];
+                            for text in osc52_scanner.scan(chunk) {
+                                let _ = tx.send(TermEvent::Clipboard(text));
+                            }
                             let cursor_pos = if let Ok(mut p) = parser.lock() {
                                 p.process(chunk);
                                 p.screen().cursor_position()
@@ -359,6 +375,31 @@ impl TermPtyService {
         let suffix = if pressed { 'M' } else { 'm' };
         let seq = format!("\x1b[<{};{};{}{}", button, col + 1, row + 1, suffix);
         self.write_bytes(seq.as_bytes());
+    }
+
+    pub fn word_bounds(&self, (row, col): (u16, u16)) -> Option<((u16, u16), (u16, u16))> {
+        let parser = self.current().parser.lock().ok()?;
+        let screen = parser.screen();
+        let class = |mut c| {
+            if screen.cell(row, c)?.is_wide_continuation() {
+                c = c.checked_sub(1)?;
+            }
+            let ch = screen.cell(row, c)?.contents().chars().next()?;
+            if ch.is_whitespace() {
+                return None;
+            }
+            Some(ch.is_alphanumeric() || ch == '_')
+        };
+        let kind = class(col)?;
+        let mut left = col;
+        let mut right = col;
+        while left > 0 && class(left - 1) == Some(kind) {
+            left -= 1;
+        }
+        while right + 1 < screen.size().1 && class(right + 1) == Some(kind) {
+            right += 1;
+        }
+        Some(((row, left), (row, right)))
     }
 
     pub fn extract_selection(&self, a: (u16, u16), b: (u16, u16)) -> String {
@@ -561,6 +602,10 @@ impl TermPtyService {
             cursor_visible: !screen.hide_cursor() && screen.scrollback() == 0,
             alt_screen: screen.alternate_screen(),
             app_cursor: screen.application_cursor(),
+            mouse_drag: matches!(
+                screen.mouse_protocol_mode(),
+                vt100::MouseProtocolMode::ButtonMotion | vt100::MouseProtocolMode::AnyMotion
+            ),
             mouse_reporting: screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None,
             scrollback: screen.scrollback(),
             alive: self.is_alive(),
@@ -735,6 +780,116 @@ struct PtyQueryScanner {
     carry: Vec<u8>,
 }
 
+/// Extracts OSC 52 clipboard writes emitted by terminal applications. The VT
+/// screen parser intentionally ignores OSC 52, so handle it beside parsing and
+/// forward decoded text to the owning Wayland client.
+#[derive(Default)]
+struct Osc52Scanner {
+    carry: Vec<u8>,
+}
+
+impl Osc52Scanner {
+    fn scan(&mut self, chunk: &[u8]) -> Vec<String> {
+        const PREFIX: &[u8] = b"\x1b]52;";
+        const MAX_SEQUENCE: usize = 4 * 1024 * 1024;
+        let mut data = std::mem::take(&mut self.carry);
+        data.extend_from_slice(chunk);
+        let mut found = Vec::new();
+        let mut cursor = 0;
+
+        while cursor < data.len() {
+            let Some(relative) = data[cursor..]
+                .windows(PREFIX.len())
+                .position(|window| window == PREFIX)
+            else {
+                let tail_len = (1..PREFIX.len())
+                    .rev()
+                    .find(|&len| data.ends_with(&PREFIX[..len]))
+                    .unwrap_or(0);
+                if tail_len > 0 {
+                    self.carry.extend_from_slice(&data[data.len() - tail_len..]);
+                }
+                break;
+            };
+            let start = cursor + relative;
+            let payload_start = start + PREFIX.len();
+            let mut end = None;
+            let mut terminator_len = 0;
+            let mut i = payload_start;
+            while i < data.len() {
+                if data[i] == 0x07 {
+                    end = Some(i);
+                    terminator_len = 1;
+                    break;
+                }
+                if data[i] == 0x1b && data.get(i + 1) == Some(&b'\\') {
+                    end = Some(i);
+                    terminator_len = 2;
+                    break;
+                }
+                i += 1;
+            }
+            let Some(end) = end else {
+                if data.len() - start <= MAX_SEQUENCE {
+                    self.carry.extend_from_slice(&data[start..]);
+                }
+                break;
+            };
+
+            let body = &data[payload_start..end];
+            if let Some(separator) = body.iter().position(|&byte| byte == b';') {
+                let encoded = &body[separator + 1..];
+                // Empty payloads clear the clipboard and '?' requests a read.
+                // Ignore both so a terminal selection cannot erase existing text.
+                if !encoded.is_empty()
+                    && encoded != b"?"
+                    && let Some(decoded) = decode_osc52_base64(encoded)
+                    && let Ok(text) = String::from_utf8(decoded)
+                {
+                    found.push(text);
+                }
+            }
+            cursor = end + terminator_len;
+        }
+        found
+    }
+}
+
+fn decode_osc52_base64(input: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut acc = 0u32;
+    let mut bits = 0u8;
+    let mut padding = false;
+    for &byte in input {
+        if byte == b'=' {
+            padding = true;
+            continue;
+        }
+        if padding {
+            return None;
+        }
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    if bits == 6 || acc != 0 {
+        return None;
+    }
+    Some(out)
+}
+
 impl PtyQueryScanner {
     fn scan(&mut self, chunk: &[u8], cursor_pos: (u16, u16)) -> Vec<u8> {
         const MAX_CARRY: usize = 6;
@@ -871,6 +1026,28 @@ mod tests {
         assert_eq!(snap.lines[0].runs[0].text, "hello");
         assert_eq!(snap.lines[0].runs[0].fg, [125, 150, 118]);
         assert_eq!(snap.lines[0].runs[1].text, " world");
+    }
+
+    #[test]
+    fn mouse_drag_requires_motion_reporting() {
+        let (tx, _rx) = channel::channel();
+        let svc = TermPtyService::new(tx);
+        for (mode, expected) in [("?1000h", false), ("?1002h", true), ("?1003h", true), ("?1003l", false)] {
+            svc.current().parser.lock().unwrap().process(format!("\x1b[{mode}").as_bytes());
+            assert_eq!(svc.snapshot([255; 3], [0; 3]).mouse_drag, expected);
+        }
+    }
+
+    #[test]
+    fn word_selection_handles_wide_continuations_and_single_chars() {
+        let (tx, _rx) = channel::channel();
+        let svc = TermPtyService::new(tx);
+        svc.current().parser.lock().unwrap().process("x 한글_2!".as_bytes());
+        assert_eq!(svc.word_bounds((0, 0)), Some(((0, 0), (0, 0))));
+        assert_eq!(svc.word_bounds((0, 1)), None);
+        let (a, b) = svc.word_bounds((0, 3)).unwrap();
+        assert_eq!(svc.extract_selection(a, b), "한글_2");
+        assert_eq!(svc.word_bounds((0, 7)), Some((a, b)));
     }
 
     #[test]

@@ -21,11 +21,32 @@ pub struct PromptCliArgs {
     pub out_file: PathBuf,
 }
 
+impl PromptCliArgs {
+    pub fn prompt_label(&self, lang: neuzot_ui::UiLanguage) -> &str {
+        if self.prompt.is_empty() {
+            lang.pick("비밀번호", "Password:")
+        } else {
+            &self.prompt
+        }
+    }
+
+    pub fn message_label(&self, lang: neuzot_ui::UiLanguage) -> &str {
+        if self.message.is_empty() {
+            lang.pick(
+                "이 작업에는 관리자 권한이 필요합니다.",
+                "Administrator privileges are required to perform this action.",
+            )
+        } else {
+            &self.message
+        }
+    }
+}
+
 pub fn parse_prompt_args(args: &[String]) -> Result<PromptCliArgs, String> {
     let mut action = String::new();
     let mut message = String::new();
     let mut user = String::new();
-    let mut prompt = "Password:".to_string();
+    let mut prompt = String::new();
     let mut echo_on = false;
     let mut notice = String::new();
     let mut out_file: Option<PathBuf> = None;
@@ -101,22 +122,23 @@ fn prompt_loop(stdout: &mut io::Stdout, args: &PromptCliArgs) -> io::Result<Opti
     let warn = Color::Rgb { r: 255, g: 130, b: 130 };
 
     loop {
+        let lang = neuzot_ui::UiLanguage::current();
         execute!(stdout, MoveTo(0, 0), Clear(ClearType::All))?;
         execute!(
             stdout,
             MoveTo(2, 1),
             SetForegroundColor(ice),
             SetAttribute(Attribute::Bold),
-            Print("[NEUZOT 0S AUTHENTICATION]"),
+            Print(lang.pick("[느좃 인증]", "[NEUZOT 0S AUTHENTICATION]")),
             SetAttribute(Attribute::Reset),
             ResetColor,
             MoveTo(2, 3),
-            Print(&args.message),
+            Print(args.message_label(lang)),
             MoveTo(2, 5),
             SetForegroundColor(muted),
-            Print(format!("User   : {}", args.user)),
+            Print(format!("{} {}", lang.pick("사용자", "User   :"), args.user)),
             MoveTo(2, 6),
-            Print(format!("Action : {}", args.action)),
+            Print(format!("{} {}", lang.pick("작업", "Action :"), args.action)),
             ResetColor
         )?;
 
@@ -126,7 +148,7 @@ fn prompt_loop(stdout: &mut io::Stdout, args: &PromptCliArgs) -> io::Result<Opti
                 stdout,
                 MoveTo(2, y),
                 SetForegroundColor(warn),
-                Print(format!("Notice : {}", args.notice)),
+                Print(format!("{} {}", lang.pick("안내", "Notice :"), args.notice)),
                 ResetColor
             )?;
             y += 2;
@@ -141,11 +163,11 @@ fn prompt_loop(stdout: &mut io::Stdout, args: &PromptCliArgs) -> io::Result<Opti
             stdout,
             MoveTo(2, y),
             SetForegroundColor(ice),
-            Print(format!("{} {display_val}_", args.prompt)),
+            Print(format!("{} {display_val}_", args.prompt_label(lang))),
             ResetColor,
             MoveTo(2, y + 2),
             SetForegroundColor(muted),
-            Print("Enter: authenticate | Esc / Ctrl+C: cancel"),
+            Print(lang.pick("Enter 인증 | Esc / Ctrl+C 취소", "Enter: authenticate | Esc / Ctrl+C: cancel")),
             ResetColor
         )?;
         stdout.flush()?;
@@ -167,6 +189,26 @@ fn prompt_loop(stdout: &mut io::Stdout, args: &PromptCliArgs) -> io::Result<Opti
                 }
                 _ => {}
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neuzot_ui::UiLanguage;
+
+    #[test]
+    fn default_labels_follow_language_and_external_prompts_are_preserved() {
+        let mut args = parse_prompt_args(&["--out".into(), "unused".into()]).unwrap();
+        assert_eq!(args.prompt_label(UiLanguage::Ko), "비밀번호");
+        assert_eq!(args.prompt_label(UiLanguage::En), "Password:");
+        assert_ne!(args.message_label(UiLanguage::Ko), args.message_label(UiLanguage::En));
+        args.message = "Project · 설정".into();
+        args.prompt = "PIN".into();
+        for lang in [UiLanguage::Ko, UiLanguage::En] {
+            assert_eq!(args.prompt_label(lang), "PIN");
+            assert_eq!(args.message_label(lang), args.message);
         }
     }
 }

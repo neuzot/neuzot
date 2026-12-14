@@ -3,11 +3,11 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            element::{
-                surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
-                AsRenderElements, Kind,
+            element::{surface::WaylandSurfaceRenderElement, AsRenderElements},
+            gles::{
+                GlesError, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName,
+                UniformType,
             },
-            gles::{GlesError, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName, UniformType},
             utils::draw_render_elements,
             Bind, Color32F, Frame, Offscreen, Renderer, Texture,
         },
@@ -134,6 +134,8 @@ impl DualKawaseBlur {
             return Ok(());
         }
 
+        // A partial allocation must not masquerade as the previous valid cache.
+        self.cached_passes = 0;
         self.backdrop_tex = Some(Offscreen::<GlesTexture>::create_buffer(
             renderer,
             Fourcc::Abgr8888,
@@ -184,7 +186,10 @@ impl DualKawaseBlur {
             let dst_phys = Size::from((dst_size.w, dst_size.h));
             let src_rect = Rectangle::from_size(src_tex.size().to_f64());
             let dst_rect = Rectangle::from_size(dst_phys);
-            let halfpixel = [0.5 / (dst_size.w.max(1) as f32), 0.5 / (dst_size.h.max(1) as f32)];
+            let halfpixel = [
+                0.5 / (dst_size.w.max(1) as f32),
+                0.5 / (dst_size.h.max(1) as f32),
+            ];
 
             let mut fb = renderer.bind(&mut self.mips[i])?;
             let mut frame = renderer.render(&mut fb, dst_phys, Transform::Normal)?;
@@ -217,7 +222,10 @@ impl DualKawaseBlur {
             let dst_phys = Size::from((dst_size.w, dst_size.h));
             let src_rect = Rectangle::from_size(src_tex.size().to_f64());
             let dst_rect = Rectangle::from_size(dst_phys);
-            let halfpixel = [0.5 / (dst_size.w.max(1) as f32), 0.5 / (dst_size.h.max(1) as f32)];
+            let halfpixel = [
+                0.5 / (dst_size.w.max(1) as f32),
+                0.5 / (dst_size.h.max(1) as f32),
+            ];
 
             let mut fb = renderer.bind(dst_tex)?;
             let mut frame = renderer.render(&mut fb, dst_phys, Transform::Normal)?;
@@ -259,24 +267,19 @@ impl DualKawaseBlur {
         phys_size: Size<i32, Physical>,
         transform: Transform,
         bg_color: Color32F,
+        wallpaper: &crate::wallpaper::Wallpaper,
     ) -> Result<bool, GlesError> {
         let passes = settings.blur_passes;
         let radius = settings.blur_radius;
         // Collect Top & Overlay layer surfaces and their geometries.
         let top_layers: Vec<(smithay::desktop::LayerSurface, Rectangle<i32, Physical>)> = {
             let map = layer_map_for_output(output);
-            [Layer::Top, Layer::Overlay]
-                .into_iter()
-                .flat_map(|kind| {
-                    map.layers_on(kind).filter_map(|layer| {
-                        map.layer_geometry(layer).map(|geo| {
-                            let phys = Rectangle::new(
-                                Point::from((geo.loc.x, geo.loc.y)),
-                                Size::from((geo.size.w, geo.size.h)),
-                            );
-                            (layer.clone(), phys)
-                        })
-                    })
+            map.layers()
+                .rev()
+                .filter(|l| matches!(l.layer(), Layer::Overlay | Layer::Top))
+                .filter_map(|l| {
+                    map.layer_geometry(l)
+                        .map(|geo| (l.clone(), geo.to_physical(1)))
                 })
                 .collect()
         };
@@ -290,35 +293,43 @@ impl DualKawaseBlur {
 
         let full_damage = Rectangle::from_size(phys_size);
 
-        // 1. Render background + tiled windows (with shadows, rim & dimming) into `backdrop_tex`.
-        if let Some(fx_shaders) = fx {
-            let fx_elements =
-                fx_shaders.collect_window_elements(renderer, space, focused_window, settings);
-            let backdrop_tex = self.backdrop_tex.as_mut().unwrap();
-            let mut fb = renderer.bind(backdrop_tex)?;
-            let mut frame = renderer.render(&mut fb, phys_size, Transform::Normal)?;
-            frame.clear(bg_color, &[full_damage])?;
-            draw_render_elements(&mut frame, 1.0, &fx_elements, &[full_damage])?;
-            let _ = frame.finish()?;
+        // Draw front-to-back lists, preserving wallpaper and bottom layers.
+        let mut backdrop = if let Some(fx) = fx {
+            let zone = layer_map_for_output(output).non_exclusive_zone();
+            fx.collect_window_elements(renderer, space, focused_window, settings, zone)
         } else {
-            let window_elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = space
+            space
                 .elements()
+                .rev()
                 .flat_map(|win| {
                     let loc = space.element_location(win).unwrap_or_default();
-                    win.render_elements(
-                        renderer,
-                        Point::from((loc.x, loc.y)),
-                        smithay::utils::Scale::from(1.0),
-                        1.0,
-                    )
+                    let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                        win.render_elements(renderer, loc.to_physical(1), 1.0.into(), 1.0);
+                    elements.into_iter().map(FxRenderElement::Surface)
                 })
-                .collect();
-
-            let backdrop_tex = self.backdrop_tex.as_mut().unwrap();
-            let mut fb = renderer.bind(backdrop_tex)?;
+                .collect()
+        };
+        {
+            let map = layer_map_for_output(output);
+            for layer in [Layer::Bottom, Layer::Background].into_iter()
+                .flat_map(|kind| map.layers_on(kind).rev())
+            {
+                let Some(geo) = map.layer_geometry(layer) else {
+                    continue;
+                };
+                let elems: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                    layer.render_elements(renderer, geo.loc.to_physical(1), 1.0.into(), 1.0);
+                backdrop.extend(elems.into_iter().map(FxRenderElement::Surface));
+            }
+        }
+        {
+            let mut fb = renderer.bind(self.backdrop_tex.as_mut().unwrap())?;
             let mut frame = renderer.render(&mut fb, phys_size, Transform::Normal)?;
             frame.clear(bg_color, &[full_damage])?;
-            draw_render_elements(&mut frame, 1.0, &window_elements, &[full_damage])?;
+            if let Some(background) = wallpaper.element((phys_size.w, phys_size.h).into()) {
+                draw_render_elements::<GlesRenderer, _, _>(&mut frame, 1.0, &[background], &[full_damage])?;
+            }
+            draw_render_elements(&mut frame, 1.0, &backdrop, &[full_damage])?;
             let _ = frame.finish()?;
         }
 
@@ -329,14 +340,7 @@ impl DualKawaseBlur {
         let mut layer_elements: Vec<FxRenderElement> = Vec::new();
         for (layer, geo) in &top_layers {
             let elems: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-                render_elements_from_surface_tree(
-                    renderer,
-                    layer.wl_surface(),
-                    (geo.loc.x, geo.loc.y),
-                    1.0,
-                    1.0,
-                    Kind::Unspecified,
-                );
+                layer.render_elements(renderer, geo.loc, 1.0.into(), 1.0);
             layer_elements.extend(elems.into_iter().map(FxRenderElement::Surface));
             if settings.shadows_enabled {
                 if let Some(fx_shaders) = fx {
@@ -380,7 +384,7 @@ impl DualKawaseBlur {
                 blurred_tex,
                 src_clip,
                 *geo,
-                &[*geo],
+                &[Rectangle::from_size(geo.size)],
                 &[],
                 Transform::Normal,
                 1.0,

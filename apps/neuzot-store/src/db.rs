@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::model::{Flow, Space, StoreObject};
+use crate::model::{ClipEntry, Flow, SnippetEntry, Space, StoreObject};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreStats {
@@ -28,6 +28,12 @@ pub struct DoctorReport {
 
 pub struct StoreDb {
     conn: Connection,
+}
+
+fn parent_identity(path: &Path) -> Option<(i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    let parent = path.parent()?.metadata().ok()?;
+    Some((parent.dev() as i64, parent.ino() as i64))
 }
 
 fn now_unix() -> i64 {
@@ -80,7 +86,6 @@ impl StoreDb {
         Ok(db)
     }
 
-    #[cfg(test)]
     pub fn open_in_memory() -> Result<Self, String> {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
         let db = Self { conn };
@@ -126,12 +131,28 @@ impl StoreDb {
                      pinned INTEGER NOT NULL DEFAULT 0,
                      PRIMARY KEY (space_id, object_id)
                  );
-                 CREATE TABLE IF NOT EXISTS object_tags (
-                     object_id INTEGER NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
-                     tag TEXT NOT NULL,
-                     PRIMARY KEY (object_id, tag)
-                 );
-                 CREATE VIRTUAL TABLE IF NOT EXISTS objects_fts USING fts5(
+                CREATE TABLE IF NOT EXISTS object_tags (
+                object_id INTEGER NOT NULL REFERENCES objects(id) ON DELETE CASCADE,
+                tag TEXT NOT NULL,
+                PRIMARY KEY (object_id, tag)
+                );
+                CREATE TABLE IF NOT EXISTS object_parents (
+                    object_id INTEGER PRIMARY KEY REFERENCES objects(id) ON DELETE CASCADE,
+                    device INTEGER NOT NULL, inode INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS clip_entries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content TEXT NOT NULL,
+                preview TEXT NOT NULL DEFAULT '',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                copied_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS snippets (
+                keyword TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL DEFAULT ''
+                );
+                CREATE VIRTUAL TABLE IF NOT EXISTS objects_fts USING fts5(
                      title, backing_path, tags
                  );",
             )
@@ -145,12 +166,14 @@ impl StoreDb {
             )
             .map_err(|e| e.to_string())?;
         // Idempotent schema migration for Mercury OS Flows metadata
-        let _ = self
-            .conn
-            .execute("ALTER TABLE flows ADD COLUMN description TEXT NOT NULL DEFAULT ''", []);
-        let _ = self
-            .conn
-            .execute("ALTER TABLE flows ADD COLUMN commands_json TEXT NOT NULL DEFAULT '[]'", []);
+        let _ = self.conn.execute(
+            "ALTER TABLE flows ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = self.conn.execute(
+            "ALTER TABLE flows ADD COLUMN commands_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
         Ok(())
     }
 
@@ -196,14 +219,37 @@ impl StoreDb {
 
         let mut removed = 0usize;
         for (id, path) in all {
-            if !Path::new(&path).exists() {
-                self.conn
-                    .execute("DELETE FROM objects WHERE id = ?1", params![id])
-                    .map_err(|e| e.to_string())?;
-                self.conn
-                    .execute("DELETE FROM objects_fts WHERE rowid = ?1", params![id])
-                    .map_err(|e| e.to_string())?;
-                removed += 1;
+            let p = Path::new(&path);
+            let Some((dev, ino)) = parent_identity(p) else {
+                continue;
+            };
+            match p.symlink_metadata() {
+                Ok(_) => {
+                    // Learn the original parent for pre-migration rows only while the file exists.
+                    self.conn
+                        .execute(
+                            "INSERT OR IGNORE INTO object_parents VALUES (?1,?2,?3)",
+                            params![id, dev, ino],
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let tx = self
+                        .conn
+                        .unchecked_transaction()
+                        .map_err(|e| e.to_string())?;
+                    let same_parent:bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM object_parents WHERE object_id=?1 AND device=?2 AND inode=?3)",params![id,dev,ino],|r|r.get(0)).map_err(|e|e.to_string())?;
+                    if !same_parent {
+                        continue;
+                    }
+                    tx.execute("DELETE FROM objects WHERE id = ?1", params![id])
+                        .map_err(|e| e.to_string())?;
+                    tx.execute("DELETE FROM objects_fts WHERE rowid = ?1", params![id])
+                        .map_err(|e| e.to_string())?;
+                    tx.commit().map_err(|e| e.to_string())?;
+                    removed += 1;
+                }
+                Err(_) => continue,
             }
         }
         Ok(removed)
@@ -280,7 +326,8 @@ impl StoreDb {
                 })
             })
             .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
     }
 
     pub fn upsert_object(
@@ -349,6 +396,14 @@ impl StoreDb {
             }
         }
 
+        if let Some((dev, ino)) = parent_identity(Path::new(backing_path)) {
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO object_parents VALUES (?1,?2,?3)",
+                    params![obj_id, dev, ino],
+                )
+                .map_err(|e| e.to_string())?;
+        }
         self.sync_fts(obj_id)?;
         self.get_object(obj_id)
     }
@@ -382,7 +437,10 @@ impl StoreDb {
         let obj = self.get_object(object_id)?;
         let tags_joined = obj.tags.join(" ");
         self.conn
-            .execute("DELETE FROM objects_fts WHERE rowid = ?1", params![object_id])
+            .execute(
+                "DELETE FROM objects_fts WHERE rowid = ?1",
+                params![object_id],
+            )
             .map_err(|e| e.to_string())?;
         self.conn
             .execute(
@@ -464,9 +522,7 @@ impl StoreDb {
         } else {
             let mut stmt = self
                 .conn
-                .prepare(
-                    "SELECT id FROM objects ORDER BY last_used_at DESC, id DESC LIMIT ?1",
-                )
+                .prepare("SELECT id FROM objects ORDER BY last_used_at DESC, id DESC LIMIT ?1")
                 .map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map(params![limit as i64], |r| r.get(0))
@@ -496,7 +552,8 @@ impl StoreDb {
         if let Ok(mut stmt) = self
             .conn
             .prepare("SELECT rowid FROM objects_fts WHERE objects_fts MATCH ?1 LIMIT ?2")
-            && let Ok(rows) = stmt.query_map(params![fts_query, limit as i64], |r| r.get::<_, i64>(0))
+            && let Ok(rows) =
+                stmt.query_map(params![fts_query, limit as i64], |r| r.get::<_, i64>(0))
         {
             for id in rows.flatten() {
                 if seen.insert(id) {
@@ -527,7 +584,10 @@ impl StoreDb {
         }
 
         ordered_ids.truncate(limit);
-        ordered_ids.into_iter().map(|id| self.get_object(id)).collect()
+        ordered_ids
+            .into_iter()
+            .map(|id| self.get_object(id))
+            .collect()
     }
 
     pub fn ingest_dir(
@@ -552,8 +612,8 @@ impl StoreDb {
         if depth > max_depth {
             return Ok(());
         }
-        let entries = fs::read_dir(dir)
-            .map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
+        let entries =
+            fs::read_dir(dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') || matches!(name.as_str(), "target" | "node_modules") {
@@ -573,13 +633,7 @@ impl StoreDb {
                     .and_then(|e| e.to_str())
                     .map(|s| vec![s.to_ascii_lowercase()])
                     .unwrap_or_default();
-                self.upsert_object(
-                    &name,
-                    &abs.to_string_lossy(),
-                    mime,
-                    &ext_tag,
-                    space_name,
-                )?;
+                self.upsert_object(&name, &abs.to_string_lossy(), mime, &ext_tag, space_name)?;
                 *count += 1;
             }
         }
@@ -876,6 +930,199 @@ impl StoreDb {
             .map_err(|e| e.to_string())?;
         Ok(n > 0)
     }
+
+    // ── Clipboard history & snippets ──────────────────────────────────────
+
+    pub fn push_clip(&self, content: &str) -> Result<Option<ClipEntry>, String> {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let max_bytes = 64 * 1024;
+        if content.len() > max_bytes {
+            return Ok(None);
+        }
+        let now = now_unix();
+        let preview = {
+            let single: String = trimmed
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ↵ ");
+            single.chars().take(80).collect::<String>()
+        };
+
+        // Deduplicate: if identical content exists, refresh timestamp and move to top
+        let existing_id: Option<u64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM clip_entries WHERE content = ?1 ORDER BY copied_at DESC LIMIT 1",
+                params![content],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        if let Some(id) = existing_id {
+            self.conn
+                .execute(
+                    "UPDATE clip_entries SET copied_at = ?1 WHERE id = ?2",
+                    params![now, id],
+                )
+                .map_err(|e| e.to_string())?;
+            return self.get_clip(id);
+        }
+
+        self.conn
+            .execute(
+                "INSERT INTO clip_entries (content, preview, pinned, copied_at)
+                 VALUES (?1, ?2, 0, ?3)",
+                params![content, preview, now],
+            )
+            .map_err(|e| e.to_string())?;
+        let id = self.conn.last_insert_rowid() as u64;
+
+        // Enforce limit: keep all pinned + newest unpinned up to 100
+        self.enforce_clip_limit()?;
+
+        self.get_clip(id)
+    }
+
+    fn enforce_clip_limit(&self) -> Result<(), String> {
+        const MAX: i64 = 100;
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM clip_entries WHERE pinned = 0",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if count <= MAX {
+            return Ok(());
+        }
+        // Delete oldest unpinned entries until we're at MAX
+        let to_delete = count - MAX;
+        self.conn
+            .execute(
+                "DELETE FROM clip_entries WHERE id IN (
+                    SELECT id FROM clip_entries
+                    WHERE pinned = 0
+                    ORDER BY copied_at ASC, id ASC
+                    LIMIT ?1
+                )",
+                params![to_delete],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_clips(&self) -> Result<Vec<ClipEntry>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, content, preview, pinned, copied_at FROM clip_entries
+                 ORDER BY pinned DESC, copied_at DESC, id DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(ClipEntry {
+                    id: r.get(0)?,
+                    content: r.get(1)?,
+                    preview: r.get(2)?,
+                    pinned: r.get::<_, i32>(3)? != 0,
+                    copied_at: r.get(4)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn get_clip(&self, id: u64) -> Result<Option<ClipEntry>, String> {
+        self.conn
+            .query_row(
+                "SELECT id, content, preview, pinned, copied_at FROM clip_entries WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(ClipEntry {
+                        id: r.get(0)?,
+                        content: r.get(1)?,
+                        preview: r.get(2)?,
+                        pinned: r.get::<_, i32>(3)? != 0,
+                        copied_at: r.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn toggle_pin_clip(&self, id: u64) -> Result<bool, String> {
+        let current: Option<i32> = self
+            .conn
+            .query_row(
+                "SELECT pinned FROM clip_entries WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(current) = current else {
+            return Ok(false);
+        };
+        self.conn
+            .execute(
+                "UPDATE clip_entries SET pinned = ?1 WHERE id = ?2",
+                params![1 - current, id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    pub fn create_snippet(
+        &self,
+        keyword: &str,
+        name: &str,
+        content: &str,
+    ) -> Result<SnippetEntry, String> {
+        let keyword = keyword.trim();
+        if keyword.is_empty() {
+            return Err("snippet keyword cannot be empty".into());
+        }
+        self.conn
+            .execute(
+                "INSERT INTO snippets (keyword, name, content) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(keyword) DO UPDATE SET name = excluded.name, content = excluded.content",
+                params![keyword, name, content],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(SnippetEntry {
+            keyword: keyword.to_string(),
+            name: name.to_string(),
+            content: content.to_string(),
+        })
+    }
+
+    pub fn list_snippets(&self) -> Result<Vec<SnippetEntry>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT keyword, name, content FROM snippets ORDER BY keyword ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SnippetEntry {
+                    keyword: r.get(0)?,
+                    name: r.get(1)?,
+                    content: r.get(2)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -885,7 +1132,8 @@ mod tests {
     #[test]
     fn mirroring_projects_single_object_into_multiple_spaces() {
         let db = StoreDb::open_in_memory().unwrap();
-        db.create_space("Devlog", "Engineering documentation").unwrap();
+        db.create_space("Devlog", "Engineering documentation")
+            .unwrap();
         db.create_space("Portfolio", "Public showcase").unwrap();
 
         let obj = db
@@ -932,7 +1180,13 @@ mod tests {
             .upsert_object("v1", "/tmp/same.txt", "text/plain", &[], "Inbox")
             .unwrap();
         let b = db
-            .upsert_object("v2", "/tmp/same.txt", "text/plain", &["updated".into()], "Inbox")
+            .upsert_object(
+                "v2",
+                "/tmp/same.txt",
+                "text/plain",
+                &["updated".into()],
+                "Inbox",
+            )
             .unwrap();
         assert_eq!(a.id, b.id);
         assert_eq!(b.title, "v2");
@@ -948,7 +1202,8 @@ mod tests {
         let second = db
             .upsert_object("second.txt", "/tmp/second.txt", "text/plain", &[], "Inbox")
             .unwrap();
-        db.touch_object_at(first.id, first.last_used_at + 100).unwrap();
+        db.touch_object_at(first.id, first.last_used_at + 100)
+            .unwrap();
 
         let listed = db.list_objects(None, 10).unwrap();
         assert_eq!(listed[0].id, first.id);
@@ -975,7 +1230,13 @@ mod tests {
         let live_str = live_path.to_string_lossy().to_string();
 
         let obj1 = db
-            .upsert_object("live.txt", &live_str, "text/plain", &["live".into()], "Inbox")
+            .upsert_object(
+                "live.txt",
+                &live_str,
+                "text/plain",
+                &["live".into()],
+                "Inbox",
+            )
             .unwrap();
         let _obj2 = db
             .upsert_object(
@@ -1064,6 +1325,40 @@ mod tests {
         assert!(db.delete_flow(f1.id).unwrap());
         assert_eq!(db.list_flows(None).unwrap().len(), 1);
         assert_eq!(db.list_flows(None).unwrap()[0].id, f2.id);
+    }
+
+    #[test]
+    fn pinned_items_do_not_displace_recent_clips() {
+        let db = StoreDb::open_in_memory().unwrap();
+        let pinned = db.push_clip("pinned").unwrap().unwrap();
+        db.toggle_pin_clip(pinned.id).unwrap();
+        for i in 0..101 {
+            db.push_clip(&i.to_string()).unwrap();
+        }
+        let clips = db.list_clips().unwrap();
+        assert_eq!(clips.len(), 101);
+        assert_eq!(clips[0].id, pinned.id);
+        assert!(!clips.iter().any(|c| c.content == "0"));
+        db.create_snippet("hi", "hello", "world").unwrap();
+        assert_eq!(db.list_snippets().unwrap()[0].content, "world");
+    }
+
+    #[test]
+    fn gc_preserves_changed_parent() {
+        let db = StoreDb::open_in_memory().unwrap();
+        db.upsert_object(
+            "absent",
+            "/tmp/nz-missing-parent-test",
+            "text/plain",
+            &[],
+            "Inbox",
+        )
+        .unwrap();
+        db.conn
+            .execute("UPDATE object_parents SET inode=-1", [])
+            .unwrap();
+        assert_eq!(db.gc_missing_objects().unwrap(), 0);
+        assert_eq!(db.list_objects(None, 10).unwrap().len(), 1);
     }
 
     #[test]

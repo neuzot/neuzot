@@ -2,19 +2,21 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
-use neuzot_proto::{CompSettings, COMP_SETTINGS_REL_PATH};
-use crate::theme::{self, Theme, ThemeMode};
 use crate::config::UiConfig;
+use crate::theme::{Theme, ThemeMode};
+use neuzot_proto::{COMP_SETTINGS_REL_PATH, CompSettings};
 
 fn comp_settings_path() -> Option<PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        if !xdg.is_empty() {
-            return Some(PathBuf::from(xdg).join(COMP_SETTINGS_REL_PATH));
-        }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && !xdg.is_empty()
+    {
+        return Some(PathBuf::from(xdg).join(COMP_SETTINGS_REL_PATH));
     }
-    std::env::var("HOME")
-        .ok()
-        .map(|h| PathBuf::from(h).join(".config").join(COMP_SETTINGS_REL_PATH))
+    std::env::var("HOME").ok().map(|h| {
+        PathBuf::from(h)
+            .join(".config")
+            .join(COMP_SETTINGS_REL_PATH)
+    })
 }
 
 pub fn load_comp_settings() -> CompSettings {
@@ -88,48 +90,7 @@ impl ThemeState {
     }
 
     pub fn apply_ui_colors_override(&mut self) {
-        if self.theme.mode != ThemeMode::Default || !self.ui_config.colors.use_custom_colors {
-            return;
-        }
-        let c = &self.ui_config.colors;
-        if let Some((r, g, b, a)) = theme::parse_css_color(&c.bg_base) {
-            self.theme.bg_base = theme::srgb_hex_to_linear(r, g, b, a);
-        }
-        if let Some((r, g, b, a)) = theme::parse_css_color(&c.bg_elevated) {
-            self.theme.bg_elevated = theme::srgb_hex_to_linear(r, g, b, a);
-        }
-        if let Some((r, g, b, a)) = theme::parse_css_color(&c.bg_surface_high) {
-            self.theme.bg_surface_high = theme::srgb_hex_to_linear(r, g, b, a);
-        }
-        if let Some((r, g, b, a)) = theme::parse_css_color(&c.bg_chat) {
-            self.theme.bg_chat_olive = theme::srgb_hex_to_linear(r, g, b, a);
-        }
-        if let Some((r, g, b, a)) = theme::parse_css_color(&c.border_color) {
-            self.theme.hairline_border = theme::srgb_hex_to_linear(r, g, b, a);
-        }
-        if let Some((r, g, b, a)) = theme::parse_css_color(&c.accent_color) {
-            self.theme.accent = theme::srgb_hex_to_linear(r, g, b, a);
-        }
-        if let Some((r, g, b, a)) = theme::parse_css_color(&c.success_color) {
-            self.theme.success = theme::srgb_hex_to_linear(r, g, b, a);
-            self.theme.text_success = glyphon::Color::rgb(r, g, b);
-        }
-        if let Some((r, g, b, a)) = theme::parse_css_color(&c.warning_color) {
-            self.theme.warning = theme::srgb_hex_to_linear(r, g, b, a);
-        }
-        if let Some((r, g, b, a)) = theme::parse_css_color(&c.danger_color) {
-            self.theme.danger = theme::srgb_hex_to_linear(r, g, b, a);
-            self.theme.text_danger = glyphon::Color::rgb(r, g, b);
-        }
-        if let Some((r, g, b, _)) = theme::parse_css_color(&c.text_primary) {
-            self.theme.text_primary = glyphon::Color::rgb(r, g, b);
-        }
-        if let Some((r, g, b, _)) = theme::parse_css_color(&c.text_secondary) {
-            self.theme.text_secondary = glyphon::Color::rgb(r, g, b);
-        }
-        if let Some((r, g, b, _)) = theme::parse_css_color(&c.text_accent) {
-            self.theme.text_accent = glyphon::Color::rgb(r, g, b);
-        }
+        self.theme.apply_colors(&self.ui_config.colors);
     }
 
     pub fn should_poll_hot_reload(&mut self, now: Instant) -> bool {
@@ -223,7 +184,7 @@ mod tests {
         assert_eq!(state.ui_config_mtime, Some(mtime));
         assert_eq!(
             state.theme.accent,
-            theme::srgb_hex_to_linear(0x12, 0x34, 0x56, 1.0)
+            crate::theme::srgb_hex_to_linear(0x12, 0x34, 0x56, 1.0)
         );
     }
 }

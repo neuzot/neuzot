@@ -30,3 +30,21 @@ pub struct Flow {
     pub commands: Vec<String>,
     pub position: i64,
 }
+
+/// A clipboard history entry captured from the Wayland selection clipboard.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClipEntry {
+    pub id: u64,
+    pub content: String,
+    pub preview: String,
+    pub pinned: bool,
+    pub copied_at: i64,
+}
+
+/// A user-defined snippet keyword/template for quick paste.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SnippetEntry {
+    pub keyword: String,
+    pub name: String,
+    pub content: String,
+}

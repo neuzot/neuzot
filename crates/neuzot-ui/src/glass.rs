@@ -1,8 +1,8 @@
 use bytemuck::{Pod, Zeroable};
 use glyphon::{
-    cosmic_text::{Align, Style},
     Attrs, Buffer, Cache, Family, FontSystem, Metrics, Shaping, SwashCache, TextArea, TextAtlas,
     TextBounds, TextRenderer, Viewport, Weight,
+    cosmic_text::{Align, Style},
 };
 use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
@@ -120,7 +120,7 @@ pub enum TextAlign {
     Center,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TextSpan {
     pub text: String,
     pub bold: bool,
@@ -129,6 +129,7 @@ pub struct TextSpan {
     pub color: Option<glyphon::Color>,
 }
 
+#[derive(Clone)]
 pub struct TextItem {
     pub text: String,
     pub spans: Vec<TextSpan>,
@@ -237,7 +238,47 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+// Only retain the previous frame. Position, clip and default color are
+// applied by TextArea at draw time and do not affect glyph shaping.
+#[derive(Default)]
+struct FrameTextCache(Vec<(TextItem, Buffer)>);
+
+impl FrameTextCache {
+    fn update(&mut self, fonts: &mut FontSystem, items: &[TextItem]) -> usize {
+        self.0.truncate(items.len());
+        let mut shaped = 0;
+        for (idx, item) in items.iter().enumerate() {
+            if let Some((old, _)) = self.0.get(idx)
+                && old.font_size == item.font_size
+                && old.width == item.width
+                && old.height == item.height
+                && old.bold == item.bold
+                && old.align == item.align
+                && old.text == item.text
+                && old.spans == item.spans
+            {
+                continue;
+            }
+            let buffer = GlassRenderer::shape_buffer(
+                fonts, &item.text, &item.spans, item.font_size,
+                item.width, item.height, item.bold, item.align,
+            );
+            let entry = (item.clone(), buffer);
+            if idx == self.0.len() {
+                self.0.push(entry);
+            } else {
+                self.0[idx] = entry;
+            }
+            shaped += 1;
+        }
+        shaped
+    }
+}
+
 pub struct GlassRenderer {
+    text_cache: FrameTextCache,
+    overlay_cache: FrameTextCache,
+    retry_frame: bool,
     // Text rendering (glyphon + cosmic-text) — dropped before surface/device
     text_renderer: TextRenderer,
     overlay_text_renderer: TextRenderer,
@@ -582,6 +623,9 @@ impl GlassRenderer {
         });
 
         Ok(Self {
+            retry_frame: false,
+            text_cache: FrameTextCache::default(),
+            overlay_cache: FrameTextCache::default(),
             surface,
             device,
             queue,
@@ -737,7 +781,7 @@ impl GlassRenderer {
     }
 
     /// Rich-text variant of [`Self::measure_selection_range_rects`]. Uses the
-    /// same span attributes (bold/italic/mono/colour) as `build_text_buffers`, so
+    /// same span attributes (bold/italic/mono/colour) as `FrameTextCache`, so
     /// highlight bounds line up with the glyphs that are actually painted.
     #[allow(clippy::too_many_arguments)]
     pub fn measure_selection_range_rects_rich(
@@ -831,6 +875,26 @@ impl GlassRenderer {
         runs as f32 * (font_size * line_height_mult)
     }
 
+    /// A transient acquisition failure needs another frame even without input.
+    /// Occluded surfaces resume on their next window event.
+    pub fn needs_frame_retry(&self) -> bool {
+        self.retry_frame
+    }
+
+    pub fn input_ready_before_retry(fd: &impl std::os::fd::AsFd) -> Result<bool, String> {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let mut fds = [PollFd::new(fd, PollFlags::IN)];
+        let timeout = Timespec {
+            tv_sec: 0,
+            tv_nsec: 32_000_000,
+        };
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(n) => Ok(n > 0),
+            Err(rustix::io::Errno::INTR) => Ok(false),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     pub fn render(
         &mut self,
         theme: &impl GlassSurfaceTheme,
@@ -839,24 +903,6 @@ impl GlassRenderer {
         texts: &[TextItem],
     ) -> Result<bool, String> {
         self.render_with_overlay(theme, capsules, icons, texts, &[], &[], &[])
-    }
-
-    fn build_text_buffers(&mut self, texts: &[TextItem]) -> Vec<Buffer> {
-        let mut buffers = Vec::with_capacity(texts.len());
-        for item in texts {
-            let buf = Self::shape_buffer(
-                &mut self.font_system,
-                &item.text,
-                &item.spans,
-                item.font_size,
-                item.width,
-                item.height,
-                item.bold,
-                item.align,
-            );
-            buffers.push(buf);
-        }
-        buffers
     }
 
     fn prepare_icon_batch(
@@ -939,11 +985,11 @@ impl GlassRenderer {
             },
         );
 
-        fn build_areas<'a>(items: &[TextItem], buffers: &'a [Buffer]) -> Vec<TextArea<'a>> {
+        fn build_areas<'a>(items: &[TextItem], cache: &'a FrameTextCache) -> Vec<TextArea<'a>> {
             items
                 .iter()
-                .zip(buffers.iter())
-                .map(|(item, buf)| {
+                .zip(cache.0.iter())
+                .map(|(item, (_, buf))| {
                     let raw_top = item.top as i32;
                     let raw_bottom = (item.top + item.height) as i32;
                     let (bound_top, bound_bottom) = if let Some([min_y, max_y]) = item.clip_y {
@@ -969,8 +1015,8 @@ impl GlassRenderer {
                 .collect()
         }
 
-        let buffers = self.build_text_buffers(texts);
-        let text_areas = build_areas(texts, &buffers);
+        self.text_cache.update(&mut self.font_system, texts);
+        let text_areas = build_areas(texts, &self.text_cache);
         self.text_renderer
             .prepare(
                 &self.device,
@@ -985,9 +1031,9 @@ impl GlassRenderer {
 
         let has_overlay =
             !overlay_capsules.is_empty() || !overlay_icons.is_empty() || !overlay_texts.is_empty();
+        self.overlay_cache.update(&mut self.font_system, overlay_texts);
         if !overlay_texts.is_empty() {
-            let ov_buffers = self.build_text_buffers(overlay_texts);
-            let ov_areas = build_areas(overlay_texts, &ov_buffers);
+            let ov_areas = build_areas(overlay_texts, &self.overlay_cache);
             self.overlay_text_renderer
                 .prepare(
                     &self.device,
@@ -1001,15 +1047,18 @@ impl GlassRenderer {
                 .map_err(|e| format!("overlay text prepare failed: {e:?}"))?;
         }
 
+        self.retry_frame = false;
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f)
             | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                self.retry_frame = true;
                 eprintln!("surface lost/outdated — reconfiguring (redraw required)");
                 self.surface.configure(&self.device, &self.config);
                 return Ok(false);
             }
             wgpu::CurrentSurfaceTexture::Timeout => {
+                self.retry_frame = true;
                 eprintln!("surface acquire timeout — skipping frame (redraw required)");
                 return Ok(false);
             }
@@ -1227,7 +1276,8 @@ fn decode_icon_rgba(path: &Path, target_px: u32) -> Option<(u32, u32, Vec<u8>)> 
         "png" => {
             let file = std::fs::File::open(path).ok()?;
             let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
-            decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+            decoder
+                .set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
             let mut reader = decoder.read_info().ok()?;
             let mut buf = vec![0; reader.output_buffer_size()];
             let info = reader.next_frame(&mut buf).ok()?;
@@ -1290,7 +1340,9 @@ impl TextMeasurer for GlassRenderer {
         start: usize,
         end: usize,
     ) -> Vec<[f32; 4]> {
-        GlassRenderer::measure_selection_range_rects(self, text, max_w, max_h, font_size, start, end)
+        GlassRenderer::measure_selection_range_rects(
+            self, text, max_w, max_h, font_size, start, end,
+        )
     }
 
     fn measure_selection_range_rects_rich(
@@ -1492,6 +1544,15 @@ fn hit_test_buffer(buf: &Buffer, text: &str, font_size: f32, rel_x: f32, rel_y: 
 mod measurement_tests {
     use super::*;
 
+    #[test]
+    fn frame_retry_wakes_without_input_and_detects_ready_events() {
+        use std::io::Write;
+        let (mut tx, rx) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert!(!GlassRenderer::input_ready_before_retry(&rx).unwrap());
+        tx.write_all(b"event").unwrap();
+        assert!(GlassRenderer::input_ready_before_retry(&rx).unwrap());
+    }
+
     fn span(text: &str, bold: bool) -> TextSpan {
         TextSpan {
             text: text.to_string(),
@@ -1500,6 +1561,33 @@ mod measurement_tests {
             mono: false,
             color: None,
         }
+    }
+
+    #[test]
+    fn text_cache_reuses_only_unchanged_layouts() {
+        let mut fonts = FontSystem::new();
+        let mut cache = FrameTextCache::default();
+        let mut items: Vec<_> = (0..80).map(|i| TextItem {
+            text: format!("터미널 output {i}"),
+            spans: vec![],
+            left: 0.0, top: i as f32 * 20.0,
+            width: 440.0, height: 20.0, font_size: 14.0,
+            color: glyphon::Color::rgb(255, 255, 255),
+            bold: false, align: TextAlign::Left, clip_y: None,
+        }).collect();
+        assert_eq!(cache.update(&mut fonts, &items), 80);
+        items[0].top += 2.0;
+        items[1].color = glyphon::Color::rgb(0, 0, 0);
+        assert_eq!(cache.update(&mut fonts, &items), 0);
+        items[0].text.push('!');
+        items[1].spans.push(span("bold", true));
+        items[2].width -= 10.0;
+        items[3].align = TextAlign::Center;
+        assert_eq!(cache.update(&mut fonts, &items), 4);
+        items[1].spans[0].italic = true;
+        assert_eq!(cache.update(&mut fonts, &items), 1);
+        cache.update(&mut fonts, &[]);
+        assert!(cache.0.is_empty());
     }
 
     #[test]

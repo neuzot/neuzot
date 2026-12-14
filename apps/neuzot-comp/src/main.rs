@@ -1,12 +1,15 @@
 mod backend;
+mod browser;
 mod blur;
 mod config;
 mod fx;
 mod handlers;
 mod ipc;
 mod layout;
+mod overview;
 mod screencopy;
 mod state;
+mod wallpaper;
 mod xwayland;
 
 use crate::{
@@ -14,34 +17,34 @@ use crate::{
     layout::LayoutMode,
 };
 
-fn parse_args() -> RunOptions {
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<RunOptions, String> {
     let mut backend = BackendKind::Auto;
     let mut spawn_kitty = false;
     let mut layout = None;
 
-    let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--backend" => {
-                if let Some(val) = args.next() {
-                    if let Some(parsed) = BackendKind::from_arg(&val) {
-                        backend = parsed;
-                    }
-                }
+                let val = args.next().ok_or("--backend needs auto, winit or drm")?;
+                backend =
+                    BackendKind::from_arg(&val).ok_or_else(|| format!("unknown backend: {val}"))?;
             }
             "--spawn-kitty" => spawn_kitty = true,
             "--layout" => {
-                if let Some(val) = args.next() {
-                    layout = LayoutMode::from_arg(&val);
-                }
+                let val = args
+                    .next()
+                    .ok_or("--layout needs floating, center_tile, tile or scroller")?;
+                layout = Some(
+                    LayoutMode::from_arg(&val).ok_or_else(|| format!("unknown layout: {val}"))?,
+                );
             }
             "--help" | "-h" => {
                 println!(
                     "neuzot-comp — Neuzot 0S Native Rust Wayland Compositor (Smithay)\n\
                      \n\
                      USAGE:\n\
-                       neuzot-comp [--backend auto|winit|drm] [--spawn-kitty] [--layout center_tile|tile|scroller]\n\
-                       neuzot-comp ipc <status|monitors|clients|focused|cursor|ws 1..9|move-ws 1..9|layout ...|focus next|prev|focus-dir left|right|up|down|focus-id <id>|toggle-floating|toggle-fullscreen|close|spawn-terminal|spawn <cmd...>|reload|quit>\n\
+                       neuzot-comp [--backend auto|winit|drm] [--spawn-kitty] [--layout floating|center_tile|tile|scroller]\n\
+                       neuzot-comp ipc <status|monitors|clients|focused|cursor|ws 1..9/prev/next/prev-used/next-used|move-ws 1..9/prev/next|move-tile left/right/up/down|layout ...|focus next|prev|focus-dir left|right|up|down|focus-id <id>|toggle-floating|toggle-maximized|toggle-fullscreen|close|spawn-terminal|spawn <cmd...>|reload|quit>\n\
                      \n\
                      SETTINGS:\n\
                        ~/.config/neuzot/comp.json & ~/.config/neuzot/keybinds.json (auto-reloaded, or Super + R)\n\
@@ -51,7 +54,7 @@ fn parse_args() -> RunOptions {
                        Super + Q                   Close focused window\n\
                        Super + F                   Toggle fullscreen\n\
                        Super + Shift + Space       Toggle floating\n\
-                       Super + Space               Cycle layout (center_tile -> tile -> scroller)\n\
+                       Super + Space               Cycle layout (floating -> center_tile -> tile -> scroller)\n\
                        Super + H/J/K/L             Directional focus (left/down/up/right)\n\
                        Super + Tab                 Cycle window focus\n\
                        Super + Left/Right drag     Interactive move / resize\n\
@@ -63,15 +66,15 @@ fn parse_args() -> RunOptions {
                 );
                 std::process::exit(0);
             }
-            _ => {}
+            _ => return Err(format!("unknown option: {arg}")),
         }
     }
 
-    RunOptions {
+    Ok(RunOptions {
         backend,
         spawn_kitty,
         layout,
-    }
+    })
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -91,9 +94,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .init();
     }
 
-    let opts = parse_args();
+    let opts = parse_args(raw_args.into_iter())?;
     match opts.backend.resolve() {
         BackendKind::Winit | BackendKind::Auto => backend::winit::run(opts),
         BackendKind::Drm => backend::drm::run(opts),
+    }
+}
+
+#[test]
+fn invalid_options_never_start_an_unintended_backend() {
+    for args in [
+        vec!["--backend"],
+        vec!["--backend", "typo"],
+        vec!["--layout", "unknown"],
+        vec!["--invalid"],
+    ] {
+        assert!(parse_args(args.into_iter().map(String::from)).is_err());
     }
 }

@@ -1,6 +1,7 @@
-mod db;
+mod clipboard;
+mod clipboard_session;
+use neuzot_store::{db, model};
 mod fuse_fs;
-mod model;
 mod service;
 mod watcher;
 
@@ -13,20 +14,21 @@ use std::time::Duration;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Mutex;
 
+use clipboard::{ClipboardService, ClipboardVault};
 use db::StoreDb;
 use service::NeuzotStoreService;
 
 const BUS_NAME: &str = "org.neuzot.Store";
 const OBJECT_PATH: &str = "/org/neuzot/Store";
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        None | Some("serve") => match serve_daemon().await {
+        None | Some("serve") => run_server(),
+        Some("clipboard-session") => match clipboard_session::run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("[neuzot-store] fatal: {e}");
+                eprintln!("[neuzot-store] clipboard session: {e}");
                 ExitCode::from(1)
             }
         },
@@ -40,13 +42,46 @@ async fn main() -> ExitCode {
     }
 }
 
+fn run_server() -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("[neuzot-store] failed to start Tokio runtime: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    match runtime.block_on(serve_daemon()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("[neuzot-store] fatal: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 async fn serve_daemon() -> Result<(), String> {
     let db = Arc::new(Mutex::new(StoreDb::open_default()?));
+    let clipboard = Arc::new(Mutex::new(ClipboardVault::open_default()?));
     let _conn = zbus::connection::Builder::session()
         .map_err(|e| e.to_string())?
         .name(BUS_NAME)
         .map_err(|e| e.to_string())?
         .serve_at(OBJECT_PATH, NeuzotStoreService::new(Arc::clone(&db)))
+        .map_err(|e| e.to_string())?
+        .build()
+        .await
+        .map_err(|e| e.to_string())?;
+    let _clipboard_conn = zbus::connection::Builder::session()
+        .map_err(|e| e.to_string())?
+        .name(neuzot_proto::BUS_CLIPBOARD)
+        .map_err(|e| e.to_string())?
+        .serve_at(
+            neuzot_proto::PATH_CLIPBOARD,
+            ClipboardService::new(Arc::clone(&clipboard)),
+        )
         .map_err(|e| e.to_string())?
         .build()
         .await
@@ -75,7 +110,9 @@ fn run_cli(args: &[String]) -> Result<(), String> {
     match args[0].as_str() {
         "space" => match args.get(1).map(String::as_str) {
             Some("create") => {
-                let name = args.get(2).ok_or("usage: neuzot-store space create <name> [intent]")?;
+                let name = args
+                    .get(2)
+                    .ok_or("usage: neuzot-store space create <name> [intent]")?;
                 let intent = args.get(3).map(String::as_str).unwrap_or("");
                 let sp = db.create_space(name, intent)?;
                 println!("space #{}: {} ({})", sp.id, sp.name, sp.intent);
@@ -185,7 +222,10 @@ fn run_cli(args: &[String]) -> Result<(), String> {
                 && let Some(out) = args.get(pos + 1)
             {
                 std::fs::write(out, &content).map_err(|e| e.to_string())?;
-                println!("exported space '{space}' to {out} ({} bytes)", content.len());
+                println!(
+                    "exported space '{space}' to {out} ({} bytes)",
+                    content.len()
+                );
             } else {
                 print!("{content}");
             }

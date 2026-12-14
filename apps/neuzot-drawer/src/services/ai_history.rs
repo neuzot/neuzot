@@ -85,7 +85,16 @@ pub fn upsert_session(
     let ts = now_epoch_secs();
     let id = active_id
         .clone()
-        .unwrap_or_else(|| format!("sess-{ts}-{}", messages.len()));
+        .unwrap_or_else(|| {
+            let base = format!("sess-{ts}-{}", messages.len());
+            let mut id = base.clone();
+            let mut seq = 0;
+            while sessions.iter().any(|rec| rec.id == id) {
+                seq += 1;
+                id = format!("{base}-{seq}");
+            }
+            id
+        });
     *active_id = Some(id.clone());
 
     let rec = AiSessionRecord {
@@ -109,15 +118,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn separate_chats_with_same_message_count_have_distinct_ids() {
+        let mut sessions = Vec::new();
+        let msgs = [ChatMessage { model: None, is_user: true, content: "draft".into() }];
+        for _ in 0..3 {
+            assert!(upsert_session(&mut sessions, &mut None, "test", &msgs));
+        }
+        assert_eq!(sessions.len(), 3);
+    }
+
+    #[test]
     fn upsert_session_creates_and_updates_in_recency_order() {
         let mut sessions = Vec::new();
         let mut active_id = None;
         let msgs = vec![
             ChatMessage {
+                model: None,
                 is_user: true,
                 content: "How does Wayland layer-shell work?".to_string(),
             },
             ChatMessage {
+                model: None,
                 is_user: false,
                 content: "It anchors surfaces to compositor layers.".to_string(),
             },
@@ -130,6 +151,7 @@ mod tests {
         // Updating same session does not duplicate
         let mut msgs2 = msgs.clone();
         msgs2.push(ChatMessage {
+            model: None,
             is_user: true,
             content: "Follow up".to_string(),
         });

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::paths;
 
-use super::launch::{parse_exec, ExecParse};
+use super::launch::{ExecParse, parse_exec};
 use super::model::AppEntry;
 
 /// XDG user data, then Flatpak user/system exports, then distro packages.
@@ -14,6 +14,7 @@ pub fn collect_data_roots() -> Vec<PathBuf> {
         paths::data_home(),
         paths::home_dir().join(".local/share/flatpak/exports/share"),
         PathBuf::from("/var/lib/flatpak/exports/share"),
+        PathBuf::from("/usr/local/share"),
         PathBuf::from("/usr/share"),
     ]
 }
@@ -30,7 +31,7 @@ pub fn load_desktop_apps() -> Vec<AppEntry> {
     load_desktop_apps_from_roots(&roots)
 }
 
-fn load_desktop_apps_from_roots(roots: &[PathBuf]) -> Vec<AppEntry> {
+pub(super) fn load_desktop_apps_from_roots(roots: &[PathBuf]) -> Vec<AppEntry> {
     let mut seen_ids = HashSet::new();
     let mut apps = Vec::new();
 
@@ -58,7 +59,7 @@ fn load_desktop_apps_from_roots(roots: &[PathBuf]) -> Vec<AppEntry> {
         }
     }
 
-    apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    apps.sort_by_key(|a| a.name.to_lowercase());
     apps
 }
 
@@ -73,6 +74,7 @@ fn parse_desktop_file(path: &Path, source_root: &Path) -> Option<AppEntry> {
     let mut comment_ko = String::new();
     let mut keyword_parts: Vec<String> = Vec::new();
     let mut icon = String::new();
+    let mut startup_wm_class = String::new();
     let mut no_display = false;
     let mut hidden = false;
     let mut terminal = false;
@@ -117,6 +119,7 @@ fn parse_desktop_file(path: &Path, source_root: &Path) -> Option<AppEntry> {
             "Keywords" | "Keywords[ko]" | "Keywords[ko_KR]" | "Categories" if !val.is_empty() => {
                 keyword_parts.push(val.replace(';', " "));
             }
+            "StartupWMClass" => startup_wm_class = val.to_string(),
             "Icon" if icon.is_empty() => icon = val.to_string(),
             _ => {}
         }
@@ -181,6 +184,7 @@ fn parse_desktop_file(path: &Path, source_root: &Path) -> Option<AppEntry> {
         comment,
         keywords,
         icon,
+        startup_wm_class,
     })
 }
 
@@ -211,6 +215,7 @@ mod tests {
                 paths::data_home().join("applications"),
                 paths::home_dir().join(".local/share/flatpak/exports/share/applications"),
                 PathBuf::from("/var/lib/flatpak/exports/share/applications"),
+                PathBuf::from("/usr/local/share/applications"),
                 PathBuf::from("/usr/share/applications"),
             ]
         );
@@ -218,10 +223,8 @@ mod tests {
 
     #[test]
     fn hidden_override_in_higher_priority_root_shadows_system_entry() {
-        let base = std::env::temp_dir().join(format!(
-            "rice-shell-catalog-test-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("rice-shell-catalog-test-{}", std::process::id()));
         let user_apps = base.join("user/applications");
         let sys_apps = base.join("sys/applications");
         let _ = fs::remove_dir_all(&base);

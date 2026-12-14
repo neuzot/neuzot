@@ -13,13 +13,13 @@ use smithay::{
     delegate_virtual_keyboard_manager, delegate_xdg_activation, delegate_xdg_decoration,
     delegate_xdg_shell,
     desktop::{
-        find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output,
         LayerSurface as DesktopLayerSurface, PopupKeyboardGrab, PopupKind, PopupPointerGrab,
-        PopupUngrabStrategy, Window,
+        PopupUngrabStrategy, Window, find_popup_root_surface, get_popup_toplevel_coords,
+        layer_map_for_output,
     },
     input::{
-        pointer::{CursorImageStatus, PointerHandle},
         Seat, SeatHandler, SeatState,
+        pointer::{CursorImageStatus, PointerHandle},
     },
     reexports::{
         wayland_protocols::xdg::{
@@ -27,17 +27,17 @@ use smithay::{
             shell::server::xdg_toplevel,
         },
         wayland_server::{
-            protocol::{wl_buffer, wl_output::WlOutput, wl_seat, wl_surface::WlSurface},
             Client,
+            protocol::{wl_buffer, wl_output::WlOutput, wl_seat, wl_surface::WlSurface},
         },
     },
-    utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial},
     wayland::{
         buffer::BufferHandler,
-        compositor::{with_states, CompositorClientState, CompositorHandler, CompositorState},
+        compositor::{CompositorClientState, CompositorHandler, CompositorState, with_states},
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         drm_syncobj::{DrmSyncobjHandler, DrmSyncobjState},
-        fractional_scale::{with_fractional_scale, FractionalScaleHandler},
+        fractional_scale::{FractionalScaleHandler, with_fractional_scale},
         idle_inhibit::IdleInhibitHandler,
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
         input_method::{InputMethodHandler, PopupSurface as InputMethodPopupSurface},
@@ -46,26 +46,28 @@ use smithay::{
             KeyboardShortcutsInhibitor,
         },
         output::OutputHandler,
-        pointer_constraints::{with_pointer_constraint, PointerConstraintsHandler},
+        pointer_constraints::{PointerConstraintsHandler, with_pointer_constraint},
         selection::{
+            SelectionHandler, SelectionSource, SelectionTarget,
             data_device::{
-                set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
-                ServerDndGrabHandler,
+                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+                set_data_device_focus,
             },
             primary_selection::{
-                set_primary_focus, PrimarySelectionHandler, PrimarySelectionState,
+                PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
             },
             wlr_data_control::{DataControlHandler, DataControlState},
-            SelectionHandler, SelectionSource, SelectionTarget,
         },
         session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
         shell::{
             wlr_layer::{
-                Layer, LayerSurface, LayerSurfaceData, WlrLayerShellHandler, WlrLayerShellState,
+                KeyboardInteractivity, Layer, LayerSurface, LayerSurfaceData, WlrLayerShellHandler,
+                WlrLayerShellState,
             },
             xdg::{
-                decoration::XdgDecorationHandler, PopupSurface, PositionerState, ToplevelSurface,
-                XdgPopupSurfaceData, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
+                PopupSurface, PositionerState, ToplevelSurface, XdgPopupSurfaceData,
+                XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
+                decoration::XdgDecorationHandler,
             },
         },
         shm::{ShmHandler, ShmState},
@@ -97,6 +99,66 @@ impl CompositorHandler for NeuzotCompState {
             return &data.compositor_state;
         }
         &client.get_data::<ClientState>().unwrap().compositor_state
+    }
+
+    fn new_surface(&mut self, surface: &WlSurface) {
+        use smithay::{
+            backend::renderer::sync::Fence,
+            reexports::calloop::Interest,
+            wayland::{
+                compositor::{BufferAssignment, SurfaceAttributes, add_blocker, add_pre_commit_hook},
+                dmabuf::get_dmabuf,
+                drm_syncobj::DrmSyncobjCachedState,
+            },
+        };
+
+        // Smithay expects the acquire fence to be ready before applying a
+        // surface transaction. Keep displaying the last completed buffer.
+        add_pre_commit_hook::<Self, _>(surface, |state, dh, surface| {
+            // add_blocker takes the surface lock too. Leave with_states first.
+            let Some((dmabuf, acquire)) = with_states(surface, |states| {
+                let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+                let BufferAssignment::NewBuffer(buffer) = attrs.pending().buffer.as_ref()? else {
+                    return None;
+                };
+                let dmabuf = get_dmabuf(buffer).ok()?.clone();
+                let mut sync = states.cached_state.get::<DrmSyncobjCachedState>();
+                Some((dmabuf, sync.pending().acquire_point.clone()))
+            }) else {
+                return;
+            };
+            let Some(client) = surface.client() else {
+                return;
+            };
+            let dh = dh.clone();
+            let ready = move |state: &mut Self| {
+                state.client_compositor_state(&client).blocker_cleared(state, &dh);
+                Ok(())
+            };
+            if let Some(point) = acquire {
+                if point.is_signaled() {
+                    return;
+                }
+                match point.generate_blocker() {
+                    Ok((blocker, source)) => {
+                        let result = state.loop_handle.insert_source(source, move |(), _, s| ready(s));
+                        if result.is_ok() {
+                            add_blocker(surface, blocker);
+                        } else {
+                            warn!("failed to register DRM acquire fence");
+                        }
+                    }
+                    Err(err) => warn!(%err, "failed to create DRM acquire fence source"),
+                }
+            } else if let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) {
+                let result = state.loop_handle.insert_source(source, move |(), _, s| ready(s));
+                if result.is_ok() {
+                    add_blocker(surface, blocker);
+                } else {
+                    warn!("failed to register DMA-BUF readiness source");
+                }
+            }
+        });
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -144,12 +206,9 @@ impl CompositorHandler for NeuzotCompState {
         }
 
         // Handle wlr-layer-shell commits (e.g. neuzot-drawer, neuzot-notify).
-        let is_layer = {
+        let layer_focus_changed = {
             let mut map = layer_map_for_output(&self.output);
-            let found = map
-                .layers()
-                .find(|l| l.wl_surface() == surface)
-                .cloned();
+            let found = map.layers().find(|l| l.wl_surface() == surface).cloned();
             if let Some(layer) = found {
                 let initial_configure_sent = with_states(surface, |states| {
                     states
@@ -162,18 +221,26 @@ impl CompositorHandler for NeuzotCompState {
                 if !initial_configure_sent {
                     layer.layer_surface().send_configure();
                 }
-                true
+                // Drawer focus can change while the exclusive zone stays fixed.
+                // Remember the previous committed mode on this layer alone.
+                let mode = (layer.layer(), layer.cached_state().keyboard_interactivity);
+                let previous = layer.user_data().get_or_insert(|| {
+                    std::cell::Cell::new((layer.layer(), KeyboardInteractivity::None))
+                });
+                Some(previous.replace(mode) != mode)
             } else {
-                false
+                None
             }
         };
 
-        if is_layer {
+        if let Some(focus_changed) = layer_focus_changed {
             // Layer surfaces (drawer/OSD/popups) commit on every animation frame.
             // Only re-tile clients when the usable area actually changed; otherwise
             // this floods every toplevel with configure events and causes flicker.
             if self.layout_zone != Some(self.non_exclusive_zone()) {
                 self.retile();
+            } else if focus_changed {
+                self.sync_keyboard_focus(SERIAL_COUNTER.next_serial());
             }
         }
     }
@@ -200,6 +267,31 @@ impl DmabufHandler for NeuzotCompState {
     }
 }
 
+impl NeuzotCompState {
+    fn popup_geometry(
+        &self,
+        kind: &PopupKind,
+        positioner: &PositionerState,
+    ) -> Rectangle<i32, Logical> {
+        if let Ok(root) = find_popup_root_surface(kind) {
+            if let Some(win) = self.find_window_by_surface(&root) {
+                if let Some(win_geo) = self.space.element_geometry(&win) {
+                    let mut target = Rectangle::from_size(self.output_size);
+                    target.loc -= get_popup_toplevel_coords(kind);
+                    target.loc -= win_geo.loc;
+                    positioner.get_unconstrained_geometry(target)
+                } else {
+                    positioner.get_geometry()
+                }
+            } else {
+                positioner.get_geometry()
+            }
+        } else {
+            positioner.get_geometry()
+        }
+    }
+}
+
 impl XdgShellHandler for NeuzotCompState {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg_shell_state
@@ -210,8 +302,17 @@ impl XdgShellHandler for NeuzotCompState {
         self.add_window(window);
     }
 
-    fn toplevel_destroyed(&mut self, _surface: ToplevelSurface) {
-        self.remove_dead_windows();
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        // Match the role itself. A late destroy must not remove a replacement
+        // role on the same wl_surface, or an unrelated XWayland window.
+        let id = self.workspaces.iter().flatten().find_map(|entry| {
+            (entry.window.toplevel()?.xdg_toplevel() == surface.xdg_toplevel()).then_some(entry.id)
+        });
+        if let Some(id) = id {
+            self.detach_toplevel(id);
+        } else {
+            tracing::debug!(role = ?surface.xdg_toplevel().id(), "Toplevel already absent");
+        }
     }
 
     fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
@@ -232,6 +333,14 @@ impl XdgShellHandler for NeuzotCompState {
         }
     }
 
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        self.set_window_maximized(surface.wl_surface(), true);
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        self.set_window_maximized(surface.wl_surface(), false);
+    }
+
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
         self.set_window_fullscreen(surface.wl_surface(), true);
     }
@@ -242,23 +351,7 @@ impl XdgShellHandler for NeuzotCompState {
 
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
         let kind = PopupKind::Xdg(surface.clone());
-        let geo = if let Ok(root) = find_popup_root_surface(&kind) {
-            if let Some(win) = self.find_window_by_surface(&root) {
-                if let Some(win_geo) = self.space.element_geometry(&win) {
-                    let mut target = Rectangle::from_size(self.output_size);
-                    target.loc -= get_popup_toplevel_coords(&kind);
-                    target.loc -= win_geo.loc;
-                    positioner.get_unconstrained_geometry(target)
-                } else {
-                    positioner.get_geometry()
-                }
-            } else {
-                positioner.get_geometry()
-            }
-        } else {
-            positioner.get_geometry()
-        };
-
+        let geo = self.popup_geometry(&kind, &positioner);
         surface.with_pending_state(|state| {
             state.geometry = geo;
             state.positioner = positioner;
@@ -275,10 +368,7 @@ impl XdgShellHandler for NeuzotCompState {
             return;
         };
         let seat = self.seat.clone();
-        if let Ok(mut grab) =
-            self.popups
-                .grab_popup(root, kind, &seat, serial)
-        {
+        if let Ok(mut grab) = self.popups.grab_popup(root, kind, &seat, serial) {
             if let Some(keyboard) = seat.get_keyboard() {
                 if keyboard.is_grabbed()
                     && !(keyboard.has_grab(serial)
@@ -314,8 +404,9 @@ impl XdgShellHandler for NeuzotCompState {
         positioner: PositionerState,
         token: u32,
     ) {
+        let geo = self.popup_geometry(&PopupKind::Xdg(surface.clone()), &positioner);
         surface.with_pending_state(|state| {
-            state.geometry = positioner.get_geometry();
+            state.geometry = geo;
             state.positioner = positioner;
         });
         surface.send_repositioned(token);
@@ -368,7 +459,6 @@ impl WlrLayerShellHandler for NeuzotCompState {
             map.arrange();
         }
         self.retile();
-        self.sync_keyboard_focus(SERIAL_COUNTER.next_serial());
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
@@ -380,10 +470,9 @@ impl WlrLayerShellHandler for NeuzotCompState {
                 .cloned();
             if let Some(layer) = found {
                 map.unmap_layer(&layer);
-                map.arrange();
+                self.layout_pending = true;
             }
         }
-        self.retile();
     }
 }
 
@@ -399,6 +488,7 @@ impl SeatHandler for NeuzotCompState {
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         let dh = &self.display_handle;
         let client = focused.and_then(|s| dh.get_client(s.id()).ok());
+        self.primary_activity.update(false);
         set_data_device_focus(dh, seat, client.clone());
         set_primary_focus(dh, seat, client);
     }
@@ -417,10 +507,18 @@ impl SelectionHandler for NeuzotCompState {
         source: Option<SelectionSource>,
         _seat: Seat<Self>,
     ) {
+        if matches!(ty, SelectionTarget::Primary) {
+            self.primary_activity.update(source.is_some());
+            self.primary_activity.owner = source.as_ref().and_then(|s| s.primary_client()).map(|c| c.id());
+        }
         if let Some(xwm) = self.xwm.as_mut() {
             let mime_types = source.map(|s| s.mime_types());
             if let Err(err) = xwm.new_selection(ty, mime_types) {
-                warn!(?err, ?ty, "Failed to propagate Wayland selection to XWayland");
+                warn!(
+                    ?err,
+                    ?ty,
+                    "Failed to propagate Wayland selection to XWayland"
+                );
             }
         }
     }
@@ -435,7 +533,11 @@ impl SelectionHandler for NeuzotCompState {
     ) {
         if let Some(xwm) = self.xwm.as_mut() {
             if let Err(err) = xwm.send_selection(ty, mime_type, fd, self.loop_handle.clone()) {
-                warn!(?err, ?ty, "Failed to transfer XWayland selection to Wayland client");
+                warn!(
+                    ?err,
+                    ?ty,
+                    "Failed to transfer XWayland selection to Wayland client"
+                );
             }
         }
     }
@@ -493,6 +595,7 @@ impl SessionLockHandler for NeuzotCompState {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
+        self.overview = false;
         self.locked = true;
         confirmation.lock();
         self.sync_keyboard_focus(SERIAL_COUNTER.next_serial());

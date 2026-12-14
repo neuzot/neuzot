@@ -15,8 +15,7 @@ impl AppState {
     }
 
     pub(crate) fn active_input_with_cursor(&self) -> Option<(&str, usize)> {
-        self.active_input_buf()
-            .map(|b| (b.text.as_str(), b.cursor))
+        self.active_input_buf().map(|b| (b.text.as_str(), b.cursor))
     }
 
     pub(crate) fn active_input_with_cursor_mut(&mut self) -> Option<(&mut String, &mut usize)> {
@@ -45,7 +44,7 @@ impl AppState {
     }
 
     pub(crate) fn push_undo_snapshot(&mut self) {
-        if !matches!(self.domain.drawer.active_tab, TabId::Term | TabId::System)
+        if self.domain.drawer.active_tab != TabId::Term
             && let Some(b) = self.active_input_buf_mut()
         {
             b.push_undo();
@@ -54,7 +53,7 @@ impl AppState {
 
     pub(crate) fn undo_active_input(&mut self) -> bool {
         let tab = self.domain.drawer.active_tab;
-        if matches!(tab, TabId::Term | TabId::System) {
+        if tab == TabId::Term {
             return false;
         }
         let Some(buf) = self.domain.active_input_mut() else {
@@ -67,13 +66,15 @@ impl AppState {
         self.domain.drawer.reset_cursor_blink();
         if tab == TabId::Apps {
             self.domain.apps.reset_selection();
+        } else if self.domain.keyboard_search_active() {
+            self.domain.kbd.term_scroll = 0.0;
         }
         true
     }
 
     pub(crate) fn redo_active_input(&mut self) -> bool {
         let tab = self.domain.drawer.active_tab;
-        if matches!(tab, TabId::Term | TabId::System) {
+        if tab == TabId::Term {
             return false;
         }
         let Some(buf) = self.domain.active_input_mut() else {
@@ -86,8 +87,21 @@ impl AppState {
         self.domain.drawer.reset_cursor_blink();
         if tab == TabId::Apps {
             self.domain.apps.reset_selection();
+        } else if self.domain.keyboard_search_active() {
+            self.domain.kbd.term_scroll = 0.0;
         }
         true
+    }
+
+    pub(crate) fn deactivate_text_input(&mut self) {
+        let wl = &mut self.runtime.wl;
+        if let Some(ti) = &wl.text_input {
+            ti.disable();
+            ti.commit();
+        }
+        wl.ime_preedit.clear();
+        wl.ime_pending_preedit = None;
+        wl.ime_pending_commit = None;
     }
 
     pub(crate) fn reset_ime_input(&mut self) {
@@ -128,8 +142,15 @@ impl AppState {
         }
     }
 
-    pub(crate) fn update_ime_cursor_rect(&mut self, x_px: f32, y_px: f32, w_px: f32, h_px: f32) {
-        let s = self.domain.drawer.scale.max(1) as f32;
+    pub(crate) fn update_ime_cursor_rect(
+        &mut self,
+        x_px: f32,
+        y_px: f32,
+        w_px: f32,
+        h_px: f32,
+        scale: i32,
+    ) {
+        let s = scale.max(1) as f32;
         let rect = [
             (x_px / s).round() as i32,
             (y_px / s).round() as i32,
@@ -138,7 +159,7 @@ impl AppState {
         ];
         if rect != self.runtime.wl.ime_cursor_rect {
             self.runtime.wl.ime_cursor_rect = rect;
-            if self.domain.drawer.drawer_focused
+            if (self.domain.drawer.drawer_focused || self.domain.locus.is_open)
                 && let Some(ref ti) = self.runtime.wl.text_input
             {
                 ti.set_cursor_rectangle(rect[0], rect[1], rect[2], rect[3]);
@@ -149,6 +170,9 @@ impl AppState {
 
     pub(crate) fn insert_at_cursor(&mut self, text: &str) {
         self.domain.drawer.reset_cursor_blink();
+        if self.domain.keyboard_search_active() {
+            self.domain.kbd.term_scroll = 0.0;
+        }
         if let Some(b) = self.active_input_buf_mut() {
             b.insert_text(text);
         }

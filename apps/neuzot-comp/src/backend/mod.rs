@@ -1,4 +1,7 @@
+mod cursor;
+mod clipboard_adapter;
 pub mod drm;
+mod gmk70;
 pub mod winit;
 
 use smithay::{
@@ -16,6 +19,68 @@ use crate::{
     layout::{FocusDirection, LayoutMode},
     state::{NeuzotCompState, ResizeEdges},
 };
+
+use smithay::{
+    desktop::{layer_map_for_output, utils::{OutputPresentationFeedback, take_presentation_feedback_surface_tree}},
+    output::Output,
+    reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as FeedbackKind,
+};
+use std::time::Duration;
+
+// A client can commit only wl_surface.frame and wait before drawing again.
+// Pace those requests even when there is no damage to submit.
+#[derive(Default)]
+struct CallbackClock(Option<Duration>);
+
+impl CallbackClock {
+    fn due(&mut self, now: Duration, submitted: bool, refresh_mhz: i32) -> bool {
+        let rate = if refresh_mhz > 0 { refresh_mhz } else { 60_000 };
+        let period = Duration::from_nanos(1_000_000_000_000 / rate as u64);
+        if !submitted && self.0.is_some_and(|last| now.saturating_sub(last) < period) {
+            return false;
+        }
+        self.0 = Some(now);
+        true
+    }
+}
+
+fn take_feedback(state: &NeuzotCompState, output: &Output) -> OutputPresentationFeedback {
+    let mut feedback = OutputPresentationFeedback::new(output);
+    if state.locked {
+        if let Some(lock) = &state.lock_surface {
+            take_presentation_feedback_surface_tree(
+                lock.wl_surface(), &mut feedback, |_, _| Some(output.clone()),
+                |_, _| FeedbackKind::empty(),
+            );
+        }
+    } else {
+        for win in state.space.elements_for_output(output) {
+            win.take_presentation_feedback(
+                &mut feedback, |_, _| Some(output.clone()), |_, _| FeedbackKind::empty(),
+            );
+        }
+        let map = layer_map_for_output(output);
+        for layer in map.layers() {
+            layer.take_presentation_feedback(
+                &mut feedback, |_, _| Some(output.clone()), |_, _| FeedbackKind::empty(),
+            );
+        }
+    }
+    feedback
+}
+
+#[test]
+fn idle_frame_requests_progress_without_input_or_unbounded_polling() {
+    let mut clock = CallbackClock::default();
+    let ms = Duration::from_millis;
+    assert!(clock.due(ms(0), true, 60_000));
+    assert!(!clock.due(ms(8), false, 60_000));
+    assert!(clock.due(ms(17), false, 60_000));
+    assert!(!clock.due(ms(18), false, 60_000));
+    assert!(clock.due(ms(19), true, 60_000));
+    assert!(clock.due(ms(36), false, 0));
+    assert!(clock.due(ms(44), false, 144_000));
+}
 
 pub const BTN_LEFT: u32 = 0x110;
 pub const BTN_RIGHT: u32 = 0x111;
@@ -42,8 +107,8 @@ impl BackendKind {
     pub fn resolve(self) -> Self {
         match self {
             Self::Auto => {
-                let has_wayland = std::env::var_os("WAYLAND_DISPLAY")
-                    .is_some_and(|v| !v.is_empty());
+                let has_wayland =
+                    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
                 let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
                 if has_wayland || has_x11 {
                     Self::Winit
@@ -64,12 +129,16 @@ pub struct RunOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompAction {
+    Consumed,
     Ipc(IpcCommand),
     SwitchVt(i32),
 }
 
 fn keysym_matches(binding_key: Keysym, handle: &KeysymHandle<'_>) -> bool {
     let mod_sym = handle.modified_sym();
+    if binding_key == Keysym::Tab && mod_sym == Keysym::ISO_Left_Tab {
+        return true;
+    }
     if mod_sym == binding_key {
         return true;
     }
@@ -86,6 +155,23 @@ fn keysym_matches(binding_key: Keysym, handle: &KeysymHandle<'_>) -> bool {
         return true;
     }
     false
+}
+
+pub(super) fn ends_selection(sym: Keysym, mods: &ModifiersState) -> bool {
+    matches!(sym, Keysym::Escape | Keysym::BackSpace | Keysym::Delete | Keysym::Return
+        | Keysym::Tab | Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down
+        | Keysym::Home | Keysym::End | Keysym::Page_Up | Keysym::Page_Down)
+        || (!mods.ctrl && !mods.alt && !mods.logo && sym.key_char().is_some())
+        || (mods.ctrl && matches!(sym, Keysym::v | Keysym::x))
+}
+
+#[test]
+fn popup_keys_preserve_primary_but_navigation_cancels_it() {
+    let mods = ModifiersState::default();
+    assert!(!ends_selection(Keysym::XF86_Launch6, &mods));
+    assert!(!ends_selection(Keysym::Control_L, &mods));
+    assert!(ends_selection(Keysym::Right, &mods));
+    assert!(ends_selection(Keysym::a, &mods));
 }
 
 /// Shared keyboard shortcut filter for both `winit` (nested) and `drm` (bare-metal).
@@ -133,7 +219,10 @@ pub fn filter_key_action(
     // 1. Check user-configured bindings from ~/.config/neuzot/keybinds.json (SSOT).
     if !user_bindings.is_empty() {
         for binding in user_bindings {
-            if binding.mods.matches(modifiers) && keysym_matches(binding.key, handle) {
+            if binding.wheel_down.is_none()
+                && binding.mods.matches(modifiers)
+                && keysym_matches(binding.key, handle)
+            {
                 return FilterResult::Intercept(CompAction::Ipc(binding.action.clone()));
             }
         }
@@ -182,7 +271,7 @@ pub fn filter_key_action(
                     FocusDirection::Right,
                 )));
             }
-            Keysym::Tab => {
+            Keysym::Tab | Keysym::ISO_Left_Tab => {
                 let delta = if modifiers.shift { -1 } else { 1 };
                 return FilterResult::Intercept(CompAction::Ipc(IpcCommand::FocusDelta(delta)));
             }
@@ -225,10 +314,11 @@ pub fn filter_key_action(
 
 pub fn apply_comp_action(action: CompAction, state: &mut NeuzotCompState) {
     match action {
+        CompAction::Ipc(IpcCommand::Browser(None, cmd)) => state.browser_binding(cmd),
         CompAction::Ipc(cmd) => {
             let _ = execute_ipc_command(cmd, state);
         }
-        CompAction::SwitchVt(_) => {} // handled directly by DRM backend
+        CompAction::Consumed | CompAction::SwitchVt(_) => {} // handled directly by DRM backend
     }
 }
 
@@ -241,6 +331,21 @@ pub fn handle_pointer_button_grab(
     super_pressed: bool,
     serial: Serial,
 ) -> bool {
+    if btn_state == ButtonState::Pressed && button == BTN_LEFT {
+        state.primary_activity.update(false);
+    }
+    if state.overview && !state.locked {
+        if btn_state == ButtonState::Pressed {
+            state.overview = false;
+            if button == BTN_LEFT {
+                if let Some(id) = state.overview_hit() {
+                    state.focus_by_id(id);
+                }
+            }
+            state.sync_keyboard_focus(serial);
+        }
+        return true;
+    }
     if btn_state == ButtonState::Released && state.active_grab.is_some() {
         return state.end_interactive_grab();
     }
@@ -291,6 +396,28 @@ pub fn handle_pointer_button_grab(
     }
 }
 
+fn wheel_step(remainder: &mut f64, delta: f64) -> bool {
+    if remainder.signum() != delta.signum() {
+        *remainder = 0.0;
+    }
+    *remainder += delta;
+    if remainder.abs() >= 120.0 {
+        *remainder %= 120.0;
+        true
+    } else {
+        false
+    }
+}
+
+#[test]
+fn high_resolution_wheel_waits_for_detent() {
+    let mut r = 0.0;
+    assert!(!wheel_step(&mut r, 90.0));
+    assert!(!wheel_step(&mut r, -60.0));
+    assert!(wheel_step(&mut r, -60.0));
+    assert!(wheel_step(&mut r, 120.0));
+}
+
 /// Forwards mouse wheel & touchpad scroll (`PointerAxis`) to the focused pointer surface.
 pub fn handle_pointer_axis<B: InputBackend, E: PointerAxisEvent<B>>(
     pointer: &PointerHandle<NeuzotCompState>,
@@ -306,6 +433,24 @@ pub fn handle_pointer_axis<B: InputBackend, E: PointerAxisEvent<B>>(
 
     let horizontal_v120 = event.amount_v120(Axis::Horizontal);
     let vertical_v120 = event.amount_v120(Axis::Vertical);
+
+    if let Some(delta) = vertical_v120.filter(|d| *d != 0.0) {
+        let mods = state.seat.get_keyboard().map(|k| k.modifier_state());
+        let binding = state.keybinds.iter().find(|b| {
+            b.wheel_down == Some(delta > 0.0) && mods.as_ref().is_some_and(|m| b.mods.matches(m))
+        });
+        if let Some(binding) =
+            binding.filter(|_| !state.locked && !state.shortcuts_inhibited_for_focused())
+        {
+            let action = binding.action.clone();
+            tracing::debug!(delta, time = event.time_msec(), "Wheel shortcut");
+            if wheel_step(&mut state.wheel_remainder, delta) {
+                execute_ipc_command(action, state);
+            }
+            return;
+        }
+        state.wheel_remainder = 0.0;
+    }
 
     let mut frame = AxisFrame::new(event.time_msec()).source(event.source());
     if horizontal_amount != 0.0 {

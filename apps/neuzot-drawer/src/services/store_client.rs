@@ -143,6 +143,7 @@ fn worker_loop(req_rx: mpsc::Receiver<StoreRequest>, event_tx: channel::Sender<S
             }
         };
 
+        let lang = crate::config::UiLanguage::current();
         match req {
             StoreRequest::RefreshAll { scope_space } => {
                 let active_res = proxy.call::<_, _, String>("GetActiveSpace", &());
@@ -205,10 +206,10 @@ fn worker_loop(req_rx: mpsc::Receiver<StoreRequest>, event_tx: channel::Sender<S
                         .unwrap_or_default()
                 };
 
-                if let Some(ref sp) = scope_space {
-                    if !trimmed.is_empty() {
-                        objects.retain(|o| o.spaces.iter().any(|s| s.eq_ignore_ascii_case(sp)));
-                    }
+                if let Some(ref sp) = scope_space
+                    && !trimmed.is_empty()
+                {
+                    objects.retain(|o| o.spaces.iter().any(|s| s.eq_ignore_ascii_case(sp)));
                 }
 
                 let _ = event_tx.send(StoreEvent::QueryResults { query, objects });
@@ -217,14 +218,14 @@ fn worker_loop(req_rx: mpsc::Receiver<StoreRequest>, event_tx: channel::Sender<S
                 match proxy.call::<_, _, String>("SetActiveSpace", &(space.as_str(),)) {
                     Ok(new_active) => {
                         let _ = event_tx.send(StoreEvent::ActionFeedback {
-                            message: format!("Switched to {new_active}"),
+                            message: format!("{} · {new_active}", lang.pick("공간 전환됨", "Space changed")),
                             active_space: Some(new_active),
                             refresh: true,
                         });
                     }
                     Err(e) => {
                         let _ = event_tx.send(StoreEvent::ActionFeedback {
-                            message: format!("Space switch failed: {e}"),
+                            message: format!("{} · {e}", lang.pick("공간 전환 실패", "Space switch failed")),
                             active_space: None,
                             refresh: false,
                         });
@@ -236,14 +237,14 @@ fn worker_loop(req_rx: mpsc::Receiver<StoreRequest>, event_tx: channel::Sender<S
                     Ok(_) => {
                         let _ = proxy.call::<_, _, String>("SetActiveSpace", &(name.as_str(),));
                         let _ = event_tx.send(StoreEvent::ActionFeedback {
-                            message: format!("Created Space \"{name}\""),
+                            message: format!("{} · {name}", lang.pick("공간 생성됨", "Space created")),
                             active_space: Some(name),
                             refresh: true,
                         });
                     }
                     Err(e) => {
                         let _ = event_tx.send(StoreEvent::ActionFeedback {
-                            message: format!("Create Space failed: {e}"),
+                            message: format!("{} · {e}", lang.pick("공간 생성 실패", "Create Space failed")),
                             active_space: None,
                             refresh: false,
                         });
@@ -254,14 +255,14 @@ fn worker_loop(req_rx: mpsc::Receiver<StoreRequest>, event_tx: channel::Sender<S
                 match proxy.call::<_, _, ()>("MirrorObject", &(object_id, space.as_str())) {
                     Ok(()) => {
                         let _ = event_tx.send(StoreEvent::ActionFeedback {
-                            message: format!("Mirrored to \"{space}\""),
+                            message: format!("{} · {space}", lang.pick("함께 표시할 공간", "Mirrored to")),
                             active_space: None,
                             refresh: true,
                         });
                     }
                     Err(e) => {
                         let _ = event_tx.send(StoreEvent::ActionFeedback {
-                            message: format!("Mirror failed: {e}"),
+                            message: format!("{} · {e}", lang.pick("공간에 표시 실패", "Mirror failed")),
                             active_space: None,
                             refresh: false,
                         });
@@ -271,24 +272,22 @@ fn worker_loop(req_rx: mpsc::Receiver<StoreRequest>, event_tx: channel::Sender<S
             StoreRequest::TouchObject(object_id) => {
                 let _ = proxy.call::<_, _, ()>("TouchObject", &(object_id,));
             }
-            StoreRequest::GarbageCollect => {
-                match proxy.call::<_, _, u32>("GarbageCollect", &()) {
-                    Ok(removed) => {
-                        let _ = event_tx.send(StoreEvent::ActionFeedback {
-                            message: format!("GC removed {removed} stale objects"),
-                            active_space: None,
-                            refresh: true,
-                        });
-                    }
-                    Err(e) => {
-                        let _ = event_tx.send(StoreEvent::ActionFeedback {
-                            message: format!("GC failed: {e}"),
-                            active_space: None,
-                            refresh: false,
-                        });
-                    }
+            StoreRequest::GarbageCollect => match proxy.call::<_, _, u32>("GarbageCollect", &()) {
+                Ok(removed) => {
+                    let _ = event_tx.send(StoreEvent::ActionFeedback {
+                        message: format!("{} · {removed}", lang.pick("삭제한 오래된 항목", "Stale objects removed")),
+                        active_space: None,
+                        refresh: true,
+                    });
                 }
-            }
+                Err(e) => {
+                    let _ = event_tx.send(StoreEvent::ActionFeedback {
+                        message: format!("{} · {e}", lang.pick("저장소 정리 실패", "Store cleanup failed")),
+                        active_space: None,
+                        refresh: false,
+                    });
+                }
+            },
         }
     }
 }

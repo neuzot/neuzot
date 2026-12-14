@@ -61,6 +61,14 @@ impl LocusSurface {
         }
     }
 
+    fn shows_item(&self, index: usize, item: &LocusItem) -> bool {
+        let action = match item {
+            LocusItem::Window(window) => ClickAction::LocusFocusWindow(window.id),
+            _ => ClickAction::LocusActivateRow(index),
+        };
+        self.hitboxes.iter().any(|hit| hit.action == action)
+    }
+
     pub(crate) fn matches_surface(&self, surface: &wl_surface::WlSurface) -> bool {
         self.layer_surface
             .as_ref()
@@ -100,8 +108,10 @@ impl AppState {
         }
 
         self.domain.locus.reset_on_open();
+        // Keep selection stable while background window updates arrive.
+        self.domain.locus.windows.clone_from(&self.domain.mango.windows);
         self.domain.locus.is_open = true;
-        self.domain.locus.guide_hotkeys = load_mango_guide_hotkeys();
+        self.domain.locus.guide_hotkeys = load_mango_guide_hotkeys(self.domain.theme.ui_config.language);
         let (clips, snippets) = self.runtime.clipboard_history.snapshot();
         self.domain.locus.clips = clips;
         self.domain.locus.snippets = snippets;
@@ -181,7 +191,7 @@ impl AppState {
         self.runtime.locus_surface.height = h;
         self.runtime.locus_surface.configured = true;
 
-        let scale = self.domain.drawer.scale.max(1);
+        let scale = crate::wayland::layer_scale(Some(layer));
         let phys_w = w * scale as u32;
         let phys_h = h * scale as u32;
 
@@ -217,17 +227,25 @@ impl AppState {
         };
         let scene = crate::ui::locus::build_locus_scene(
             &mut self.domain,
-            self.runtime.locus_surface.width,
-            self.runtime.locus_surface.height,
+            (
+                self.runtime.locus_surface.width,
+                self.runtime.locus_surface.height,
+            ),
+            crate::wayland::layer_scale(self.runtime.locus_surface.layer_surface.as_ref()),
             self.runtime.locus_surface.hovered_action,
             self.runtime.locus_surface.cursor_visible,
             &self.runtime.wl.ime_preedit,
             &mut renderer,
         );
         if let Some([ix, iy, iw, ih]) = scene.desired_ime_rect {
-            self.update_ime_cursor_rect(ix, iy, iw, ih);
+            self.update_ime_cursor_rect(
+                ix,
+                iy,
+                iw,
+                ih,
+                crate::wayland::layer_scale(self.runtime.locus_surface.layer_surface.as_ref()),
+            );
         }
-        self.runtime.locus_surface.hitboxes = scene.hitboxes;
         match renderer.render_with_overlay(
             &self.domain.theme.theme,
             &scene.capsules,
@@ -237,7 +255,10 @@ impl AppState {
             &scene.overlay_icons,
             &scene.overlay_texts,
         ) {
-            Ok(true) => self.runtime.locus_surface.dirty = false,
+            Ok(true) => {
+                self.runtime.locus_surface.hitboxes = scene.hitboxes;
+                self.runtime.locus_surface.dirty = false;
+            }
             Ok(false) => {}
             Err(e) => {
                 eprintln!("Locus render error: {e}");
@@ -303,6 +324,11 @@ impl AppState {
     pub(crate) fn sync_locus_query(&mut self) {
         let (prefix, term) = self.domain.locus.parse_query(&self.domain.locus.input.text);
         let query_str = match prefix {
+            QueryPrefix::Windows => {
+                self.domain.locus.selected = 0;
+                self.domain.locus.scroll = 0;
+                return;
+            }
             QueryPrefix::None | QueryPrefix::Tag => term.to_string(),
             QueryPrefix::Spaces
             | QueryPrefix::Flows
@@ -331,6 +357,7 @@ impl AppState {
 
     pub(crate) fn current_locus_items(&self) -> Vec<LocusItem> {
         let rows = self.domain.locus.build_rows(
+            self.domain.theme.ui_config.language,
             &self.runtime.wl.ime_preedit,
             &self.domain.apps.all_apps,
             &self.domain.apps.frecency,
@@ -341,12 +368,39 @@ impl AppState {
             .collect()
     }
 
+    fn focus_locus_window(&mut self, id: u64) {
+        // focus-id acknowledges even a stale ID. Check before dismissing the picker.
+        if crate::mango_ipc::send_comp_ipc(&format!("focus-id {id}")).as_deref() == Some("ok")
+            && crate::mango_ipc::query_comp_json("focused")
+                .and_then(|v| v["id"].as_u64()) == Some(id)
+        {
+            self.set_drawer_focus(false);
+            self.close_locus();
+        } else {
+            self.domain.locus.windows.clone_from(&self.domain.mango.windows);
+            self.domain.locus.selected = 0;
+            self.domain.locus.scroll = 0;
+            self.domain.locus.set_flash(self.domain.theme.ui_config.language.pick("선택한 창으로 전환할 수 없습니다", "Cannot focus this window"));
+            self.runtime.locus_surface.dirty = true;
+        }
+    }
+
     pub(crate) fn handle_locus_click(&mut self, act: ClickAction) {
         match act {
+            ClickAction::OpenWindows => {
+                self.set_drawer_focus(false);
+                if crate::mango_ipc::is_neuzot_comp_available() {
+                    let _ = crate::mango_ipc::send_comp_ipc("overview");
+                } else {
+                    crate::mango_ipc::dispatch("toggleoverview");
+                }
+            }
+            ClickAction::LocusFocusWindow(id) => self.focus_locus_window(id),
             ClickAction::LocusActivateRow(idx) => {
                 self.domain.locus.selected = idx;
                 self.execute_locus_primary();
             }
+            ClickAction::LocusClose => self.close_locus(),
             ClickAction::LocusToggleScope => {
                 self.domain.locus.toggle_scope();
                 self.domain.locus.last_queried.clear();
@@ -411,7 +465,7 @@ impl AppState {
         let items = self.current_locus_items();
         if let Some(LocusItem::Object(obj)) = items.get(self.domain.locus.selected) {
             if self.domain.locus.spaces.is_empty() {
-                self.domain.locus.set_flash("No spaces available");
+                self.domain.locus.set_flash(self.domain.theme.ui_config.language.pick("사용 가능한 공간이 없습니다", "No spaces available"));
             } else {
                 self.domain.locus.action_panel = ActionPanelMode::MirrorPicker {
                     object_id: obj.id,
@@ -427,7 +481,14 @@ impl AppState {
         let Some(item) = items.get(self.domain.locus.selected).cloned() else {
             return;
         };
+        // A query or arrow key may change the target before the next frame.
+        // Reveal the item first instead of acting on an invisible selection.
+        if !self.runtime.locus_surface.shows_item(self.domain.locus.selected, &item) {
+            self.runtime.locus_surface.dirty = true;
+            return;
+        }
         match item {
+            LocusItem::Window(w) => self.focus_locus_window(w.id),
             LocusItem::Space(sp) => {
                 if let Some(tag) = self.domain.locus.tag_for_space(&sp.name) {
                     crate::mango_ipc::switch_tag(tag);
@@ -460,7 +521,10 @@ impl AppState {
                 }
                 self.domain.locus.action_panel = ActionPanelMode::Closed;
                 self.close_locus();
-                let toast = format!("⚡ Flow '{}' 활성화 · Space '{}'", flow.name, flow.space_name);
+                let toast = format!(
+                    "⚡ {} · {} · {}", self.domain.theme.ui_config.language.pick("흐름 실행", "Flow activated"),
+                    flow.name, flow.space_name
+                );
                 self.runtime.osd.trigger_toast(
                     &toast,
                     &self.runtime.wl.compositor_state,
@@ -474,7 +538,7 @@ impl AppState {
                 self.runtime.clipboard_history.record_copy(&clip.content);
                 self.close_locus();
                 self.runtime.osd.trigger_toast(
-                    "📋 클립보드에 복사됨",
+                    self.domain.theme.ui_config.language.pick("📋 클립보드에 복사됨", "Copied to clipboard"),
                     &self.runtime.wl.compositor_state,
                     &self.runtime.wl.layer_shell,
                     &self.runtime.wl.qh,
@@ -485,7 +549,7 @@ impl AppState {
                 crate::services::process::copy_to_clipboard(&snip.content);
                 self.runtime.clipboard_history.record_copy(&snip.content);
                 self.close_locus();
-                let toast = format!("✂ 스니펫 '{}' 복사됨", snip.name);
+                let toast = format!("✂ {} · {}", self.domain.theme.ui_config.language.pick("스니펫 복사됨", "Snippet copied"), snip.name);
                 self.runtime.osd.trigger_toast(
                     &toast,
                     &self.runtime.wl.compositor_state,
@@ -517,7 +581,7 @@ impl AppState {
                 }
                 LocusCommandId::OpenControlCenter => {
                     self.close_locus();
-                    self.open_control_center(None);
+                    self.dispatch(AppCommand::ControlOpen(None));
                 }
                 LocusCommandId::OpenClipboard => {
                     let (clips, snippets) = self.runtime.clipboard_history.snapshot();
@@ -530,7 +594,7 @@ impl AppState {
                     self.runtime.locus_surface.dirty = true;
                 }
                 LocusCommandId::OpenShortcuts => {
-                    self.domain.locus.guide_hotkeys = load_mango_guide_hotkeys();
+                    self.domain.locus.guide_hotkeys = load_mango_guide_hotkeys(self.domain.theme.ui_config.language);
                     self.domain.locus.input.text = "?".to_string();
                     self.domain.locus.input.cursor = 1;
                     self.domain.locus.selected = 0;
@@ -553,9 +617,7 @@ impl AppState {
             },
             LocusItem::GuideHotkey(hk) => {
                 copy_to_clipboard(&hk.keys);
-                self.domain
-                    .locus
-                    .set_flash(format!("Copied: {}", hk.keys));
+                self.domain.locus.set_flash(format!("{}: {}", self.domain.theme.ui_config.language.pick("복사됨", "Copied"), hk.keys));
                 self.runtime.locus_surface.dirty = true;
             }
         }
@@ -566,12 +628,16 @@ impl AppState {
         let Some(item) = items.get(self.domain.locus.selected).cloned() else {
             return;
         };
-        let actions = LocusState::actions_for_item(&item);
+        let actions = LocusState::actions_for_item(&item, self.domain.theme.ui_config.language);
         let Some(act) = actions.get(action_idx) else {
             return;
         };
 
-        match act.id {
+        self.run_locus_action(item, act.id);
+    }
+
+    fn run_locus_action(&mut self, item: LocusItem, action: LocusActionId) {
+        match action {
             LocusActionId::Primary => {
                 self.domain.locus.action_panel = ActionPanelMode::Closed;
                 self.execute_locus_primary();
@@ -589,7 +655,7 @@ impl AppState {
                 if let LocusItem::Object(obj) = item {
                     copy_to_clipboard(&obj.backing_path);
                     self.domain.locus.action_panel = ActionPanelMode::Closed;
-                    self.domain.locus.set_flash("Copied backing path");
+                    self.domain.locus.set_flash(self.domain.theme.ui_config.language.pick("원본 경로 복사됨", "Copied backing path"));
                     self.runtime.locus_surface.dirty = true;
                 }
             }
@@ -626,13 +692,13 @@ impl AppState {
                 self.runtime.locus_surface.dirty = true;
             }
             LocusActionId::CopyExec => {
-                if let LocusItem::App { app_idx, .. } = item {
-                    if let Some(app) = self.domain.apps.all_apps.get(app_idx) {
-                        copy_to_clipboard(&app.exec);
-                        self.domain.locus.action_panel = ActionPanelMode::Closed;
-                        self.domain.locus.set_flash("Copied exec command");
-                        self.runtime.locus_surface.dirty = true;
-                    }
+                if let LocusItem::App { app_idx, .. } = item
+                    && let Some(app) = self.domain.apps.all_apps.get(app_idx)
+                {
+                    copy_to_clipboard(&app.exec);
+                    self.domain.locus.action_panel = ActionPanelMode::Closed;
+                    self.domain.locus.set_flash(self.domain.theme.ui_config.language.pick("실행 명령 복사됨", "Copied exec command"));
+                    self.runtime.locus_surface.dirty = true;
                 }
             }
         }
@@ -657,7 +723,7 @@ impl AppState {
             _ => return,
         };
         if name.is_empty() {
-            self.domain.locus.set_flash("Space name cannot be empty");
+            self.domain.locus.set_flash(self.domain.theme.ui_config.language.pick("공간 이름을 입력하세요", "Space name cannot be empty"));
             self.runtime.locus_surface.dirty = true;
             return;
         }
@@ -731,7 +797,7 @@ impl AppState {
             let items = self.current_locus_items();
             let count = items
                 .get(self.domain.locus.selected)
-                .map(|it| LocusState::actions_for_item(it).len())
+                .map(|it| LocusState::actions_for_item(it, self.domain.theme.ui_config.language).len())
                 .unwrap_or(0);
             match key {
                 1 => {
@@ -811,8 +877,10 @@ impl AppState {
         let item_count = self.current_locus_items().len();
         match key {
             1 => {
-                // Esc: clear query first, then close
-                if !self.domain.locus.input.text.is_empty() {
+                // The bare window prefix is the initial state of the drawer picker.
+                if self.domain.locus.input.text == "=" {
+                    self.close_locus();
+                } else if !self.domain.locus.input.text.is_empty() {
                     self.domain.locus.input.text.clear();
                     self.domain.locus.input.cursor = 0;
                     self.domain.locus.input.sel_anchor = None;
@@ -840,54 +908,14 @@ impl AppState {
                 self.request_clipboard(false, ClipboardRequestKind::PasteIntoActiveInput);
             }
             46 if ctrl && shift => {
-                // Ctrl+Shift+C -> Copy backing path or exec
                 let items = self.current_locus_items();
-                if let Some(item) = items.get(self.domain.locus.selected) {
-                    match item {
-                        LocusItem::Flow(flow) => {
-                if let Some(tag) = self.domain.locus.tag_for_space(&flow.space_name) {
-                    crate::mango_ipc::switch_tag(tag);
-                }
-                self.runtime
-                    .store_client
-                    .send(StoreRequest::SetActiveSpace(flow.space_name.clone()));
-                self.domain.locus.active_space = flow.space_name.clone();
-                for cmd in &flow.commands {
-                    let trimmed = cmd.trim();
-                    if !trimmed.is_empty() {
-                        let _ = Command::new("sh")
-                            .args(["-c", trimmed])
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .spawn();
-                    }
-                }
-                self.domain.locus.action_panel = ActionPanelMode::Closed;
-                self.close_locus();
-                let toast = format!("⚡ Flow '{}' 활성화 · Space '{}'", flow.name, flow.space_name);
-                self.runtime.osd.trigger_toast(
-                    &toast,
-                    &self.runtime.wl.compositor_state,
-                    &self.runtime.wl.layer_shell,
-                    &self.runtime.wl.qh,
-                    &self.runtime.wl.conn,
-                );
-            }
-            LocusItem::Object(obj) => {
-                            copy_to_clipboard(&obj.backing_path);
-                            self.domain.locus.set_flash("Copied backing path");
-                            self.runtime.locus_surface.dirty = true;
-                        }
-                        LocusItem::App { app_idx, .. } => {
-                            if let Some(app) = self.domain.apps.all_apps.get(*app_idx) {
-                                copy_to_clipboard(&app.exec);
-                                self.domain.locus.set_flash("Copied exec command");
-                                self.runtime.locus_surface.dirty = true;
-                            }
-                        }
-                        _ => {}
-                    }
+                if let Some(item) = items.get(self.domain.locus.selected)
+                    && let Some(action) = LocusState::copy_action(item)
+                {
+                    self.run_locus_action(item.clone(), action);
+                } else {
+                    self.domain.locus.set_flash(self.domain.theme.ui_config.language.pick("복사할 경로나 실행 명령이 없습니다", "No path or command to copy"));
+                    self.runtime.locus_surface.dirty = true;
                 }
             }
             103 => {
@@ -966,5 +994,36 @@ impl AppState {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enter_requires_painted_window_identity_even_with_matching_query() {
+        let mut state = LocusState::new();
+        state.windows.push(crate::mango_ipc::OpenWindow {
+            id: 29, app_id: "Browser".into(), title: "alpha".into(),
+            workspace: 3, is_visible: false,
+                ..Default::default()
+        });
+        state.input.text = "=alpha".into();
+        state.input.cursor = state.input.text.len();
+        let rows = state.build_rows(crate::config::UiLanguage::Ko, "", &[], &std::collections::HashMap::new());
+        let items = LocusState::selectable_items(&rows);
+        let mut surface = LocusSurface::new();
+        let item = items[0].1;
+        assert!(!surface.shows_item(0, item));
+        surface.hitboxes.push(HitBox {
+            x: 0.0, y: 0.0, w: 120.0, h: 52.0,
+            action: ClickAction::LocusFocusWindow(28),
+        });
+        assert!(!surface.shows_item(0, item));
+        surface.hitboxes[0].action = ClickAction::LocusFocusWindow(29);
+        assert!(surface.shows_item(0, item));
+        surface.hitboxes[0].action = ClickAction::LocusActivateRow(0);
+        assert!(!surface.shows_item(0, item));
     }
 }

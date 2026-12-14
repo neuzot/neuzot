@@ -1,0 +1,3 @@
+# Keep the lab mount point in fresh checkouts.
+*
+!.gitignore

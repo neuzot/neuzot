@@ -23,7 +23,7 @@ use smithay::{
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
             element::{
-                solid::{SolidColorBuffer, SolidColorRenderElement},
+                memory::MemoryRenderBufferRenderElement,
                 surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
                 Kind,
             },
@@ -37,19 +37,21 @@ use smithay::{
         layer_map_for_output,
         space::{space_render_elements, SpaceRenderElements},
     },
-    input::pointer::{ButtonEvent, CursorImageStatus, MotionEvent, RelativeMotionEvent},
+    input::pointer::{
+        ButtonEvent, CursorImageStatus, CursorImageSurfaceData, MotionEvent, RelativeMotionEvent,
+    },
     output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{
             timer::{TimeoutAction, Timer},
             EventLoop,
         },
-        drm::control::{connector, crtc, Device as ControlDevice, ModeTypeFlags},
+        drm::control::{connector, crtc, Device as ControlDevice, ModeFlags, ModeTypeFlags},
         input::Libinput,
         rustix::fs::OFlags,
-        wayland_server::{backend::GlobalId, Client, Display, ListeningSocket},
+        wayland_server::{backend::GlobalId, Display, ListeningSocket},
     },
-    utils::{DeviceFd, Logical, Point, Size, Transform, SERIAL_COUNTER},
+    utils::{DeviceFd, Logical, Point, Rectangle, Size, Transform, SERIAL_COUNTER},
     wayland::pointer_constraints::{with_pointer_constraint, PointerConstraint},
 };
 use tracing::{error, info, warn};
@@ -64,12 +66,8 @@ use crate::{
     xwayland,
 };
 
-type CompDrmCompositor = DrmCompositor<
-    GbmAllocator<DrmDeviceFd>,
-    GbmFramebufferExporter<DrmDeviceFd>,
-    (),
-    DrmDeviceFd,
->;
+type CompDrmCompositor =
+    DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, super::OutputPresentationFeedback, DrmDeviceFd>;
 
 struct DrmOutputSurface {
     connector: connector::Handle,
@@ -78,6 +76,7 @@ struct DrmOutputSurface {
     _global: GlobalId,
     compositor: CompDrmCompositor,
     size: Size<i32, Logical>,
+    callbacks: super::CallbackClock,
     waiting_vblank: bool,
     queued_at: Option<Instant>,
 }
@@ -86,7 +85,6 @@ struct DrmRuntime {
     state: NeuzotCompState,
     display: Display<NeuzotCompState>,
     listener: ListeningSocket,
-    clients: Vec<Client>,
     ipc_server: ipc::IpcServer,
     xwayland_loop: EventLoop<'static, NeuzotCompState>,
     session: LibSeatSession,
@@ -94,8 +92,8 @@ struct DrmRuntime {
     drm_device: DrmDevice,
     gbm: GbmDevice<DrmDeviceFd>,
     renderer: GlesRenderer,
+    fx: Option<crate::fx::SceneFxShaders>,
     surfaces: HashMap<crtc::Handle, DrmOutputSurface>,
-    cursor_buf: SolidColorBuffer,
     total_bounds: Size<i32, Logical>,
     paused: bool,
 }
@@ -103,13 +101,127 @@ struct DrmRuntime {
 smithay::backend::renderer::element::render_elements! {
     pub DrmRenderElement<=GlesRenderer>;
     Space=SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
-    Cursor=SolidColorRenderElement,
+    Preview=crate::overview::Preview,
+    Fx=crate::fx::FxRenderElement,
+    Wallpaper=crate::wallpaper::Background,
+    Cursor=MemoryRenderBufferRenderElement<GlesRenderer>,
     CursorSurface=WaylandSurfaceRenderElement<GlesRenderer>,
 }
 
+// Front to back, shared by both display backends and offscreen captures.
+pub(crate) fn append_desktop(
+    elements: &mut Vec<DrmRenderElement>,
+    state: &NeuzotCompState,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    size: Size<i32, Logical>,
+    fx: Option<&crate::fx::SceneFxShaders>,
+) {
+    if state.overview {
+        elements.extend(state.previews(renderer).into_iter().map(DrmRenderElement::Preview));
+    } else if let Some(fx) = fx.filter(|_| output == &state.output) {
+        elements.extend(fx.scene(renderer, state).into_iter().map(DrmRenderElement::Fx));
+    } else {
+        let space = space_render_elements(renderer, [&state.space], output, 1.0).unwrap_or_default();
+        elements.extend(space.into_iter().map(DrmRenderElement::Space));
+    }
+    elements.extend(state.wallpaper.element(size).map(DrmRenderElement::Wallpaper));
+}
+
+pub(crate) fn cursor_elements(
+    state: &NeuzotCompState,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+) -> Vec<DrmRenderElement> {
+    let Some(geo) = state.space.output_geometry(output) else {
+        return Vec::new();
+    };
+    let pos = state.pointer_location.to_i32_floor();
+    if !geo.contains(pos) || state.locked {
+        return Vec::new();
+    }
+    let local = pos - geo.loc;
+    match &state.cursor_status {
+        CursorImageStatus::Hidden => Vec::new(),
+        CursorImageStatus::Surface(surface) => {
+            let hotspot = smithay::wayland::compositor::with_states(surface, |states| {
+                states
+                    .data_map
+                    .get::<CursorImageSurfaceData>()
+                    .and_then(|data| data.lock().ok().map(|attr| attr.hotspot))
+                    .unwrap_or_default()
+            });
+            let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                render_elements_from_surface_tree(
+                    renderer,
+                    surface,
+                    (local - hotspot).to_physical(1),
+                    1.0,
+                    1.0,
+                    Kind::Cursor,
+                );
+            elements
+                .into_iter()
+                .map(DrmRenderElement::CursorSurface)
+                .collect()
+        }
+        CursorImageStatus::Named(icon) => super::cursor::with_sprite(*icon, |sprite| {
+            let pos = (local - Point::from(sprite.hot)).to_physical(1).to_f64();
+            MemoryRenderBufferRenderElement::from_buffer(
+                renderer, pos, &sprite.buffer, None, None, None, Kind::Cursor,
+            )
+            .inspect_err(|err| warn!(?err, "Cursor texture import failed"))
+            .map(DrmRenderElement::Cursor)
+            .into_iter()
+            .collect()
+        }),
+    }
+}
+
+fn mode_rank(size: (u16, u16), hz: u32, interlaced: bool, preferred: bool) -> (bool, u32, u32, bool) {
+    (!interlaced, u32::from(size.0) * u32::from(size.1), hz, preferred)
+}
+
+fn refresh_mhz(hz: u32) -> i32 {
+    if hz == 0 {
+        60_000
+    } else {
+        (hz as i32).saturating_mul(1000)
+    }
+}
+
+// All outputs are currently arranged left to right. Crossing into a
+// shorter display must not leave the pointer in a hole below it.
+fn clamp_pointer(
+    pos: Point<f64, Logical>,
+    bounds: Size<i32, Logical>,
+    outputs: impl Iterator<Item = Rectangle<i32, Logical>>,
+) -> Point<f64, Logical> {
+    let x = pos.x.clamp(0.0, f64::from((bounds.w - 1).max(0)));
+    let y = outputs
+        .filter(|r| r.size.h > 0)
+        .find(|r| x >= f64::from(r.loc.x) && x < f64::from(r.loc.x + r.size.w))
+        .map(|r| {
+            pos.y
+                .clamp(f64::from(r.loc.y), f64::from(r.loc.y + r.size.h - 1))
+        })
+        .unwrap_or(0.0);
+    (x, y).into()
+}
+
 impl DrmRuntime {
-    /// Scans all DRM connectors: adds newly plugged monitors, removes unplugged ones,
-    /// and arranges all active outputs left-to-right in `state.space`.
+    fn pointer_on_output(&self, pos: Point<f64, Logical>) -> Point<f64, Logical> {
+        clamp_pointer(
+            pos,
+            self.total_bounds,
+            self.state
+                .space
+                .outputs()
+                .filter_map(|o| self.state.space.output_geometry(o)),
+        )
+    }
+
+    /// Arrange all active outputs left-to-right in the same logical space.
     fn scan_connectors(&mut self) {
         let Ok(res_handles) = self.drm_device.resource_handles() else {
             warn!("Failed to query DRM resource handles");
@@ -131,6 +243,7 @@ impl DrmRuntime {
         for crtc_handle in disconnected_crtcs {
             if let Some(removed) = self.surfaces.remove(&crtc_handle) {
                 info!(output = %removed.name, "DRM output disconnected");
+                crate::screencopy::fail_output(&mut self.state, &removed.output);
                 self.state.space.unmap_output(&removed.output);
                 self.display
                     .handle()
@@ -152,15 +265,6 @@ impl DrmRuntime {
             if conn.state() != connector::State::Connected {
                 continue;
             }
-            let Some(&drm_mode) = conn
-                .modes()
-                .iter()
-                .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
-                .or_else(|| conn.modes().first())
-            else {
-                continue;
-            };
-
             let mut free_crtc = None;
             for &enc_handle in conn.encoders() {
                 if let Ok(enc) = self.drm_device.get_encoder(enc_handle) {
@@ -181,41 +285,78 @@ impl DrmRuntime {
             };
 
             let name = format!("{}-{}", conn.interface().as_str(), conn.interface_id());
-            let (mode_w, mode_h) = drm_mode.size();
-            let mode_size = Size::from((mode_w as i32, mode_h as i32));
-            let refresh_mhz = ((drm_mode.vrefresh() as i32) * 1000).max(60_000);
-            let (phys_w, phys_h) = conn.size().unwrap_or((0, 0));
+            let mut modes = conn.modes().to_vec();
+            modes.sort_by_key(|m| {
+                std::cmp::Reverse(mode_rank(
+                    m.size(),
+                    m.vrefresh(),
+                    m.flags().contains(ModeFlags::INTERLACE),
+                    m.mode_type().contains(ModeTypeFlags::PREFERRED),
+                ))
+            });
+            // A listed timing can still fail the DRM plane or bandwidth checks.
+            for drm_mode in modes {
+                let (mode_w, mode_h) = drm_mode.size();
+                let mode_size = Size::from((mode_w as i32, mode_h as i32));
+                let refresh_mhz = refresh_mhz(drm_mode.vrefresh());
+                let (phys_w, phys_h) = conn.size().unwrap_or((0, 0));
 
-            let output = Output::new(
-                name.clone(),
-                PhysicalProperties {
-                    size: (phys_w as i32, phys_h as i32).into(),
-                    subpixel: Subpixel::Unknown,
-                    make: "Neuzot".into(),
-                    model: name.clone(),
-                },
-            );
-            let out_mode = OutputMode {
-                size: (mode_size.w, mode_size.h).into(),
-                refresh: refresh_mhz,
-            };
-            output.change_current_state(
-                Some(out_mode),
-                Some(Transform::Normal),
-                None,
-                Some((0, 0).into()),
-            );
-            output.set_preferred(out_mode);
-            let global = output.create_global::<NeuzotCompState>(&self.display.handle());
+                let output = Output::new(
+                    name.clone(),
+                    PhysicalProperties {
+                        size: (phys_w as i32, phys_h as i32).into(),
+                        subpixel: Subpixel::Unknown,
+                        make: "Neuzot".into(),
+                        model: name.clone(),
+                    },
+                );
+                let out_mode = OutputMode {
+                    size: (mode_size.w, mode_size.h).into(),
+                    refresh: refresh_mhz,
+                };
+                output.change_current_state(
+                    Some(out_mode),
+                    Some(Transform::Normal),
+                    None,
+                    Some((0, 0).into()),
+                );
+                output.set_preferred(out_mode);
+                let global = output.create_global::<NeuzotCompState>(&self.display.handle());
 
-            let drm_surface =
-                match self
-                    .drm_device
-                    .create_surface(crtc_handle, drm_mode, &[conn_handle])
-                {
-                    Ok(s) => s,
+                let drm_surface =
+                    match self
+                        .drm_device
+                        .create_surface(crtc_handle, drm_mode, &[conn_handle])
+                    {
+                        Ok(s) => s,
+                        Err(err) => {
+                            warn!(%name, %err, "Failed to create DRM surface");
+                            self.display
+                                .handle()
+                                .remove_global::<NeuzotCompState>(global);
+                            continue;
+                        }
+                    };
+
+                let allocator = GbmAllocator::new(
+                    self.gbm.clone(),
+                    GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+                );
+                let exporter = GbmFramebufferExporter::new(self.gbm.clone(), None);
+                let compositor = match DrmCompositor::new(
+                    &output,
+                    drm_surface,
+                    None,
+                    allocator,
+                    exporter,
+                    color_formats,
+                    renderer_formats.clone(),
+                    self.drm_device.cursor_size(),
+                    Some(self.gbm.clone()),
+                ) {
+                    Ok(c) => c,
                     Err(err) => {
-                        warn!(%name, %err, "Failed to create DRM surface");
+                        warn!(%name, ?err, "Failed to create DrmCompositor");
                         self.display
                             .handle()
                             .remove_global::<NeuzotCompState>(global);
@@ -223,54 +364,31 @@ impl DrmRuntime {
                     }
                 };
 
-            let allocator = GbmAllocator::new(
-                self.gbm.clone(),
-                GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-            );
-            let exporter = GbmFramebufferExporter::new(self.gbm.clone(), None);
-            let compositor = match DrmCompositor::new(
-                &output,
-                drm_surface,
-                None,
-                allocator,
-                exporter,
-                color_formats,
-                renderer_formats.clone(),
-                self.drm_device.cursor_size(),
-                Some(self.gbm.clone()),
-            ) {
-                Ok(c) => c,
-                Err(err) => {
-                    warn!(%name, ?err, "Failed to create DrmCompositor");
-                    self.display
-                        .handle()
-                        .remove_global::<NeuzotCompState>(global);
-                    continue;
-                }
-            };
+                info!(
+                    output = %name,
+                    crtc = ?crtc_handle,
+                    width = mode_size.w,
+                    height = mode_size.h,
+                    refresh_hz = drm_mode.vrefresh(),
+                    "Connected DRM/KMS output"
+                );
 
-            info!(
-                output = %name,
-                crtc = ?crtc_handle,
-                width = mode_size.w,
-                height = mode_size.h,
-                refresh_hz = drm_mode.vrefresh(),
-                "Connected DRM/KMS output"
-            );
-
-            self.surfaces.insert(
-                crtc_handle,
-                DrmOutputSurface {
-                    connector: conn_handle,
-                    name,
-                    output,
-                    _global: global,
-                    compositor,
-                    size: mode_size,
-                    waiting_vblank: false,
-                    queued_at: None,
-                },
-            );
+                self.surfaces.insert(
+                    crtc_handle,
+                    DrmOutputSurface {
+                        connector: conn_handle,
+                        name: name.clone(),
+                        output,
+                        _global: global,
+                        compositor,
+                        size: mode_size,
+                        callbacks: Default::default(),
+                        waiting_vblank: false,
+                        queued_at: None,
+                    },
+                );
+                break;
+            }
         }
 
         // 3. Arrange all connected outputs left-to-right deterministically by name.
@@ -300,6 +418,7 @@ impl DrmRuntime {
         }
 
         self.total_bounds = Size::from((cur_x.max(1), max_h.max(1)));
+        self.state.pointer_location = self.pointer_on_output(self.state.pointer_location);
         if let Some((prim_out, prim_size)) = primary {
             self.state.output = prim_out;
             self.state.output_size = prim_size;
@@ -313,6 +432,7 @@ impl DrmRuntime {
             return;
         }
 
+        self.state.wallpaper.upload(&mut self.renderer);
         let bg_color = if self.state.locked {
             Color32F::new(0.0, 0.0, 0.0, 1.0)
         } else {
@@ -359,72 +479,29 @@ impl DrmRuntime {
                     .render_frame(&mut self.renderer, &elements, bg_color, FrameFlags::empty())
                     .map(|r| !r.is_empty)
             } else {
-                let mut elements: Vec<DrmRenderElement> = Vec::new();
-                // Render cursor on the output containing the pointer, respecting CursorImageStatus.
-                if let Some(out_geo) = self.state.space.output_geometry(&surf.output) {
-                    let px = self.state.pointer_location.x.round() as i32;
-                    let py = self.state.pointer_location.y.round() as i32;
-                    if px >= out_geo.loc.x
-                        && px < out_geo.loc.x + out_geo.size.w
-                        && py >= out_geo.loc.y
-                        && py < out_geo.loc.y + out_geo.size.h
-                    {
-                        let local = Point::from((px - out_geo.loc.x, py - out_geo.loc.y));
-                        match &self.state.cursor_status {
-                            CursorImageStatus::Hidden => {}
-                            CursorImageStatus::Surface(cursor_surf) => {
-                                let cursor_elems: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-                                    render_elements_from_surface_tree(
-                                        &mut self.renderer,
-                                        cursor_surf,
-                                        local,
-                                        1.0,
-                                        1.0,
-                                        Kind::Cursor,
-                                    );
-                                elements.extend(
-                                    cursor_elems
-                                        .into_iter()
-                                        .map(DrmRenderElement::CursorSurface),
-                                );
-                            }
-                            CursorImageStatus::Named(_) => {
-                                elements.push(DrmRenderElement::Cursor(
-                                    SolidColorRenderElement::from_buffer(
-                                        &self.cursor_buf,
-                                        local,
-                                        1.0,
-                                        1.0,
-                                        Kind::Cursor,
-                                    ),
-                                ));
-                            }
-                        }
-                    }
-                }
-                let space_elems: Vec<
-                    SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
-                > = space_render_elements(
+                let mut elements = cursor_elements(
+                    &self.state,
                     &mut self.renderer,
-                    [&self.state.space],
                     &surf.output,
-                    1.0,
-                )
-                .unwrap_or_default();
-                elements.extend(space_elems.into_iter().map(DrmRenderElement::Space));
+                );
+                append_desktop(&mut elements, &self.state, &mut self.renderer,
+                    &surf.output, surf.size, self.fx.as_ref());
                 surf.compositor
                     .render_frame(&mut self.renderer, &elements, bg_color, FrameFlags::empty())
                     .map(|r| !r.is_empty)
             };
 
+            let mut presented = false;
             match render_result {
                 Ok(rendered) => {
                     if rendered {
-                        if let Err(err) = surf.compositor.queue_frame(()) {
+                        let feedback = super::take_feedback(&self.state, &surf.output);
+                        if let Err(err) = surf.compositor.queue_frame(feedback) {
                             warn!(output = %surf.name, %err, "DRM queue_frame failed");
                         } else {
                             surf.waiting_vblank = true;
                             surf.queued_at = Some(Instant::now());
+                            presented = true;
                         }
                     }
                 }
@@ -438,9 +515,15 @@ impl DrmRuntime {
                     &mut self.state,
                     &mut self.renderer,
                     &surf.output,
+                    self.fx.as_ref(),
                     Size::from((surf.size.w, surf.size.h)),
                     bg_color,
                 );
+            }
+
+            let rate = surf.output.current_mode().map_or(0, |mode| mode.refresh);
+            if !surf.callbacks.due(elapsed, presented, rate) {
+                continue;
             }
 
             if self.state.locked {
@@ -454,22 +537,16 @@ impl DrmRuntime {
                     );
                 }
             } else {
-                for win in self.state.space.elements() {
-                    win.send_frame(
-                        &surf.output,
-                        elapsed,
-                        Some(Duration::ZERO),
-                        |_, _| Some(surf.output.clone()),
-                    );
+                for win in self.state.space.elements_for_output(&surf.output) {
+                    win.send_frame(&surf.output, elapsed, Some(Duration::ZERO), |_, _| {
+                        Some(surf.output.clone())
+                    });
                 }
                 let map = layer_map_for_output(&surf.output);
                 for layer in map.layers() {
-                    layer.send_frame(
-                        &surf.output,
-                        elapsed,
-                        Some(Duration::ZERO),
-                        |_, _| Some(surf.output.clone()),
-                    );
+                    layer.send_frame(&surf.output, elapsed, Some(Duration::ZERO), |_, _| {
+                        Some(surf.output.clone())
+                    });
                 }
             }
         }
@@ -477,6 +554,7 @@ impl DrmRuntime {
 }
 
 pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
+    let mut adapter;
     let mut event_loop: EventLoop<'static, DrmRuntime> = EventLoop::try_new()?;
     let loop_handle = event_loop.handle();
     let loop_signal = event_loop.get_signal();
@@ -499,7 +577,9 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
     let gbm = GbmDevice::new(drm_fd.clone())?;
     let egl_display = unsafe { EGLDisplay::new(gbm.clone())? };
     let egl_context = EGLContext::new(&egl_display)?;
-    let renderer = unsafe { GlesRenderer::new(egl_context)? };
+    let mut renderer = unsafe { GlesRenderer::new(egl_context)? };
+    let fx = crate::fx::SceneFxShaders::new(&mut renderer)
+        .inspect_err(|err| warn!(%err, "Window effects unavailable")).ok();
 
     let display: Display<NeuzotCompState> = Display::new()?;
     let dh = display.handle();
@@ -540,9 +620,8 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         .expect("failed to initialize keyboard");
     let pointer = state.seat.add_pointer();
 
-    let mut libinput = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(
-        session.clone().into(),
-    );
+    let mut libinput =
+        Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
     libinput
         .udev_assign_seat(&seat_name)
         .map_err(|_| format!("Failed to assign libinput seat '{seat_name}'"))?;
@@ -559,16 +638,15 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         state,
         display,
         listener,
-        clients: Vec::new(),
         ipc_server,
         xwayland_loop,
         session,
         libinput,
         drm_device,
         gbm,
+        fx,
         renderer,
         surfaces: HashMap::new(),
-        cursor_buf: SolidColorBuffer::new(Size::from((12, 12)), [0.92, 0.96, 1.0, 0.95]),
         total_bounds: Size::from((1280, 800)),
         paused: false,
     };
@@ -635,11 +713,33 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
     })?;
 
     // 3. Per-CRTC DRM VBlank notifications
-    loop_handle.insert_source(drm_notifier, |event, _, rt| match event {
+    loop_handle.insert_source(drm_notifier, |event, metadata, rt| match event {
         DrmEvent::VBlank(crtc_handle) => {
             if let Some(surf) = rt.surfaces.get_mut(&crtc_handle) {
-                if let Err(err) = surf.compositor.frame_submitted() {
-                    warn!(output = %surf.name, %err, "DRM frame_submitted failed");
+                use smithay::{
+                    backend::drm::DrmEventTime,
+                    utils::{Clock, Monotonic, Time},
+                    wayland::presentation::Refresh,
+                };
+                match surf.compositor.frame_submitted() {
+                    Ok(Some(mut feedback)) => {
+                        let mut flags = super::FeedbackKind::Vsync;
+                        let time = match metadata.as_ref().map(|m| m.time) {
+                            Some(DrmEventTime::Monotonic(t)) => {
+                                flags |= super::FeedbackKind::HwClock;
+                                Time::<Monotonic>::from(t)
+                            }
+                            _ => Clock::<Monotonic>::new().now(),
+                        };
+                        let seq = metadata.as_ref().map_or(0, |m| u64::from(m.sequence));
+                        let refresh = surf.output.current_mode().filter(|m| m.refresh > 0)
+                            .map_or(Refresh::Unknown, |m| {
+                                Refresh::fixed(Duration::from_nanos(1_000_000_000_000 / m.refresh as u64))
+                            });
+                        feedback.presented(time, refresh, seq, flags);
+                    }
+                    Ok(None) => {}
+                    Err(err) => warn!(output = %surf.name, %err, "DRM frame_submitted failed"),
                 }
                 surf.waiting_vblank = false;
                 surf.queued_at = None;
@@ -653,12 +753,15 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
     // 4. libinput keyboard & pointer events
     let kb_handle = keyboard.clone();
     let ptr_handle = pointer.clone();
+    let mut taps = super::gmk70::DoubleTap::default();
     loop_handle.insert_source(libinput_backend, move |event, _, rt| match event {
         InputEvent::Keyboard { event } => {
             rt.state.notify_activity();
             let serial = SERIAL_COUNTER.next_serial();
             let time = event.time_msec();
             let key_state = event.state();
+            let pressed = key_state == super::KeyState::Pressed;
+            let mut eligible = false;
             let action = kb_handle.input::<CompAction, _>(
                 &mut rt.state,
                 event.key_code(),
@@ -666,9 +769,27 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                 serial,
                 time,
                 |s, modifiers, handle| {
+                    if key_state == super::KeyState::Pressed
+                        && super::ends_selection(handle.modified_sym(), modifiers)
+                    {
+                        s.primary_activity.update(false);
+                    }
+                    if s.overview && !s.locked {
+                        if handle.modified_sym() == super::Keysym::Escape {
+                            s.overview = false;
+                        }
+                        return super::FilterResult::Intercept(CompAction::Consumed);
+                    }
+                    let inhibited = s.shortcuts_inhibited_for_focused();
+                    eligible = !s.locked && !inhibited
+                        && handle.modified_sym() == super::Keysym::Super_L
+                        && !modifiers.ctrl && !modifiers.shift && !modifiers.alt
+                        && matches!(event.device().name(),
+                            "HS ZUOYA GMK70" | "HS ZUOYA GMK70 Keyboard"
+                                | "HS ZUOYA GMK70 Consumer Control");
                     filter_key_action(
                         s.locked,
-                        s.shortcuts_inhibited_for_focused(),
+                        inhibited,
                         key_state,
                         modifiers,
                         &handle,
@@ -676,6 +797,14 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                     )
                 },
             );
+            rt.state.finish_browser_binding(key_state);
+            let solo = eligible && action.is_none()
+                && kb_handle.pressed_keys().len() == usize::from(pressed);
+            if taps.update(solo, pressed, time) {
+                if let Some(popup) = super::gmk70::action(&rt.state.keybinds) {
+                    apply_comp_action(popup, &mut rt.state);
+                }
+            }
             if let Some(act) = action {
                 match act {
                     CompAction::SwitchVt(vt) => {
@@ -709,12 +838,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             }
 
             if !pointer_locked {
-                let bounds = rt.total_bounds;
-                let nx = (rt.state.pointer_location.x + delta.x)
-                    .clamp(0.0, (bounds.w - 1).max(0) as f64);
-                let ny = (rt.state.pointer_location.y + delta.y)
-                    .clamp(0.0, (bounds.h - 1).max(0) as f64);
-                rt.state.pointer_location = Point::from((nx, ny));
+                rt.state.move_pointer_to(rt.pointer_on_output(rt.state.pointer_location + delta));
                 if rt.state.update_interactive_grab() {
                     return;
                 }
@@ -747,8 +871,8 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         }
         InputEvent::PointerMotionAbsolute { event } => {
             rt.state.notify_activity();
-            let pos = event.position_transformed(rt.total_bounds);
-            rt.state.pointer_location = pos;
+            let pos = rt.pointer_on_output(event.position_transformed(rt.total_bounds));
+            rt.state.move_pointer_to(pos);
             if rt.state.update_interactive_grab() {
                 return;
             }
@@ -766,6 +890,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             ptr_handle.frame(&mut rt.state);
         }
         InputEvent::PointerButton { event } => {
+            taps.cancel();
             rt.state.notify_activity();
             let serial = SERIAL_COUNTER.next_serial();
             let super_pressed = kb_handle.modifier_state().logo;
@@ -793,9 +918,11 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             ptr_handle.frame(&mut rt.state);
         }
         InputEvent::PointerAxis { event } => {
+            taps.cancel();
             rt.state.notify_activity();
             handle_pointer_axis(&ptr_handle, &mut rt.state, &event);
         }
+        InputEvent::DeviceRemoved { .. } => taps.cancel(),
         _ => {}
     })?;
 
@@ -811,15 +938,17 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
 
             rt.state.poll_settings_reload();
             rt.ipc_server.poll(&mut rt.state);
-            let _ = rt.xwayland_loop.dispatch(Some(Duration::ZERO), &mut rt.state);
+            let _ = rt
+                .xwayland_loop
+                .dispatch(Some(Duration::ZERO), &mut rt.state);
 
             while let Ok(Some(stream)) = rt.listener.accept() {
-                if let Ok(client) = rt
+                if let Err(err) = rt
                     .display
                     .handle()
                     .insert_client(stream, Arc::new(ClientState::default()))
                 {
-                    rt.clients.push(client);
+                    warn!(%err, "Failed to insert Wayland client");
                 }
             }
 
@@ -829,14 +958,59 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             rt.render_and_present();
 
             let _ = rt.display.dispatch_clients(&mut rt.state);
+            rt.state.finish_destroyed_windows();
             let _ = rt.display.flush_clients();
 
             TimeoutAction::ToDuration(Duration::from_millis(8))
         },
     )?;
 
+    adapter = super::clipboard_adapter::ClipboardAdapter::start(&socket_name);
     runtime.render_and_present();
-    event_loop.run(None, &mut runtime, |_| {})?;
+    event_loop.run(None, &mut runtime, |_| adapter.reap())?;
     info!("Exiting neuzot-comp (drm-kms)");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pointer_follows_unequal_displays_and_hotplug() {
+        let screens = [
+            Rectangle::new((0, 0).into(), (1920, 1080).into()),
+            Rectangle::new((1920, 0).into(), (1280, 720).into()),
+        ];
+        let bounds = (3200, 1080).into();
+        assert_eq!(
+            clamp_pointer((1919.9, 999.0).into(), bounds, screens.into_iter()),
+            (1919.9, 999.0).into()
+        );
+        assert_eq!(
+            clamp_pointer((1920.0, 999.0).into(), bounds, screens.into_iter()),
+            (1920.0, 719.0).into()
+        );
+        assert_eq!(
+            clamp_pointer(
+                (3200.0, 1080.0).into(),
+                screens[0].size,
+                screens[..1].iter().copied()
+            ),
+            (1919.0, 1079.0).into()
+        );
+    }
+    #[test]
+    fn progressive_resolution_then_refresh() {
+        let best = mode_rank((5120, 2160), 120, false, false);
+        assert!(best > mode_rank((5120, 2160), 100, false, true));
+        assert!(best > mode_rank((3840, 2160), 144, false, true));
+        assert!(best > mode_rank((5120, 2160), 144, true, true));
+    }
+
+    #[test]
+    fn retain_slow_display_refresh_rates() {
+        assert_eq!(refresh_mhz(30), 30_000);
+        assert_eq!(refresh_mhz(0), 60_000);
+        assert_eq!(refresh_mhz(144), 144_000);
+    }
 }

@@ -36,7 +36,7 @@ pub struct BluetoothDevice {
     pub connected: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BluetoothSnapshot {
     pub adapter_present: bool,
     pub powered: bool,
@@ -79,13 +79,34 @@ pub struct DisplayOutput {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct NotificationItem {
     #[serde(default)]
+    pub timestamp_unix: u64,
+    #[serde(default)]
     pub id: u32,
     #[serde(default)]
     pub app_name: String,
     #[serde(default)]
+    pub desktop_entry: String,
+    #[serde(default)]
     pub summary: String,
     #[serde(default)]
     pub body: String,
+}
+
+impl NotificationItem {
+    pub(crate) fn matches_app(&self, app_id: &str, app: Option<&crate::apps::AppEntry>) -> bool {
+        let entry = self.desktop_entry.trim();
+        let sender = if entry.is_empty() { self.app_name.trim() } else { entry };
+        let sender = sender.strip_suffix(".desktop").unwrap_or(sender);
+        let id = app_id.trim();
+        let id = id.strip_suffix(".desktop").unwrap_or(id);
+        if sender.is_empty() || id.is_empty() { return false; }
+        if sender.eq_ignore_ascii_case(id) { return true; }
+        app.is_some_and(|app| {
+            sender.eq_ignore_ascii_case(&app.id)
+                || (entry.is_empty() && [&app.name, &app.local_name, &app.startup_wm_class, &app.exec_bin]
+                    .iter().any(|name| sender.eq_ignore_ascii_case(name)))
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,18 +130,9 @@ pub struct ControlSnapshot {
     pub media: Option<MediaSnapshot>,
 }
 
-impl Default for BluetoothSnapshot {
-    fn default() -> Self {
-        Self {
-            adapter_present: false,
-            powered: false,
-            devices: Vec::new(),
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum ControlRequest {
+    RefreshSidebar,
     RefreshAll,
     SetDefaultAudio(u32),
     AdjustAudioVolume { id: u32, delta_pct: i32 },
@@ -136,7 +148,8 @@ pub enum ControlRequest {
 
 #[derive(Debug, Clone)]
 pub enum ControlEvent {
-    Snapshot(ControlSnapshot),
+    Sidebar(Vec<NotificationItem>, Option<MediaSnapshot>),
+    Snapshot(Box<ControlSnapshot>),
     Feedback { message: String, refresh: bool },
 }
 
@@ -174,10 +187,15 @@ fn run_capture(program: &str, args: &[&str]) -> Option<String> {
 
 fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender<ControlEvent>) {
     while let Ok(req) = req_rx.recv() {
+        let lang = crate::config::UiLanguage::current();
         match req {
+            ControlRequest::RefreshSidebar => {
+                let (notifications, _) = read_notifications(false);
+                let _ = event_tx.send(ControlEvent::Sidebar(notifications, probe_media()));
+            }
             ControlRequest::RefreshAll => {
                 let snap = collect_snapshot();
-                let _ = event_tx.send(ControlEvent::Snapshot(snap));
+                let _ = event_tx.send(ControlEvent::Snapshot(Box::new(snap)));
             }
             ControlRequest::SetDefaultAudio(id) => {
                 let ok = Command::new("wpctl")
@@ -186,9 +204,9 @@ fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender
                     .is_ok_and(|s| s.success());
                 let _ = event_tx.send(ControlEvent::Feedback {
                     message: if ok {
-                        format!("Switched default audio device (#{id})")
+                        format!("{} (#{id})", lang.pick("기본 오디오 장치 변경", "Default audio device changed"))
                     } else {
-                        "Failed to switch audio device".to_string()
+                        lang.pick("오디오 장치 변경 실패", "Failed to switch audio device").to_string()
                     },
                     refresh: true,
                 });
@@ -203,14 +221,14 @@ fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender
                     .args(["set-volume", "-l", "1.25", &id.to_string(), &step])
                     .status();
                 let snap = collect_snapshot();
-                let _ = event_tx.send(ControlEvent::Snapshot(snap));
+                let _ = event_tx.send(ControlEvent::Snapshot(Box::new(snap)));
             }
             ControlRequest::ToggleAudioMute(id) => {
                 let _ = Command::new("wpctl")
                     .args(["set-mute", &id.to_string(), "toggle"])
                     .status();
                 let snap = collect_snapshot();
-                let _ = event_tx.send(ControlEvent::Snapshot(snap));
+                let _ = event_tx.send(ControlEvent::Snapshot(Box::new(snap)));
             }
             ControlRequest::ToggleWifiRadio(enable) => {
                 let arg = if enable { "on" } else { "off" };
@@ -220,9 +238,9 @@ fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender
                     .is_ok_and(|s| s.success());
                 let _ = event_tx.send(ControlEvent::Feedback {
                     message: if ok {
-                        format!("Wi-Fi turned {arg}")
+                        if enable { lang.pick("Wi-Fi 켜짐", "Wi-Fi on") } else { lang.pick("Wi-Fi 꺼짐", "Wi-Fi off") }.into()
                     } else {
-                        "Wi-Fi toggle failed".to_string()
+                        lang.pick("Wi-Fi 전환 실패", "Wi-Fi toggle failed").to_string()
                     },
                     refresh: true,
                 });
@@ -235,9 +253,9 @@ fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender
                     .is_ok_and(|s| s.success());
                 let _ = event_tx.send(ControlEvent::Feedback {
                     message: if ok {
-                        format!("Bluetooth turned {arg}")
+                        if enable { lang.pick("블루투스 켜짐", "Bluetooth on") } else { lang.pick("블루투스 꺼짐", "Bluetooth off") }.into()
                     } else {
-                        "Bluetooth toggle failed".to_string()
+                        lang.pick("블루투스 전환 실패", "Bluetooth toggle failed").to_string()
                     },
                     refresh: true,
                 });
@@ -250,9 +268,9 @@ fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender
                     .is_ok_and(|s| s.success());
                 let _ = event_tx.send(ControlEvent::Feedback {
                     message: if ok {
-                        format!("Bluetooth {verb}ed {mac}")
+                        format!("{} · {mac}", if connect { lang.pick("블루투스 연결됨", "Bluetooth connected") } else { lang.pick("블루투스 연결 해제됨", "Bluetooth disconnected") })
                     } else {
-                        format!("Bluetooth {verb} failed")
+                        if connect { lang.pick("블루투스 연결 실패", "Bluetooth connection failed") } else { lang.pick("블루투스 연결 해제 실패", "Bluetooth disconnect failed") }.into()
                     },
                     refresh: true,
                 });
@@ -264,9 +282,9 @@ fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender
                     .is_ok_and(|s| s.success());
                 let _ = event_tx.send(ControlEvent::Feedback {
                     message: if ok {
-                        format!("Applied {mode_arg} on {output}")
+                        format!("{} · {output} · {mode_arg}", lang.pick("모드 적용됨", "Mode applied"))
                     } else {
-                        format!("Failed to set mode {mode_arg}")
+                        format!("{} · {mode_arg}", lang.pick("모드 적용 실패", "Could not set mode"))
                     },
                     refresh: true,
                 });
@@ -276,12 +294,12 @@ fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender
                 let _ = event_tx.send(ControlEvent::Feedback {
                     message: if ok {
                         if enabled {
-                            "Do Not Disturb enabled".to_string()
+                            lang.pick("방해 금지 켜짐", "Do Not Disturb enabled").to_string()
                         } else {
-                            "Do Not Disturb disabled".to_string()
+                            lang.pick("방해 금지 꺼짐", "Do Not Disturb disabled").to_string()
                         }
                     } else {
-                        "neuzot-notify offline".to_string()
+                        lang.pick("알림 서비스 오프라인", "neuzot-notify offline").to_string()
                     },
                     refresh: true,
                 });
@@ -290,9 +308,9 @@ fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender
                 let ok = clear_notify_history();
                 let _ = event_tx.send(ControlEvent::Feedback {
                     message: if ok {
-                        "Cleared notification history".to_string()
+                        lang.pick("알림 기록 삭제됨", "Cleared notification history").to_string()
                     } else {
-                        "neuzot-notify offline".to_string()
+                        lang.pick("알림 서비스 오프라인", "neuzot-notify offline").to_string()
                     },
                     refresh: true,
                 });
@@ -307,9 +325,13 @@ fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender
                     .is_ok_and(|s| s.success());
                 let _ = event_tx.send(ControlEvent::Feedback {
                     message: if ok {
-                        format!("Media: {action}")
+                        match action.as_str() {
+                            "previous" => lang.pick("이전 곡", "Previous track"),
+                            "next" => lang.pick("다음 곡", "Next track"),
+                            _ => lang.pick("재생 / 일시 정지", "Play / pause"),
+                        }.into()
                     } else {
-                        "No active media player".to_string()
+                        lang.pick("재생 중인 미디어 없음", "No active media player").to_string()
                     },
                     refresh: true,
                 });
@@ -319,9 +341,22 @@ fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender
 }
 
 fn probe_notifications() -> (Vec<NotificationItem>, bool) {
+    read_notifications(true)
+}
+
+fn read_notifications(activate: bool) -> (Vec<NotificationItem>, bool) {
     let Ok(conn) = zbus::blocking::Connection::session() else {
         return (Vec::new(), false);
     };
+    if !activate {
+        let Ok(bus) = zbus::blocking::fdo::DBusProxy::new(&conn) else {
+            return (Vec::new(), false);
+        };
+        let name = zbus::names::BusName::from_static_str("org.freedesktop.Notifications").unwrap();
+        if !bus.name_has_owner(name).unwrap_or(false) {
+            return (Vec::new(), false);
+        }
+    }
     let Ok(proxy) = zbus::blocking::Proxy::new(
         &conn,
         "org.freedesktop.Notifications",
@@ -401,7 +436,13 @@ fn collect_snapshot() -> ControlSnapshot {
 
     let net_devices = run_capture(
         "nmcli",
-        &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"],
+        &[
+            "-t",
+            "-f",
+            "DEVICE,TYPE,STATE,CONNECTION",
+            "device",
+            "status",
+        ],
     )
     .map(|raw| parse_nmcli_devices(&raw))
     .unwrap_or_default();
@@ -447,9 +488,8 @@ fn probe_bluetooth() -> BluetoothSnapshot {
     let powered = run_capture("timeout", &["1.5s", "bluetoothctl", "show"])
         .is_some_and(|raw| raw.lines().any(|l| l.trim() == "Powered: yes"));
 
-    let connected_raw =
-        run_capture("timeout", &["1.5s", "bluetoothctl", "devices", "Connected"])
-            .unwrap_or_default();
+    let connected_raw = run_capture("timeout", &["1.5s", "bluetoothctl", "devices", "Connected"])
+        .unwrap_or_default();
     let paired_raw =
         run_capture("timeout", &["1.5s", "bluetoothctl", "devices", "Paired"]).unwrap_or_default();
 
@@ -512,7 +552,9 @@ pub fn parse_wpctl_status(raw: &str) -> (Vec<AudioNode>, Vec<AudioNode>) {
             section = 2;
             continue;
         }
-        if trimmed.contains("Filters:") || trimmed.contains("Streams:") || trimmed.contains("Devices:")
+        if trimmed.contains("Filters:")
+            || trimmed.contains("Streams:")
+            || trimmed.contains("Devices:")
         {
             section = 0;
             continue;
@@ -522,9 +564,7 @@ pub fn parse_wpctl_status(raw: &str) -> (Vec<AudioNode>, Vec<AudioNode>) {
         }
 
         // Strip tree drawing characters (`│`, `├`, `└`, `─`)
-        let clean = trimmed
-            .trim_start_matches(|c: char| matches!(c, '│' | '├' | '└' | '─' | ' '))
-            .trim();
+        let clean = trimmed.trim_start_matches(['│', '├', '└', '─', ' ']).trim();
         if clean.is_empty() {
             continue;
         }
@@ -649,27 +689,22 @@ pub fn parse_wlr_randr(raw: &str) -> Vec<DisplayOutput> {
                 continue;
             }
             // Format: "5120x2160 px, 120.000000 Hz (current)"
-            if let Some((res_part, rest)) = t.split_once(" px,") {
-                if let Some((w_s, h_s)) = res_part.trim().split_once('x') {
-                    if let (Ok(width), Ok(height)) = (w_s.parse::<u32>(), h_s.parse::<u32>()) {
-                        let hz_str = rest
-                            .trim()
-                            .split_whitespace()
-                            .next()
-                            .unwrap_or("60.0");
-                        let hz: f32 = hz_str.parse().unwrap_or(60.0);
-                        let refresh_mhz = (hz * 1000.0).round() as u32;
-                        let is_cur = rest.contains("(current");
-                        let is_pref = rest.contains("preferred");
-                        out.modes.push(DisplayMode {
-                            width,
-                            height,
-                            refresh_mhz,
-                            current: is_cur,
-                            preferred: is_pref,
-                        });
-                    }
-                }
+            if let Some((res_part, rest)) = t.split_once(" px,")
+                && let Some((w_s, h_s)) = res_part.trim().split_once('x')
+                && let (Ok(width), Ok(height)) = (w_s.parse::<u32>(), h_s.parse::<u32>())
+            {
+                let hz_str = rest.split_whitespace().next().unwrap_or("60.0");
+                let hz: f32 = hz_str.parse().unwrap_or(60.0);
+                let refresh_mhz = (hz * 1000.0).round() as u32;
+                let is_cur = rest.contains("(current");
+                let is_pref = rest.contains("preferred");
+                out.modes.push(DisplayMode {
+                    width,
+                    height,
+                    refresh_mhz,
+                    current: is_cur,
+                    preferred: is_pref,
+                });
             }
         }
     }
@@ -683,6 +718,51 @@ pub fn parse_wlr_randr(raw: &str) -> Vec<DisplayOutput> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_list_accepts_old_and_new_history() {
+        let raw = r#"[{"app_name":"Mail","desktop_entry":"org.example.Mail"},{"app_name":"Legacy"}]"#;
+        let items: Vec<NotificationItem> = serde_json::from_str(raw).unwrap();
+        assert_eq!(items[0].desktop_entry, "org.example.Mail");
+        assert!(items[1].desktop_entry.is_empty());
+    }
+
+    #[test]
+    fn notification_badges_use_desktop_identity_before_display_name() {
+        use crate::apps::AppEntry;
+        use crate::state::apps_state::window_app;
+
+        let apps = [
+            AppEntry {
+                id: "org.example.Mail".into(),
+                startup_wm_class: "MailClient".into(),
+                name: "Mail".into(),
+                local_name: "메일".into(),
+                exec_bin: "shared".into(),
+                ..Default::default()
+            },
+            AppEntry {
+                id: "org.example.Notes".into(),
+                exec_bin: "shared".into(),
+                ..Default::default()
+            },
+        ];
+        assert!(window_app(&apps, "shared").is_none());
+        assert!(window_app(&apps, "").is_none());
+        let mail = window_app(&apps, "mailclient").unwrap();
+        assert_eq!(mail.id, "org.example.Mail");
+        let mut note: NotificationItem = serde_json::from_str(
+            r#"{"app_name":"메일","desktop_entry":"org.example.Notes.desktop"}"#,
+        ).unwrap();
+        assert!(!note.matches_app("MailClient", Some(mail)));
+        assert!(note.matches_app("org.example.Notes", None));
+        note.desktop_entry.clear();
+        assert!(note.matches_app("MailClient", Some(mail)));
+        assert!(!note.matches_app("Mail", None));
+        note.app_name.clear();
+        assert!(!note.matches_app("", None));
+        assert!(!note.matches_app("MailClient", Some(mail)));
+    }
 
     #[test]
     fn parses_real_wpctl_status_output() {
@@ -712,7 +792,8 @@ Video
 
     #[test]
     fn parses_nmcli_devices_excluding_loopback() {
-        let sample = "enp4s0:ethernet:connected:유선 연결 1\nlo:loopback:connected (externally):lo\n";
+        let sample =
+            "enp4s0:ethernet:connected:유선 연결 1\nlo:loopback:connected (externally):lo\n";
         let devs = parse_nmcli_devices(sample);
         assert_eq!(devs.len(), 1);
         assert_eq!(devs[0].device, "enp4s0");

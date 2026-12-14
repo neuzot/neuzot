@@ -329,11 +329,24 @@ pub fn parse_inline_opts(input: &str, streaming: bool) -> Vec<MdSpan> {
         }
 
         // Markdown link: [label](url) (or unclosed [label](url... while streaming)
-        if bytes[i] == b'[' {
-            if let Some(close_br) = input[i + 1..].find("](") {
-                let label = &input[i + 1..i + 1 + close_br];
-                if let Some(close_pa) = input[i + 1 + close_br + 2..].find(')') {
-                    flush_plain(&mut plain, &mut spans);
+        if bytes[i] == b'['
+            && let Some(close_br) = input[i + 1..].find("](")
+        {
+            let label = &input[i + 1..i + 1 + close_br];
+            if let Some(close_pa) = input[i + 1 + close_br + 2..].find(')') {
+                flush_plain(&mut plain, &mut spans);
+                spans.push(MdSpan {
+                    text: label.to_string(),
+                    bold: false,
+                    italic: false,
+                    code: false,
+                    is_link: true,
+                });
+                i += 1 + close_br + 2 + close_pa + 1;
+                continue;
+            } else if streaming {
+                flush_plain(&mut plain, &mut spans);
+                if !label.is_empty() {
                     spans.push(MdSpan {
                         text: label.to_string(),
                         bold: false,
@@ -341,21 +354,8 @@ pub fn parse_inline_opts(input: &str, streaming: bool) -> Vec<MdSpan> {
                         code: false,
                         is_link: true,
                     });
-                    i += 1 + close_br + 2 + close_pa + 1;
-                    continue;
-                } else if streaming {
-                    flush_plain(&mut plain, &mut spans);
-                    if !label.is_empty() {
-                        spans.push(MdSpan {
-                            text: label.to_string(),
-                            bold: false,
-                            italic: false,
-                            code: false,
-                            is_link: true,
-                        });
-                    }
-                    break;
                 }
+                break;
             }
         }
 
@@ -409,7 +409,6 @@ pub fn parse_inline_opts(input: &str, streaming: bool) -> Vec<MdSpan> {
     }
     spans
 }
-
 
 pub(crate) fn md_spans_to_text_spans(
     theme: &Theme,
@@ -467,7 +466,19 @@ pub(crate) fn highlight_code_spans(theme: &Theme, lang: &str, code: &str) -> Vec
     let lang_l = lang.to_ascii_lowercase();
     let hash_comment = matches!(
         lang_l.as_str(),
-        "sh" | "bash" | "zsh" | "shell" | "py" | "python" | "toml" | "yaml" | "yml" | "conf" | "ini" | "rb" | "ruby" | "nix"
+        "sh" | "bash"
+            | "zsh"
+            | "shell"
+            | "py"
+            | "python"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "conf"
+            | "ini"
+            | "rb"
+            | "ruby"
+            | "nix"
     );
     let dash_comment = matches!(lang_l.as_str(), "sql" | "lua" | "hs" | "haskell");
 
@@ -509,11 +520,9 @@ pub(crate) fn highlight_code_spans(theme: &Theme, lang: &str, code: &str) -> Vec
         }
 
         // 2. Block comments: /* ... */
-        if rest.starts_with("/*") {
+        if let Some(comment) = rest.strip_prefix("/*") {
             flush_plain(&mut plain, &mut out);
-            let end = rest[2..]
-                .find("*/")
-                .map_or(bytes.len(), |p| i + 2 + p + 2);
+            let end = comment.find("*/").map_or(bytes.len(), |p| i + 2 + p + 2);
             out.push(TextSpan {
                 text: code[i..end].to_string(),
                 bold: false,
@@ -979,14 +988,7 @@ fn draw_box_selection_rects(
         return;
     };
     let rects = measurer.measure_selection_range_rects_rich(
-        spans,
-        text,
-        width,
-        100_000.0,
-        font_size,
-        bold,
-        sel_s,
-        sel_e,
+        spans, text, width, 100_000.0, font_size, bold, sel_s, sel_e,
     );
     let sel_col = [theme.accent[0], theme.accent[1], theme.accent[2], 0.34];
     for [rx, ry, rw, rh] in rects {
@@ -1057,8 +1059,21 @@ pub(crate) fn render_markdown_blocks(
                 if y + h > clip_top && y < clip_bottom {
                     let plain = spans_plain_text(spans);
                     draw_box_selection_rects(
-                        theme, output_sel, block_box_id, &plain, &ts, body_left, y, body_w, fs,
-                        true, s, clip_top, clip_bottom, measurer, capsules,
+                        theme,
+                        output_sel,
+                        block_box_id,
+                        &plain,
+                        &ts,
+                        body_left,
+                        y,
+                        body_w,
+                        fs,
+                        true,
+                        s,
+                        clip_top,
+                        clip_bottom,
+                        measurer,
+                        capsules,
                     );
                     output_text_boxes.push(OutputTextBox {
                         card_idx: block_box_id,
@@ -1114,7 +1129,11 @@ pub(crate) fn render_markdown_blocks(
                         accent_color: theme.accent,
                     });
                     if y + pad + lang_h > clip_top && y + pad < clip_bottom {
-                        let lang_disp = if lang.is_empty() { "code" } else { lang.as_str() };
+                        let lang_disp = if lang.is_empty() {
+                            "code"
+                        } else {
+                            lang.as_str()
+                        };
                         texts.push(TextItem {
                             text: lang_disp.to_string(),
                             spans: Vec::new(),
@@ -1134,7 +1153,11 @@ pub(crate) fn render_markdown_blocks(
                             let cp_y = y + pad - 2.0 * s;
                             if cp_y >= clip_top && cp_y + cp_sz <= clip_bottom {
                                 let is_copied = copied_code_block == Some((m_idx, idx));
-                                let cp_t = if is_copied { anim_copy_t.max(0.01) } else { 0.0 };
+                                let cp_t = if is_copied {
+                                    anim_copy_t.max(0.01)
+                                } else {
+                                    0.0
+                                };
                                 let mut cp_ui = UiFrame::new(s, theme, hovered_action)
                                     .with_hover_t(anim_hover_t);
                                 cp_ui.animated_copy_button(
@@ -1153,8 +1176,21 @@ pub(crate) fn render_markdown_blocks(
                     }
                     let code_top = y + pad + lang_h;
                     draw_box_selection_rects(
-                        theme, output_sel, block_box_id, code, &ts, body_left + pad, code_top,
-                        inner_w, code_fs, false, s, clip_top, clip_bottom, measurer, capsules,
+                        theme,
+                        output_sel,
+                        block_box_id,
+                        code,
+                        &ts,
+                        body_left + pad,
+                        code_top,
+                        inner_w,
+                        code_fs,
+                        false,
+                        s,
+                        clip_top,
+                        clip_bottom,
+                        measurer,
+                        capsules,
                     );
                     output_text_boxes.push(OutputTextBox {
                         card_idx: block_box_id,
@@ -1210,8 +1246,21 @@ pub(crate) fn render_markdown_blocks(
                     let plain = spans_plain_text(spans);
                     let text_top = y + 3.0 * s;
                     draw_box_selection_rects(
-                        theme, output_sel, block_box_id, &plain, &ts, q_left, text_top, q_w,
-                        out_fs, false, s, clip_top, clip_bottom, measurer, capsules,
+                        theme,
+                        output_sel,
+                        block_box_id,
+                        &plain,
+                        &ts,
+                        q_left,
+                        text_top,
+                        q_w,
+                        out_fs,
+                        false,
+                        s,
+                        clip_top,
+                        clip_bottom,
+                        measurer,
+                        capsules,
                     );
                     output_text_boxes.push(OutputTextBox {
                         card_idx: block_box_id,
@@ -1263,8 +1312,21 @@ pub(crate) fn render_markdown_blocks(
                 if y + h > clip_top && y < clip_bottom {
                     let plain = format!("{marker} {}", spans_plain_text(spans));
                     draw_box_selection_rects(
-                        theme, output_sel, block_box_id, &plain, &ts, l_left, y, l_w, out_fs,
-                        false, s, clip_top, clip_bottom, measurer, capsules,
+                        theme,
+                        output_sel,
+                        block_box_id,
+                        &plain,
+                        &ts,
+                        l_left,
+                        y,
+                        l_w,
+                        out_fs,
+                        false,
+                        s,
+                        clip_top,
+                        clip_bottom,
+                        measurer,
+                        capsules,
                     );
                     output_text_boxes.push(OutputTextBox {
                         card_idx: block_box_id,
@@ -1351,9 +1413,21 @@ pub(crate) fn render_markdown_blocks(
                         let cell_top = y + 4.0 * s;
                         let cell_box_id = block_box_id + c_idx;
                         draw_box_selection_rects(
-                            theme, output_sel, cell_box_id, &cell_plain, &ts, cell_left,
-                            cell_top, col_w, row_fs, *is_header, s, clip_top, clip_bottom,
-                            measurer, capsules,
+                            theme,
+                            output_sel,
+                            cell_box_id,
+                            &cell_plain,
+                            &ts,
+                            cell_left,
+                            cell_top,
+                            col_w,
+                            row_fs,
+                            *is_header,
+                            s,
+                            clip_top,
+                            clip_bottom,
+                            measurer,
+                            capsules,
                         );
                         output_text_boxes.push(OutputTextBox {
                             card_idx: cell_box_id,
@@ -1405,8 +1479,21 @@ pub(crate) fn render_markdown_blocks(
                 if y + h > clip_top && y < clip_bottom {
                     let plain = spans_plain_text(spans);
                     draw_box_selection_rects(
-                        theme, output_sel, block_box_id, &plain, &ts, body_left, y, body_w,
-                        out_fs, false, s, clip_top, clip_bottom, measurer, capsules,
+                        theme,
+                        output_sel,
+                        block_box_id,
+                        &plain,
+                        &ts,
+                        body_left,
+                        y,
+                        body_w,
+                        out_fs,
+                        false,
+                        s,
+                        clip_top,
+                        clip_bottom,
+                        measurer,
+                        capsules,
                     );
                     output_text_boxes.push(OutputTextBox {
                         card_idx: block_box_id,
@@ -1472,8 +1559,12 @@ mod tests {
         let md = "# Title\n\nHello **bold** and `code` with [link](https://x)\n\n```rust\nfn f() {}\n```\n- item 1\n---";
         let blocks = parse_markdown(md);
         assert!(matches!(&blocks[0], MdBlock::Heading { level: 1, .. }));
-        assert!(matches!(&blocks[1], MdBlock::Paragraph { spans } if spans.iter().any(|s| s.bold && s.text == "bold") && spans.iter().any(|s| s.code && s.text == "code") && spans.iter().any(|s| s.is_link && s.text == "link")));
-        assert!(matches!(&blocks[2], MdBlock::CodeBlock { lang, code } if lang == "rust" && code == "fn f() {}"));
+        assert!(
+            matches!(&blocks[1], MdBlock::Paragraph { spans } if spans.iter().any(|s| s.bold && s.text == "bold") && spans.iter().any(|s| s.code && s.text == "code") && spans.iter().any(|s| s.is_link && s.text == "link"))
+        );
+        assert!(
+            matches!(&blocks[2], MdBlock::CodeBlock { lang, code } if lang == "rust" && code == "fn f() {}")
+        );
         assert!(matches!(&blocks[3], MdBlock::ListItem { marker, .. } if marker == "•"));
         assert!(matches!(&blocks[4], MdBlock::Rule));
     }
@@ -1491,7 +1582,11 @@ mod tests {
         assert!(!spans_link.iter().any(|s| s.text.contains("https://")));
 
         let spans_italic = parse_inline_opts("A *softer arrival", true);
-        assert!(spans_italic.iter().any(|s| s.italic && s.text == "softer arrival"));
+        assert!(
+            spans_italic
+                .iter()
+                .any(|s| s.italic && s.text == "softer arrival")
+        );
     }
 
     #[test]
@@ -1499,7 +1594,11 @@ mod tests {
         let theme = crate::theme::Theme::from_mode(crate::theme::ThemeMode::Dark);
         let code = "// comment\npub fn main() -> String { let n = 42; \"ok\" }";
         let spans = highlight_code_spans(&theme, "rust", code);
-        assert!(spans.iter().any(|s| s.italic && s.text.contains("// comment")));
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.italic && s.text.contains("// comment"))
+        );
         assert!(spans.iter().any(|s| s.bold && s.text == "fn"));
         assert!(spans.iter().any(|s| s.text == "String"));
         assert!(spans.iter().any(|s| s.text == "42"));

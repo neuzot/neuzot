@@ -102,12 +102,8 @@ fn dir_attr(ino: u64, uid: u32, gid: u32) -> FileAttr {
 
 fn file_attr(ino: u64, meta: Option<&Metadata>, uid: u32, gid: u32) -> FileAttr {
     let size = meta.map(|m| m.len()).unwrap_or(0);
-    let mtime = meta
-        .and_then(|m| m.modified().ok())
-        .unwrap_or(UNIX_EPOCH);
-    let atime = meta
-        .and_then(|m| m.accessed().ok())
-        .unwrap_or(mtime);
+    let mtime = meta.and_then(|m| m.modified().ok()).unwrap_or(UNIX_EPOCH);
+    let atime = meta.and_then(|m| m.accessed().ok()).unwrap_or(mtime);
     FileAttr {
         ino,
         size,
@@ -268,7 +264,9 @@ impl Filesystem for NeuzotSpaceFs {
             return;
         }
 
-        for (idx, (entry_ino, kind, name)) in items.into_iter().enumerate().skip(offset.max(0) as usize) {
+        for (idx, (entry_ino, kind, name)) in
+            items.into_iter().enumerate().skip(offset.max(0) as usize)
+        {
             let next_off = (idx + 1) as i64;
             if reply.add(entry_ino, next_off, kind, name) {
                 break;

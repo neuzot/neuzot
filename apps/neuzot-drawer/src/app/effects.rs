@@ -8,28 +8,29 @@ use crate::mango_ipc;
 use crate::paths;
 use crate::services::{
     ai_backend,
-    drawer_persistence::{PersistedDrawerState, detect_system_font_size, save_persisted_drawer_state},
+    drawer_persistence::{
+        PersistedDrawerState, detect_system_font_size, save_persisted_drawer_state,
+    },
     process::{copy_to_clipboard, kill_pid},
     qmk_service::{load_kbd_keymap, resolve_keymap_path},
-    translate_provider::{TranslateRequest, spawn_translate},
+    translate_provider::spawn_translate,
     translate_store::save_glossary,
 };
 use crate::state::TabId;
-use crate::state::translate_state::{TargetLang, TranslateMode, TranslatePolicy, TranslateTone};
 use crate::theme;
-use crate::tr_popup::PopupTranslateConfig;
 use crate::ui::ClickAction;
 
 impl AppState {
     pub(crate) fn is_term_cli_active(&self) -> bool {
         self.domain.drawer.surface_mode == crate::SurfaceMode::Drawer
+            && self.domain.drawer.drawer_focused
             && self.domain.drawer.active_tab == TabId::Term
-            && !self.domain.drawer.settings_modal_open
             && !self.domain.drawer.info_modal_open
             && !self.domain.drawer.menu_open
     }
 
     pub(crate) fn refresh_term_snapshot(&mut self) {
+        self.domain.kbd.term_snapshot_pending = false;
         // Synced with ~/.config/kitty/kitty.conf (foreground #eef0f2, background #000000)
         let default_fg = [238, 240, 242];
         let default_bg = [0, 0, 0];
@@ -70,10 +71,21 @@ impl AppState {
 
     /// Offloads a blocking `wl-paste` call to a worker thread and resumes the
     /// original intent when `AiEvent::ClipboardDone` arrives on the loop.
+    fn clipboard_destination(&self, kind: ClipboardRequestKind) -> Option<super::clipboard::Destination> {
+        super::clipboard::Destination::capture(&self.domain, kind, self.runtime.term_pty.input_epoch())
+    }
+
     pub(crate) fn request_clipboard(&mut self, primary: bool, kind: ClipboardRequestKind) {
+        let Some(target) = self.clipboard_destination(kind) else {
+            return;
+        };
         let request_id = self.runtime.clipboard_next_id.wrapping_add(1).max(1);
         self.runtime.clipboard_next_id = request_id;
-        self.runtime.clipboard_requests.insert(request_id, kind);
+        self.runtime.clipboard_requests.retain(|_, (previous, _)| {
+            *previous != kind && !(kind == ClipboardRequestKind::PasteAndTranslate
+                && *previous == ClipboardRequestKind::AutoloadPrimaryTranslate)
+        });
+        self.runtime.clipboard_requests.insert(request_id, (kind, target));
         let tx = self.runtime.ai_tx.clone();
         std::thread::spawn(move || {
             let text = crate::services::process::read_clipboard(primary);
@@ -82,9 +94,12 @@ impl AppState {
     }
 
     pub(crate) fn handle_clipboard_result(&mut self, request_id: u64, raw: &str) {
-        let Some(kind) = self.runtime.clipboard_requests.remove(&request_id) else {
+        let Some((kind, target)) = self.runtime.clipboard_requests.remove(&request_id) else {
             return;
         };
+        if self.clipboard_destination(kind) != Some(target) {
+            return;
+        }
         let clean = raw.trim();
         match kind {
             ClipboardRequestKind::AutoloadPrimaryTranslate => {
@@ -99,7 +114,7 @@ impl AppState {
             ClipboardRequestKind::InjectAiAuth => {
                 if clean.is_empty() {
                     self.runtime.osd.trigger_toast(
-                        "클립보드가 비어 있습니다",
+                        self.domain.theme.ui_config.language.pick("클립보드가 비어 있습니다", "Clipboard is empty"),
                         &self.runtime.wl.compositor_state,
                         &self.runtime.wl.layer_shell,
                         &self.runtime.wl.qh,
@@ -114,7 +129,7 @@ impl AppState {
                     if sent {
                         self.domain.ai.mark_auth_code_sent();
                         self.runtime.osd.trigger_toast(
-                            "✓ 클립보드 인증 코드 전송됨",
+                            self.domain.theme.ui_config.language.pick("✓ 클립보드 인증 코드 전송됨", "✓ Code sent from clipboard"),
                             &self.runtime.wl.compositor_state,
                             &self.runtime.wl.layer_shell,
                             &self.runtime.wl.qh,
@@ -123,7 +138,7 @@ impl AppState {
                     } else {
                         self.domain.ai.mark_auth_process_exited();
                         self.runtime.osd.trigger_toast(
-                            "실행 중인 AI 세션이 없습니다 · 터미널 로그인을 사용하세요",
+                            self.domain.theme.ui_config.language.pick("실행 중인 AI 세션이 없습니다 · 터미널 로그인을 사용하세요", "No AI session. Sign in from the terminal."),
                             &self.runtime.wl.compositor_state,
                             &self.runtime.wl.layer_shell,
                             &self.runtime.wl.qh,
@@ -132,31 +147,6 @@ impl AppState {
                     }
                 }
                 self.domain.drawer.dirty = true;
-            }
-            ClipboardRequestKind::PopupTranslate => {
-                if !clean.is_empty() {
-                    self.domain.translate.popup_cfg = PopupTranslateConfig::load();
-                    self.run_popup_translate(clean.to_string());
-                } else {
-                    // Cursor-under-text extraction is itself blocking, so keep it off the loop.
-                    let tx = self.runtime.ai_tx.clone();
-                    std::thread::spawn(move || {
-                        match crate::services::cursor_ocr::extract_text_at_cursor() {
-                            Ok(text) => {
-                                let _ = tx.send(ai_backend::AiEvent::CursorOcrDone {
-                                    text,
-                                    err: None,
-                                });
-                            }
-                            Err(e) => {
-                                let _ = tx.send(ai_backend::AiEvent::CursorOcrDone {
-                                    text: None,
-                                    err: Some(e),
-                                });
-                            }
-                        }
-                    });
-                }
             }
             ClipboardRequestKind::PasteAndTranslate => {
                 if !clean.is_empty() {
@@ -169,13 +159,13 @@ impl AppState {
                 }
             }
             ClipboardRequestKind::PasteIntoActiveInput => {
-                if !clean.is_empty() {
-                    if self.is_term_cli_active() {
+                if !raw.is_empty() {
+                    if !self.domain.locus.is_open && self.is_term_cli_active() {
                         self.domain.kbd.clear_term_selection();
-                        self.runtime.term_pty.write_paste(clean);
+                        self.runtime.term_pty.write_paste(raw);
                         self.refresh_term_snapshot();
                     } else {
-                        self.insert_at_cursor(clean);
+                        self.insert_at_cursor(raw);
                         if self.domain.drawer.active_tab == TabId::Apps {
                             self.domain.apps.reset_selection();
                         }
@@ -187,6 +177,25 @@ impl AppState {
     }
 
     pub(crate) fn dispatch(&mut self, cmd: AppCommand) {
+        // Commit into the current editor before the reducer changes its owner.
+        if matches!(
+            cmd,
+            AppCommand::CycleTab { .. }
+                | AppCommand::OpenTab(_)
+                | AppCommand::ControlOpen(_)
+                | AppCommand::ControlToggle(_)
+                | AppCommand::Click(ClickAction::SidebarAlerts)
+                | AppCommand::OpenSystemKeyboard
+                | AppCommand::Click(
+                    ClickAction::SelectTab(_)
+                        | ClickAction::SetSystemSubTab(_)
+                        | ClickAction::MenuSettings
+                        | ClickAction::AiQuickPrompt(_)
+                )
+        ) && self.domain.preserve_drawer_preedit(&self.runtime.wl.ime_preedit)
+        {
+            self.reset_ime_input();
+        }
         if matches!(
             cmd,
             AppCommand::SubmitActiveInput
@@ -215,9 +224,6 @@ impl AppState {
                 SideEffect::OpenLocus => self.open_locus(),
                 SideEffect::CloseLocus => self.close_locus(),
                 SideEffect::LocusClick(act) => self.handle_locus_click(act),
-                SideEffect::OpenControlCenter(sec) => {
-                    self.open_control_center(sec.map(crate::state::control_state::ControlSection::from_index));
-                }
                 SideEffect::ControlClick(act) => self.handle_control_click(act),
                 SideEffect::ResetImeInput => self.reset_ime_input(),
                 SideEffect::MaybeAutoloadPrimaryTranslate => {
@@ -227,9 +233,27 @@ impl AppState {
                 SideEffect::SaveAiSessions => {
                     crate::services::ai_history::save_ai_sessions(&self.domain.ai.sessions);
                 }
+                SideEffect::ListSkills => {
+                    self.domain.ai.skills = ai_backend::installed_skills(&self.domain.ai.cli_backend);
+                }
+                SideEffect::KeyHub(action, id) => {
+                    let tx = self.runtime.hub_tx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::state::keyhub::execute(action, &id));
+                    });
+                }
+                SideEffect::LoadAgyModels => {
+                    if !self.domain.ai.agy_loading {
+                        self.domain.ai.agy_loading = true;
+                        self.domain.ai.agy_models.clear();
+                        ai_backend::fetch_agy_models(self.runtime.ai_tx.clone());
+                    }
+                }
                 SideEffect::SaveAppConfig => {
                     let mut cfg = crate::config::load_app_config();
                     cfg.apps.view_mode = self.domain.apps.view_mode.into();
+                    cfg.ai.codex_model = self.domain.ai.codex_model.clone();
+                    cfg.ai.backend = self.domain.ai.cli_backend.clone();
                     crate::config::save_app_config(&cfg);
                 }
                 SideEffect::SaveUiConfig => {
@@ -270,15 +294,17 @@ impl AppState {
                     history,
                     backend,
                     model_id,
+                    sandbox,
                 } => {
                     let (stdin_tx, stdin_rx) = std::sync::mpsc::channel();
-                    self.runtime.ai_stdin_tx = Some(stdin_tx);
+                    self.runtime.ai_stdin_tx = (backend != "codex").then_some(stdin_tx);
                     ai_backend::spawn_chat(
                         gen_id,
                         prompt,
                         history,
                         backend,
-                        Some(model_id),
+                        model_id,
+                        sandbox,
                         Arc::clone(&self.domain.ai.pid),
                         stdin_rx,
                         self.runtime.ai_tx.clone(),
@@ -297,7 +323,7 @@ impl AppState {
                     if sent {
                         self.domain.ai.mark_auth_code_sent();
                         self.runtime.osd.trigger_toast(
-                            "✓ 인증 코드 전송됨",
+                            self.domain.theme.ui_config.language.pick("✓ 인증 코드 전송됨", "✓ Code sent"),
                             &self.runtime.wl.compositor_state,
                             &self.runtime.wl.layer_shell,
                             &self.runtime.wl.qh,
@@ -306,7 +332,7 @@ impl AppState {
                     } else {
                         self.domain.ai.mark_auth_process_exited();
                         self.runtime.osd.trigger_toast(
-                            "실행 중인 AI 세션이 없습니다 · 터미널 로그인을 사용하세요",
+                            self.domain.theme.ui_config.language.pick("실행 중인 AI 세션이 없습니다 · 터미널 로그인을 사용하세요", "No AI session. Sign in from the terminal."),
                             &self.runtime.wl.compositor_state,
                             &self.runtime.wl.layer_shell,
                             &self.runtime.wl.qh,
@@ -332,7 +358,8 @@ impl AppState {
                     self.runtime.ai_stdin_tx = None;
                     kill_pid(&self.domain.ai.pid);
                 }
-                SideEffect::SpawnTranslate { gen_id, req } => {
+                SideEffect::SpawnTranslate { gen_id, mut req } => {
+                    req.cli_backend = neuzot_shell_common::keyhub::translation_backend();
                     spawn_translate(
                         gen_id,
                         req,
@@ -341,21 +368,9 @@ impl AppState {
                     );
                 }
                 SideEffect::KillTranslateProcess => kill_pid(&self.domain.translate.pid),
-                SideEffect::TriggerPopupTranslateFromClipboard => {
-                    // Primary selection first; the handler falls back to cursor OCR.
-                    self.request_clipboard(true, ClipboardRequestKind::PopupTranslate);
-                }
-                SideEffect::RetranslateOpenPopup => {
-                    let src = self.runtime.tr_popup.source.clone();
-                    if !src.is_empty() {
-                        self.run_popup_translate(src);
-                    }
-                }
-                SideEffect::CloseTranslatePopup => {
-                    self.runtime.tr_popup.close(&self.runtime.wl.conn)
-                }
                 SideEffect::CopyToClipboard(text) => copy_to_clipboard(&text),
                 SideEffect::PickFileForAi => {
+                    let gen_id = self.domain.ai.gen_id;
                     let tx = self.runtime.ai_tx.clone();
                     let start_dir = paths::home_dir().to_string_lossy().into_owned();
                     std::thread::spawn(move || {
@@ -372,6 +387,7 @@ impl AppState {
                         let trimmed = raw.trim();
                         if !trimmed.is_empty() {
                             let _ = tx.send(ai_backend::AiEvent::FilePicked {
+                                gen_id,
                                 path: std::path::PathBuf::from(trimmed),
                             });
                         }
@@ -387,12 +403,25 @@ impl AppState {
                     );
                 }
                 SideEffect::SaveAppFrecency => save_app_frecency(&self.domain.apps.frecency),
+                SideEffect::FocusMapWindow(id) => {
+                    if mango_ipc::send_comp_ipc(&format!("focus-id {id}")).as_deref() == Some("ok")
+                        && mango_ipc::query_comp_json("focused").and_then(|v| v["id"].as_u64()) == Some(id)
+                    {
+                        self.set_drawer_focus(false);
+                    }
+                }
+                SideEffect::MoveWindow(id, tag) => {
+                    self.domain.mango.move_failed = mango_ipc::send_comp_ipc(
+                        &format!("move-id {id} {tag}")
+                    ).as_deref() != Some("ok");
+                    self.domain.drawer.dirty = true;
+                }
                 SideEffect::MangoSwitchTag(tag) => mango_ipc::switch_tag(tag),
                 SideEffect::MangoCycleLayout => mango_ipc::cycle_layout(),
                 SideEffect::RefreshKbdAndKeybinds => {
                     self.domain.kbd.keymap = load_kbd_keymap();
                     self.domain.kbd.layer = 0;
-                    self.domain.kbd.cheatsheet_sections = load_mango_keybinds();
+                    self.domain.kbd.cheatsheet_sections = load_mango_keybinds(self.domain.theme.ui_config.language);
                 }
                 SideEffect::EnsureTermPty => {
                     let (cols, rows) = self.domain.kbd.desired_term_grid;
@@ -468,7 +497,11 @@ impl AppState {
     }
 
     pub(crate) fn hot_reload_theme_configs(&mut self) -> bool {
-        if !self.domain.theme.should_poll_hot_reload(std::time::Instant::now()) {
+        if !self
+            .domain
+            .theme
+            .should_poll_hot_reload(std::time::Instant::now())
+        {
             return false;
         }
         let mut changed = false;
@@ -511,57 +544,4 @@ impl AppState {
         save_persisted_drawer_state(&snapshot);
     }
 
-    pub(crate) fn run_popup_translate(&mut self, clean: String) {
-        let cfg = &self.domain.translate.popup_cfg;
-        let target = TranslatePolicy::resolve_target(TargetLang::from_str(&cfg.target), &clean);
-        let use_glossary = cfg.use_glossary && !self.domain.translate.glossary.is_empty();
-        let mode = TranslatePolicy::resolve_mode(
-            TranslateMode::from_str(&cfg.mode),
-            cfg.alt_mode,
-            use_glossary,
-            TranslateTone::from_str(&cfg.tone),
-            &target,
-            &clean,
-        );
-        let glossary = if cfg.use_glossary {
-            self.domain.translate.glossary.clone()
-        } else {
-            Vec::new()
-        };
-        let tone = cfg.tone.clone();
-        let alt_mode = cfg.alt_mode;
-
-        self.runtime.tr_popup.gen_id = self.runtime.tr_popup.gen_id.wrapping_add(1).max(1_000_000);
-        let gen_id = self.runtime.tr_popup.gen_id;
-        kill_pid(&self.runtime.tr_popup.pid);
-        let wiki_context = self.runtime.tr_popup.composed_wiki_context();
-        self.runtime.tr_popup.open(
-            &self.runtime.wl.compositor_state,
-            &self.runtime.wl.layer_shell,
-            &self.runtime.wl.qh,
-            &self.runtime.wl.conn,
-            self.runtime.ipc_tx.clone(),
-            clean.clone(),
-            mode.clone(),
-            target.clone(),
-            &self.domain.translate.popup_cfg,
-            gen_id,
-        );
-        spawn_translate(
-            gen_id,
-            TranslateRequest {
-                source_text: clean,
-                mode,
-                target_lang: target,
-                tone,
-                alt_mode,
-                wiki_mode: true,
-                wiki_context,
-                glossary,
-                cli_backend: self.domain.ai.cli_backend.clone(),
-            },
-            Arc::clone(&self.runtime.tr_popup.pid),
-            self.runtime.ai_tx.clone(),
-        );
-    }
 }

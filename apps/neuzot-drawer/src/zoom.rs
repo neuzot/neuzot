@@ -6,10 +6,7 @@ use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
-    reexports::{
-        calloop::EventLoop,
-        calloop_wayland_source::WaylandSource,
-    },
+    reexports::{calloop::EventLoop, calloop_wayland_source::WaylandSource},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{
@@ -281,7 +278,8 @@ impl ZoomRenderer {
             zoom,
             _pad: [0.0; 3],
         };
-        self.queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&u));
+        self.queue
+            .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&u));
 
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f)
@@ -403,7 +401,10 @@ impl CompositorHandler for ZoomState {
     ) {
         self.scale = new_factor.max(1);
         if let Some(ref mut r) = self.renderer {
-            r.resize(self.width * self.scale as u32, self.height * self.scale as u32);
+            r.resize(
+                self.width * self.scale as u32,
+                self.height * self.scale as u32,
+            );
         }
         self.dirty = true;
     }
@@ -456,8 +457,16 @@ impl LayerShellHandler for ZoomState {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        let w = if configure.new_size.0 == 0 { 1920 } else { configure.new_size.0 };
-        let h = if configure.new_size.1 == 0 { 1080 } else { configure.new_size.1 };
+        let w = if configure.new_size.0 == 0 {
+            1920
+        } else {
+            configure.new_size.0
+        };
+        let h = if configure.new_size.1 == 0 {
+            1080
+        } else {
+            configure.new_size.1
+        };
         self.width = w;
         self.height = h;
         self.configured = true;
@@ -468,7 +477,15 @@ impl LayerShellHandler for ZoomState {
         if self.renderer.is_none() {
             let dp = self.conn.backend().display_ptr() as *mut c_void;
             let sp = layer.wl_surface().id().as_ptr() as *mut c_void;
-            match ZoomRenderer::new(dp, sp, phys_w, phys_h, self.img_w, self.img_h, &self.img_rgba) {
+            match ZoomRenderer::new(
+                dp,
+                sp,
+                phys_w,
+                phys_h,
+                self.img_w,
+                self.img_h,
+                &self.img_rgba,
+            ) {
                 Ok(r) => self.renderer = Some(r),
                 Err(e) => {
                     eprintln!("ZoomRenderer init error: {e}");
@@ -593,17 +610,17 @@ impl PointerHandler for ZoomState {
                 PointerEventKind::Press { button: 273, .. } => {
                     self.should_quit = true; // Right click exits
                 }
-                PointerEventKind::Axis { vertical, .. } => {
-                    if vertical.discrete != 0 || vertical.absolute.abs() > 0.0 {
-                        let up = if vertical.discrete != 0 {
-                            vertical.discrete < 0
-                        } else {
-                            vertical.absolute < 0.0
-                        };
-                        let factor = if up { 1.25 } else { 0.8 };
-                        let (cx, cy) = self.cursor_pos;
-                        self.set_zoom_at(self.zoom * factor, cx, cy);
-                    }
+                PointerEventKind::Axis { vertical, .. }
+                    if (vertical.discrete != 0 || vertical.absolute.abs() > 0.0) =>
+                {
+                    let up = if vertical.discrete != 0 {
+                        vertical.discrete < 0
+                    } else {
+                        vertical.absolute < 0.0
+                    };
+                    let factor = if up { 1.25 } else { 0.8 };
+                    let (cx, cy) = self.cursor_pos;
+                    self.set_zoom_at(self.zoom * factor, cx, cy);
                 }
                 _ => {}
             }
@@ -635,7 +652,9 @@ fn load_png_rgba(path: &str) -> Result<(u32, u32, Vec<u8>), String> {
     let rgba = match info.color_type {
         png::ColorType::Rgba => buf,
         png::ColorType::Rgb => buf
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|p| [p[0], p[1], p[2], 255])
             .collect(),
         _ => return Err(format!("Unsupported PNG color type: {:?}", info.color_type)),
@@ -644,12 +663,12 @@ fn load_png_rgba(path: &str) -> Result<(u32, u32, Vec<u8>), String> {
 }
 
 pub fn run_zoom() {
-    let (img_w, img_h, img_rgba) = load_png_rgba("/tmp/screen-zoom-cap.png")
-        .expect("Failed to load /tmp/screen-zoom-cap.png");
+    let (img_w, img_h, img_rgba) =
+        load_png_rgba("/tmp/screen-zoom-cap.png").expect("Failed to load /tmp/screen-zoom-cap.png");
 
     let conn = Connection::connect_to_env().expect("Failed to connect to Wayland display");
-    let (globals, event_queue) =
-        wayland_client::globals::registry_queue_init(&conn).expect("Failed to init Wayland registry");
+    let (globals, event_queue) = wayland_client::globals::registry_queue_init(&conn)
+        .expect("Failed to init Wayland registry");
     let qh = event_queue.handle();
 
     let compositor_state =

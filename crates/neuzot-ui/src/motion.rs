@@ -128,9 +128,36 @@ pub fn ease_out_expo(t: f32) -> f32 {
     }
 }
 
+/// Time to cover 95% of the remaining distance, independent of refresh rate.
+pub enum ShellTransition {
+    Hover,
+    Focus,
+    Menu,
+}
+
+impl ShellTransition {
+    pub fn alpha(self, dt: f32) -> f32 {
+        let seconds = match self {
+            Self::Hover => 0.125,
+            Self::Focus => 0.165,
+            Self::Menu => 0.135,
+        };
+        1.0 - (-3.0 * dt.max(0.0) / seconds).exp()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_transition_uses_elapsed_time() {
+        let one = ShellTransition::Hover.alpha(0.125);
+        let half = ShellTransition::Hover.alpha(0.0625);
+        assert!((one - 0.95).abs() < 0.001);
+        assert!((one - (half + (1.0 - half) * half)).abs() < 1e-6);
+        assert_eq!(ShellTransition::Focus.alpha(0.0), 0.0);
+    }
 
     #[test]
     fn raycast_snappy_spring_settles_without_overshoot_in_target_window() {

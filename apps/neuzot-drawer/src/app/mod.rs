@@ -1,3 +1,4 @@
+pub(crate) mod clipboard;
 pub mod effects;
 pub mod ipc_dispatch;
 pub mod reducer;
@@ -11,21 +12,12 @@ use crate::state::translate_state::TranslateMode;
 use crate::theme::ThemeMode;
 use crate::ui::ClickAction;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PopupOption {
-    Mode,
-    Target,
-    Tone,
-    Alt,
-}
-
 /// Why a clipboard read was requested, so the async result can resume the
 /// original user intent without blocking the Wayland event loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardRequestKind {
     AutoloadPrimaryTranslate,
     InjectAiAuth,
-    PopupTranslate,
     PasteAndTranslate,
     PasteIntoActiveInput,
 }
@@ -69,9 +61,6 @@ pub enum AppCommand {
     SetThemeMode(ThemeMode),
     ToggleThemeMode,
     TriggerTranslate(Option<TranslateMode>),
-    TranslatePopupTrigger,
-    TranslatePopupClose,
-    PopupCycleOption(PopupOption),
     ScrollWheel { delta: i32 },
     SubmitActiveInput,
     DismissOverlays,
@@ -92,7 +81,6 @@ pub enum SideEffect {
     OpenLocus,
     CloseLocus,
     LocusClick(ClickAction),
-    OpenControlCenter(Option<usize>),
     ControlClick(ClickAction),
     ResetImeInput,
     /// Marks the drawer as needing a new frame. Invariant: the pure reducer never
@@ -104,6 +92,9 @@ pub enum SideEffect {
     SaveUiConfig,
     SaveCompSettings,
     SaveAppConfig,
+    KeyHub(crate::state::keyhub::Action, String),
+    LoadAgyModels,
+    ListSkills,
     ResetZoomToSystem,
     SaveGlossary,
     SavePopupConfig,
@@ -116,7 +107,8 @@ pub enum SideEffect {
         prompt: String,
         history: Vec<ChatMessage>,
         backend: String,
-        model_id: String,
+        model_id: Option<String>,
+        sandbox: crate::services::ai_backend::CodexSandbox,
     },
     SendAiStdin(String),
     InjectAiAuthFromClipboard,
@@ -128,9 +120,6 @@ pub enum SideEffect {
         req: TranslateRequest,
     },
     KillTranslateProcess,
-    TriggerPopupTranslateFromClipboard,
-    RetranslateOpenPopup,
-    CloseTranslatePopup,
     CopyToClipboard(String),
     PickFileForAi,
     PasteClipboardAndTranslate,
@@ -140,6 +129,8 @@ pub enum SideEffect {
     },
     SaveAppFrecency,
     MangoSwitchTag(usize),
+    MoveWindow(u64, usize),
+    FocusMapWindow(u64),
     MangoCycleLayout,
     RefreshKbdAndKeybinds,
     EnsureTermPty,

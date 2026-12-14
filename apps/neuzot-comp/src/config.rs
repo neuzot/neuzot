@@ -1,8 +1,4 @@
-use std::{
-    fs,
-    path::PathBuf,
-    time::SystemTime,
-};
+use std::{fs, path::PathBuf, time::SystemTime};
 
 use neuzot_proto::{CompLayoutMode, CompSettings, WindowDecorationMode, COMP_SETTINGS_REL_PATH};
 use smithay::{
@@ -37,7 +33,7 @@ pub fn keybinds_path() -> Option<PathBuf> {
     config_root().map(|root| root.join(KEYBINDS_REL_PATH))
 }
 
-pub fn load_comp_settings() -> (CompSettings, Option<SystemTime>) {
+pub fn load_comp_settings(previous: Option<&CompSettings>) -> (CompSettings, Option<SystemTime>) {
     let Some(path) = comp_settings_path() else {
         return (CompSettings::default(), None);
     };
@@ -49,11 +45,12 @@ pub fn load_comp_settings() -> (CompSettings, Option<SystemTime>) {
                 (cfg, mtime)
             }
             Err(err) => {
-                warn!(path = %path.display(), %err, "Invalid comp.json; falling back to defaults");
-                (CompSettings::default(), mtime)
+                warn!(path = %path.display(), %err, "Invalid comp.json; retaining previous settings");
+                (previous.cloned().unwrap_or_default(), mtime)
             }
         },
-        Err(_) => (CompSettings::default(), None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (CompSettings::default(), None),
+        Err(_) => (previous.cloned().unwrap_or_default(), mtime),
     }
 }
 
@@ -78,6 +75,7 @@ impl KeyMods {
 pub struct KeyBinding {
     pub mods: KeyMods,
     pub key: Keysym,
+    pub wheel_down: Option<bool>,
     pub action: IpcCommand,
 }
 
@@ -125,17 +123,32 @@ pub fn parse_keybinds_json(raw: &str) -> Result<Vec<KeyBinding>, String> {
     };
 
     let mut bindings = Vec::new();
-    for (idx, item) in arr.iter().enumerate() {
+    'binding: for (idx, item) in arr.iter().enumerate() {
         let mut mods = KeyMods::default();
-        if let Some(mod_arr) = item.get("mods").and_then(|v| v.as_array()) {
+        if let Some(raw_mods) = item.get("mods") {
+            let Some(mod_arr) = raw_mods.as_array() else {
+                warn!(index = idx, "Invalid modifier list");
+                continue;
+            };
             for m in mod_arr {
-                if let Some(ms) = m.as_str() {
-                    match ms.trim().to_ascii_lowercase().as_str() {
-                        "super" | "logo" | "mod4" | "meta" => mods.logo = true,
-                        "ctrl" | "control" => mods.ctrl = true,
-                        "alt" | "mod1" => mods.alt = true,
-                        "shift" => mods.shift = true,
-                        other => warn!(index = idx, modifier = other, "Unknown keybind modifier"),
+                match m
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "super" | "logo" | "mod4" | "meta" => mods.logo = true,
+                    "ctrl" | "control" => mods.ctrl = true,
+                    "alt" | "mod1" => mods.alt = true,
+                    "shift" => mods.shift = true,
+                    other => {
+                        warn!(
+                            index = idx,
+                            modifier = other,
+                            "Skipping invalid key combination"
+                        );
+                        continue 'binding;
                     }
                 }
             }
@@ -145,8 +158,20 @@ pub fn parse_keybinds_json(raw: &str) -> Result<Vec<KeyBinding>, String> {
             warn!(index = idx, "Skipping keybind missing \"key\"");
             continue;
         };
-        let Some(key) = parse_key_name(key_str) else {
-            warn!(index = idx, key = key_str, "Skipping keybind with unknown key");
+        let wheel_down = match key_str {
+            "WheelUp" => Some(false),
+            "WheelDown" => Some(true),
+            _ => None,
+        };
+        let Some(key) = wheel_down
+            .map(|_| Keysym::NoSymbol)
+            .or_else(|| parse_key_name(key_str))
+        else {
+            warn!(
+                index = idx,
+                key = key_str,
+                "Skipping keybind with unknown key"
+            );
             continue;
         };
 
@@ -162,13 +187,18 @@ pub fn parse_keybinds_json(raw: &str) -> Result<Vec<KeyBinding>, String> {
             }
         };
 
-        bindings.push(KeyBinding { mods, key, action });
+        bindings.push(KeyBinding {
+            mods,
+            key,
+            wheel_down,
+            action,
+        });
     }
 
     Ok(bindings)
 }
 
-pub fn load_keybinds() -> (Vec<KeyBinding>, Option<SystemTime>) {
+pub fn load_keybinds(previous: &[KeyBinding]) -> (Vec<KeyBinding>, Option<SystemTime>) {
     let Some(path) = keybinds_path() else {
         return (Vec::new(), None);
     };
@@ -180,11 +210,12 @@ pub fn load_keybinds() -> (Vec<KeyBinding>, Option<SystemTime>) {
                 (bindings, mtime)
             }
             Err(err) => {
-                warn!(path = %path.display(), %err, "Invalid keybinds.json; using built-in defaults");
-                (Vec::new(), mtime)
+                warn!(path = %path.display(), %err, "Invalid keybinds.json; retaining previous bindings");
+                (previous.to_vec(), mtime)
             }
         },
-        Err(_) => (Vec::new(), None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), None),
+        Err(_) => (previous.to_vec(), mtime),
     }
 }
 
@@ -201,6 +232,7 @@ pub fn resolve_decoration_mode(
 
 pub fn to_layout_mode(mode: CompLayoutMode) -> LayoutMode {
     match mode {
+        CompLayoutMode::Floating => LayoutMode::Floating,
         CompLayoutMode::CenterTile => LayoutMode::CenterTile,
         CompLayoutMode::Tile => LayoutMode::Tile,
         CompLayoutMode::Scroller => LayoutMode::Scroller,
@@ -223,11 +255,17 @@ mod tests {
     #[test]
     fn decoration_policy_resolution() {
         assert_eq!(
-            resolve_decoration_mode(WindowDecorationMode::ServerSide, Some(XdgDecoMode::ClientSide)),
+            resolve_decoration_mode(
+                WindowDecorationMode::ServerSide,
+                Some(XdgDecoMode::ClientSide)
+            ),
             XdgDecoMode::ServerSide
         );
         assert_eq!(
-            resolve_decoration_mode(WindowDecorationMode::ClientSide, Some(XdgDecoMode::ServerSide)),
+            resolve_decoration_mode(
+                WindowDecorationMode::ClientSide,
+                Some(XdgDecoMode::ServerSide)
+            ),
             XdgDecoMode::ClientSide
         );
         assert_eq!(
@@ -238,6 +276,13 @@ mod tests {
             resolve_decoration_mode(WindowDecorationMode::Auto, None),
             XdgDecoMode::ServerSide
         );
+    }
+
+    #[test]
+    fn browser_action_is_available_as_a_keyboard_binding() {
+        let raw = r#"{"bindings":[{"mods":["super"],"key":"t","action":"browser focused open-tab"}]}"#;
+        let keys = parse_keybinds_json(raw).unwrap();
+        assert_eq!(keys[0].action, IpcCommand::Browser(None, neuzot_proto::browser::BrowserCommand::OpenTab));
     }
 
     #[test]
@@ -263,6 +308,7 @@ mod tests {
                     logo: true,
                     ..Default::default()
                 },
+                wheel_down: None,
                 key: Keysym::f,
                 action: IpcCommand::ToggleFullscreen,
             }
@@ -275,20 +321,24 @@ mod tests {
                     shift: true,
                     ..Default::default()
                 },
+                wheel_down: None,
                 key: Keysym::space,
                 action: IpcCommand::ToggleFloating,
             }
         );
-        assert_eq!(
-            parsed[2].action,
-            IpcCommand::FocusDir(FocusDirection::Left)
-        );
+        assert_eq!(parsed[2].action, IpcCommand::FocusDir(FocusDirection::Left));
         assert_eq!(
             parsed[3].action,
             IpcCommand::Spawn("neuzot-drawer toggle".to_string())
         );
         assert_eq!(parsed[4].key, Keysym::Return);
         assert_eq!(parsed[4].action, IpcCommand::SpawnTerminal);
+    }
+
+    #[test]
+    fn invalid_modifiers_cannot_become_plain_letter_shortcuts() {
+        let raw = r#"{"bindings":[{"mods":["supr"],"key":"q","action":"close"},{"mods":"super","key":"t","action":"spawn-terminal"},{"mods":[null],"key":"e","action":"quit"}]}"#;
+        assert!(parse_keybinds_json(raw).unwrap().is_empty());
     }
 
     #[test]

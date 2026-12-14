@@ -5,6 +5,7 @@ edition = "2024"
 description = "Neuzot 0S native org.freedesktop.Notifications daemon with Liquid Glass toast sink and history"
 
 [dependencies]
+neuzot-ui = { path = "../../crates/neuzot-ui" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

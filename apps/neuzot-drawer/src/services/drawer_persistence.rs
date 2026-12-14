@@ -48,10 +48,16 @@ pub fn load_persisted_drawer_state() -> PersistedDrawerState {
     let default_font = detect_system_font_size();
     let path = paths::rice_state_file("drawer.state");
     let Ok(raw) = std::fs::read_to_string(&path) else {
+        // Use the wide preset on first launch when it fits in one third of the output.
+        let wide = crate::mango_ipc::query_comp_json("monitors").is_some_and(|data| {
+            data["monitors"].as_array().is_some_and(|outputs| outputs.iter().any(|o| {
+                o["active"] == true && o["width"].as_u64().is_some_and(|width| width >= 3 * 1400)
+            }))
+        });
         return PersistedDrawerState {
             font_size: default_font,
             drawer_width: DRAWER_WIDTH,
-            width_preset: 0,
+            width_preset: if wide { 2 } else { 0 },
             theme_mode: ThemeMode::Default,
             accent_override: None,
             side: DrawerSide::Right,
@@ -72,15 +78,7 @@ pub fn parse_persisted_drawer_state(raw: &str, default_font: f32) -> PersistedDr
             .unwrap_or(DRAWER_WIDTH)
             .clamp(360, 1400);
         let width_preset = parts[2].parse::<u8>().unwrap_or(0).min(2);
-        let theme_mode = parts
-            .get(3)
-            .map(|s| ThemeMode::from_str(s))
-            .unwrap_or(ThemeMode::Default);
-        let accent_override = parts
-            .get(4)
-            .copied()
-            .filter(|s| *s != "none" && s.starts_with('#'))
-            .map(str::to_string);
+        let (theme_mode, accent_override) = crate::theme::saved_appearance(&parts);
         let side = parts
             .get(5)
             .map(|s| DrawerSide::from_str(s))

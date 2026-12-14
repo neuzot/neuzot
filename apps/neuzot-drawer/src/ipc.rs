@@ -26,6 +26,9 @@ pub enum IpcCommand {
     DrawerToggleSide,
     DrawerSetSide(DrawerSide),
     DrawerSide(mpsc::SyncSender<&'static str>),
+    GestureTarget(u128, mpsc::SyncSender<&'static str>),
+    LocusState(mpsc::SyncSender<&'static str>),
+    TextPty(bool, mpsc::SyncSender<String>),
     DrawerState(mpsc::SyncSender<&'static str>),
     SmartFocus(FocusDir, mpsc::SyncSender<()>),
     SmartClose(mpsc::SyncSender<bool>),
@@ -34,8 +37,6 @@ pub enum IpcCommand {
     OpenTab(usize),
     OpenSystemKeyboard,
     CycleTab { reverse: bool },
-    TranslatePopup,
-    TranslatePopupClose,
     CheatsheetToggle,
     LocusToggle,
     LocusOpen,
@@ -63,7 +64,10 @@ pub enum IpcCommand {
 /// Pure wire-protocol representation of a single IPC line for unit-testable parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedIpcLine {
+    QueryGestureTarget(u128),
+    QueryTextPty(bool),
     QueryDrawerState,
+    QueryLocusState,
     QueryDrawerSide,
     QuerySmartFocus(FocusDir),
     QuerySmartClose,
@@ -81,6 +85,7 @@ pub enum ParsedIpcLine {
     OpenSystemKeyboard,
     CycleTab { reverse: bool },
     TranslatePopup,
+    TranslateCursor,
     TranslatePopupClose,
     CheatsheetToggle,
     LocusToggle,
@@ -109,6 +114,12 @@ pub enum ParsedIpcLine {
 pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
     let trimmed = raw.trim();
     let cmd = trimmed.to_ascii_lowercase();
+    if let Some(at) = cmd.strip_prefix("drawer gesture-target ") {
+        return Some(ParsedIpcLine::QueryGestureTarget(at.parse().ok()?));
+    }
+    if matches!(cmd.as_str(), "text-pty status" | "text-pty read") {
+        return Some(ParsedIpcLine::QueryTextPty(cmd.ends_with("read")));
+    }
     if cmd == "drawer state" {
         return Some(ParsedIpcLine::QueryDrawerState);
     }
@@ -127,7 +138,7 @@ pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
         return Some(ParsedIpcLine::QuerySmartWidthCycle);
     }
     if let Some(rest) = cmd.strip_prefix("smart-width-adjust ") {
-        let delta = rest.trim().parse::<i32>().unwrap_or(0);
+        let delta = rest.trim().parse::<i32>().ok().filter(|d| *d != 0)?;
         return Some(ParsedIpcLine::QuerySmartWidthAdjust(delta));
     }
     match cmd.as_str() {
@@ -162,10 +173,12 @@ pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
         "drawer prev-tab" | "tab prev" | "prev-tab" => {
             Some(ParsedIpcLine::CycleTab { reverse: true })
         }
-        "translate popup" | "translate cursor" => Some(ParsedIpcLine::TranslatePopup),
+        "translate cursor" => Some(ParsedIpcLine::TranslateCursor),
+        "translate popup" => Some(ParsedIpcLine::TranslatePopup),
         "translate popup-close" => Some(ParsedIpcLine::TranslatePopupClose),
         "cheatsheet toggle" | "cheatsheet" => Some(ParsedIpcLine::CheatsheetToggle),
         "locus toggle" | "locus" => Some(ParsedIpcLine::LocusToggle),
+        "locus state" => Some(ParsedIpcLine::QueryLocusState),
         "locus open" => Some(ParsedIpcLine::LocusOpen),
         "locus close" => Some(ParsedIpcLine::LocusClose),
         "control toggle" | "control" => Some(ParsedIpcLine::ControlToggle(None)),
@@ -336,6 +349,26 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
                     && let Some(parsed) = parse_ipc_line(&line)
                 {
                     match parsed {
+                        ParsedIpcLine::TranslatePopup | ParsedIpcLine::TranslateCursor | ParsedIpcLine::TranslatePopupClose => {
+                            if let Err(err) = forward_popup(parsed) {
+                                eprintln!("popup launch failed: {err}");
+                            }
+                        }
+                    ParsedIpcLine::QueryGestureTarget(at) => {
+                        if let Some(target) = query_ipc(&tx, |reply| IpcCommand::GestureTarget(at, reply)) {
+                            let _ = writeln!(stream, "{target}");
+                        }
+                    }
+                    ParsedIpcLine::QueryLocusState => {
+                        if let Some(status) = query_ipc(&tx, IpcCommand::LocusState) {
+                            let _ = writeln!(stream, "{status}");
+                        }
+                    }
+                    ParsedIpcLine::QueryTextPty(read) => {
+                        if let Some(result) = query_ipc(&tx, |reply| IpcCommand::TextPty(read, reply)) {
+                            let _ = writeln!(stream, "{result}");
+                        }
+                    }
                     ParsedIpcLine::QueryDrawerState => {
                         if let Some(state_str) = query_ipc(&tx, IpcCommand::DrawerState) {
                             let _ = writeln!(stream, "{state_str}");
@@ -403,12 +436,6 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
                     }
                     ParsedIpcLine::CycleTab { reverse } => {
                         let _ = tx.send(IpcCommand::CycleTab { reverse });
-                    }
-                    ParsedIpcLine::TranslatePopup => {
-                        let _ = tx.send(IpcCommand::TranslatePopup);
-                    }
-                    ParsedIpcLine::TranslatePopupClose => {
-                        let _ = tx.send(IpcCommand::TranslatePopupClose);
                     }
                     ParsedIpcLine::CheatsheetToggle => {
                         let _ = tx.send(IpcCommand::CheatsheetToggle);
@@ -485,107 +512,101 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
     Ok(guard)
 }
 
+fn read_reply(stream: UnixStream) -> Result<String, String> {
+    stream.set_read_timeout(Some(Duration::from_millis(2500))).map_err(|e| e.to_string())?;
+    let mut reply = String::new();
+    BufReader::new(stream).take(256).read_line(&mut reply).map_err(|e| e.to_string())?;
+    if !reply.ends_with('\n') || reply.trim().is_empty() {
+        return Err("incomplete drawer reply".into());
+    }
+    Ok(reply.trim().to_owned())
+}
+
+// Once connected, a missing reply may mean the drawer already acted.
+fn request_reply(line: &str) -> Result<Option<String>, String> {
+    use std::io::ErrorKind;
+    let mut stream = match UnixStream::connect(socket_path()) {
+        Ok(stream) => stream,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    stream.set_write_timeout(Some(Duration::from_millis(500))).map_err(|e| e.to_string())?;
+    writeln!(stream, "{line}").map_err(|e| e.to_string())?;
+    read_reply(stream).map(Some)
+}
+
+fn should_pass(reply: Option<&str>, handled: &str) -> Result<bool, String> {
+    match reply {
+        None | Some("pass") => Ok(true),
+        Some(value) if value == handled => Ok(false),
+        _ => Err("unexpected drawer reply".into()),
+    }
+}
+
+// Keep existing keyboard mappings and direct socket clients working without
+// starting the drawer or routing translation through its event loop.
+fn forward_popup(cmd: ParsedIpcLine) -> Result<(), String> {
+    let action = match cmd {
+        ParsedIpcLine::TranslatePopup => "selection",
+        ParsedIpcLine::TranslateCursor => "cursor",
+        ParsedIpcLine::TranslatePopupClose => "close",
+        _ => return Err("invalid popup request".into()),
+    };
+    let exe = env::current_exe().map_err(|e| e.to_string())?.with_file_name("neuzot-mouse-popup");
+    let mut child = Command::new(exe).arg(action).spawn().map_err(|e| e.to_string())?;
+    std::thread::spawn(move || { let _ = child.wait(); });
+    Ok(())
+}
+
 pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
     let msg_body = args.join(" ");
-    if msg_body.eq_ignore_ascii_case("drawer state") {
-        let sock = socket_path();
-        if let Ok(mut stream) = UnixStream::connect(&sock)
-            && stream.write_all(b"drawer state\n").is_ok()
-        {
-            let mut reader = BufReader::new(stream);
-            let mut resp = String::new();
-            if reader.read_line(&mut resp).is_ok() {
-                println!("{}", resp.trim());
-                return Ok(());
-            }
+    match parse_ipc_line(&msg_body).ok_or("invalid drawer command")? {
+        ParsedIpcLine::QueryTextPty(_) => return Err("socket only".into()),
+        ParsedIpcLine::QueryGestureTarget(_) => {
+            println!("{}", request_reply(&msg_body)?.as_deref().unwrap_or("blocked"));
+            return Ok(());
         }
-        println!("closed");
-        return Ok(());
-    }
-    if msg_body.eq_ignore_ascii_case("drawer side") {
-        let sock = socket_path();
-        if let Ok(mut stream) = UnixStream::connect(&sock)
-            && stream.write_all(b"drawer side\n").is_ok()
-        {
-            let mut reader = BufReader::new(stream);
-            let mut resp = String::new();
-            if reader.read_line(&mut resp).is_ok() {
-                println!("{}", resp.trim());
-                return Ok(());
-            }
+        ParsedIpcLine::QueryLocusState => {
+            println!("{}", request_reply("locus state")?.as_deref().unwrap_or("closed"));
+            return Ok(());
         }
-        println!("right");
-        return Ok(());
-    }
-    if let Some(rest) = msg_body
-        .to_ascii_lowercase()
-        .strip_prefix("smart-focus ")
-        && let Some(dir) = FocusDir::parse(rest)
-    {
-        let sock = socket_path();
-        let line = format!("smart-focus {}\n", dir.as_str());
-        if let Ok(mut stream) = UnixStream::connect(&sock)
-            && stream.write_all(line.as_bytes()).is_ok()
-        {
-            let mut reader = BufReader::new(stream);
-            let mut resp = String::new();
-            if reader.read_line(&mut resp).is_ok() && resp.trim() == "ok" {
-                return Ok(());
-            }
+        ParsedIpcLine::QueryDrawerState => {
+            println!("{}", request_reply("drawer state")?.as_deref().unwrap_or("closed"));
+            return Ok(());
         }
-        AutoWmAdapter.focus_dir(dir);
-        return Ok(());
-    }
-    if msg_body.eq_ignore_ascii_case("smart-close") {
-        let sock = socket_path();
-        if let Ok(mut stream) = UnixStream::connect(&sock)
-            && stream.write_all(b"smart-close\n").is_ok()
-        {
-            let mut reader = BufReader::new(stream);
-            let mut resp = String::new();
-            if reader.read_line(&mut resp).is_ok() && resp.trim() == "closed" {
-                return Ok(());
-            }
+        ParsedIpcLine::QueryDrawerSide => {
+            println!("{}", request_reply("drawer side")?.as_deref().unwrap_or("right"));
+            return Ok(());
         }
-        crate::mango_ipc::dispatch("killclient");
-        return Ok(());
-    }
-    if msg_body.eq_ignore_ascii_case("smart-width-cycle") {
-        let sock = socket_path();
-        if let Ok(mut stream) = UnixStream::connect(&sock)
-            && stream.write_all(b"smart-width-cycle\n").is_ok()
-        {
-            let mut reader = BufReader::new(stream);
-            let mut resp = String::new();
-            if reader.read_line(&mut resp).is_ok() && resp.trim() == "handled" {
-                return Ok(());
+        ParsedIpcLine::QuerySmartFocus(dir) => {
+            if should_pass(request_reply(&format!("smart-focus {}", dir.as_str()))?.as_deref(), "ok")? {
+                AutoWmAdapter.focus_dir(dir);
             }
+            return Ok(());
         }
-        let _ = Command::new(paths::bin_tool("smart-fullscreen-or-center")).spawn();
-        return Ok(());
-    }
-    if let Some(rest) = msg_body.strip_prefix("smart-width-adjust ") {
-        let delta = rest.trim().parse::<i32>().unwrap_or(0);
-        let sock = socket_path();
-        let line = format!("smart-width-adjust {delta}\n");
-        if let Ok(mut stream) = UnixStream::connect(&sock)
-            && stream.write_all(line.as_bytes()).is_ok()
-        {
-            let mut reader = BufReader::new(stream);
-            let mut resp = String::new();
-            if reader.read_line(&mut resp).is_ok() && resp.trim() == "handled" {
-                return Ok(());
+        ParsedIpcLine::QuerySmartClose => {
+            if should_pass(request_reply("smart-close")?.as_deref(), "closed")? {
+                crate::mango_ipc::dispatch("killclient");
             }
+            return Ok(());
         }
-        let dir = if delta < 0 { "left" } else { "right" };
-        let _ = Command::new(paths::mango_script("smart_window_adjust.sh"))
-            .arg(dir)
-            .spawn();
-        return Ok(());
-    }
-
-    if msg_body.eq_ignore_ascii_case("quit") {
-        return request_daemon_quit();
+        ParsedIpcLine::QuerySmartWidthCycle => {
+            if should_pass(request_reply("smart-width-cycle")?.as_deref(), "handled")? {
+                Command::new(paths::bin_tool("smart-fullscreen-or-center")).spawn().map_err(|e| e.to_string())?;
+            }
+            return Ok(());
+        }
+        ParsedIpcLine::QuerySmartWidthAdjust(delta) => {
+            if should_pass(request_reply(&format!("smart-width-adjust {delta}"))?.as_deref(), "handled")? {
+                Command::new(paths::mango_script("smart_window_adjust.sh"))
+                    .arg(if delta < 0 { "left" } else { "right" })
+                    .spawn().map_err(|e| e.to_string())?;
+            }
+            return Ok(());
+        }
+        cmd @ (ParsedIpcLine::TranslatePopup | ParsedIpcLine::TranslateCursor | ParsedIpcLine::TranslatePopupClose) => return forward_popup(cmd),
+        ParsedIpcLine::Quit => return request_daemon_quit(),
+        _ => {}
     }
 
     let sock = socket_path();
@@ -623,7 +644,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn incomplete_replies_do_not_trigger_window_actions() {
+        for data in ["", "pass", "\n"] {
+            let (stream, mut peer) = UnixStream::pair().unwrap();
+            peer.write_all(data.as_bytes()).unwrap();
+            drop(peer);
+            assert!(read_reply(stream).is_err());
+        }
+        assert!(should_pass(Some("unexpected"), "closed").is_err());
+        assert!(!should_pass(Some("closed"), "closed").unwrap());
+        assert!(should_pass(Some("pass"), "closed").unwrap());
+        assert!(parse_ipc_line("smart-width-adjust xyz").is_none());
+        assert!(parse_ipc_line("smart-width-adjust 0").is_none());
+    }
+
+    #[test]
     fn parse_sync_queries_and_deltas() {
+        assert_eq!(parse_ipc_line("drawer gesture-target 42"), Some(ParsedIpcLine::QueryGestureTarget(42)));
+        assert!(parse_ipc_line("drawer gesture-target xyz").is_none());
+        assert_eq!(parse_ipc_line("locus state\n"), Some(ParsedIpcLine::QueryLocusState));
         assert_eq!(parse_ipc_line("drawer state\n"), Some(ParsedIpcLine::QueryDrawerState));
         assert_eq!(
             parse_ipc_line("smart-focus left\n"),
@@ -653,6 +692,7 @@ mod tests {
         assert_eq!(parse_ipc_line("tab translate"), Some(ParsedIpcLine::OpenTab(1)));
         assert_eq!(parse_ipc_line("tab apps"), Some(ParsedIpcLine::OpenTab(2)));
         assert_eq!(parse_ipc_line("opentab terminal"), Some(ParsedIpcLine::OpenTab(3)));
+        assert_eq!(parse_ipc_line("translate cursor"), Some(ParsedIpcLine::TranslateCursor));
         assert_eq!(parse_ipc_line("translate popup"), Some(ParsedIpcLine::TranslatePopup));
         assert_eq!(parse_ipc_line("translate popup-close"), Some(ParsedIpcLine::TranslatePopupClose));
         assert_eq!(parse_ipc_line("theme dark"), Some(ParsedIpcLine::ThemeDark));
@@ -663,4 +703,41 @@ mod tests {
         );
         assert_eq!(parse_ipc_line("unknown command"), None);
     }
+}
+
+// The mouse asks after crossing the drag threshold, potentially outside the panel.
+// Both processes timestamp transitions in Unix nanoseconds on this host.
+#[derive(Default)]
+pub(crate) struct PointerHistory(std::collections::VecDeque<(u128, bool)>);
+
+impl PointerHistory {
+    pub(crate) fn record(&mut self, inside: bool) {
+        if self.0.back().is_some_and(|&(_, last)| last == inside) {
+            return;
+        }
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        if self.0.len() == 32 {
+            self.0.pop_front();
+        }
+        self.0.push_back((at, inside));
+    }
+
+    pub(crate) fn target(&self, at: u128, state: &str) -> &'static str {
+        let inside = self.0.iter().rev().find(|&&(t, _)| t <= at).is_some_and(|&(_, hit)| hit);
+        match (inside, state) {
+            (true, "open" | "focused") => "drawer",
+            (false, "closed" | "open") => "client",
+            _ => "blocked",
+        }
+    }
+}
+
+#[test]
+fn gesture_stays_on_press_surface() {
+    let history = PointerHistory([(10, true), (20, false)].into());
+    assert_eq!(history.target(15, "open"), "drawer");
+    assert_eq!(history.target(15, "closed"), "blocked");
+    assert_eq!(history.target(25, "focused"), "blocked");
+    assert_eq!(history.target(25, "open"), "client");
 }

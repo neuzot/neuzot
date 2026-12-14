@@ -13,10 +13,9 @@ use smithay::{
             },
             gles::{GlesRenderer, GlesTarget, GlesTexture},
             utils::draw_render_elements,
-            Bind, Color32F, ExportMem, Frame, Offscreen, Renderer, TextureMapping,
+            Bind, Color32F, ExportMem, Frame, Offscreen, Renderer,
         },
     },
-    desktop::space::{space_render_elements, SpaceRenderElements},
     output::Output,
     reexports::{
         wayland_protocols_wlr::screencopy::v1::server::{
@@ -68,7 +67,7 @@ pub struct PendingScreencopy {
     pub buffer: WlBuffer,
     pub output: Output,
     pub region: Rectangle<i32, BufferCoord>,
-    pub _overlay_cursor: bool,
+    pub overlay_cursor: bool,
     pub with_damage: bool,
 }
 
@@ -94,7 +93,10 @@ fn clamp_region(
     Some(Rectangle::new(Point::from((x0, y0)), Size::from((w, h))))
 }
 
-fn output_physical_size(output: &Output, fallback: Size<i32, smithay::utils::Logical>) -> Size<i32, Physical> {
+fn output_physical_size(
+    output: &Output,
+    fallback: Size<i32, smithay::utils::Logical>,
+) -> Size<i32, Physical> {
     output
         .current_mode()
         .map(|m| m.size)
@@ -170,7 +172,13 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for NeuzotCompState {
                 if !state.space.outputs().any(|o| o == &target_output) {
                     // Unmapped outputs are never rendered, so a queued copy would
                     // never emit `ready`; fail it immediately instead of hanging.
-                    init_screencopy_frame(frame, data_init, target_output, None, overlay_cursor != 0);
+                    init_screencopy_frame(
+                        frame,
+                        data_init,
+                        target_output,
+                        None,
+                        overlay_cursor != 0,
+                    );
                     return;
                 }
                 init_screencopy_frame(frame, data_init, target_output, region, overlay_cursor != 0);
@@ -189,7 +197,13 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for NeuzotCompState {
                 let phys = output_physical_size(&target_output, state.output_size);
                 let region = clamp_region(phys, x, y, width, height);
                 if !state.space.outputs().any(|o| o == &target_output) {
-                    init_screencopy_frame(frame, data_init, target_output, None, overlay_cursor != 0);
+                    init_screencopy_frame(
+                        frame,
+                        data_init,
+                        target_output,
+                        None,
+                        overlay_cursor != 0,
+                    );
                     return;
                 }
                 init_screencopy_frame(frame, data_init, target_output, region, overlay_cursor != 0);
@@ -257,12 +271,16 @@ impl Dispatch<ZwlrScreencopyFrameV1, ScreencopyFrameData> for NeuzotCompState {
             }
 
             info.copied = true;
+            if !state.space.outputs().any(|o| o == &info.output) {
+                frame.failed();
+                return;
+            }
             let pending = PendingScreencopy {
                 frame: frame.clone(),
                 buffer,
                 output: info.output.clone(),
                 region: info.region,
-                _overlay_cursor: info.overlay_cursor,
+                overlay_cursor: info.overlay_cursor,
                 with_damage,
             };
             state.pending_screencopies.push(pending);
@@ -291,7 +309,6 @@ fn copy_single_screencopy(
     renderer: &mut GlesRenderer,
     framebuffer: &GlesTarget<'_>,
     output_size: Size<i32, Physical>,
-    fb_y_inverted: bool,
     pending: &PendingScreencopy,
 ) -> Result<(), String> {
     let reg = pending.region;
@@ -301,32 +318,25 @@ fn copy_single_screencopy(
         return Err("screencopy region out of framebuffer bounds".into());
     }
 
-    // GLES framebuffer origin is bottom-left when fb_y_inverted is false (standard OpenGL),
-    // or top-left when rendered with Transform::Flipped180 (winit).
-    let read_y = if fb_y_inverted {
-        reg.loc.y
-    } else {
-        output_size.h - (reg.loc.y + h)
-    };
-    let read_region = Rectangle::new(Point::from((reg.loc.x, read_y)), Size::from((w, h)));
+    // Smithay applies flip180 before the output transform. With a Normal
+    // offscreen target, logical row zero is GL row zero.
+    let read_region = reg;
 
-    let (mapping, swap_rb) = match renderer.copy_framebuffer(framebuffer, read_region, Fourcc::Argb8888) {
-        Ok(m) => (m, false),
-        Err(_) => {
-            let m = renderer
-                .copy_framebuffer(framebuffer, read_region, Fourcc::Abgr8888)
-                .map_err(|e| format!("copy_framebuffer failed: {e}"))?;
-            (m, true)
-        }
-    };
+    let (mapping, swap_rb) =
+        match renderer.copy_framebuffer(framebuffer, read_region, Fourcc::Argb8888) {
+            Ok(m) => (m, false),
+            Err(_) => {
+                let m = renderer
+                    .copy_framebuffer(framebuffer, read_region, Fourcc::Abgr8888)
+                    .map_err(|e| format!("copy_framebuffer failed: {e}"))?;
+                (m, true)
+            }
+        };
 
-    let mapping_flipped = mapping.flipped();
     let pixels = renderer
         .map_texture(&mapping)
         .map_err(|e| format!("map_texture failed: {e}"))?;
 
-    // Determine if we need to flip rows vertically so the output buffer is always top-to-bottom.
-    let need_flip_y = mapping_flipped != fb_y_inverted;
     let src_stride = (w * 4) as usize;
     let expected_src_len = src_stride * (h as usize);
     if pixels.len() < expected_src_len {
@@ -348,17 +358,16 @@ fn copy_single_screencopy(
         let dst_slice = unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_len) };
 
         for row in 0..(h as usize) {
-            let src_row = if need_flip_y {
-                (h as usize) - 1 - row
-            } else {
-                row
-            };
-            let src_off = src_row * src_stride;
+            let src_off = row * src_stride;
             let dst_off = offset + row * dst_stride;
             let src = &pixels[src_off..src_off + src_stride];
             let dst = &mut dst_slice[dst_off..dst_off + src_stride];
             if swap_rb {
-                for (s, d) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0.iter_mut())
+                for (s, d) in src
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(dst.as_chunks_mut::<4>().0.iter_mut())
                 {
                     d[0] = s[2];
                     d[1] = s[1];
@@ -376,14 +385,27 @@ fn copy_single_screencopy(
     Ok(())
 }
 
+/// Preserve requests for other monitors even when this one disappears.
+pub fn fail_output(state: &mut NeuzotCompState, output: &Output) {
+    state.pending_screencopies.retain(|p| {
+        if p.output != *output {
+            return true;
+        }
+        if p.frame.is_alive() {
+            p.frame.failed();
+        }
+        false
+    });
+}
+
 /// Fulfills any queued screencopy frames for `output` using the currently bound framebuffer.
-pub fn process_screencopies_from_framebuffer(
+fn process_screencopies_from_framebuffer(
     state: &mut NeuzotCompState,
     renderer: &mut GlesRenderer,
     framebuffer: &GlesTarget<'_>,
     output: &Output,
     output_size: Size<i32, Physical>,
-    fb_y_inverted: bool,
+    overlay_cursor: bool,
 ) {
     if state.pending_screencopies.is_empty() {
         return;
@@ -392,7 +414,7 @@ pub fn process_screencopies_from_framebuffer(
     let mut remaining = Vec::new();
     let mut matching = Vec::new();
     for pending in state.pending_screencopies.drain(..) {
-        if pending.output == *output {
+        if pending.output == *output && pending.overlay_cursor == overlay_cursor {
             matching.push(pending);
         } else {
             remaining.push(pending);
@@ -404,7 +426,7 @@ pub fn process_screencopies_from_framebuffer(
         if !pending.frame.is_alive() {
             continue;
         }
-        match copy_single_screencopy(renderer, framebuffer, output_size, fb_y_inverted, &pending) {
+        match copy_single_screencopy(renderer, framebuffer, output_size, &pending) {
             Ok(()) => {
                 if pending.with_damage && pending.frame.version() >= 2 {
                     pending.frame.damage(
@@ -434,10 +456,15 @@ pub fn process_screencopies_offscreen(
     state: &mut NeuzotCompState,
     renderer: &mut GlesRenderer,
     output: &Output,
+    fx: Option<&crate::fx::SceneFxShaders>,
     output_size: Size<i32, Physical>,
     bg_color: Color32F,
 ) {
-    if !state.pending_screencopies.iter().any(|p| p.output == *output) {
+    if !state
+        .pending_screencopies
+        .iter()
+        .any(|p| p.output == *output)
+    {
         return;
     }
 
@@ -447,11 +474,7 @@ pub fn process_screencopies_offscreen(
             Ok(tex) => tex,
             Err(err) => {
                 warn!(%err, "Failed to allocate offscreen texture for screencopy");
-                for p in state.pending_screencopies.drain(..) {
-                    if p.output == *output {
-                        p.frame.failed();
-                    }
-                }
+                fail_output(state, output);
                 return;
             }
         };
@@ -490,39 +513,55 @@ pub fn process_screencopies_offscreen(
                 .finish()
                 .map_err(|e| format!("offscreen finish failed: {e}"))?;
         } else {
-            let space_elems: Vec<
-                SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
-            > = space_render_elements(renderer, [&state.space], output, 1.0).unwrap_or_default();
-            let mut frame = renderer
-                .render(&mut target, output_size, Transform::Normal)
+            let mut elements = Vec::new();
+            crate::backend::drm::append_desktop(&mut elements, state, renderer, output,
+                (output_size.w, output_size.h).into(), fx);
+            let mut frame = renderer.render(&mut target, output_size, Transform::Normal)
                 .map_err(|e| format!("offscreen render failed: {e}"))?;
-            frame
-                .clear(bg_color, &[damage])
-                .map_err(|e| format!("offscreen clear failed: {e}"))?;
-            if !space_elems.is_empty() {
-                draw_render_elements(&mut frame, 1.0, &space_elems, &[damage])
-                    .map_err(|e| format!("offscreen draw failed: {e}"))?;
-            }
-            let _ = frame
-                .finish()
-                .map_err(|e| format!("offscreen finish failed: {e}"))?;
+            frame.clear(bg_color, &[damage]).map_err(|e| format!("offscreen clear failed: {e}"))?;
+            draw_render_elements(&mut frame, 1.0, &elements, &[damage])
+                .map_err(|e| format!("offscreen draw failed: {e}"))?;
+            let _ = frame.finish().map_err(|e| format!("offscreen finish failed: {e}"))?;
         }
 
+        // Deliver clean captures first. Then draw the cursor once for the
+        // remaining requests without leaking it into cursor-free captures.
         process_screencopies_from_framebuffer(state, renderer, &target, output, output_size, false);
+        if state
+            .pending_screencopies
+            .iter()
+            .any(|p| p.output == *output && p.overlay_cursor)
+        {
+            let cursor = crate::backend::drm::cursor_elements(
+                state,
+                renderer,
+                output,
+            );
+            if !cursor.is_empty() {
+                let mut frame = renderer
+                    .render(&mut target, output_size, Transform::Normal)
+                    .map_err(|e| format!("cursor render failed: {e}"))?;
+                draw_render_elements(&mut frame, 1.0, &cursor, &[damage])
+                    .map_err(|e| format!("cursor draw failed: {e}"))?;
+                let _ = frame
+                    .finish()
+                    .map_err(|e| format!("cursor finish failed: {e}"))?;
+            }
+            process_screencopies_from_framebuffer(
+                state,
+                renderer,
+                &target,
+                output,
+                output_size,
+                true,
+            );
+        }
         Ok(())
     })();
 
     if let Err(err) = render_res {
         warn!(%err, "Offscreen screencopy render failed");
-        let mut remaining = Vec::new();
-        for p in state.pending_screencopies.drain(..) {
-            if p.output == *output {
-                p.frame.failed();
-            } else {
-                remaining.push(p);
-            }
-        }
-        state.pending_screencopies = remaining;
+        fail_output(state, output);
     }
 }
 

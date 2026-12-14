@@ -280,8 +280,11 @@ pub fn query_focused_client() -> Option<ClientInfo> {
 }
 
 pub fn cursor_monitor_local() -> (i32, i32, String, f32) {
-    let cursor = query_cursor_pos().unwrap_or(CursorPos { x: 0, y: 0 });
-    let monitors = query_monitors();
+    let (cursor, monitors) = std::thread::scope(|scope| {
+        let monitors = scope.spawn(query_monitors);
+        let cursor = query_cursor_pos().unwrap_or(CursorPos { x: 0, y: 0 });
+        (cursor, monitors.join().unwrap_or_default())
+    });
 
     let pick = monitors
         .iter()

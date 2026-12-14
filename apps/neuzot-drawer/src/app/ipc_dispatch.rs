@@ -11,8 +11,43 @@ use crate::theme::ThemeMode;
 /// Routes incoming Unix-socket IPC commands into pure reducer queries/commands and effects.
 pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
     match cmd {
+        IpcCommand::GestureTarget(at, reply_tx) => {
+            let mode = reducer::query_drawer_state(&state.domain);
+            let target = state.runtime.wl.drawer_pointer.target(at, mode);
+            let _ = reply_tx.send(target);
+        }
+        IpcCommand::LocusState(reply_tx) => {
+            let surface = &state.runtime.locus_surface;
+            let status = if !state.domain.locus.is_open || surface.pending_close {
+                "closed"
+            } else if surface.configured && !surface.hitboxes.is_empty() {
+                "open"
+            } else {
+                "opening"
+            };
+            let _ = reply_tx.send(status);
+        }
+        IpcCommand::TextPty(read, reply) => {
+            use smithay_client_toolkit::{shell::WaylandSurface, reexports::client::Proxy};
+            let result = if !state.is_term_cli_active() || state.domain.locus.is_open {
+                serde_json::Value::Null
+            } else if let Some((a,b)) = state.domain.kbd.normalized_term_sel()
+                && let Some(layer) = &state.runtime.wl.layer_surface
+                && let Some(epoch) = state.runtime.term_pty.input_epoch()
+            {
+                let id = layer.wl_surface().id().protocol_id();
+                serde_json::json!({
+                    "window":id, "epoch":epoch, "serial":state.domain.kbd.term_revision,
+                    "text":read.then(||state.runtime.term_pty.extract_selection(a,b))
+                })
+            } else {
+                serde_json::Value::Bool(false)
+            };
+            let _ = reply.send(result.to_string());
+        }
         IpcCommand::DrawerState(reply_tx) => {
-            let _ = reply_tx.send(reducer::query_drawer_state(&state.domain));
+            let status = reducer::query_drawer_state(&state.domain);
+            let _ = reply_tx.send(status);
         }
         IpcCommand::DrawerSide(reply_tx) => {
             let _ = reply_tx.send(state.domain.drawer.side.as_str());
@@ -29,9 +64,7 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
                     state.dispatch(AppCommand::DrawerSetFocus(true));
                 }
                 SmartFocusAction::UnfocusDrawerAndFocusClient(client_id) => {
-                    if !state.runtime.tr_popup.is_open() {
-                        state.dispatch(AppCommand::DrawerSetFocus(false));
-                    }
+                    state.dispatch(AppCommand::DrawerSetFocus(false));
                     if let Some(id) = client_id {
                         wm.focus_client(id);
                     }
@@ -58,20 +91,17 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
             let _ = reply_tx.send(handled);
         }
         IpcCommand::DrawerToggle => state.dispatch(AppCommand::DrawerToggle),
+        // Releasing keyboard exclusivity restores the compositor's selected client.
         IpcCommand::DrawerSmartToggle => state.dispatch(AppCommand::DrawerSmartToggle),
         IpcCommand::DrawerOpen => state.dispatch(AppCommand::DrawerOpen),
         IpcCommand::DrawerClose => state.dispatch(AppCommand::DrawerClose),
         IpcCommand::DrawerUnfocus => {
-            if !state.runtime.tr_popup.is_open() {
-                state.dispatch(AppCommand::DrawerSetFocus(false));
-            }
+            state.dispatch(AppCommand::DrawerSetFocus(false));
         }
         IpcCommand::DrawerFocus => state.dispatch(AppCommand::DrawerSetFocus(true)),
         IpcCommand::OpenTab(idx) => state.dispatch(AppCommand::OpenTab(TabId::from_index(idx))),
         IpcCommand::OpenSystemKeyboard => state.dispatch(AppCommand::OpenSystemKeyboard),
         IpcCommand::CycleTab { reverse } => state.dispatch(AppCommand::CycleTab { reverse }),
-        IpcCommand::TranslatePopup => state.dispatch(AppCommand::TranslatePopupTrigger),
-        IpcCommand::TranslatePopupClose => state.dispatch(AppCommand::TranslatePopupClose),
         IpcCommand::CheatsheetToggle => state.dispatch(AppCommand::CheatsheetToggle),
         IpcCommand::LocusToggle => state.dispatch(AppCommand::LocusToggle),
         IpcCommand::LocusOpen => state.dispatch(AppCommand::LocusOpen),

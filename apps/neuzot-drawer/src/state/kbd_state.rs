@@ -7,20 +7,26 @@ pub enum SystemSubTab {
     Appearance,
     Keyboard,
     Graphic,
+    KeyHub,
+    Control,
 }
 
 impl SystemSubTab {
-    pub const ALL: [SystemSubTab; 3] = [
+    pub const ALL: [SystemSubTab; 5] = [
         SystemSubTab::Appearance,
         SystemSubTab::Keyboard,
         SystemSubTab::Graphic,
+        SystemSubTab::KeyHub,
+        SystemSubTab::Control,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self, lang: crate::config::UiLanguage) -> &'static str {
         match self {
-            Self::Appearance => "Appearance",
-            Self::Keyboard => "Keyboard",
-            Self::Graphic => "Graphic",
+            Self::Appearance => lang.pick("모양", "Theme"),
+            Self::Keyboard => lang.pick("키보드", "Keyboard"),
+            Self::Graphic => lang.pick("그래픽", "Graphics"),
+            Self::Control => lang.pick("제어 센터", "Control Center"),
+            Self::KeyHub => lang.pick("키허브", "KeyHub"),
         }
     }
 }
@@ -74,11 +80,17 @@ pub struct KbdState {
     pub appearance_collapsed_mask: u16,
     pub color_edit_field: Option<crate::config::UiColorField>,
     pub color_edit_buf: String,
+    pub term_snapshot_pending: bool,
     pub term_snapshot: TermSnapshot,
     pub desired_term_grid: (u16, u16),
     pub term_viewport: TermViewport,
+    pub term_revision: u64,
     pub term_sel: Option<((u16, u16), (u16, u16))>,
     pub term_selecting: bool,
+    term_last_press: Option<((u16, u16), u32)>,
+    term_word: bool,
+    pub term_app_drag: Option<(u16, u16)>,
+    pub term_mouse_pending: Option<((u16, u16), (f32, f32))>,
     pub term_search_open: bool,
     pub term_search_query: String,
     pub term_search_matches: Vec<(u16, u16, u16)>,
@@ -103,11 +115,17 @@ impl KbdState {
             appearance_collapsed_mask: 0,
             color_edit_field: None,
             color_edit_buf: String::new(),
+            term_snapshot_pending: false,
             term_snapshot: TermSnapshot::default(),
             desired_term_grid: (80, 24),
             term_viewport: TermViewport::default(),
+            term_revision: 0,
             term_sel: None,
             term_selecting: false,
+            term_last_press: None,
+            term_word: false,
+            term_app_drag: None,
+            term_mouse_pending: None,
             term_search_open: false,
             term_search_query: String::new(),
             term_search_matches: Vec::new(),
@@ -115,16 +133,44 @@ impl KbdState {
         }
     }
 
+    pub fn begin_term_press(&mut self, cell: (u16, u16), time: u32) -> bool {
+        let double = self.term_last_press.is_some_and(|(prev, then)| {
+            prev == cell && time.wrapping_sub(then) <= 350
+        });
+        self.clear_term_selection();
+        if !double {
+            self.term_last_press = Some((cell, time));
+        }
+        double
+    }
+
+    pub fn select_term_word(&mut self, bounds: ((u16, u16), (u16, u16))) {
+        self.clear_term_selection();
+        self.term_word = true;
+        self.term_sel = Some(bounds);
+    }
+
+    pub fn drag_term_selection(&mut self, anchor: (u16, u16), cell: (u16, u16)) {
+        self.clear_term_selection();
+        self.term_sel = Some((anchor, cell));
+        self.term_selecting = true;
+    }
+
     pub fn normalized_term_sel(&self) -> Option<((u16, u16), (u16, u16))> {
         let (a, b) = self.term_sel?;
-        if a == b {
+        if a == b && !self.term_word {
             return None;
         }
         if a <= b { Some((a, b)) } else { Some((b, a)) }
     }
 
     pub fn clear_term_selection(&mut self) {
+        self.term_revision = self.term_revision.wrapping_add(1);
+        self.term_last_press = None;
+        self.term_word = false;
         self.term_sel = None;
         self.term_selecting = false;
+        self.term_app_drag = None;
+        self.term_mouse_pending = None;
     }
 }

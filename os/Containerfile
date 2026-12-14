@@ -92,7 +92,6 @@ RUN dnf install -y \
       grim \
       slurp \
       wl-clipboard \
-      swaybg \
       foot \
       brightnessctl \
       playerctl \

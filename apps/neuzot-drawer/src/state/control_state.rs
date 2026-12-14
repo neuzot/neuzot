@@ -1,11 +1,19 @@
-//! Pure domain state for the Neuzot 0S Unified Control Center (`SurfaceMode::ControlCenter`).
+//! Pure domain state for the Neuzot 0S Unified Control Center.
 
 use std::time::{Duration, Instant};
 
 use crate::services::control_backend::{AudioNode, ControlSnapshot};
 
-pub const CONTROL_WIDTH: u32 = 760;
-pub const CONTROL_HEIGHT: u32 = 510;
+use super::{TabId, kbd_state::SystemSubTab};
+
+#[derive(Clone, Copy)]
+pub struct ReturnTo {
+    pub tab: TabId,
+    pub sub: SystemSubTab,
+    pub compact: bool,
+    pub focused: bool,
+    pub closed: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlSection {
@@ -35,13 +43,13 @@ impl ControlSection {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self, lang: crate::config::UiLanguage) -> &'static str {
         match self {
-            Self::Audio => "Audio",
-            Self::Network => "Network",
-            Self::Bluetooth => "Bluetooth",
-            Self::Display => "Display",
-            Self::Notifications => "Alerts",
+            Self::Audio => lang.pick("오디오", "Audio"),
+            Self::Network => lang.pick("네트워크", "Network"),
+            Self::Bluetooth => lang.pick("블루투스", "Bluetooth"),
+            Self::Display => lang.pick("디스플레이", "Display"),
+            Self::Notifications => lang.pick("알림", "Alerts"),
         }
     }
 
@@ -55,6 +63,11 @@ impl ControlSection {
 }
 
 pub struct ControlState {
+    pub return_to: Option<ReturnTo>,
+    pub visible: bool,
+    pub sidebar_time: String,
+    pub sidebar_date: String,
+    pub sidebar_pending: bool,
     pub section: ControlSection,
     pub snapshot: ControlSnapshot,
     pub selected: usize,
@@ -71,6 +84,11 @@ impl Default for ControlState {
 impl ControlState {
     pub fn new() -> Self {
         Self {
+            return_to: None,
+            visible: false,
+            sidebar_time: String::new(),
+            sidebar_date: String::new(),
+            sidebar_pending: false,
             section: ControlSection::Audio,
             snapshot: ControlSnapshot::default(),
             selected: 0,
@@ -103,6 +121,33 @@ impl ControlState {
             .iter()
             .find(|s| s.is_default)
             .or_else(|| self.snapshot.sinks.first())
+    }
+
+    pub fn item_label(&self, i: usize, lang: crate::config::UiLanguage) -> Option<String> {
+        let snap = &self.snapshot;
+        let mark = |active: bool| if active { "✓ " } else { "" };
+        Some(match self.section {
+            ControlSection::Audio => {
+                let (node, kind) = if i < snap.sinks.len() {
+                    (&snap.sinks[i], lang.pick("출력", "Output"))
+                } else {
+                    (
+                        snap.sources.get(i - snap.sinks.len())?,
+                        lang.pick("입력", "Input"),
+                    )
+                };
+                format!("{}{kind} · {}", mark(node.is_default), node.name)
+            }
+            ControlSection::Bluetooth => {
+                let dev = snap.bluetooth.devices.get(i)?;
+                format!("{}{}", mark(dev.connected), dev.name)
+            }
+            ControlSection::Display => {
+                let mode = snap.displays.first()?.modes.get(i)?;
+                format!("{}{}", mark(mode.current), mode.label())
+            }
+            _ => return None,
+        })
     }
 
     pub fn item_count(&self) -> usize {

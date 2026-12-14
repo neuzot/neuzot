@@ -158,12 +158,8 @@ fn push_rect(
 fn push_text(
     out: &mut Vec<TextItem>,
     text: impl Into<String>,
-    left: f32,
-    top: f32,
-    width: f32,
-    height: f32,
-    font_size: f32,
-    color: TextColor,
+    [left, top, width, height]: [f32; 4],
+    (font_size, color): (f32, TextColor),
     bold: bool,
     align: TextAlign,
 ) {
@@ -198,6 +194,7 @@ fn build_prompt_scene(
     hovered: Option<ClickAction>,
     measurer: &mut dyn TextMeasurer,
 ) -> PromptScene {
+    let lang = neuzot_ui::UiLanguage::current();
     let s = scale.max(1) as f32;
     let w = (width as f32) * s;
     let h = (height as f32) * s;
@@ -259,13 +256,14 @@ fn build_prompt_scene(
     ));
     push_text(
         &mut texts,
-        "Authentication Required",
-        pad_x + ic_sz + 10.0 * s,
-        (header_h - 14.5 * s * 1.25) * 0.5,
-        240.0 * s,
-        24.0 * s,
-        14.5 * s,
-        text_pri,
+        lang.pick("인증 필요", "Authentication Required"),
+        [
+            pad_x + ic_sz + 10.0 * s,
+            (header_h - 14.5 * s * 1.25) * 0.5,
+            240.0 * s,
+            24.0 * s,
+        ],
+        (14.5 * s, text_pri),
         true,
         TextAlign::Left,
     );
@@ -295,12 +293,8 @@ fn build_prompt_scene(
     push_text(
         &mut texts,
         user_lbl,
-        ux,
-        uy + (uh - 11.5 * s * 1.25) * 0.5,
-        uw,
-        uh,
-        11.5 * s,
-        text_acc,
+        [ux, uy + (uh - 11.5 * s * 1.25) * 0.5, uw, uh],
+        (11.5 * s, text_acc),
         true,
         TextAlign::Center,
     );
@@ -309,20 +303,12 @@ fn build_prompt_scene(
     let mut y = header_h + 16.0 * s;
     let content_w = w - pad_x * 2.0;
 
-    let msg = if args.message.is_empty() {
-        "Administrator privileges are required to perform this action."
-    } else {
-        args.message.as_str()
-    };
+    let msg = args.message_label(lang);
     push_text(
         &mut texts,
         truncate_chars(msg, 72),
-        pad_x,
-        y,
-        content_w,
-        22.0 * s,
-        13.5 * s,
-        text_pri,
+        [pad_x, y, content_w, 22.0 * s],
+        (13.5 * s, text_pri),
         false,
         TextAlign::Left,
     );
@@ -332,12 +318,8 @@ fn build_prompt_scene(
         push_text(
             &mut texts,
             truncate_chars(&args.action, 68),
-            pad_x,
-            y,
-            content_w,
-            18.0 * s,
-            11.0 * s,
-            text_sec,
+            [pad_x, y, content_w, 18.0 * s],
+            (11.0 * s, text_sec),
             false,
             TextAlign::Left,
         );
@@ -360,12 +342,13 @@ fn build_prompt_scene(
         push_text(
             &mut texts,
             truncate_chars(&args.notice, 64),
-            pad_x + 10.0 * s,
-            y + (nh - 11.5 * s * 1.25) * 0.5,
-            content_w - 20.0 * s,
-            nh,
-            11.5 * s,
-            text_err,
+            [
+                pad_x + 10.0 * s,
+                y + (nh - 11.5 * s * 1.25) * 0.5,
+                content_w - 20.0 * s,
+                nh,
+            ],
+            (11.5 * s, text_err),
             true,
             TextAlign::Left,
         );
@@ -375,20 +358,12 @@ fn build_prompt_scene(
     }
 
     // Prompt label + password field
-    let prompt_lbl = if args.prompt.is_empty() {
-        "Password:"
-    } else {
-        args.prompt.as_str()
-    };
+    let prompt_lbl = args.prompt_label(lang);
     push_text(
         &mut texts,
         prompt_lbl,
-        pad_x,
-        y,
-        content_w,
-        18.0 * s,
-        11.5 * s,
-        text_sec,
+        [pad_x, y, content_w, 18.0 * s],
+        (11.5 * s, text_sec),
         true,
         TextAlign::Left,
     );
@@ -413,13 +388,9 @@ fn build_prompt_scene(
     if disp.is_empty() {
         push_text(
             &mut texts,
-            "Enter password...",
-            text_x,
-            text_y,
-            text_w,
-            box_h,
-            13.5 * s,
-            text_sec,
+            lang.pick("비밀번호 입력…", "Enter password..."),
+            [text_x, text_y, text_w, box_h],
+            (13.5 * s, text_sec),
             false,
             TextAlign::Left,
         );
@@ -427,12 +398,8 @@ fn build_prompt_scene(
         push_text(
             &mut texts,
             &disp,
-            text_x,
-            text_y,
-            text_w,
-            box_h,
-            input_fs,
-            text_pri,
+            [text_x, text_y, text_w, box_h],
+            (input_fs, text_pri),
             false,
             TextAlign::Left,
         );
@@ -476,12 +443,13 @@ fn build_prompt_scene(
     push_text(
         &mut texts,
         "Neuzot 0S Polkit",
-        pad_x,
-        footer_y + (footer_h - 11.5 * s * 1.25) * 0.5,
-        140.0 * s,
-        20.0 * s,
-        11.5 * s,
-        text_sec,
+        [
+            pad_x,
+            footer_y + (footer_h - 11.5 * s * 1.25) * 0.5,
+            140.0 * s,
+            20.0 * s,
+        ],
+        (11.5 * s, text_sec),
         false,
         TextAlign::Left,
     );
@@ -507,13 +475,14 @@ fn build_prompt_scene(
     );
     push_text(
         &mut texts,
-        "Authenticate ↵",
-        auth_x,
-        btn_y + (btn_h - 12.0 * s * 1.25) * 0.5,
-        auth_w,
-        btn_h,
-        12.0 * s,
-        TextColor::rgba(0x14, 0x14, 0x16, 0xFF),
+        lang.pick("인증 ↵", "Authenticate ↵"),
+        [
+            auth_x,
+            btn_y + (btn_h - 12.0 * s * 1.25) * 0.5,
+            auth_w,
+            btn_h,
+        ],
+        (12.0 * s, TextColor::rgba(0x14, 0x14, 0x16, 0xFF)),
         true,
         TextAlign::Center,
     );
@@ -543,13 +512,14 @@ fn build_prompt_scene(
     );
     push_text(
         &mut texts,
-        "Cancel",
-        cancel_x,
-        btn_y + (btn_h - 12.0 * s * 1.25) * 0.5,
-        cancel_w,
-        btn_h,
-        12.0 * s,
-        text_pri,
+        lang.pick("취소", "Cancel"),
+        [
+            cancel_x,
+            btn_y + (btn_h - 12.0 * s * 1.25) * 0.5,
+            cancel_w,
+            btn_h,
+        ],
+        (12.0 * s, text_pri),
         false,
         TextAlign::Center,
     );
@@ -644,7 +614,10 @@ impl CompositorHandler for WaylandPromptApp {
             self.scale = new_factor.max(1);
             surface.set_buffer_scale(self.scale);
             if let Some(ref mut r) = self.renderer {
-                r.resize(self.width * self.scale as u32, self.height * self.scale as u32);
+                r.resize(
+                    self.width * self.scale as u32,
+                    self.height * self.scale as u32,
+                );
             }
             self.dirty = true;
         }
@@ -764,15 +737,15 @@ impl SeatHandler for WaylandPromptApp {
         _: wl_seat::WlSeat,
         capability: Capability,
     ) {
-        if capability == Capability::Keyboard {
-            if let Some(kb) = self.keyboard.take() {
-                kb.release();
-            }
+        if capability == Capability::Keyboard
+            && let Some(kb) = self.keyboard.take()
+        {
+            kb.release();
         }
-        if capability == Capability::Pointer {
-            if let Some(pt) = self.pointer.take() {
-                pt.release();
-            }
+        if capability == Capability::Pointer
+            && let Some(pt) = self.pointer.take()
+        {
+            pt.release();
         }
     }
 
@@ -980,6 +953,20 @@ pub fn run_gui_prompt(args: PromptCliArgs) -> Result<bool, String> {
     };
 
     while app.outcome.is_none() {
+        if app.dirty && app.renderer.as_ref().is_some_and(|r| r.needs_frame_retry()) {
+            event_queue.flush().map_err(|e| e.to_string())?;
+            if event_queue
+                .dispatch_pending(&mut app)
+                .map_err(|e| e.to_string())?
+                > 0
+                || !neuzot_ui::glass::GlassRenderer::input_ready_before_retry(&app.conn)?
+            {
+                if app.outcome.is_none() {
+                    app.redraw();
+                }
+                continue;
+            }
+        }
         event_queue
             .blocking_dispatch(&mut app)
             .map_err(|e| format!("Wayland dispatch failed: {e}"))?;

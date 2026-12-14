@@ -1,12 +1,34 @@
-use crate::apps::{AppEntry, resolve_icon_path};
+use crate::apps::AppEntry;
 use crate::renderer::{IconItem, TextAlign, TextItem};
 use crate::state::DomainState;
-use crate::state::apps_state::AppsViewMode;
+use crate::state::apps_state::{AppsViewMode, cached_icon};
 use crate::theme;
 use crate::ui::tabs::TabDrawCtx;
 use crate::ui::{ClickAction, HitBox, UiFrame, selection_range_for_display};
 
+/// The last painted rows define the Enter target, including a partial final
+/// grid row. A queued scroll or an unpainted search must not launch a stale app.
+pub(crate) fn visible_app_target(
+    hitboxes: &[HitBox],
+    selected: usize,
+    scroll: usize,
+    original_index: usize,
+) -> bool {
+    let Some(row) = selected.checked_sub(scroll) else {
+        return false;
+    };
+    hitboxes
+        .iter()
+        .filter_map(|hit| match hit.action {
+            ClickAction::LaunchApp(index) => Some(index),
+            _ => None,
+        })
+        .nth(row)
+        == Some(original_index)
+}
+
 pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
+    let lang = domain.theme.ui_config.language;
     let s = ctx.s;
     let ui = ctx.ui;
     let avail_w = ctx.avail_w;
@@ -28,22 +50,19 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
     let mut ui_frame = UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action)
         .with_hover_t(domain.drawer.anim_hover_t);
 
-    let search_h = 36.0 * s * ui;
-    let search_fs = 13.0 * s * ui;
+    let search_h = ctx.metrics.field;
+    let search_fs = ctx.metrics.body;
 
     // 우측 Intent UI Toggle Group: [ 󰕰 Grid | 󰉹 List ]
-    let tg_gap = 8.0 * s;
-    let tg_w = (128.0 * s * ui).min(avail_w * 0.42).max(96.0 * s);
+    let tg_gap = ctx.metrics.gap;
+    let tg_w = (104.0 * s * ui).min(avail_w * 0.42).max(96.0 * s);
     let search_w = (avail_w - tg_w - tg_gap).max(120.0 * s);
     let tg_x = body_x + search_w + tg_gap;
     let tg_half_w = tg_w * 0.5;
     let is_grid = domain.apps.view_mode == AppsViewMode::Grid;
     let is_light = domain.theme.theme.is_light > 0.5;
-    let tg_border = if is_light {
-        [0.0, 0.0, 0.0, 0.12]
-    } else {
-        [1.0, 1.0, 1.0, 0.14]
-    };
+    let palette = neuzot_ui::GlassPalette::for_mode(is_light);
+    let tg_border = palette.divider;
 
     // 검색 입력창
     ui_frame.surface(
@@ -53,9 +72,9 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
         search_h,
         ui_frame.radius_sm,
         ui_frame.border_w,
-        glass_card_bg,
-        domain.theme.theme.hairline_border,
-        domain.drawer.anim_focus_t,
+        domain.theme.theme.bg_elevated,
+        if focused { domain.theme.theme.accent } else { tg_border },
+        0.0,
         0.0,
     );
 
@@ -101,7 +120,10 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
         0.0,
     );
     let tg_fs = (11.2 * s * ui).clamp(9.5 * s, search_h * 0.42);
-    for (seg_idx, (lbl, target_grid)) in [("󰕰 Grid", true), ("󰉹 List", false)].into_iter().enumerate() {
+    for (seg_idx, (lbl, target_grid)) in [(lang.pick("격자", "Grid"), true), (lang.pick("목록", "List"), false)]
+        .into_iter()
+        .enumerate()
+    {
         let sx = tg_x + (seg_idx as f32) * tg_half_w;
         let active = is_grid == target_grid;
         let act = ClickAction::AppsSetViewMode(target_grid);
@@ -140,10 +162,10 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
         ui_frame.hitbox_px(sx, body_y, tg_half_w, search_h, act);
     }
 
-    let list_y = body_y + search_h + (8.0 * s);
+    let list_y = body_y + search_h + ctx.metrics.gap;
     let list_h = (body_y + body_h - list_y).max(60.0 * s);
-    let name_fs = 13.0 * s * ui;
-    let comment_fs = (10.5 * s * ui.sqrt()).clamp(10.5 * s, 16.0 * s);
+    let name_fs = ctx.metrics.body;
+    let comment_fs = (12.0 * s * ui.sqrt()).clamp(11.0 * s, 16.0 * s);
     let icon_px = (domain.theme.theme.icon_size * 1.5).clamp(20.0, 40.0) * s;
     let row_h = (16.0 * s + name_fs * 1.35 + comment_fs * 1.35)
         .max(icon_px + 12.0 * s)
@@ -152,21 +174,20 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
 
     // Grid 모드 메트릭 (스크롤바 전용 거터 고려)
     let sb_gutter = 12.0 * s;
-    let grid_gap = 8.0 * s;
-    let grid_cols = (((avail_w - sb_gutter) / (118.0 * s)).floor() as usize).clamp(3, 6);
+    let grid_gap = ctx.metrics.gap;
+    let grid_cols = (((avail_w - sb_gutter) / (96.0 * s * ui.sqrt())).floor() as usize).clamp(2, 6);
     domain.apps.last_grid_cols = grid_cols;
     let grid_icon_px = (34.0 * s * ui.min(1.25)).clamp(26.0 * s, 44.0 * s);
     let tile_h = (grid_icon_px + 42.0 * s * ui).clamp(78.0 * s, 118.0 * s);
     let grid_vis_rows = ((list_h / (tile_h + grid_gap)).floor() as usize).max(1);
     let grid_page_cap = grid_cols * grid_vis_rows;
 
-    if domain.apps.cached_icon_theme != domain.theme.theme.icon_theme {
-        domain.apps.icon_path_cache.clear();
-        measurer.clear_icon_cache();
-        domain.apps.cached_icon_theme = domain.theme.theme.icon_theme.clone();
-    }
     let max_list_rows = ((list_h / (row_h + row_gap)).floor() as usize).max(1);
-    let vis_capacity = if is_grid { grid_page_cap } else { max_list_rows };
+    let vis_capacity = if is_grid {
+        grid_page_cap
+    } else {
+        max_list_rows
+    };
 
     let (total_filtered, sel_idx, scroll_idx, max_scroll_idx, filtered) = {
         let all_filtered = domain.apps.filtered(ime_preedit);
@@ -224,7 +245,8 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
     };
     let tile_w = (content_w - grid_gap * ((grid_cols - 1) as f32)) / (grid_cols as f32);
     if has_scrollbar {
-        domain.apps.scrollbar_rect = Some([body_x + content_w, list_y, sb_gutter + 4.0 * s, list_h]);
+        domain.apps.scrollbar_rect =
+            Some([body_x + content_w, list_y, sb_gutter + 4.0 * s, list_h]);
         domain.apps.scrollbar_max_scroll = max_scroll_idx;
         domain.apps.scrollbar_step = if is_grid { grid_cols } else { 1 };
     } else {
@@ -236,17 +258,29 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
     }
 
     let query_is_empty = domain.apps.input.text.is_empty() && ime_preedit.is_empty();
-    let search_icon_sz = (14.5 * s * ui).clamp(13.0 * s, search_h * 0.50);
-    icons.push(IconItem::lucide(
-        "search",
-        domain.theme.theme.text_secondary,
-        body_x + 10.0 * s,
-        body_y + (search_h - search_icon_sz) * 0.5,
-        search_icon_sz,
-    ));
+    let search_icon_sz = ctx.metrics.icon.min(search_h * 0.5);
     let search_text_top = body_y + (search_h - search_fs * 1.25) * 0.5;
-    let count_w = 36.0 * s;
+    let count_w = (34.0 * s * ui).min(search_w * 0.25);
     let search_text_left = body_x + 10.0 * s + search_icon_sz + 8.0 * s;
+    if query_is_empty {
+        icons.push(IconItem::lucide(
+            "search",
+            domain.theme.theme.text_secondary,
+            body_x + 10.0 * s,
+            body_y + (search_h - search_icon_sz) * 0.5,
+            search_icon_sz,
+        ));
+    } else {
+        // Reuse the leading icon slot so the query and result count never move.
+        ui_frame.ghost_icon_button(
+            &ctx.metrics,
+            [body_x, body_y, search_text_left - body_x, search_h],
+            "x",
+            domain.theme.theme.text_secondary,
+            ClickAction::AppsClearSearch,
+        );
+        icons.append(&mut ui_frame.icons);
+    }
     let search_text_w = (search_w - count_w - (search_text_left - body_x) - 8.0 * s).max(60.0 * s);
     domain.drawer.active_input_box = Some((
         search_text_left,
@@ -256,9 +290,13 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
         search_fs,
     ));
     let (search_text, search_cursor_byte) = if query_is_empty {
-        ("Filter applications...".to_string(), 0)
+        (lang.pick("앱 검색", if search_text_w < search_fs * 7.0 { "Search" } else { "Search apps" }).to_string(), 0)
     } else {
-        rice_input::format_input_text(&domain.apps.input.text, domain.apps.input.cursor, ime_preedit)
+        rice_input::format_input_text(
+            &domain.apps.input.text,
+            domain.apps.input.cursor,
+            ime_preedit,
+        )
     };
     if !query_is_empty
         && let Some((sel_s, sel_e)) = selection_range_for_display(&domain.apps.input, ime_preedit)
@@ -355,7 +393,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
         let ey = list_y + (list_h - (e_title_fs * 1.4 + e_sub_fs * 1.4)) * 0.42;
         texts.push(TextItem {
             spans: Vec::new(),
-            text: "No matching applications".to_string(),
+            text: lang.pick("일치하는 앱이 없습니다", "No matching apps").to_string(),
             left: body_x,
             top: ey,
             width: avail_w,
@@ -368,7 +406,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
         });
         texts.push(TextItem {
             spans: Vec::new(),
-            text: "Try another keyword or Backspace to clear".to_string(),
+            text: lang.pick("다른 이름으로 검색해 보세요", "Try a different name").to_string(),
             left: body_x,
             top: ey + e_title_fs * 1.4 + 4.0 * s,
             width: avail_w,
@@ -379,9 +417,9 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
             align: TextAlign::Center,
             clip_y: None,
         });
-        capsules.extend(ui_frame.capsules.drain(..));
-        texts.extend(ui_frame.texts.drain(..));
-        hitboxes.extend(ui_frame.hitboxes.drain(..));
+        capsules.append(&mut ui_frame.capsules);
+        texts.append(&mut ui_frame.texts);
+        hitboxes.append(&mut ui_frame.hitboxes);
         return;
     }
 
@@ -405,7 +443,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                 12.0 * s,
                 1.0 * s,
                 if is_sel {
-                    domain.theme.theme.bg_surface_high
+                    palette.row_selected
                 } else {
                     glass_card_bg
                 },
@@ -423,23 +461,16 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                 hover_f,
             );
 
-            let icon_path = if app.icon.is_empty() {
-                None
-            } else {
-                let theme_name = &domain.theme.theme.icon_theme;
-                domain
-                    .apps
-                    .icon_path_cache
-                    .entry(app.icon.clone())
-                    .or_insert_with(|| resolve_icon_path(&app.icon, theme_name))
-                    .clone()
-            };
+            let icon_path = cached_icon(
+                &mut domain.apps.icon_path_cache, &app.icon, &domain.theme.theme.icon_theme,
+            );
             let ic_x = tx + (tile_w - grid_icon_px) * 0.5;
             let ic_y = ty + 14.0 * s;
             if let Some(path) = icon_path {
                 icons.push(IconItem::from_file(path, ic_x, ic_y, grid_icon_px));
             } else {
-                let (badge_bg, badge_border, badge_fg) = fallback_badge_palette(&app.name, is_light);
+                let (badge_bg, badge_border, badge_fg) =
+                    fallback_badge_palette(&app.name, is_light);
                 ui_frame.surface(
                     ic_x,
                     ic_y,
@@ -476,7 +507,10 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
             }
 
             let short_name: String = if app.name.chars().count() > 14 {
-                format!("{}…", app.name.chars().take(13).collect::<String>().trim_end())
+                format!(
+                    "{}…",
+                    app.name.chars().take(13).collect::<String>().trim_end()
+                )
             } else {
                 app.name
             };
@@ -541,11 +575,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
         }
     } else {
         // ── LIST VIEW MODE ──
-        let divider_col = if is_light {
-            [0.0, 0.0, 0.0, 0.06]
-        } else {
-            theme::srgb_hex_to_linear(0x37, 0x37, 0x3D, 0.38)
-        };
+        let divider_col = palette.divider;
         let icon_slot_left = body_x + (12.0 * s);
         let text_left = icon_slot_left + icon_px + (10.0 * s);
         let text_w = (content_w - ((12.0 * s) + icon_px + (24.0 * s))).max(60.0 * s);
@@ -566,8 +596,8 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                 row_h - 2.0 * s,
                 8.0 * s,
                 1.0 * s,
-                domain.theme.theme.bg_surface_high,
-                domain.theme.theme.hairline_border,
+                palette.row_selected,
+                [0.0; 4],
                 0.25,
                 0.0,
             );
@@ -652,17 +682,9 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                 );
             }
 
-            let icon_path = if app.icon.is_empty() {
-                None
-            } else {
-                let theme_name = &domain.theme.theme.icon_theme;
-                domain
-                    .apps
-                    .icon_path_cache
-                    .entry(app.icon.clone())
-                    .or_insert_with(|| resolve_icon_path(&app.icon, theme_name))
-                    .clone()
-            };
+            let icon_path = cached_icon(
+                &mut domain.apps.icon_path_cache, &app.icon, &domain.theme.theme.icon_theme,
+            );
             if let Some(path) = icon_path {
                 icons.push(IconItem::from_file(
                     path,
@@ -672,7 +694,8 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                 ));
             } else {
                 let badge_y = ry + (row_h - icon_px) * 0.5;
-                let (badge_bg, badge_border, badge_fg) = fallback_badge_palette(&app.name, is_light);
+                let (badge_bg, badge_border, badge_fg) =
+                    fallback_badge_palette(&app.name, is_light);
                 ui_frame.surface(
                     icon_slot_left,
                     badge_y,
@@ -716,7 +739,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
                 spans: Vec::new(),
                 text: app.name,
                 left: text_left,
-                top: ry + (7.0 * s),
+                top: if app.comment.is_empty() { ry + (row_h - name_fs * 1.25) * 0.5 } else { ry + 7.0 * s },
                 width: row_text_w,
                 height: name_fs * 1.35,
                 font_size: name_fs,
@@ -754,9 +777,9 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
             });
         }
     }
-    capsules.extend(ui_frame.capsules.drain(..));
-    texts.extend(ui_frame.texts.drain(..));
-    hitboxes.extend(ui_frame.hitboxes.drain(..));
+    capsules.append(&mut ui_frame.capsules);
+    texts.append(&mut ui_frame.texts);
+    hitboxes.append(&mut ui_frame.hitboxes);
 
     // 전용 우측 거터 위 최상단 Z-order 스크롤바 (List/Grid 공용, 호버·드래그 확장 피드백)
     if has_scrollbar && list_h >= 24.0 * s {
@@ -773,7 +796,12 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
         let (total_units, vis_units, offset_units, max_units) = if is_grid {
             let total_rows = total_filtered.div_ceil(grid_cols);
             let max_rows = total_rows.saturating_sub(grid_vis_rows).max(1);
-            (total_rows, grid_vis_rows, domain.apps.scroll / grid_cols, max_rows)
+            (
+                total_rows,
+                grid_vis_rows,
+                domain.apps.scroll / grid_cols,
+                max_rows,
+            )
         } else {
             (
                 total_filtered,
@@ -867,7 +895,11 @@ fn fallback_badge_palette(name: &str, is_light: bool) -> ([f32; 4], [f32; 4], gl
     if is_light {
         let bg = theme::srgb_hex_to_linear(r, g, b, 0.16);
         let border = theme::srgb_hex_to_linear(r, g, b, 0.34);
-        let fg = glyphon::Color::rgb((r / 2).saturating_add(16), (g / 2).saturating_add(16), (b / 2).saturating_add(16));
+        let fg = glyphon::Color::rgb(
+            (r / 2).saturating_add(16),
+            (g / 2).saturating_add(16),
+            (b / 2).saturating_add(16),
+        );
         (bg, border, fg)
     } else {
         let bg = theme::srgb_hex_to_linear(r, g, b, 0.22);
@@ -884,6 +916,21 @@ fn fallback_badge_palette(name: &str, is_light: bool) -> ([f32; 4], [f32; 4], gl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enter_requires_matching_painted_row_after_scroll_or_query_change() {
+        let hits = [3, 7, 4, 2].map(|index| HitBox {
+            x: 0.0, y: 0.0, w: 1.0, h: 1.0,
+            action: ClickAction::LaunchApp(index),
+        });
+        // Four results, e.g. three across then one in the last row.
+        assert!(!visible_app_target(&hits, 2, 3, 3));
+        assert!(!visible_app_target(&hits, 7, 3, 1));
+        assert!(!visible_app_target(&hits, 4, 3, 2));
+        assert!(!visible_app_target(&hits, 4, 4, 7));
+        assert!(visible_app_target(&hits, 3, 3, 3));
+        assert!(visible_app_target(&hits, 6, 3, 2));
+    }
 
     #[test]
     fn fallback_badge_palette_is_deterministic_in_dark_and_light() {

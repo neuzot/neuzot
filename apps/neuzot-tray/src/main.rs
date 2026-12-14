@@ -2,7 +2,7 @@ mod control;
 mod model;
 mod watcher;
 
-use std::{collections::BTreeMap, env, error::Error, future::poll_fn, pin::Pin, sync::Arc};
+use std::{collections::BTreeMap, env, error::Error, future::poll_fn, sync::Arc};
 
 use control::{NeuzotTrayControl, TrayControlProxy};
 use model::SharedItems;
@@ -11,9 +11,7 @@ use tokio::{
     sync::RwLock,
 };
 use watcher::{StatusNotifierWatcher, StatusNotifierWatcherSignals};
-use zbus::{
-    Connection, export::futures_core::Stream, fdo, object_server::InterfaceRef,
-};
+use zbus::{Connection, export::futures_core::Stream, fdo, object_server::InterfaceRef};
 
 const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
 const CONTROL_NAME: &str = "org.neuzot.Tray";
@@ -54,32 +52,26 @@ async fn run_daemon() -> Result<(), AnyError> {
         .at(CONTROL_PATH, NeuzotTrayControl::new(items.clone()))
         .await?;
 
+    // Subscribe before advertising the watcher. Otherwise a short-lived
+    // client can register and disconnect before we observe its departure.
+    let dbus = fdo::DBusProxy::new(&connection).await?;
+    let mut changes = dbus.receive_name_owner_changed().await?;
+    let watcher: InterfaceRef<StatusNotifierWatcher> = server
+        .interface::<_, StatusNotifierWatcher>(WATCHER_PATH)
+        .await?;
+    let mut sigint = signal(SignalKind::interrupt())?;
+    let mut sigterm = signal(SignalKind::terminate())?;
     connection.request_name(WATCHER_NAME).await?;
     connection.request_name(CONTROL_NAME).await?;
 
-    let watcher_task = tokio::spawn(remove_vanished_items(connection.clone(), items));
-
-    let mut sigint = signal(SignalKind::interrupt())?;
-    let mut sigterm = signal(SignalKind::terminate())?;
-    tokio::select! {
-        _ = sigint.recv() => {}
-        _ = sigterm.recv() => {}
-    }
-
-    watcher_task.abort();
-    Ok(())
-}
-
-/// Watch `NameOwnerChanged` and drop items whose bus name lost its owner.
-async fn remove_vanished_items(connection: Connection, items: SharedItems) -> zbus::Result<()> {
-    let dbus = fdo::DBusProxy::new(&connection).await?;
-    let mut changes = dbus.receive_name_owner_changed().await?;
-    let watcher: InterfaceRef<StatusNotifierWatcher> = connection
-        .object_server()
-        .interface::<_, StatusNotifierWatcher>(WATCHER_PATH)
-        .await?;
-
-    while let Some(change) = poll_fn(|cx| Pin::new(&mut changes).poll_next(cx)).await {
+    loop {
+        let change = tokio::select! {
+            _ = sigint.recv() => return Ok(()),
+            _ = sigterm.recv() => return Ok(()),
+            next = poll_fn(|cx| std::pin::Pin::new(&mut changes).poll_next(cx)) => {
+                next.ok_or("NameOwnerChanged stream ended")?
+            }
+        };
         let args = change.args()?;
         if args.new_owner().is_some() {
             continue;
@@ -104,6 +96,4 @@ async fn remove_vanished_items(connection: Connection, items: SharedItems) -> zb
             watcher.status_notifier_item_unregistered(&id).await?;
         }
     }
-
-    Ok(())
 }

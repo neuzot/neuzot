@@ -8,3 +8,6 @@ pub mod math;
 pub mod overlay;
 pub mod render;
 pub mod theme;
+pub mod settings;
+pub mod gpu;
+pub mod drawer;

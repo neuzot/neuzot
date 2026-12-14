@@ -6,6 +6,7 @@ description = "Neuzot 0S shared Liquid Glass UI layout (taffy Flexbox/Grid), the
 
 [features]
 default = []
+accessibility = ["dep:accesskit", "dep:accesskit_unix"]
 glass-renderer = [
     "dep:bytemuck",
     "dep:glyphon",
@@ -14,11 +15,15 @@ glass-renderer = [
     "dep:raw-window-handle",
     "dep:resvg",
     "dep:wgpu",
+    "dep:rustix",
 ]
 
 [dependencies]
+accesskit = { version = "0.25.2", optional = true }
+accesskit_unix = { version = "0.24.2", optional = true }
 taffy = "0.7"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 # Optional Liquid Glass GPU renderer dependencies (enabled via `glass-renderer`)
 bytemuck = { version = "1.21", features = ["derive"], optional = true }
@@ -28,3 +33,9 @@ pollster = { version = "0.4", optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 resvg = { version = "0.45", optional = true }
 wgpu = { version = "30.0", optional = true }
+
+rustix = { version = "1", features = ["event"], optional = true }
+
+[dev-dependencies]
+accesskit = "0.25.2"
+accesskit_unix = "0.24.2"

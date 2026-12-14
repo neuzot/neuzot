@@ -1,7 +1,7 @@
 //! Reusable Liquid Glass popover list component using Rust's idiomatic
 //! Trait + Default Method (Template Method) inheritance pattern.
 //!
-//! Concrete popovers (e.g. `ModelPopover`, `EffortPopover`, `CommandPalettePopover`,
+//! Concrete popovers (e.g. `Dropdown`, `EffortPopover`, `CommandPalettePopover`,
 //! `DrawerMenuPopover`) implement [`PopoverList`] by providing [`PopoverList::anchor`]
 //! and [`PopoverList::items`], and inherit automatic placement, boundary clamping,
 //! Liquid Glass overlay rendering, Lucide check icons, hover highlights, and hitbox
@@ -9,14 +9,16 @@
 
 use crate::renderer::{CapsuleInstance, IconItem, TextAlign, TextItem};
 use crate::theme::{self, Theme};
-use crate::ui::{ClickAction, HitBox, UiFrame};
+use crate::ui::{ClickAction, HitBox, TextMeasurer, UiFrame};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PopoverPlacement {
     /// Opens below the anchor when vertical space is sufficient; flips above otherwise.
     Auto,
     /// Always prefers opening above the anchor (clamped to drawer bounds).
     Above,
+    /// Centered above the trigger, constrained to the content column.
+    Dropdown { left: f32, right: f32 },
     /// Always prefers opening below the anchor (clamped to drawer bounds).
     Below,
 }
@@ -118,6 +120,8 @@ impl PopoverItem {
 }
 
 pub struct PopoverRenderCtx<'a> {
+    pub progress: f32,
+    pub interactive: bool,
     pub theme: &'a Theme,
     pub scale: f32,
     pub ui: f32,
@@ -135,6 +139,20 @@ pub struct PopoverRenderCtx<'a> {
 pub fn compute_popover_rect(spec: &PopoverSpec, content_w: f32, content_h: f32) -> PopoverRect {
     let s = spec.scale.max(1.0);
     let margin = 8.0 * s;
+    if let PopoverPlacement::Dropdown { left, right } = spec.placement {
+        let available = (right - left).max(0.0);
+        let w = content_w.max(spec.anchor_w).min(available);
+        let center = spec.anchor_x + spec.anchor_w * 0.5;
+        let bottom = spec.anchor_y - 4.0 * s;
+        let h = content_h.min((bottom - margin).max(0.0));
+        return PopoverRect {
+            x: (center - w * 0.5).clamp(left, (right - w).max(left)),
+            y: bottom - h,
+            w,
+            h,
+            placed_below: false,
+        };
+    }
     let gap = 6.0 * s;
 
     let max_allowed_w = (spec.bounds_w - margin * 2.0).max(40.0 * s);
@@ -153,7 +171,7 @@ pub fn compute_popover_rect(spec: &PopoverSpec, content_w: f32, content_h: f32) 
 
     let placed_below = match spec.placement {
         PopoverPlacement::Below => true,
-        PopoverPlacement::Above => false,
+        PopoverPlacement::Above | PopoverPlacement::Dropdown { .. } => false,
         PopoverPlacement::Auto => {
             if space_below >= h {
                 true
@@ -215,6 +233,128 @@ fn scale_alpha(c: glyphon::Color, factor: f32) -> glyphon::Color {
     glyphon::Color::rgba(r, g, b, ((a as f32) * factor.clamp(0.0, 1.0)).round() as u8)
 }
 
+/// Menu triggers and rows use the same tint, corner radius and hover strength.
+impl UiFrame<'_> {
+    pub(super) fn menu_highlight(
+        &mut self,
+        [x, y, w, h]: [f32; 4],
+        action: ClickAction,
+        selected: bool,
+        focused: bool,
+        opacity: f32,
+    ) {
+        let hover = self.hover_factor(action, focused);
+        if !selected && hover == 0.0 {
+            return;
+        }
+        let mut fill = if selected {
+            self.theme.accent
+        } else if self.theme.is_light > 0.5 {
+            [0.0; 4]
+        } else {
+            [1.0; 4]
+        };
+        let light = self.theme.is_light > 0.5;
+        let selected_alpha = if light { 0.14 } else { 0.075 };
+        let hover_alpha = if light { 0.08 } else { 0.028 };
+        fill[3] = opacity * (if selected { selected_alpha } else { 0.0 } + hover_alpha * hover);
+        self.surface(x, y, w, h, self.radius_sm, 0.0, fill, [0.0; 4], 0.0, 0.0);
+    }
+
+    pub(super) fn menu_button(
+        &mut self,
+        [x, y, w, h]: [f32; 4],
+        action: ClickAction,
+        label: &str,
+        font_size: f32,
+        open: bool,
+    ) {
+        self.menu_highlight([x, y, w, h], action, open, false, 1.0);
+        self.texts.push(TextItem {
+            spans: Vec::new(),
+            text: label.to_owned(),
+            left: x,
+            top: y + (h - font_size * 1.25) * 0.5,
+            width: w,
+            height: h,
+            font_size,
+            color: if open { self.theme.text_accent } else { self.theme.text_primary },
+            bold: false,
+            align: TextAlign::Center,
+            clip_y: None,
+        });
+        self.hitbox_px(x, y, w, h, action);
+    }
+}
+
+pub(super) fn fit_label(text: &str, width: f32, font_size: f32) -> String {
+    let mut room = width / font_size;
+    let mut label = String::new();
+    for c in text.chars() {
+        room -= if c.is_ascii() { 0.68 } else { 1.05 };
+        if room < 1.0 {
+            label.push('…');
+            break;
+        }
+        label.push(if c.is_control() { ' ' } else { c });
+    }
+    label
+}
+
+/// A single anchor drives the label, hit target, chevron and menu geometry.
+pub(super) struct Dropdown {
+    pub anchor: PopoverAnchor,
+    pub action: ClickAction,
+    pub open: bool,
+    pub primary: bool,
+    pub fit_content: bool,
+}
+
+impl Dropdown {
+    pub fn draw(
+        &mut self,
+        frame: &mut UiFrame<'_>,
+        measurer: &mut dyn TextMeasurer,
+        label: &str,
+        font_size: f32,
+        gap: f32,
+    ) {
+        let fs = font_size.min(self.anchor.w / 5.8).max(9.0 * frame.scale);
+        let (advance, _) = measurer.measure_cursor_offset(
+            label, label.len(), 100_000.0, self.anchor.h, fs,
+        );
+        if self.fit_content {
+            // Keep the hitbox, highlight and open menu centered on the original slot.
+            let padding = 10.0 * frame.scale;
+            let preferred = (advance.ceil() + gap + fs + 2.0 * padding).max(5.8 * fs);
+            let width = preferred.min(self.anchor.w);
+            self.anchor.x += (self.anchor.w - width) * 0.5;
+            self.anchor.w = width;
+        }
+        let PopoverAnchor { x, y, w, h } = self.anchor;
+        let room = (w - fs - gap).max(0.0);
+        frame.menu_highlight([x, y, w, h], self.action, self.open, false, 1.0);
+        let fg = if self.open {
+            frame.theme.text_accent
+        } else if self.primary || frame.is_hovered(self.action) {
+            frame.theme.text_primary
+        } else {
+            frame.theme.text_secondary
+        };
+        let text = if advance <= room { label.to_owned() } else { fit_label(label, room, fs) };
+        let text_w = (advance.ceil() + gap).min(w - fs);
+        let left = x + (w - text_w - fs) * 0.5;
+        frame.texts.push(TextItem {
+            spans: Vec::new(), text, left, top: y + (h - fs * 1.25) * 0.5,
+            width: text_w, height: h, font_size: fs, color: fg, bold: false,
+            align: TextAlign::Center, clip_y: None,
+        });
+        let icon = if self.open { "chevron-up" } else { "chevron-down" };
+        frame.lucide_icon(icon, fg, left + text_w, y + (h - fs) * 0.5, fs);
+        frame.hitbox_px(x, y, w, h, self.action);
+    }
+}
+
 /// Base trait for all dropdown / popover lists (Template Method pattern).
 pub trait PopoverList {
     /// Physical pixel rectangle of the triggering anchor widget.
@@ -233,40 +373,23 @@ pub trait PopoverList {
         (148.0 * scale, 320.0 * scale)
     }
 
-    /// Open animation progress in `0.0..=1.0` (`1.0` for instant popovers).
-    fn open_progress(&self) -> f32 {
-        1.0
-    }
-
-    /// Whether row hitboxes should be registered (e.g. `false` while closing).
-    fn interactive(&self) -> bool {
-        self.open_progress() > 0.05
-    }
-
     /// Optional keyboard-focused row index to highlight alongside mouse hover.
     fn active_row_hint(&self) -> Option<usize> {
         None
     }
 
-    /// Row height in physical pixels.
-    fn row_height(&self, scale: f32, ui: f32) -> f32 {
-        (30.0 * scale * ui).clamp(26.0 * scale, 40.0 * scale)
-    }
-
-    /// Item label font size in physical pixels.
-    fn font_size(&self, scale: f32, ui: f32) -> f32 {
-        (12.0 * scale * ui).clamp(10.5 * scale, 15.0 * scale)
-    }
-
-    /// Whether to draw subtle 1px hairline dividers between rows.
-    fn show_dividers(&self) -> bool {
-        false
-    }
-
     /// Template method: solves placement, draws the Liquid Glass overlay card,
     /// icons, labels, subtitles, hover/selection highlights, and registers hitboxes.
     fn render(&self, ctx: &mut PopoverRenderCtx<'_>) -> Option<PopoverRect> {
-        let raw_t = self.open_progress().clamp(0.0, 1.0);
+        self.render_measured(ctx, None)
+    }
+
+    fn render_measured(
+        &self,
+        ctx: &mut PopoverRenderCtx<'_>,
+        measurer: Option<&mut dyn TextMeasurer>,
+    ) -> Option<PopoverRect> {
+        let raw_t = ctx.progress.clamp(0.0, 1.0);
         if raw_t <= 0.01 {
             return None;
         }
@@ -278,14 +401,30 @@ pub trait PopoverList {
         let s = ctx.scale.max(1.0);
         let ui = ctx.ui;
         let ease = 1.0 - (1.0 - raw_t).powi(3);
-        let pad = 5.0 * s;
-        let row_h = self.row_height(s, ui);
-        let font_size = self.font_size(s, ui);
+        let pad = 4.0 * s;
+        let row_h = (32.0 * s).max(26.0 * s * ui);
+        let font_size = neuzot_ui::shell::ShellMetrics::new(s, ui, ctx.theme.is_light > 0.5).label;
         let (min_w, max_w) = self.width_bounds(s);
         let anchor = self.anchor();
 
         let full_h = pad * 2.0 + (items.len() as f32) * row_h;
-        let content_w = estimate_content_width(&items, font_size, s);
+        let check_sz = (font_size * 1.05).clamp(11.5 * s, 15.0 * s);
+        let inset = 10.0 * s;
+        let right_reserve = if items.iter().any(|item| item.selected) {
+            inset + check_sz + 6.0 * s
+        } else {
+            inset
+        };
+        let content_w = if let Some(measurer) = measurer {
+            let widest = items.iter().map(|item| {
+                measurer.measure_cursor_offset(
+                    &item.label, item.label.len(), 100_000.0, row_h, font_size,
+                ).0
+            }).fold(0.0_f32, f32::max);
+            widest.ceil() + 2.0 * pad + inset + right_reserve
+        } else {
+            estimate_content_width(&items, font_size, s)
+        };
         let spec = PopoverSpec {
             anchor_x: anchor.x,
             anchor_y: anchor.y,
@@ -301,12 +440,9 @@ pub trait PopoverList {
         };
         let target_rect = compute_popover_rect(&spec, content_w, full_h);
 
-        let cur_h = (target_rect.h * (0.30 + 0.70 * ease)).max(24.0 * s);
-        let slide_y = if target_rect.placed_below {
-            (1.0 - ease) * (-6.0 * s)
-        } else {
-            (target_rect.h - cur_h) + (1.0 - ease) * (6.0 * s)
-        };
+        let cur_h = target_rect.h;
+        let direction = if target_rect.placed_below { -1.0 } else { 1.0 };
+        let slide_y = direction * (1.0 - ease) * 4.0 * s;
         let pop_x = target_rect.x;
         let pop_y = target_rect.y + slide_y;
         let pop_w = target_rect.w;
@@ -317,113 +453,55 @@ pub trait PopoverList {
         let mut frame = UiFrame::new(s, th, ctx.hovered_action).with_hover_t(ctx.anim_hover_t);
 
         // Near-opaque Liquid Glass popup surface so underlying drawer text never bleeds through.
-        let pop_bg = if is_light {
+        let pop_bg = if matches!(spec.placement, PopoverPlacement::Dropdown { .. }) {
+            let mut bg = th.bg_elevated;
+            bg[3] = ease;
+            bg
+        } else if is_light {
             theme::srgb_hex_to_linear(0xF7, 0xF8, 0xFA, 0.995 * ease)
         } else {
             theme::srgb_hex_to_linear(0x14, 0x17, 0x1E, 0.995 * ease)
         };
-        let pop_border = if is_light {
-            [0.0, 0.0, 0.0, 0.12 * ease]
-        } else {
-            [1.0, 1.0, 1.0, 0.14 * ease]
-        };
-        frame.surface(
-            pop_x,
-            pop_y,
-            pop_w,
-            cur_h,
-            12.0 * s,
-            1.0 * s,
-            pop_bg,
-            pop_border,
-            0.0,
-            0.0,
-        );
+        let mut pop_border = th.hairline_border;
+        pop_border[3] *= ease;
+        // Match the sidebar backing so text underneath cannot bleed through the tint.
+        frame.surface(pop_x + s, pop_y + s, pop_w - 2.0 * s, cur_h - 2.0 * s,
+            frame.radius_md - s, 0.0, pop_bg, [0.0; 4], 0.0, 0.0);
+        frame.surface(pop_x, pop_y, pop_w, cur_h, frame.radius_md, frame.border_w,
+            pop_bg, pop_border, 0.0, 0.0);
 
-        let interactive = self.interactive();
+        let interactive = ctx.interactive;
         if interactive {
             // Absorb clicks/hovers on card padding so elements behind the popover don't trigger.
             frame.hitbox_px(pop_x, pop_y, pop_w, cur_h, ClickAction::ModalCard);
         }
 
         let any_icon = items.iter().any(|it| it.icon.is_some());
-        let any_selected = items.iter().any(|it| it.selected);
         let any_accent_dot = !any_icon && items.iter().any(|it| it.accent);
-        let active_hint = self.active_row_hint();
-        let show_dividers = self.show_dividers();
-        let div_col = if is_light {
-            [0.0, 0.0, 0.0, 0.07 * ease]
-        } else {
-            [1.0, 1.0, 1.0, 0.08 * ease]
-        };
-        let accent_row_bg = [accent[0], accent[1], accent[2], 0.15 * ease];
+        let pointer_on_row = items.iter().any(|item| Some(item.action) == ctx.hovered_action);
+        let active_hint = self.active_row_hint().filter(|_| !pointer_on_row);
         let clip = Some([pop_y + 2.0 * s, pop_y + cur_h - 2.0 * s]);
         let icon_sz = (font_size * 1.12).clamp(12.0 * s, 16.0 * s);
-        let check_sz = (font_size * 1.05).clamp(11.5 * s, 15.0 * s);
-
-        for (idx, item) in items.iter().enumerate() {
-            let iy = pop_y + pad + (idx as f32) * row_h;
-            if iy + row_h * 0.3 > pop_y + cur_h {
-                continue;
-            }
+        // Keep a full row and its hitbox together, even on a short display.
+        let count = ((cur_h - 2.0 * pad) / row_h + 0.001).floor() as usize;
+        let focus = self.active_row_hint().or_else(|| items.iter().position(|it| it.selected));
+        let first = (focus.unwrap_or(0) + 1).saturating_sub(count);
+        for (idx, item) in items.iter().enumerate().skip(first).take(count) {
+            let iy = pop_y + pad + ((idx - first) as f32) * row_h;
             let ix = pop_x + pad;
             let iw = (pop_w - pad * 2.0).max(20.0 * s);
 
-            if show_dividers && idx > 0 && iy > pop_y + 4.0 * s && iy < pop_y + cur_h - 4.0 * s {
-                frame.surface(
-                    pop_x + 1.0 * s,
-                    iy,
-                    pop_w - 2.0 * s,
-                    1.0 * s,
-                    0.0,
-                    0.0,
-                    div_col,
-                    div_col,
-                    0.0,
-                    0.0,
+            let focused = active_hint == Some(idx);
+            if item.action != ClickAction::ModalCard {
+                frame.menu_highlight(
+                [ix, iy + s, iw, row_h - 2.0 * s],
+                    item.action, item.selected, focused, ease,
                 );
             }
-
-            let is_hint = active_hint == Some(idx);
-            let hov_f = if interactive {
-                frame.hover_factor(item.action, false)
-            } else {
-                0.0
-            };
-
-            if item.selected || is_hint || hov_f > 0.01 {
-                let row_bg = if item.selected {
-                    accent_row_bg
-                } else {
-                    let mut bg = th.bg_elevated;
-                    bg[3] = bg[3].max(if is_light { 0.72 } else { 0.58 }) * ease;
-                    bg
-                };
-                let clamped_rh = (row_h - 2.0 * s).min((pop_y + cur_h - iy - 3.0 * s).max(0.0));
-                if clamped_rh > 2.0 * s {
-                    frame.surface(
-                        ix,
-                        iy + 1.0 * s,
-                        iw,
-                        clamped_rh,
-                        7.0 * s,
-                        0.0,
-                        row_bg,
-                        [0.0; 4],
-                        if item.selected || is_hint { 0.25 } else { 0.0 },
-                        hov_f.max(if is_hint { 0.45 } else { 0.0 }),
-                    );
-                }
-            }
-
             let base_fg = if item.danger {
                 th.text_danger
-            } else if item.selected || is_hint {
-                if is_light {
-                    th.text_primary
-                } else {
-                    th.text_accent
-                }
+            } else if item.selected {
+                th.text_accent
             } else if item.muted {
                 th.text_secondary
             } else {
@@ -431,7 +509,7 @@ pub trait PopoverList {
             };
             let fg = scale_alpha(base_fg, ease);
 
-            let mut text_x = ix + 10.0 * s;
+            let mut text_x = ix + inset;
             if let Some(icon_name) = item.icon {
                 frame.lucide_icon(
                     icon_name,
@@ -467,11 +545,6 @@ pub trait PopoverList {
                 text_x += 13.0 * s;
             }
 
-            let right_reserve = if any_selected {
-                check_sz + 14.0 * s
-            } else {
-                10.0 * s
-            };
             let content_right = ix + iw - right_reserve;
             let avail_text_w = (content_right - text_x).max(24.0 * s);
 
@@ -489,7 +562,7 @@ pub trait PopoverList {
                     height: row_h,
                     font_size,
                     color: fg,
-                    bold: item.selected || is_hint,
+                    bold: false,
                     align: TextAlign::Left,
                     clip_y: clip,
                 });
@@ -516,14 +589,14 @@ pub trait PopoverList {
                     height: row_h,
                     font_size,
                     color: fg,
-                    bold: item.selected || is_hint,
+                    bold: false,
                     align: TextAlign::Left,
                     clip_y: clip,
                 });
             }
 
             if item.selected {
-                let check_x = ix + iw - check_sz - 8.0 * s;
+                let check_x = ix + iw - check_sz - inset;
                 let check_y = iy + (row_h - check_sz) * 0.5;
                 if check_y >= pop_y + 2.0 * s && check_y + check_sz <= pop_y + cur_h - 2.0 * s {
                     frame.lucide_icon(
@@ -560,6 +633,31 @@ pub trait PopoverList {
 mod tests {
     use super::*;
     use crate::theme::{Theme, ThemeMode};
+
+    #[test]
+    fn dropdown_tracks_the_trigger_and_stays_in_the_content_column() {
+        for scale in [1.0, 2.0] {
+            let mut spec = PopoverSpec {
+                anchor_x: 210.0 * scale, anchor_y: 600.0 * scale,
+                anchor_w: 120.0 * scale, anchor_h: 32.0 * scale,
+                min_w: 0.0, max_w: 440.0 * scale,
+                placement: PopoverPlacement::Dropdown { left: 130.0 * scale, right: 430.0 * scale },
+                bounds_w: 440.0 * scale, bounds_h: 680.0 * scale, scale, font_size: 13.0 * scale,
+            };
+            for width in [70.0_f32, 180.0] {
+                let r = compute_popover_rect(&spec, width * scale, 140.0 * scale);
+                assert_eq!(r.w, width.max(120.0) * scale);
+                assert_eq!(r.x + r.w * 0.5, 270.0 * scale);
+                assert_eq!(r.y + r.h, spec.anchor_y - 4.0 * scale);
+            }
+            spec.anchor_x = 130.0 * scale;
+            assert_eq!(compute_popover_rect(&spec, 180.0 * scale, 120.0).x, spec.anchor_x);
+            spec.anchor_x = 310.0 * scale;
+            let r = compute_popover_rect(&spec, 500.0 * scale, 900.0 * scale);
+            assert_eq!(r.x + r.w, 430.0 * scale);
+            assert_eq!(r.y, 8.0 * scale);
+        }
+    }
 
     #[test]
     fn auto_places_below_when_space_is_sufficient() {
@@ -669,6 +767,8 @@ mod tests {
         let mut hitboxes = Vec::new();
 
         let mut ctx = PopoverRenderCtx {
+            progress: 1.0,
+            interactive: true,
             theme: &theme,
             scale: 1.0,
             ui: 1.0,
@@ -684,7 +784,10 @@ mod tests {
 
         let rect = DummyPopover.render(&mut ctx).expect("popover should render");
         assert!(rect.placed_below);
-        assert!(!capsules.is_empty());
+        assert_eq!(rect.h, 2.0 * 32.0 + 8.0);
+        assert_eq!(capsules[1].params[..2], [10.0, 1.0]);
+        assert_eq!(capsules[2].params[0], 6.0);
+        assert_eq!(hitboxes[1].h, 32.0);
         assert_eq!(texts.len(), 2);
         // Leading Lucide "sparkles" icon + trailing Lucide "check" icon on selected item
         assert_eq!(icons.len(), 2);
