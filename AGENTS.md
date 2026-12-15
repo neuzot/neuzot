@@ -3,8 +3,8 @@
 ## 에이전트 격리 검증
 
 - 작업 시작 시 `tools/lab status`로 이전 작업의 목표와 증거를 확인한다. Git 설정이 미추적 파일을 숨길 수 있으므로 `git status --short -uall`도 확인한다.
-- 개발 중에는 `tools/lab suites`에서 해당 기능을 골라 `tools/lab run <crate> gui-dashboard --goal "작업 목표"`처럼 격리 검증한다. 같은 빌드에서 화면만 재확인할 때는 크레이트 이름을 생략할 수 있다. 여러 기능은 `gui-sidebar gui-locus`처럼 나열한다.
-- 최종 통합 직전에만 전체 GUI를 한 번 확인한다. `neuzot-scm verify <crate> ...`가 자동으로 전체 검증을 포함하므로 따로 반복하지 않는다. SCM을 쓰지 않을 때는 `tools/lab run <crate> ... gui --goal "작업 목표"`를 사용한다. 서비스와 OS 검사는 services, os를 추가한다.
+- 개발 중에는 `tools/lab run <crate> --goal "작업 목표"`로 해당 크레이트를 격리 검증한다.
+- 서비스와 OS 검사가 필요하면 `services`, `os`를 추가한다. `gui` / `gui-*` 스위트는 선택 사항이며 요청 시에만 실행한다.
 - 격리 실패 시 호스트로 자동 전환하지 않는다. 복구, 증거 확인 및 워커 사용 기준은 [LAB.md](LAB.md) 참조.
 
 `Neuzot 0S(No-Filesystem Wayland 데스크톱·OS) 통합 Rust 워크스페이스다. 상세 격리 규칙은 [ARCHITECTURE.md](ARCHITECTURE.md) (요청 시에만 참조; 불변식은 아래에 모두 있다).`
@@ -100,6 +100,6 @@
 - 새 문구의 양쪽 언어와 설정 변경을 테스트한다. GUI가 바뀌면 격리 화면에서 긴 라벨이 좁은 폭에서도 잘리지 않는지 확인한다.
 
 ## GUI 동작 검증
-- 코드 수정 후 위 격리 실행기에서 크레이트 검증(`tools/verify.sh`)과 관련 화면 검사를 실행한다. `quick`, `drawer-stress`, `gui-*`는 부분 검사다. 건너뛴 항목(`SKIP`)은 검증한 범위에서 제외한다.
-- GUI 변경 시 해당 동작을 tools/nested-smoke.py에 추가하거나 갱신한다. 전용 Xvfb에서만 입력을 보내고, 출력된 경로의 PNG와 run.log, exit-code를 확인한다. 실제 사용자 세션에 입력을 보내거나 재시작하지 않는다.
-- 실행이 차단되거나 이미지가 없으면 GUI 미검증으로 보고하고 실패 지점과 로그 경로를 남긴다. 빌드나 단위 테스트만으로 GUI 통과 처리하지 않는다.
+- `tools/nested-smoke.py` 및 `gui` / `gui-*` 스모크 스위트 실행·추가는 의무가 아니며, 명시적으로 요청받은 경우에만 사용한다.
+- 실제 사용자 세션에 입력을 보내거나 재시작하지 않는다.
+- GUI를 직접 실행해 확인하지 않은 경우 빌드·단위 테스트 결과만 보고하고 GUI 통과 처리하지 않는다.

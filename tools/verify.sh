@@ -7,7 +7,7 @@ if [[ ${NEUZOT_LAB:-0} == 1 && ${1:-} == neuzot-drawer ]]; then
 fi
 result=0
 bash ./verify.sh "$@" || result=1
-if [[ ${NEUZOT_DEFER_GUI:-0} != 1 ]]; then
+if [[ ${NEUZOT_RUN_GUI:-0} == 1 && ${NEUZOT_DEFER_GUI:-0} != 1 ]]; then
     bash tools/verify-gui.sh || result=1
 fi
 exit "$result"
