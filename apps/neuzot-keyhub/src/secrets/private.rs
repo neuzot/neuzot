@@ -84,7 +84,7 @@ fn valid_password(bytes: &[u8]) -> bool {
     (1..=MAX_KEY).contains(&bytes.len()) && !bytes.iter().any(|v| matches!(v, 0 | b'\n' | b'\r'))
 }
 
-fn check_new_password(bytes: &[u8]) -> io::Result<()> {
+pub(super) fn check_new_password(bytes: &[u8]) -> io::Result<()> {
     if std::str::from_utf8(bytes).is_ok_and(neuzot_keyhub::valid_new_passphrase) {
         Ok(())
     } else {
@@ -346,6 +346,36 @@ fn unlock(proxy: &zbus::blocking::Proxy<'_>, stdin: bool, personal: bool) -> io:
     credentials::send_value(proxy, "UnlockVault", &epoch.to_string(), &password)
 }
 
+fn change_passphrase() -> io::Result<()> {
+    let api = credentials::api_endpoint()?;
+    let revision: u64 = api
+        .call("Revision", &())
+        .map_err(|_| fail("Unlock the personal vault first"))?;
+    let proxy = credentials::personal_manager(&api)?;
+    let mut answer = dialog::Form::Change {
+        title: UiLanguage::current().pick("개인 금고 암호 변경", "Change vault passphrase"),
+    }
+    .open_checked(Some(&proxy), Some(revision), None)?;
+    let current = answer.current_secret()?;
+    let new = answer.secret()?;
+    check_new_password(&new)?;
+    let send = |value: &[u8]| -> io::Result<zbus::zvariant::OwnedFd> {
+        let (mut source, destination) = UnixStream::pair()?;
+        source.set_write_timeout(Some(Duration::from_secs(2)))?;
+        source.write_all(value)?;
+        source.shutdown(Shutdown::Write)?;
+        Ok(OwnedFd::from(destination).into())
+    };
+    proxy
+        .call(
+            "ChangePassphrase",
+            &(revision, send(&current)?, send(&new)?),
+        )
+        .map_err(|_| {
+            fail("Could not change vault passphrase. Check the current passphrase and vault status")
+        })
+}
+
 pub(super) fn system_command(args: &[String]) -> io::Result<()> {
     let proxy = credentials::system_manager()?;
     if args == ["lock"] {
@@ -371,6 +401,9 @@ pub(super) fn command(args: &[String]) -> io::Result<()> {
         };
         println!("{}", serde_json::json!({"personal": state}));
         return Ok(());
+    }
+    if args == ["change-passphrase"] && credentials::personal_configured()? {
+        return change_passphrase();
     }
     if args == ["lock"] {
         if let Status::Locked | Status::Inactive = credentials::personal_status() {

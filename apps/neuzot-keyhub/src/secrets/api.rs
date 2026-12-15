@@ -280,6 +280,27 @@ impl System {
 
 #[interface(name = "org.neuzot.KeyHub.Personal1")]
 impl Personal {
+    async fn change_passphrase(
+        &self,
+        revision: u64,
+        current: zbus::zvariant::OwnedFd,
+        new: zbus::zvariant::OwnedFd,
+        #[zbus(header)] h: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+    ) -> Result<()> {
+        let pid = caller(conn, &h, MANAGERS).await?;
+        let current = read_value(pid, current).await?;
+        let new = read_value(pid, new).await?;
+        let mut state = self.0.lock().await;
+        selected(&state)?;
+        if revision != state.generation || current.len() > MAX_KEY {
+            return Err(Error::AccessDenied);
+        }
+        state.vault.change_passphrase(&current, &new)?;
+        state.generation += 1;
+        Ok(())
+    }
+
     async fn lock_vault(
         &self,
         #[zbus(header)] h: Header<'_>,

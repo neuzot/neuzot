@@ -121,6 +121,7 @@ fn command() -> io::Result<()> {
   serve                                   Start the settings socket
   vault status | lock | unlock [--stdin]  Inspect, lock or open the personal vault
   vault create [--import-api] [--stdin]   Create without switching the system keyring
+  vault change-passphrase                 Change the unlocked personal vault passphrase
   vault backup PATH                       Copy the encrypted vault to a new absolute path
   vault restore PATH [--stdin]            Verify and restore into an unconfigured profile
   keyring lock | unlock [--stdin]         Manage only the active KeyHub system keyring

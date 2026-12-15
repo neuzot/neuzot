@@ -72,6 +72,7 @@ pub enum PromptForm {
         show_secret: bool,
     },
     Create {
+        current: Option<SecretBuf>,
         first: SecretBuf,
         confirm: SecretBuf,
         show_secret: bool,
@@ -117,7 +118,8 @@ impl PromptForm {
                 secret: SecretBuf::default(),
                 show_secret: false,
             },
-            PromptSpec::Create => Self::Create {
+            PromptSpec::Create | PromptSpec::Change => Self::Create {
+                current: matches!(spec, PromptSpec::Change).then(SecretBuf::default),
                 first: SecretBuf::default(),
                 confirm: SecretBuf::default(),
                 show_secret: false,
@@ -163,6 +165,9 @@ impl PromptForm {
 
     pub fn initial_focus(&self) -> FocusField {
         match self {
+            Self::Create {
+                current: Some(_), ..
+            } => FocusField::Secret,
             Self::Password { .. }
             | Self::Create { .. }
             | Self::Api { .. }
@@ -220,7 +225,15 @@ impl PromptForm {
             | Self::Add { secret, .. }
             | Self::Edit { secret, .. }
             | Self::EditPassword { secret, .. } => secret.zeroize_now(),
-            Self::Create { first, confirm, .. } => {
+            Self::Create {
+                current,
+                first,
+                confirm,
+                ..
+            } => {
+                if let Some(current) = current {
+                    current.zeroize_now();
+                }
                 first.zeroize_now();
                 confirm.zeroize_now();
             }
@@ -247,9 +260,24 @@ impl PromptForm {
                     keep_days,
                 })
             }
-            Self::Create { first, confirm, .. } => {
+            Self::Create {
+                current,
+                first,
+                confirm,
+                ..
+            } => {
+                if let Some(current) = current {
+                    validate_personal_secret(current.as_str())?;
+                }
                 validate_create_passphrase(first.as_str(), confirm.as_str())?;
-                Ok(Response::Value(first.clone_zeroizing()))
+                let value = first.clone_zeroizing();
+                Ok(match current {
+                    Some(current) => Response::Change {
+                        current: current.clone_zeroizing(),
+                        value,
+                    },
+                    None => Response::Value(value),
+                })
             }
             Self::Api { secret, .. } => {
                 validate_api_key(secret.as_str())?;
@@ -301,6 +329,13 @@ impl PromptForm {
                 | ValidationError::KeepDaysInvalidFormat
                 | ValidationError::KeepDaysOutOfRange,
             ) => FocusField::KeepDays,
+            (
+                Self::Create {
+                    current: Some(current),
+                    ..
+                },
+                _,
+            ) if validate_personal_secret(current.as_str()).is_err() => FocusField::Secret,
             (Self::Create { .. }, ValidationError::SecretMismatch) => FocusField::SecondaryInput,
             (Self::Create { .. }, _) => FocusField::PrimaryInput,
             (Self::Confirm { .. }, _) => FocusField::Cancel,
@@ -312,6 +347,9 @@ impl PromptForm {
     pub fn initial_window_size(&self) -> [f32; 2] {
         match self {
             Self::Password { .. } | Self::Api { .. } => [460.0, 260.0],
+            Self::Create {
+                current: Some(_), ..
+            } => [480.0, 480.0],
             Self::Create { .. } => [460.0, 364.0],
             Self::Edit { .. } => [460.0, 384.0],
             Self::EditPassword { .. } => [480.0, 484.0],

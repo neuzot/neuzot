@@ -144,10 +144,35 @@ fn draw_fields(
             );
         }
         PromptForm::Create {
+            current,
             first,
             confirm,
             show_secret,
         } => {
+            if let Some(current) = current {
+                ui.label(
+                    RichText::new(lang.pick(
+                        "기존 백업은 백업 당시 암호로 열어야 합니다.",
+                        "Existing backups still require their original passphrase.",
+                    ))
+                    .size(12.0)
+                    .color(palette.text_muted()),
+                );
+                let label = lang.pick("현재 암호", "Current passphrase");
+                let field = draw_secret_field(
+                    ui,
+                    FocusField::Secret,
+                    label,
+                    label,
+                    current,
+                    palette,
+                    lang,
+                    &mut changed,
+                );
+                if field.lost_focus() && state.enter_pressed_fresh {
+                    next_focus = Some(FocusField::PrimaryInput);
+                }
+            }
             ui.label(
                 RichText::new(lang.pick(
                     "한글과 공백 없이 새 암호를 두 번 입력하세요.",
@@ -817,6 +842,9 @@ fn draw_footer_actions(
             _ => {
                 let submit_label = match &state.form {
                     PromptForm::Password { .. } => lang.pick("잠금 해제", "Unlock"),
+                    PromptForm::Create {
+                        current: Some(_), ..
+                    } => lang.pick("암호 변경", "Change passphrase"),
                     PromptForm::Create { .. } => lang.pick("생성", "Create"),
                     PromptForm::Api { .. }
                     | PromptForm::Add { .. }

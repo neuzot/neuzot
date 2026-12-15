@@ -1,6 +1,6 @@
 use unicode_script::{Script, UnicodeScript};
 
-/// Only new personal vaults use this policy. Existing vaults and backups
+/// Apply this policy when setting a new passphrase. Existing vaults and backups
 /// must remain accessible with their original passphrases.
 pub fn valid_new_passphrase(value: &str) -> bool {
     !value.is_empty()

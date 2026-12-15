@@ -17,6 +17,7 @@ pub const MAX_SITE_CHARS: usize = 512;
 pub enum Op {
     Password,
     Create,
+    Change,
     Api,
     Add,
     Edit,
@@ -98,6 +99,7 @@ impl TargetSummary {
 pub enum PromptSpec {
     Password,
     Create,
+    Change,
     Api,
     Add {
         kind: Option<ItemKind>,
@@ -131,6 +133,7 @@ impl Request {
         match &self.spec {
             PromptSpec::Password => Op::Password,
             PromptSpec::Create => Op::Create,
+            PromptSpec::Change => Op::Change,
             PromptSpec::Api => Op::Api,
             PromptSpec::Add { .. } => Op::Add,
             PromptSpec::Edit { .. } | PromptSpec::EditPassword { .. } => Op::Edit,
@@ -148,6 +151,10 @@ impl fmt::Debug for Request {
 
 pub enum Response {
     Value(Zeroizing<String>),
+    Change {
+        current: Zeroizing<String>,
+        value: Zeroizing<String>,
+    },
     EditPassword {
         value: Zeroizing<String>,
         keep_days: u16,
@@ -166,6 +173,7 @@ impl fmt::Debug for Response {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Value(_) => f.write_str("Response::Value([redacted])"),
+            Self::Change { .. } => f.write_str("Response::Change([redacted])"),
             Self::EditPassword { keep_days, .. } => f
                 .debug_struct("Response::EditPassword")
                 .field("keep_days", keep_days)
@@ -181,6 +189,11 @@ impl Response {
     pub fn serialize_line(&self) -> Result<Zeroizing<Vec<u8>>, ()> {
         #[derive(Serialize)]
         struct ValueOut<'a> {
+            value: &'a str,
+        }
+        #[derive(Serialize)]
+        struct ChangeOut<'a> {
+            current: &'a str,
             value: &'a str,
         }
         #[derive(Serialize)]
@@ -204,6 +217,9 @@ impl Response {
 
         let mut buf = Zeroizing::new(match self {
             Self::Value(value) => serde_json::to_vec(&ValueOut { value }).map_err(|_| ())?,
+            Self::Change { current, value } => {
+                serde_json::to_vec(&ChangeOut { current, value }).map_err(|_| ())?
+            }
             Self::EditPassword { value, keep_days } => serde_json::to_vec(&EditPasswordOut {
                 value,
                 keep_days: *keep_days,
@@ -601,6 +617,7 @@ pub fn parse_request(raw: &[u8]) -> Result<Request, ProtocolError> {
     let spec = match parsed.op {
         Op::Password => PromptSpec::Password,
         Op::Create => PromptSpec::Create,
+        Op::Change => PromptSpec::Change,
         Op::Api => PromptSpec::Api,
         Op::Add => PromptSpec::Add {
             kind: parsed.kind,

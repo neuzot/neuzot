@@ -810,6 +810,48 @@ fn korean_ime_tab_shift_tab_and_long_paste_without_truncation() {
 }
 
 #[test]
+fn change_passphrase_keeps_legacy_input_separate_from_new_policy() {
+    let request = r#"{"op":"change","title":"Change vault passphrase"}"#;
+    for lang in [UiLanguage::Ko, UiLanguage::En] {
+        let mut prompt = Harness::new(request, lang, false);
+        prompt.step(vec![]);
+        assert_eq!(prompt.focused_id(), Some(FocusField::Secret.egui_id()));
+        assert!(!prompt.state.submit());
+        let PromptForm::Create {
+            current: Some(old),
+            first,
+            confirm,
+            ..
+        } = &mut prompt.state.form
+        else {
+            panic!()
+        };
+        old.as_mut_string().push_str("기존 암호");
+        first.as_mut_string().push_str("new");
+        confirm.as_mut_string().push_str("no");
+        assert!(!prompt.state.submit());
+        assert_eq!(prompt.state.error, Some(ValidationError::SecretMismatch));
+        let PromptForm::Create { confirm, .. } = &mut prompt.state.form else {
+            panic!()
+        };
+        *confirm.as_mut_string() = "new".into();
+        assert!(prompt.state.submit());
+        let Some(Outcome::Submitted(response)) = &prompt.state.outcome else {
+            panic!()
+        };
+        assert_eq!(
+            &**response.serialize_line().unwrap(),
+            "{\"current\":\"기존 암호\",\"value\":\"new\"}\n".as_bytes()
+        );
+        assert_eq!(format!("{response:?}"), "Response::Change([redacted])");
+        let mut cancelled = Harness::new(request, lang, false);
+        cancelled.step(vec![]);
+        cancelled.step(vec![key_event(Key::Escape, true, false, Modifiers::NONE)]);
+        assert!(matches!(cancelled.state.outcome, Some(Outcome::Cancelled)));
+    }
+}
+
+#[test]
 fn password_edit_actions_fit_at_default_and_minimum_sizes() {
     let request = serde_json::json!({
         "op": "edit", "title": "Edit password", "kind": "password",
@@ -817,31 +859,40 @@ fn password_edit_actions_fit_at_default_and_minimum_sizes() {
     })
     .to_string();
     for lang in [UiLanguage::Ko, UiLanguage::En] {
-        let mut prompt = Harness::new(&request, lang, false);
-        for [w, h] in [prompt.state.form.initial_window_size(), [380.0, 220.0]] {
-            let raw = RawInput {
-                focused: true,
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(w, h),
-                )),
-                ..Default::default()
-            };
-            let out = prompt.step_with_raw(raw);
-            let tree = out.platform_output.accesskit_update.unwrap();
-            for label in [lang.pick("저장", "Save"), lang.pick("취소", "Cancel")] {
-                let (_, button) = tree
-                    .nodes
-                    .iter()
-                    .find(|(_, node)| {
-                        node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
-                    })
-                    .unwrap();
-                let bounds = button.bounds().unwrap();
-                assert!(
-                    bounds.y0 >= 0. && bounds.y1 <= f64::from(h) && bounds.x1 <= f64::from(w),
-                    "{label}: {bounds:?} in {w}x{h}"
-                );
+        for (json, save) in [
+            (request.as_str(), lang.pick("저장", "Save")),
+            (
+                r#"{"op":"change","title":"Change vault passphrase"}"#,
+                lang.pick("암호 변경", "Change passphrase"),
+            ),
+        ] {
+            let mut prompt = Harness::new(json, lang, false);
+            for [w, h] in [prompt.state.form.initial_window_size(), [380.0, 220.0]] {
+                let raw = RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(w, h),
+                    )),
+                    ..Default::default()
+                };
+                let out = prompt.step_with_raw(raw);
+                let tree = out.platform_output.accesskit_update.unwrap();
+                for label in [save, lang.pick("취소", "Cancel")] {
+                    let (_, button) = tree
+                        .nodes
+                        .iter()
+                        .find(|(_, node)| {
+                            node.role() == egui::accesskit::Role::Button
+                                && node.label() == Some(label)
+                        })
+                        .unwrap();
+                    let bounds = button.bounds().unwrap();
+                    assert!(
+                        bounds.y0 >= 0. && bounds.y1 <= f64::from(h) && bounds.x1 <= f64::from(w),
+                        "{label}: {bounds:?} in {w}x{h}"
+                    );
+                }
             }
         }
     }

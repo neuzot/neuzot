@@ -436,6 +436,27 @@ fn private_bus() {
     );
     run_consumer("private");
     let private = inspect("org.neuzot.KeyHub.Personal");
+    assert!(private.contains("ChangePassphrase") && !system.contains("ChangePassphrase"));
+    // Stand in for the sibling GUI on the isolated bus. The manager and
+    // service use their real anonymous sockets and authenticated D-Bus calls.
+    let mut helper = fs::File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o700)
+        .open("neuzot-keyhub-prompt")
+        .unwrap();
+    helper
+        .write_all(
+            br#"#!/bin/sh
+IFS= read -r request || exit 1
+case "$request" in *'"op":"change"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"current":"fixture-vault-passphrase","value":"new-fixture"}' >&0
+"#,
+        )
+        .unwrap();
+    drop(helper);
+    client(manager, &["vault", "change-passphrase"], b"");
+    run_consumer("private");
     assert!(private.contains("StorePersonal") && private.contains("ListPersonal"));
     assert!(!private.contains("CreateVault") && !private.contains("org.neuzot.KeyHub.System1"));
     fs::write("neuzot-keyhub-switching", b"").unwrap();
@@ -455,7 +476,7 @@ fn private_bus() {
         thread::sleep(Duration::from_millis(20));
     }
     run_consumer("private-locked");
-    client(manager, &["vault", "unlock", "--stdin"], password);
+    client(manager, &["vault", "unlock", "--stdin"], b"new-fixture");
     run_consumer("private");
     let personal = "data/neuzot/keyhub-personal/vault";
     fs::rename(personal, "missing").unwrap();

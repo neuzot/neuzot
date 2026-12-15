@@ -140,6 +140,9 @@ pub(super) fn draw(
             lang.pick("키링 확인 중…", "Checking keyring…")
         }
         Some(Action::Refresh) => lang.pick("설치 상태 확인 중…", "Checking installation…"),
+        Some(Action::ChangePassphrase) => {
+            lang.pick("암호 변경 대기 중…", "Waiting for passphrase change…")
+        }
         Some(Action::Login(_)) => lang.pick("로그인 창 여는 중…", "Opening login window…"),
         Some(Action::AddKey(_) | Action::ReplaceKey(_)) => {
             lang.pick("API 키 입력 대기 중…", "Waiting for API key…")
@@ -162,6 +165,9 @@ pub(super) fn draw(
         }
         Some(_) => lang.pick("기본값 변경 중…", "Updating defaults…"),
         None => match hub.notice.as_ref() {
+            Some(Ok(Action::ChangePassphrase)) => {
+                lang.pick("금고 암호를 변경했습니다", "Vault passphrase changed")
+            }
             Some(Ok(Action::AddKey(_) | Action::ReplaceKey(_))) => {
                 lang.pick("API 키를 저장했습니다", "API key saved")
             }
@@ -370,7 +376,15 @@ pub(super) fn draw(
             return;
         };
         let width = (w - gap) * 0.5;
-        let start = top + bh + gap;
+        let change_y = top + bh + gap;
+        key_button(
+            f,
+            [x, change_y, w, bh],
+            fs.min(w / 15.),
+            Action::ChangePassphrase,
+            lang,
+        );
+        let start = change_y + bh + gap;
         let bottom = y + h;
         let now = keyhub::now();
         let total: f32 = items

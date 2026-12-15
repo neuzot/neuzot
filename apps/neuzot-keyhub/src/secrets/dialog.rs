@@ -17,6 +17,9 @@ pub(super) enum Form<'a> {
     Create {
         title: &'a str,
     },
+    Change {
+        title: &'a str,
+    },
     Api {
         title: &'a str,
     },
@@ -53,18 +56,28 @@ pub(super) struct Reply {
     pub site: Option<String>,
     pub keep_days: Option<u16>,
     value: Option<String>,
+    current: Option<String>,
     confirmed: Option<bool>,
 }
 
 impl Drop for Reply {
     fn drop(&mut self) {
         self.value.zeroize();
+        self.current.zeroize();
     }
 }
 
 impl Reply {
     pub(super) fn secret(&mut self) -> io::Result<Bytes> {
-        let value = Zeroizing::new(self.value.take().ok_or_else(crypto::invalid)?.into_bytes());
+        Self::take_secret(&mut self.value)
+    }
+
+    pub(super) fn current_secret(&mut self) -> io::Result<Bytes> {
+        Self::take_secret(&mut self.current)
+    }
+
+    fn take_secret(field: &mut Option<String>) -> io::Result<Bytes> {
+        let value = Zeroizing::new(field.take().ok_or_else(crypto::invalid)?.into_bytes());
         if value.is_empty()
             || value.len() > 4096
             || value.iter().any(|v| matches!(v, 0 | b'\r' | b'\n'))
@@ -85,6 +98,7 @@ impl Form<'_> {
         let has_value = !matches!(self, Self::Confirm { .. } | Self::Reveal { .. });
         let adding = matches!(self, Self::Add { .. });
         if reply.value.is_some() != has_value
+            || reply.current.is_some() != matches!(self, Self::Change { .. })
             || reply.name.is_some() != adding
             || reply.account.is_some() != adding
             || reply.site.is_some() != adding
@@ -226,7 +240,7 @@ impl Form<'_> {
             };
             let sensitive = matches!(
                 self,
-                Self::Password { .. } | Self::Confirm { .. } | Self::Reveal { .. }
+                Self::Password { .. } | Self::Change { .. } | Self::Confirm { .. } | Self::Reveal { .. }
             );
             tokio::select! {
                 biased;
@@ -248,6 +262,13 @@ mod tests {
     use super::*;
     #[test]
     fn success_requires_a_complete_response_for_the_requested_form() {
+        let change = Form::Change { title: "Change" };
+        let pair = b"{\"current\":\"old fixture\",\"value\":\"new\"}\n";
+        assert!(Form::Create { title: "Create" }.decode(pair).is_err());
+        assert!(change.decode(b"{\"value\":\"new\"}\n").is_err());
+        let mut reply = change.decode(pair).unwrap();
+        assert_eq!(&**reply.current_secret().unwrap(), b"old fixture");
+        assert_eq!(&**reply.secret().unwrap(), b"new");
         let confirm = Form::Confirm { title: "Delete" };
         for bytes in [
             b"".as_slice(),

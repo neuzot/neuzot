@@ -502,12 +502,19 @@ impl<D: Records> Encrypted<D> {
 
     fn write(&self, data: &D, create: bool) -> io::Result<[u8; 32]> {
         let key = self.key.as_ref().ok_or(io::ErrorKind::PermissionDenied)?;
+        let digest = self.publish(data, create, &self.salt, key)?;
+        // If directory sync fails the digest guard blocks stale writes.
+        File::open(&self.dir)?.sync_all()?;
+        Ok(digest)
+    }
+
+    fn publish(&self, data: &D, create: bool, salt: &[u8; 16], key: &Key) -> io::Result<[u8; 32]> {
         let serialized = Zeroizing::new(serde_json::to_vec(data).map_err(|_| invalid())?);
         if serialized.len() > MAX_FILE - 128 {
             return Err(invalid());
         }
         let blob = crypto::seal(key, D::HEADER, &serialized)?;
-        let encrypted = [D::HEADER, &self.salt, &blob].concat();
+        let encrypted = [D::HEADER, salt, &blob].concat();
         let mut temp = tempfile::NamedTempFile::new_in(&self.dir)?;
         temp.write_all(&encrypted)?;
         temp.as_file().sync_all()?;
@@ -520,9 +527,6 @@ impl<D: Records> Encrypted<D> {
             }
             temp.persist(path).map_err(|e| e.error)?;
         }
-        // A failure here is an indeterminate commit. The digest guard then
-        // prevents a later stale write until the service is restarted.
-        File::open(&self.dir)?.sync_all()?;
         Ok(sha256(&encrypted))
     }
 }
@@ -555,6 +559,39 @@ impl Vault {
 }
 
 impl PersonalVault {
+    pub(super) fn change_passphrase(&mut self, current: &[u8], new: &[u8]) -> io::Result<()> {
+        super::private::check_new_password(new)?;
+        self.reauthenticate(current)?;
+        let old = self.key.as_ref().ok_or(invalid())?;
+        let salt = crypto::random()?;
+        let key = crypto::derive(new, &salt)?;
+        let reseal = |context: &[u8], sealed: &mut Vec<u8>| -> io::Result<()> {
+            let value = crypto::open(old, context, sealed)?;
+            *sealed = crypto::seal(&key, context, &value)?;
+            Ok(())
+        };
+        let mut next = self.data.clone();
+        for (provider, sealed) in &mut next.api_keys {
+            reseal(format!("api-key:{provider}").as_bytes(), sealed)?;
+        }
+        for (&id, item) in &mut next.items {
+            let context = id.to_be_bytes();
+            reseal(&context, &mut item.sealed)?;
+            for version in item.previous.values_mut() {
+                reseal(&context, &mut version.sealed)?;
+            }
+        }
+        next.check()?;
+        let dir = File::open(&self.dir)?;
+        let digest = self.publish(&next, false, &salt, &key)?;
+        // The rename committed. Keep the live key in sync even if fsync fails.
+        self.digest = digest;
+        self.salt = salt;
+        self.key = Some(key);
+        self.data = next;
+        dir.sync_all()
+    }
+
     pub(super) fn personal_value(
         &self,
         id: u64,

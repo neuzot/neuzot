@@ -30,6 +30,7 @@ pub enum Action {
     ImportKeys,
     UnlockVault,
     LockVault,
+    ChangePassphrase,
     UnlockSystem,
     LockSystem,
     Accounts(Browser),
@@ -58,6 +59,7 @@ impl Action {
             ),
             Self::UnlockVault | Self::UnlockSystem => lang.pick("잠금 해제", "Unlock"),
             Self::LockVault | Self::LockSystem => lang.pick("잠그기", "Lock"),
+            Self::ChangePassphrase => lang.pick("금고 암호 변경", "Change vault passphrase"),
             Self::AddPassword => lang.pick("비밀번호 추가", "Add password"),
             Self::AddToken => lang.pick("토큰 추가", "Add token"),
             Self::EditItem(_) => lang.pick("변경", "Update"),
@@ -254,7 +256,7 @@ impl Hub {
                 Action::Accounts(browser) | Action::SiteData(browser) => {
                     self.section == Section::Browsers && self.browsers.contains(&browser)
                 }
-                Action::AddPassword | Action::AddToken => {
+                Action::AddPassword | Action::AddToken | Action::ChangePassphrase => {
                     self.section == Section::Personal && self.stores.personal_items().is_some()
                 }
                 _ => {
@@ -404,6 +406,7 @@ pub fn execute(action: Action, id: &str, section: Section) -> Reply {
         Action::ImportKeys => manage(&["vault", "create", "--import-api"]),
         Action::UnlockVault => manage(&["vault", "unlock"]),
         Action::LockVault => manage(&["vault", "lock"]),
+        Action::ChangePassphrase => manage(&["vault", "change-passphrase"]),
         Action::UnlockSystem => manage(&["keyring", "unlock"]),
         Action::LockSystem => manage(&["keyring", "lock"]),
     };
@@ -452,6 +455,7 @@ mod tests {
         hub.stores.personal = Status::Locked;
         assert_eq!(hub.stores.ai(), &Status::Locked);
         assert!(hub.available(Action::UnlockVault));
+        assert!(!hub.available(Action::ChangePassphrase));
         assert!(!hub.available(Action::LockSystem));
         hub.stores.personal = Status::Ready(vec![]);
         hub.stores.details = Details::Personal(vec![credentials::PersonalSummary {
@@ -477,6 +481,8 @@ mod tests {
             ],
         }]);
         assert!(!hub.available(Action::ViewPrevious(5, 6)));
+        assert!(hub.available(Action::ChangePassphrase));
+        assert!(Action::ChangePassphrase.opens_window());
         assert_eq!(
             hub.start(Action::ViewPrevious(5, 7)).as_deref(),
             Some("5:8")

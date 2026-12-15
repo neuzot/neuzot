@@ -306,6 +306,75 @@ pub(super) fn command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_passphrase_reseals_all_records_and_preserves_history() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("personal");
+        let file = path.join("vault");
+        let old = "기존 암호 fixture".as_bytes();
+        let new = b"tiny";
+        let mut vault = vault::PersonalVault::create(path.clone(), old, |db, key| {
+            db.api_keys.insert(
+                "codex".into(),
+                crypto::seal(key, b"api-key:codex", b"api-fixture")?,
+            );
+            for kind in ["password", "token"] {
+                let entry = Entry {
+                    id: 0,
+                    revision: 0,
+                    kind: kind.into(),
+                    name: kind.into(),
+                    account: String::new(),
+                    site: String::new(),
+                };
+                change(
+                    db,
+                    key,
+                    entry,
+                    Some(Zeroizing::new(kind.as_bytes().to_vec())),
+                )?;
+            }
+            let entry = db.items[&1].entry.clone();
+            change_at(
+                db,
+                key,
+                entry,
+                Some(Zeroizing::new(b"updated".to_vec())),
+                7,
+                100,
+            )
+        })
+        .unwrap();
+        let before = std::fs::read(&file).unwrap();
+        assert!(vault.change_passphrase(b"wrong", new).is_err());
+        assert!(vault.change_passphrase(old, b"bad value").is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        std::fs::write(&file, b"another writer").unwrap();
+        assert!(vault.change_passphrase(old, new).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"another writer");
+        std::fs::write(&file, &before).unwrap();
+        vault.reauthenticate(old).unwrap();
+        vault.lock();
+        assert!(vault.change_passphrase(old, new).is_err());
+        vault.unlock(old).unwrap();
+        vault.change_passphrase(old, new).unwrap();
+        assert!(vault.reauthenticate(old).is_err());
+        vault.reauthenticate(new).unwrap();
+        assert_eq!(&**vault.personal_value(1, None, 200).unwrap(), b"updated");
+        drop(vault);
+        assert!(vault::PersonalVault::load(path.clone(), old).is_err());
+        let vault = vault::PersonalVault::load(path, new).unwrap();
+        assert_eq!(&**vault.api_key("codex").unwrap().unwrap(), b"api-fixture");
+        assert_eq!(&**vault.personal_value(1, None, 200).unwrap(), b"updated");
+        assert_eq!(&**vault.personal_value(2, None, 200).unwrap(), b"token");
+        assert_eq!(
+            &**vault.personal_value(1, Some(1), 200).unwrap(),
+            b"password"
+        );
+        assert_eq!(vault.next_expiry(), Some(100 + 7 * 86400));
+    }
+
     #[test]
     fn password_revisions_expire_independently_and_do_not_survive_explicit_erasure() {
         let root = tempfile::tempdir().unwrap();
