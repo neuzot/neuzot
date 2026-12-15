@@ -14,6 +14,9 @@ use glyphon::Color;
 use neuzot_file_system::Kind;
 use neuzot_ui::shell::ShellMetrics;
 
+mod preview;
+pub(crate) use preview::TextLayout;
+
 // Keep the end of a path and the extension of a long filename visible. These
 // abbreviations are only for display. Actions always use the original path.
 fn fit_item(label: &str, width: f32, fs: f32) -> String {
@@ -111,7 +114,12 @@ fn icon(
     action: Action,
     glyph: &'static str,
 ) {
-    let active = action == Action::ToggleHidden && f.show_hidden;
+    let active = match action {
+        Action::ToggleHidden => f.show_hidden,
+        Action::TogglePreview => f.preview.enabled,
+        Action::TogglePlayback => f.preview.playing,
+        _ => false,
+    };
     if active {
         let [x, y, w, h] = rect;
         frame.surface(
@@ -202,7 +210,7 @@ fn toolbar(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, lang: 
         for (index, (act, glyph)) in [
             (NewFile, "file-plus"),
             (NewFolder, "folder-plus"),
-            (ToggleHidden, "eye"),
+            (ToggleHidden, "eye-off"),
         ]
         .into_iter()
         .enumerate()
@@ -249,7 +257,8 @@ fn toolbar(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, lang: 
     );
     let cw = (count.len() as f32 * 0.7 + 1.) * m.caption;
     let title = f.location_name(lang);
-    let remaining = right - cw - start;
+    let count_x = right - h - m.tight - cw;
+    let remaining = count_x - start;
     text(
         frame,
         [start, top, remaining, h],
@@ -260,12 +269,13 @@ fn toolbar(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, lang: 
     );
     text(
         frame,
-        [right - cw, top, cw, h],
+        [count_x, top, cw, h],
         &count,
         m.caption,
         th.text_secondary,
         false,
     );
+    icon(frame, f, m, [right - h, top, h, h], TogglePreview, "eye");
 }
 
 fn field(
@@ -409,15 +419,12 @@ fn list(
     frame: &mut UiFrame<'_>,
     f: &mut FilesState,
     ctx: &TabDrawCtx<'_>,
-    top: f32,
-    bottom: f32,
+    [x, top, w, height]: [f32; 4],
     lang: UiLanguage,
 ) {
     let m = ctx.metrics;
-    let (x, w) = (ctx.body_x, ctx.avail_w);
     let th = frame.theme;
-    let height = bottom - top;
-    if height < m.button {
+    if height < m.field {
         return;
     }
     let row_h = m.field;
@@ -425,6 +432,21 @@ fn list(
     page.set_capacity((height / row_h).floor() as usize);
     let max = page.filtered.len().saturating_sub(page.capacity);
     let width = if max > 0 { w - 15. * ctx.s } else { w };
+    // A split list is narrower than the column used to derive ShellMetrics.
+    // Keep the whole row clickable and give the filename the space formerly
+    // occupied by padding around the two icons.
+    let split = w < ctx.avail_w;
+    let leading = if split {
+        m.icon + m.gap + m.tight
+    } else {
+        row_h
+    };
+    let trailing = if split { m.button } else { row_h };
+    let name_size = if split && width < 16. * m.body {
+        m.label
+    } else {
+        m.body
+    };
     if page.filtered.is_empty() {
         if let Some(error) = page.load_error
             && f.busy.is_none()
@@ -522,7 +544,7 @@ fn list(
             Row::Space(s) => ("layers", true, s.intent.clone()),
             Row::Object(o) => ("file", false, o.mime_type.clone()),
         };
-        let [ix, iy, size] = m.icon_bounds([x, y, row_h, row_h]);
+        let [ix, iy, size] = m.icon_bounds([x, y, leading, row_h]);
         frame.lucide_icon(
             glyph,
             if folder {
@@ -539,12 +561,12 @@ fn list(
         } else {
             0.
         };
-        let title_w = width - 2. * row_h - info;
+        let title_w = width - leading - trailing - info;
         text(
             frame,
-            [x + row_h, y, title_w, row_h],
+            [x + leading, y, title_w, row_h],
             &row.name(),
-            m.body,
+            name_size,
             if selected {
                 th.text_accent
             } else {
@@ -555,7 +577,7 @@ fn list(
         if info > 0. {
             text(
                 frame,
-                [x + row_h + title_w, y, info, row_h],
+                [x + leading + title_w, y, info, row_h],
                 &detail,
                 m.caption,
                 th.text_secondary,
@@ -563,11 +585,11 @@ fn list(
             );
         }
         if f.busy.is_none() {
-            frame.hitbox_px(x, y, width - row_h, row_h, select);
+            frame.hitbox_px(x, y, width - trailing, row_h, select);
             if row.can_open() {
                 frame.ghost_icon_button(
                     &m,
-                    [x + width - row_h, y, row_h, row_h],
+                    [x + width - trailing, y, trailing, row_h],
                     if folder {
                         "chevron-right"
                     } else {
@@ -614,7 +636,11 @@ fn footer(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, lang: U
         )
     } else if let Some(act) = hover {
         (
-            format!("{}   {}", act.label(lang), f.shortcut(act)),
+            format!(
+                "{}   {}",
+                f.action_name(act, lang).unwrap_or_default(),
+                f.shortcut(act)
+            ),
             th.text_secondary,
         )
     } else if let Some(row) = f.page.current() {
@@ -788,6 +814,8 @@ pub(crate) fn draw_files_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>)
     let mut frame = UiFrame::new(ctx.s, &domain.theme.theme, drawer.hovered_action)
         .with_hover_t(drawer.anim_hover_t);
     drawer.active_input_box = None;
+    f.preview.bounds = [0.; 4];
+    f.preview.viewport = [0.; 4];
     let m = ctx.metrics;
     if let Some(action) = f.editing {
         edit(&mut frame, drawer, f, ctx, lang, action);
@@ -796,14 +824,17 @@ pub(crate) fn draw_files_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>)
         toolbar(&mut frame, f, ctx, lang);
         let y = ctx.body_y + 2. * (m.button + m.gap);
         field(&mut frame, drawer, f, ctx, y, lang);
-        list(
-            &mut frame,
-            f,
-            ctx,
-            y + m.field + m.gap,
-            ctx.body_y + ctx.body_h - 2. * m.button - m.tight,
-            lang,
-        );
+        let top = y + m.field + m.gap;
+        let bottom = ctx.body_y + ctx.body_h - 2. * m.button - m.tight;
+        let area = [ctx.body_x, top, ctx.avail_w, bottom - top];
+        if f.preview.enabled
+            && let Some(split) = preview::split(area, m, ctx.s)
+        {
+            list(&mut frame, f, ctx, split.list, lang);
+            preview::draw(&mut frame, f, ctx, lang, split);
+        } else {
+            list(&mut frame, f, ctx, area, lang);
+        }
         footer(&mut frame, f, ctx, lang);
     }
     ctx.capsules.append(&mut frame.capsules);

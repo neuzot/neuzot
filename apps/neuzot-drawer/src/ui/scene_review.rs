@@ -779,3 +779,72 @@ fn file_controls_fit_both_languages_and_keep_their_accessible_names() {
         }
     }
 }
+
+#[test]
+fn file_preview_keeps_list_focus_and_exposes_only_the_current_document() {
+    use crate::config::UiLanguage::{En, Ko};
+    use crate::services::file_preview::{Content, Event, Reply, Request, TextKind};
+    use crate::state::{drawer::DrawerSide, files::{Action, Row}};
+    use neuzot_file_system::Directory;
+    use neuzot_ui::accessibility::{Frame, Rect, Role};
+
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Files;
+    d.drawer.anim_tab_pos = TabId::Files.index() as f32;
+    d.drawer.sidebar_open = true;
+    d.drawer.drawer_focused = true;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (directory, rows) = Directory::read(root).unwrap();
+    d.files.page.install(Some(directory), rows.into_iter().map(Row::Local).collect(), None);
+    d.files.page.input.insert_text("Cargo.toml");
+    d.files_action(Action::TogglePreview, &mut vec![]);
+    let Some(Request::Load { serial, .. }) = d.files.sync_preview(true, "") else {
+        panic!("Preview was not requested");
+    };
+    let contents = "Private content\n".repeat(100);
+    d.files.preview.receive(Reply {
+        serial,
+        event: Event::Loaded(Ok(Content::Text {
+            text: contents.clone(), kind: TextKind::Plain, truncated: false,
+        })),
+    });
+    for (width, height, side) in [(360, 800, DrawerSide::Right), (1400, 2160, DrawerSide::Left)] {
+        d.drawer.width = width;
+        d.drawer.height = height;
+        d.drawer.side = side;
+        d.drawer.font_size = 32.;
+        for scale in [1, 2] {
+            d.drawer.scale = scale;
+            for lang in [Ko, En, Ko] {
+                d.theme.ui_config.language = lang;
+                let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                let mut frame = Frame::window("Files", Rect::ZERO);
+                crate::accessibility::build(&d, &scene, &mut frame);
+                let status = frame.node(frame.id("files.preview").unwrap());
+                assert_eq!(status.role(), Role::Status);
+                assert_eq!(status.label(), Some(lang.pick("텍스트 · Cargo.toml", "Text · Cargo.toml")));
+                assert!(scene.desired_ime_rect.is_some());
+                let row = scene.hitboxes.iter()
+                    .find(|h| matches!(h.action, ClickAction::Files(Action::Select(_)))).unwrap();
+                let [x, y, w, h] = d.files.preview.bounds;
+                assert!(w > 0. && h > 0. && x + w <= width as f32 && y + h <= height as f32);
+                if width == 360 {
+                    assert!(y >= row.y + row.h);
+                } else {
+                    assert!(x >= row.x + row.w);
+                }
+                let text = scene.texts.iter().find(|t| t.text == contents).unwrap();
+                let [min, max] = text.clip_y.unwrap();
+                assert!(min >= y * scale as f32 && max <= (y + h) * scale as f32 + 0.1);
+                assert!(d.files.preview.max_scroll > 0);
+            }
+        }
+    }
+    let Some(ClickAction::Files(action)) = d.tab_escape_action() else { panic!() };
+    d.files_action(action, &mut vec![]);
+    assert_eq!(d.files.sync_preview(true, ""), Some(Request::Cancel));
+    let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+    assert!(scene.texts.iter().all(|t| t.text != contents));
+    assert_eq!(d.files.page.current().unwrap().name(), "Cargo.toml");
+    assert_eq!(d.files.page.input.text, "Cargo.toml");
+}

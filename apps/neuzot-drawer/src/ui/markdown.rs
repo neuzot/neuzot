@@ -1031,7 +1031,7 @@ pub(crate) fn render_markdown_blocks(
     texts: &mut Vec<TextItem>,
     hitboxes: &mut Vec<HitBox>,
     output_text_boxes: &mut Vec<OutputTextBox>,
-) {
+) -> f32 {
     let block_gap = 6.0 * s;
     let mut y = body_top;
     let fade_plan = fade_marks.and_then(|m| StreamFadePlan::build(blocks, m, Instant::now()));
@@ -1524,6 +1524,9 @@ pub(crate) fn render_markdown_blocks(
             }
         }
     }
+    // Read-only previews cache these primitives and need the exact painted
+    // height, including rules and spacing, without a second shaping pass.
+    y - body_top
 }
 
 pub(crate) fn estimate_wrapped_lines(text: &str, max_width: f32, font_size: f32) -> usize {

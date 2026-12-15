@@ -14,6 +14,8 @@ pub mod theme;
 pub mod glass;
 #[cfg(feature = "glass-renderer")]
 pub mod lucide;
+#[cfg(any(feature = "glass-renderer", test))]
+mod raster;
 
 pub use layout::{DrawCommand, LayoutOutput, Rect, compute_layout};
 pub use motion::{Spring, SpringConfig, ease_out_cubic, ease_out_expo, exp_decay};

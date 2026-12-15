@@ -316,6 +316,8 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
                 FileAction::Local => n.set_toggled(d.files.page.local().into()),
                 FileAction::Store => n.set_toggled((!d.files.page.local()).into()),
                 FileAction::ToggleHidden => n.set_toggled(d.files.show_hidden.into()),
+                FileAction::TogglePreview => n.set_toggled(d.files.preview.enabled.into()),
+                FileAction::TogglePlayback => n.set_toggled(d.files.preview.playing.into()),
                 FileAction::Select(index) => {
                     n.set_role(Role::ListBoxOption);
                     n.set_selected(d.files.page.selected_index() == Some(index));
@@ -549,6 +551,12 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
             f.add(panel, "files.context", named(Role::Heading, &format!("{context} · {detail}")), None);
         } else {
             file_list = Some(f.add(panel, "files.list", named(Role::ListBox, &files.location_name(lang)), None));
+            if files.preview.enabled {
+                let [x, y, w, h] = files.preview.bounds;
+                let mut node = named(Role::Status, &files.preview_status(lang));
+                node.set_bounds(rect(x, y, w, h));
+                f.add(panel, "files.preview", node, None);
+            }
             if files.page.filtered.is_empty() && !files.empty_label(lang).is_empty() {
                 f.add(panel, "files.empty", named(Role::Status, files.empty_label(lang)), None);
             }

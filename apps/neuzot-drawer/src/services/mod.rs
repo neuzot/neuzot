@@ -6,6 +6,7 @@ pub mod component_inspector;
 pub mod control_backend;
 pub mod sidebar_status;
 pub mod drawer_persistence;
+pub mod file_preview;
 pub mod files;
 pub mod qmk_service;
 pub mod store_client;

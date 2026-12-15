@@ -2,6 +2,7 @@ pub mod ai_state;
 pub mod apps_state;
 pub mod control_state;
 pub mod drawer;
+pub mod file_preview;
 pub mod files;
 pub mod kbd_state;
 pub mod keyhub;

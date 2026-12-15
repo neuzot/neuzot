@@ -43,6 +43,7 @@ pub(crate) struct ShellRuntime {
     pub(crate) ipc_tx: channel::Sender<IpcCommand>,
     pub(crate) store_client: StoreClientHandle,
     pub(crate) files_tx: mpsc::Sender<crate::services::files::Request>,
+    pub(crate) preview_tx: mpsc::Sender<crate::services::file_preview::Request>,
     pub(crate) control_client: ControlClientHandle,
     pub(crate) clipboard_history: ClipboardHistoryHandle,
     pub(crate) clipboard_requests: HashMap<u64, (ClipboardRequestKind, crate::app::clipboard::Destination)>,

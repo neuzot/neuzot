@@ -751,6 +751,8 @@ fn run_daemon() {
     let (hub_tx, hub_rx) = channel::channel::<state::keyhub::Reply>();
     let (files_tx, files_rx) = channel::channel();
     let files_tx = services::files::spawn(files_tx);
+    let (preview_tx, preview_rx) = channel::sync_channel(3);
+    let preview_tx = services::file_preview::spawn(preview_tx);
     let (ai_tx, ai_rx) = channel::channel::<AiEvent>();
 
     let (ipc_tx, ipc_rx) = channel::channel::<IpcCommand>();
@@ -862,6 +864,7 @@ fn run_daemon() {
             drawer_watch_active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             hub_tx,
             files_tx,
+            preview_tx,
             ai_tx,
             ai_stdin_tx: None,
             ipc_tx,
@@ -1011,6 +1014,16 @@ fn run_daemon() {
             }
         })
         .expect("Failed to insert files_rx");
+
+    loop_handle
+        .insert_source(preview_rx, |event, _, state| {
+            if let channel::Event::Msg(reply) = event
+                && state.domain.files.preview.receive(reply)
+            {
+                state.domain.drawer.dirty = true;
+            }
+        })
+        .expect("Failed to insert preview_rx");
 
     loop_handle
         .insert_source(ai_rx, |event, _, state| {
@@ -1205,6 +1218,7 @@ fn run_daemon() {
             state.close_locus();
             state.close_drawer();
         }
+        state.sync_file_preview();
         if state.domain.drawer.surface_mode != SurfaceMode::None {
             state.hot_reload_configs();
             if let Some(until) = state.domain.drawer.copied_feedback_until

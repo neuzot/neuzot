@@ -273,6 +273,9 @@ impl LayerShellHandler for AppState {
             .wl_surface()
             .set_buffer_scale(self.domain.drawer.scale.max(1));
         self.domain.drawer.dirty = true;
+        // A configure may arrive in the same dispatch as a selection change.
+        // The immediate resize frame must never pair a new row with old pixels.
+        self.sync_file_preview();
         self.update_layout_and_draw();
     }
 }
@@ -1505,6 +1508,11 @@ impl PointerHandler for AppState {
                         self.update_cursor_shape(Shape::Pointer, is_enter);
                         continue;
                     }
+                    if self.domain.files.preview.drag_to(px, py) {
+                        self.update_cursor_shape(Shape::Grabbing, is_enter);
+                        self.domain.drawer.dirty = true;
+                        continue;
+                    }
                     let s = self.domain.drawer.scale.max(1) as f32;
                     if let Some(last) = self.domain.kbd.term_app_drag
                         && self.is_term_cli_active()
@@ -1645,6 +1653,7 @@ impl PointerHandler for AppState {
                         self.domain.drawer.dirty = true;
                     }
                     self.domain.drawer.scroll_drag = None;
+                    self.domain.files.preview.end_drag();
                     if self.domain.drawer.hovered_action.is_some() {
                         self.domain.drawer.hovered_action = None;
                         self.domain.drawer.anim_hover_t = 0.0;
@@ -1704,6 +1713,13 @@ impl PointerHandler for AppState {
                         if self.domain.drawer.surface_mode == SurfaceMode::Drawer
                             && self.domain.route_editor_wheel(x, y, delta, self.runtime.wl.ime_preedit.len())
                         {
+                            continue;
+                        }
+                        if self.domain.drawer.active_tab == TabId::Files
+                            && self.domain.files.editing.is_none()
+                            && self.domain.files.preview.wheel(x, y, delta, self.runtime.wl.ctrl_down)
+                        {
+                            self.domain.drawer.dirty = true;
                             continue;
                         }
                         if self.is_term_cli_active() {
@@ -1778,6 +1794,14 @@ impl PointerHandler for AppState {
                             || self.domain.ai.effort_menu_open)
                     {
                         self.dispatch(AppCommand::DismissOverlays);
+                        continue;
+                    }
+                    if has_hitbox.is_none()
+                        && self.domain.drawer.active_tab == TabId::Files
+                        && self.domain.files.editing.is_none()
+                        && self.domain.files.preview.start_drag(px, py)
+                    {
+                        self.update_cursor_shape(Shape::Grabbing, false);
                         continue;
                     }
                     if has_hitbox.is_none()
@@ -1943,7 +1967,7 @@ impl PointerHandler for AppState {
                     }
                 }
                 PointerEventKind::Release { button: 272, .. } => {
-                    if self.domain.drawer.scroll_drag.take().is_some() {
+                    if self.domain.drawer.scroll_drag.take().is_some() || self.domain.files.preview.end_drag() {
                         let (px, py) = (event.position.0 as f32, event.position.1 as f32);
                         let s = self.domain.drawer.scale.max(1) as f32;
                         if let Some(ref mut renderer) = self.runtime.renderer {

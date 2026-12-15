@@ -1,7 +1,9 @@
 use super::{AppCommand, SideEffect};
 use crate::AppState;
+use crate::services::file_preview::Request as PreviewRequest;
 use crate::services::files::{Reply, Request, ResultData, Work};
 use crate::state::files::{Action, Busy, FilesState, Location, Notice, PAGE_SIZE, Page, Row};
+use crate::state::scrollbar::ScrollTarget;
 use crate::state::{DomainState, TabId, drawer::SurfaceMode};
 use crate::ui::ClickAction;
 use neuzot_file_system::Change;
@@ -24,6 +26,7 @@ impl FilesState {
     }
 
     fn read(&mut self, effects: &mut Vec<SideEffect>) {
+        self.preview.invalidate();
         self.start(
             Work::Read(self.page.location.clone(), self.page.limit),
             effects,
@@ -139,6 +142,17 @@ impl DomainState {
                 f.show_hidden = !f.show_hidden;
                 f.last_click = None;
                 f.page.sync_filter("", f.show_hidden);
+            }
+            TogglePreview => {
+                f.preview.enabled = !f.preview.enabled;
+                f.last_click = None;
+                if f.preview.enabled {
+                    f.page.reveal();
+                }
+                self.drawer.scroll_drag = None;
+            }
+            ZoomIn | ZoomOut | ZoomFit | PreviousPage | NextPage | TogglePlayback => {
+                f.preview.apply(action);
             }
             Clear => {
                 f.page.input.select_all();
@@ -304,10 +318,31 @@ impl DomainState {
 }
 
 impl AppState {
+    pub(crate) fn sync_file_preview(&mut self) {
+        let drawer = &mut self.domain.drawer;
+        let visible = drawer.surface_mode == SurfaceMode::Drawer
+            && drawer.active_tab == TabId::Files
+            && !drawer.compact;
+        let files = &mut self.domain.files;
+        if let Some(request) = files.sync_preview(visible, &self.runtime.wl.ime_preedit) {
+            if !matches!(request, PreviewRequest::Playback { .. })
+                && drawer
+                    .scroll_drag
+                    .is_some_and(|drag| drag.target == ScrollTarget::FilePreview)
+            {
+                drawer.scroll_drag = None;
+            }
+            if self.runtime.preview_tx.send(request).is_err() {
+                files.preview.worker_failed();
+            }
+            drawer.dirty |= visible;
+        }
+    }
+
     pub(crate) fn handle_file_key(&mut self, key: u32) -> bool {
         use Action::*;
         let wl = &self.runtime.wl;
-        let f = &self.domain.files;
+        let f = &mut self.domain.files;
         let ctrl = wl.ctrl_down;
         let shift = wl.shift_down;
         let alt = wl.alt_down;
@@ -320,6 +355,11 @@ impl AppState {
             } else {
                 self.commit_ime_preedit();
             }
+            self.domain.drawer.dirty = true;
+            return true;
+        }
+        if f.editing.is_none() && wl.ime_preedit.is_empty() && f.preview.key(key, ctrl, shift, alt)
+        {
             self.domain.drawer.dirty = true;
             return true;
         }
@@ -356,6 +396,7 @@ impl AppState {
                     return true;
                 }
                 60 => Rename,
+                61 if !ctrl && !shift && !alt => TogglePreview,
                 111 if ctrl && shift => Trash,
                 111 if !ctrl && f.page.input.text.is_empty() && wl.ime_preedit.is_empty() => Trash,
                 28 | 96 => Open,

@@ -16,6 +16,8 @@ use wgpu::util::DeviceExt;
 
 use crate::theme::ThemeTokens;
 
+pub use crate::raster::RasterImage;
+
 /// Minimal theme parameters required by the Liquid Glass WGSL shader.
 pub trait GlassSurfaceTheme {
     fn specular_strength(&self) -> f32;
@@ -148,6 +150,7 @@ pub struct TextItem {
 pub enum IconSource {
     File(PathBuf),
     Lucide { name: &'static str, color: u32 },
+    Raster(RasterImage),
 }
 
 pub struct IconItem {
@@ -155,15 +158,24 @@ pub struct IconItem {
     pub left: f32,
     pub top: f32,
     pub size: f32,
+    height: f32,
+    uv: [f32; 4],
 }
 
 impl IconItem {
+    pub fn raster(image: &RasterImage, bounds: [f32; 4], zoom: f32, pan: [f32; 2]) -> Self {
+        let ([left, top, size, height], uv) = image.placement(bounds, zoom, pan);
+        Self { source: IconSource::Raster(image.clone()), left, top, size, height, uv }
+    }
+
     pub fn from_file(path: PathBuf, left: f32, top: f32, size: f32) -> Self {
         Self {
             source: IconSource::File(path),
             left,
             top,
             size,
+            height: size,
+            uv: [0., 0., 1., 1.],
         }
     }
 
@@ -182,6 +194,8 @@ impl IconItem {
             left,
             top,
             size,
+            height: size,
+            uv: [0., 0., 1., 1.],
         }
     }
 }
@@ -190,6 +204,7 @@ impl IconItem {
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 struct IconInstance {
     rect: [f32; 4],
+    uv: [f32; 4],
 }
 
 const ICON_WGSL: &str = r#"
@@ -211,7 +226,7 @@ struct VsOut {
 };
 
 @vertex
-fn vs_main(@builtin(vertex_index) vid: u32, @location(0) rect: vec4<f32>) -> VsOut {
+fn vs_main(@builtin(vertex_index) vid: u32, @location(0) rect: vec4<f32>, @location(1) crop: vec4<f32>) -> VsOut {
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 0.0),
         vec2<f32>(1.0, 0.0),
@@ -228,7 +243,7 @@ fn vs_main(@builtin(vertex_index) vid: u32, @location(0) rect: vec4<f32>) -> VsO
     );
     var out: VsOut;
     out.pos = vec4<f32>(ndc, 0.0, 1.0);
-    out.uv = uv;
+    out.uv = crop.xy + uv * crop.zw;
     return out;
 }
 
@@ -289,6 +304,7 @@ pub struct GlassRenderer {
 
     // Icon rendering — dropped before surface/device
     icon_cache: HashMap<(IconSource, u32), Option<wgpu::BindGroup>>,
+    transient_icons: Vec<(IconSource, u32)>,
     icon_sampler: wgpu::Sampler,
     icon_bind_group_layout: wgpu::BindGroupLayout,
     icon_pipeline: wgpu::RenderPipeline,
@@ -580,11 +596,7 @@ impl GlassRenderer {
         let icon_instance_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<IconInstance>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &[wgpu::VertexAttribute {
-                offset: 0,
-                shader_location: 0,
-                format: wgpu::VertexFormat::Float32x4,
-            }],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4],
         };
         let icon_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("icon_pipeline"),
@@ -624,6 +636,7 @@ impl GlassRenderer {
 
         Ok(Self {
             retry_frame: false,
+            transient_icons: Vec::new(),
             text_cache: FrameTextCache::default(),
             overlay_cache: FrameTextCache::default(),
             surface,
@@ -648,6 +661,7 @@ impl GlassRenderer {
     }
 
     pub fn clear_icon_cache(&mut self) {
+        self.transient_icons.clear();
         self.icon_cache.clear();
     }
 
@@ -927,15 +941,20 @@ impl GlassRenderer {
                     let px = (item.size.round().max(10.0) as u32).clamp(10, 256);
                     (px, px)
                 }
+                IconSource::Raster(_) => (0, 0),
             };
             let cache_key = (item.source.clone(), cache_px);
             if !self.icon_cache.contains_key(&cache_key) {
                 let bg = self.load_icon_bind_group(&item.source, target_px);
+                if matches!(item.source, IconSource::Raster(_)) {
+                    self.transient_icons.push(cache_key.clone());
+                }
                 self.icon_cache.insert(cache_key.clone(), bg);
             }
             if matches!(self.icon_cache.get(&cache_key), Some(Some(_))) {
                 icon_instances.push(IconInstance {
-                    rect: [item.left, item.top, item.size, item.size],
+                    rect: [item.left, item.top, item.size, item.height],
+                    uv: item.uv,
                 });
                 icon_keys.push(cache_key);
             }
@@ -1074,6 +1093,15 @@ impl GlassRenderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
+        // Keep in-memory pixels only while visible. Static icons still use
+        // the normal cache, and a video cannot accumulate previous frames.
+        self.transient_icons.retain(|key| {
+            let visible = icons.iter().chain(overlay_icons).any(|i| i.source == key.0);
+            if !visible {
+                self.icon_cache.remove(key);
+            }
+            visible
+        });
         let (icon_buffer, icon_keys) = self.prepare_icon_batch(icons, "icon_instances");
         let (overlay_icon_buffer, overlay_icon_keys) = if !overlay_icons.is_empty() {
             self.prepare_icon_batch(overlay_icons, "overlay_icon_instances")
@@ -1197,8 +1225,15 @@ impl GlassRenderer {
             IconSource::Lucide { name, color } => {
                 crate::lucide::rasterize_lucide(name, target_px, *color)?
             }
+            IconSource::Raster(image) => {
+                return self.upload_rgba(image.width(), image.height(), image.pixels());
+            }
         };
-        if w == 0 || h == 0 || rgba.len() != (w * h * 4) as usize {
+        self.upload_rgba(w, h, &rgba)
+    }
+
+    fn upload_rgba(&self, w: u32, h: u32, rgba: &[u8]) -> Option<wgpu::BindGroup> {
+        if w == 0 || h == 0 || rgba.len() != (w as usize).checked_mul(h as usize)?.checked_mul(4)? {
             return None;
         }
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -1222,7 +1257,7 @@ impl GlassRenderer {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &rgba,
+            rgba,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(4 * w),

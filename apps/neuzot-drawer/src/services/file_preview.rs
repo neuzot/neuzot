@@ -1,0 +1,312 @@
+//! One cancellable worker for the selected row. Slow decoders never queue
+//! behind directory navigation or confirmed file operations.
+mod media;
+#[cfg(test)]
+mod tests;
+
+use crate::renderer::RasterImage;
+use smithay_client_toolkit::reexports::calloop::channel;
+use std::fs::{self, File};
+use std::io::Read;
+use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
+
+const TEXT_BYTES: usize = 16 * 1024;
+const TEXT_LINES: usize = 400;
+const FOLDER_ENTRIES: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    Load {
+        serial: u64,
+        path: PathBuf,
+        page: u32,
+        show_hidden: bool,
+    },
+    Playback {
+        serial: u64,
+        playing: bool,
+    },
+    Cancel,
+}
+
+pub struct Reply {
+    pub serial: u64,
+    pub event: Event,
+}
+
+pub enum Event {
+    Loaded(Result<Content, Error>),
+    Frame(RasterImage),
+    Ended,
+    PlaybackFailed,
+}
+
+#[derive(Debug)]
+pub enum Content {
+    Text {
+        text: String,
+        kind: TextKind,
+        truncated: bool,
+    },
+    Folder {
+        entries: Vec<(String, bool)>,
+        truncated: bool,
+    },
+    Image(RasterImage),
+    Pdf {
+        image: RasterImage,
+        pages: u32,
+    },
+    Video(RasterImage),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextKind {
+    Plain,
+    Code,
+    Markdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Unavailable,
+    Unsupported,
+    TooLarge,
+    Decoder,
+    Failed,
+}
+
+pub fn spawn(tx: channel::SyncSender<Reply>) -> mpsc::Sender<Request> {
+    let (sender, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("drawer-preview".into())
+        .spawn(move || {
+            let mut next = None;
+            while let Some(request) = next.take().or_else(|| rx.recv().ok()) {
+                let Request::Load {
+                    serial,
+                    path,
+                    page,
+                    show_hidden,
+                } = request
+                else {
+                    continue;
+                };
+                let mut job = Job {
+                    serial,
+                    rx: &rx,
+                    tx: &tx,
+                    next: None,
+                    playing: false,
+                };
+                if let Err(error) = job.preview(&path, page, show_hidden)
+                    && job.next.is_none()
+                {
+                    let _ = job.send(Event::Loaded(Err(error)));
+                }
+                next = job.next;
+            }
+        })
+        .expect("start preview worker");
+    sender
+}
+
+struct Job<'a> {
+    serial: u64,
+    rx: &'a mpsc::Receiver<Request>,
+    tx: &'a channel::SyncSender<Reply>,
+    next: Option<Request>,
+    playing: bool,
+}
+
+impl Job<'_> {
+    // A new load interrupts any decoder. Keep the request for the outer loop
+    // and discard stale playback controls from a previous selection.
+    fn check(&mut self, delay: Duration) -> Result<(), Error> {
+        if self.next.is_some() {
+            return Err(Error::Unavailable);
+        }
+        let mut wait = delay;
+        loop {
+            match self.rx.recv_timeout(wait) {
+                Ok(Request::Playback { serial, playing }) => {
+                    if serial == self.serial {
+                        self.playing = playing;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => return Ok(()),
+                request => {
+                    self.next = Some(request.unwrap_or(Request::Cancel));
+                    return Err(Error::Unavailable);
+                }
+            }
+            wait = Duration::ZERO;
+        }
+    }
+
+    fn send(&mut self, event: Event) -> Result<(), Error> {
+        self.check(Duration::ZERO)?;
+        if !self.playing && matches!(event, Event::Frame(_)) {
+            return Ok(());
+        }
+        let mut reply = Reply {
+            serial: self.serial,
+            event,
+        };
+        loop {
+            match self.tx.try_send(reply) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::TrySendError::Disconnected(_)) => return Err(Error::Unavailable),
+                Err(mpsc::TrySendError::Full(r)) => {
+                    // Never accumulate video latency on a slow renderer.
+                    if matches!(r.event, Event::Frame(_)) {
+                        return Ok(());
+                    }
+                    reply = r;
+                    self.check(Duration::from_millis(10))?;
+                }
+            }
+        }
+    }
+
+    fn wait_for_play(&mut self) -> Result<(), Error> {
+        self.check(Duration::ZERO)?;
+        while !self.playing {
+            self.check(Duration::from_secs(60))?;
+        }
+        Ok(())
+    }
+
+    fn preview(&mut self, path: &Path, page: u32, show_hidden: bool) -> Result<(), Error> {
+        self.check(Duration::ZERO)?;
+        // Pin the target before opening it for input. O_PATH doesn't activate
+        // a device or block on a FIFO, even if the row was replaced.
+        let target = File::options()
+            .read(true)
+            .custom_flags(libc::O_PATH)
+            .open(path)
+            .map_err(|_| Error::Unavailable)?;
+        let meta = target.metadata().map_err(|_| Error::Unavailable)?;
+        let pinned = format!("/proc/self/fd/{}", target.as_raw_fd());
+        if meta.is_dir() {
+            let content = self.folder(&pinned, show_hidden)?;
+            return self.send(Event::Loaded(Ok(content)));
+        }
+        if !meta.is_file() {
+            return Err(Error::Unsupported);
+        }
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(pinned)
+            .map_err(|_| Error::Unavailable)?;
+        let mut bytes = Vec::with_capacity(TEXT_BYTES + 1);
+        (&file)
+            .take((TEXT_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Error::Unavailable)?;
+        let content = match media::format(&bytes) {
+            Some(format) => media::load(self, &file, format, meta.len(), page)?,
+            None => text(path, &bytes)?,
+        };
+        let Content::Video(ref image) = content else {
+            return self.send(Event::Loaded(Ok(content)));
+        };
+        let size = (image.width(), image.height());
+        self.send(Event::Loaded(Ok(content)))?;
+        loop {
+            self.wait_for_play()?;
+            let result = media::play(self, &file, size);
+            self.playing = false;
+            self.send(if result.is_ok() {
+                Event::Ended
+            } else {
+                Event::PlaybackFailed
+            })?;
+        }
+    }
+
+    fn folder(&mut self, dir: &str, show_hidden: bool) -> Result<Content, Error> {
+        let mut entries = Vec::new();
+        let mut truncated = false;
+        for (index, entry) in fs::read_dir(dir)
+            .map_err(|_| Error::Unavailable)?
+            .enumerate()
+        {
+            // Also bound scans of directories containing only hidden files.
+            if index == 4096 {
+                truncated = true;
+                break;
+            }
+            if index.is_multiple_of(32) {
+                self.check(Duration::ZERO)?;
+            }
+            let entry = entry.map_err(|_| Error::Unavailable)?;
+            let name = entry.file_name();
+            if !show_hidden && name.as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
+            if entries.len() == FOLDER_ENTRIES {
+                truncated = true;
+                break;
+            }
+            entries.push((
+                name.to_string_lossy().into_owned(),
+                entry.file_type().is_ok_and(|t| t.is_dir()),
+            ));
+        }
+        entries.sort_by_cached_key(|(name, dir)| (!*dir, name.to_lowercase()));
+        Ok(Content::Folder { entries, truncated })
+    }
+}
+
+fn text(path: &Path, bytes: &[u8]) -> Result<Content, Error> {
+    let mut truncated = bytes.len() > TEXT_BYTES;
+    let mut prefix = &bytes[..bytes.len().min(TEXT_BYTES)];
+    if let Some((end, _)) = prefix
+        .iter()
+        .enumerate()
+        .filter(|(_, ch)| **ch == b'\n')
+        .nth(TEXT_LINES - 1)
+        && end + 1 < prefix.len()
+    {
+        truncated = true;
+        prefix = &prefix[..=end];
+    }
+    if prefix
+        .iter()
+        .any(|&b| b.is_ascii_control() && !matches!(b, b'\n' | b'\r' | b'\t'))
+    {
+        return Err(Error::Unsupported);
+    }
+    let s = match std::str::from_utf8(prefix) {
+        Ok(s) => s,
+        Err(e) if truncated && e.error_len().is_none() => {
+            std::str::from_utf8(&prefix[..e.valid_up_to()]).map_err(|_| Error::Unsupported)?
+        }
+        Err(_) => return Err(Error::Unsupported),
+    };
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let kind = match ext.as_str() {
+        "md" | "markdown" | "mdown" | "mkd" => TextKind::Markdown,
+        "c" | "h" | "cc" | "hpp" | "cpp" | "cs" | "go" | "java" | "kt" | "rs" | "swift" | "py"
+        | "rb" | "lua" | "scala" | "php" | "sh" | "bash" | "zsh" | "fish" | "ps1" | "tsx"
+        | "ts" | "js" | "jsx" | "mjs" | "cjs" | "vue" | "svelte" | "css" | "scss" | "html"
+        | "htm" | "xml" | "svg" | "json" | "jsonc" | "toml" | "yaml" | "yml" | "ini" | "conf"
+        | "sql" | "zig" | "dart" | "nix" | "wgsl" | "glsl" => TextKind::Code,
+        _ if s.starts_with("#!") => TextKind::Code,
+        _ => TextKind::Plain,
+    };
+    Ok(Content::Text {
+        text: s.trim_start_matches('\u{feff}').replace("\r\n", "\n"),
+        kind,
+        truncated,
+    })
+}
