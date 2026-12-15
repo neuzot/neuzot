@@ -1,4 +1,5 @@
 pub use neuzot_shell_common::services::{process, translate_provider, translate_store};
+pub mod agent_metrics;
 pub mod ai_backend;
 pub mod ai_history;
 pub mod clipboard_store;

@@ -5,6 +5,7 @@
 //! displays (`wlr-randr`) on a dedicated worker thread so the `calloop`
 //! event loop never stalls.
 
+use super::agent_metrics;
 use super::volume::wpctl;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -149,6 +150,7 @@ pub enum ControlRequest {
 
 #[derive(Debug, Clone)]
 pub enum ControlEvent {
+    Metrics(Box<agent_metrics::Report>),
     Sidebar(Vec<NotificationItem>, Option<MediaSnapshot>, Box<super::sidebar_status::Status>),
     Snapshot(Box<ControlSnapshot>),
     Audio(Vec<AudioNode>, Vec<AudioNode>),
@@ -157,16 +159,37 @@ pub enum ControlEvent {
 
 pub struct ControlClientHandle {
     req_tx: mpsc::Sender<ControlRequest>,
+    metrics_tx: mpsc::SyncSender<agent_metrics::Query>,
 }
 
 impl ControlClientHandle {
     pub fn spawn(event_tx: channel::Sender<ControlEvent>) -> Self {
         let (req_tx, req_rx) = mpsc::channel::<ControlRequest>();
+        // A first dashboard scan must never queue ahead of audio or notifications.
+        let (metrics_tx, metrics_rx) = mpsc::sync_channel(1);
+        let ready = event_tx.clone();
+        thread::Builder::new()
+            .name("neuzot-agent-metrics".into())
+            .spawn(move || {
+                agent_metrics::load_portraits();
+                let mut monitor = agent_metrics::Monitor::default();
+                while let Ok(query) = metrics_rx.recv() {
+                    let report = monitor.sample(&crate::paths::home_dir(), query);
+                    if ready.send(ControlEvent::Metrics(Box::new(report))).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("failed to spawn dashboard worker");
         thread::Builder::new()
             .name("neuzot-control-worker".to_string())
             .spawn(move || worker_loop(req_rx, event_tx))
             .expect("failed to spawn neuzot-control worker");
-        Self { req_tx }
+        Self { req_tx, metrics_tx }
+    }
+
+    pub fn refresh_metrics(&self, query: agent_metrics::Query) -> bool {
+        self.metrics_tx.try_send(query).is_ok()
     }
 
     pub fn send(&self, req: ControlRequest) {

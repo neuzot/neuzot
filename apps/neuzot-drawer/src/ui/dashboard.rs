@@ -1,4 +1,21 @@
 //! The compact rail shows one recent event and outgoing commits. Full data lives in AI.
+mod metrics;
+mod panel;
+mod plots;
+use crate::{
+    renderer::IconItem,
+    services::agent_metrics::{ASTRA, Metric, NEON, Report, pigment},
+    state::control_state::{ControlState, DashboardPage as Page},
+};
+pub(crate) use metrics::{accessible, page_title, period};
+pub(super) use panel::draw;
+
+fn current(control: &ControlState) -> Option<&Report> {
+    control
+        .report
+        .as_deref()
+        .filter(|r| r.query.week == control.dashboard_week)
+}
 use super::{
     ClickAction, TextAlign, UiFrame,
     workspace::{aligned_label, button},
@@ -178,7 +195,7 @@ pub(crate) fn rows(data: &Status, lang: UiLanguage) -> Vec<Row> {
     rows
 }
 
-pub(super) fn draw(
+fn draw_status(
     f: &mut UiFrame<'_>,
     data: &Status,
     lang: UiLanguage,
@@ -200,11 +217,19 @@ pub(super) fn draw(
     );
     aligned_label(
         f,
-        [x + back, y, w - back, head],
-        lang.pick("에이전트 대시보드", "Agent dashboard"),
-        15. * unit,
+        [x + back, y, w - 2. * back, head],
+        page_title(Page::Status, lang),
+        13. * unit,
         true,
         TextAlign::Center,
+    );
+    button(
+        f,
+        [x + w - back, y, back, head],
+        page_title(Page::Overview, lang),
+        ClickAction::DashboardPage(Page::Overview),
+        12. * unit,
+        false,
     );
     let line = ((h - head) / (rows.len() as f32 + 0.9)).min(45. * unit);
     let size = (13. * unit).min(line * 0.64).max(10. * scale);
@@ -277,6 +302,67 @@ mod tests {
     use crate::services::sidebar_status::Git;
 
     #[test]
+    fn overview_and_every_detail_have_localized_controls_actual_values_and_fitted_bounds() {
+        use crate::renderer::IconSource;
+        use crate::theme::{Theme, ThemeMode};
+        let mut control = ControlState::new();
+        control.report = Some(Box::new(crate::services::agent_metrics::sample_report()));
+        for (lang, mode) in [
+            (UiLanguage::Ko, ThemeMode::Dark),
+            (UiLanguage::En, ThemeMode::Light),
+        ] {
+            let theme = Theme::from_mode(mode);
+            for (w, h, scale, ui) in [
+                (240., 320., 1., 1.),
+                (324., 640., 2., 1.1),
+                (1012., 1850., 1., 1.8),
+            ] {
+                for page in std::iter::once(Page::Overview).chain(Metric::ALL.map(Page::Chart)) {
+                    control.dashboard_page = page;
+                    let mut frame = UiFrame::new(scale, &theme, None);
+                    draw(
+                        &mut frame,
+                        &control,
+                        lang,
+                        [0., 0., w * scale, h * scale],
+                        ui,
+                    );
+                    assert!(frame.hitboxes.iter().all(|b| b.x >= 0.
+                        && b.x + b.w <= w + 0.1
+                        && b.y >= 0.
+                        && b.y + b.h <= h + 0.1));
+                    assert!(frame.texts.iter().all(|t| t.left >= 0.
+                        && t.left + t.width <= w * scale + 0.1
+                        && t.top >= 0.
+                        && t.top + t.height <= h * scale + 0.1));
+                    for metric in Metric::ALL {
+                        assert!(frame.hitboxes.iter().any(
+                            |hit| hit.action == ClickAction::DashboardPage(Page::Chart(metric))
+                        ));
+                        assert!(neuzot_ui::lucide::svg_source(panel::icon(metric)).is_some());
+                    }
+                    let values = accessible(&control, lang);
+                    assert!(
+                        values
+                            .iter()
+                            .any(|v| v.key == lang.pick("토큰 사용량", "Tokens")
+                                && v.value.starts_with("260"))
+                    );
+                    assert!(values.iter().any(|v| v.value.contains("$5.00")));
+                    let textures = frame
+                        .icons
+                        .iter()
+                        .filter(|icon| matches!(icon.source, IconSource::Raster(_)))
+                        .map(|icon| &icon.source)
+                        .collect::<std::collections::HashSet<_>>()
+                        .len();
+                    assert_eq!(textures, if page == Page::Overview { 8 } else { 3 });
+                }
+            }
+        }
+    }
+
+    #[test]
     fn narrow_dashboard_keeps_actions_and_localized_metrics() {
         use crate::theme::{Theme, ThemeMode};
         let theme = Theme::from_mode(ThemeMode::Dark);
@@ -305,7 +391,7 @@ mod tests {
                         .iter()
                         .any(|h| h.action == ClickAction::OpenDashboard)
                 );
-                draw(
+                draw_status(
                     &mut f,
                     &status,
                     lang,

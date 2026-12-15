@@ -275,6 +275,40 @@ fn model_button_fits_label_without_shifting_selectors() {
 }
 
 #[test]
+fn dashboard_exposes_localized_graphs_once_and_preserves_the_draft() {
+    use crate::config::UiLanguage;
+    use crate::services::agent_metrics::{Metric, sample_report};
+    use crate::state::control_state::DashboardPage;
+    use neuzot_ui::accessibility::{Frame, Rect, Role};
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Ai;
+    d.drawer.anim_tab_pos = TabId::Ai.index() as f32;
+    d.drawer.drawer_focused = true;
+    d.ai.input.text = "남아 있는 초안".into();
+    d.ai.dashboard_return = Some((TabId::Ai, false, true));
+    d.control.report = Some(Box::new(sample_report()));
+    for (width, height, lang) in [(370, 800, UiLanguage::En), (1400, 2160, UiLanguage::Ko)] {
+        d.drawer.width = width;
+        d.drawer.height = height;
+        d.drawer.sidebar_open = width == 1400;
+        d.theme.ui_config.language = lang;
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        assert!(d.active_input().is_none());
+        assert_eq!(d.ai.input.text, "남아 있는 초안");
+        let mut frame = Frame::window("dashboard", Rect::ZERO);
+        crate::accessibility::build(&d, &scene, &mut frame);
+        let panel = frame.node(frame.id("panel.Ai").unwrap());
+        for metric in Metric::ALL {
+            let page = DashboardPage::Chart(metric);
+            let id = frame.id(&format!("DashboardPage({page:?})")).unwrap();
+            assert_eq!(panel.children().iter().filter(|child| **child == id).count(), 1);
+            assert_eq!(frame.node(id).role(), Role::Tab);
+            assert_eq!(frame.node(id).label(), Some(crate::ui::dashboard::page_title(page, lang)));
+        }
+    }
+}
+
+#[test]
 fn accessible_tabs_and_private_auth_input() {
     use neuzot_ui::accessibility::{Frame, Rect, Role};
     let mut d = test_domain();

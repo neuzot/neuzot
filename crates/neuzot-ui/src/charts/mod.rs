@@ -84,7 +84,19 @@ fn stroke(plot: &mut Pixmap, path: &Path, color: Color, width: f32, line_cap: Li
 
 fn block(plot: &mut Pixmap, bounds: [f32; 4], color: Color) {
     let [x, y, w, h] = bounds;
-    if let Some(rect) = tiny_skia::Rect::from_xywh(x, y, w, h) {
+    if w <= 0. || h <= 0. {
+        return;
+    }
+    // Tiny-skia's AA rectangle fast path cannot represent a fractional
+    // one-pixel run straddling two columns. Snap both edges after clipping
+    // and reserve one pixel for every nonempty interval, even at the right edge.
+    let width = plot.width() as f32;
+    let height = plot.height() as f32;
+    let left = x.round().clamp(0., width - 1.);
+    let top = y.round().clamp(0., height - 1.);
+    let right = (x + w).round().clamp(left + 1., width);
+    let bottom = (y + h).round().clamp(top + 1., height);
+    if let Some(rect) = tiny_skia::Rect::from_ltrb(left, top, right, bottom) {
         plot.fill_rect(rect, &paint(color), Transform::identity(), None);
     }
 }

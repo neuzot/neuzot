@@ -234,7 +234,17 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
             if delta != 0 && state.drawer.surface_mode == SurfaceMode::Drawer {
                 match state.drawer.active_tab {
                     TabId::Ai => {
-                        if state.ai.dashboard_return.is_some() { return effects; }
+                        if state.ai.dashboard_return.is_some() {
+                            // Page through exactly the same records as the visible arrows.
+                            let current = state.control.dashboard_offset;
+                            if let Some(action) = state.drawer.hitboxes.iter().map(|h| h.action).find(
+                                |a| matches!(a, ClickAction::DashboardOffset(n)
+                                    if *n != current && (*n > current) == (delta > 0))
+                            ) {
+                                reduce_click(state, action, &mut effects);
+                            }
+                            return effects;
+                        }
                         if state.ai.history_open {
                             state.ai.move_history(delta.signum() as isize);
                         } else if delta < 0 {
@@ -737,9 +747,25 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             reduce_click(state, ClickAction::SelectTab(TabId::Ai.index()), effects);
             state.control.return_to = control_return;
             state.ai.dashboard_return = Some(previous);
+            state.control.dashboard_page = Default::default();
+            state.control.dashboard_offset = 0;
             if !state.drawer.drawer_focused || state.drawer.compact {
                 effects.push(SideEffect::SetDrawerFocus(true));
             }
+        }
+        ClickAction::DashboardPage(page) => {
+            state.control.dashboard_page = page;
+            state.control.dashboard_offset = 0;
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::DashboardPeriod(week) => {
+            state.control.dashboard_week = week;
+            state.control.dashboard_offset = 0;
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::DashboardOffset(index) => {
+            state.control.dashboard_offset = index;
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::CloseDashboard => {
             if let Some((tab, compact, focused)) = state.ai.dashboard_return.take() {
@@ -1770,6 +1796,17 @@ mod tests {
         assert_eq!(state.drawer.active_tab, TabId::Ai);
         assert!(state.active_input().is_none());
         assert_eq!(state.tab_escape_action(), Some(ClickAction::CloseDashboard));
+        let page = state.control.dashboard_page.step(true);
+        reduce(&mut state, AppCommand::Click(ClickAction::DashboardPage(page)));
+        assert_eq!(state.control.dashboard_page, page);
+        state.drawer.hitboxes.push(crate::ui::HitBox {
+            x: 0., y: 0., w: 32., h: 32., action: ClickAction::DashboardOffset(5),
+        });
+        reduce(&mut state, AppCommand::ScrollWheel { delta: 1 });
+        assert_eq!(state.control.dashboard_offset, 5);
+        reduce(&mut state, AppCommand::Click(ClickAction::DashboardPeriod(true)));
+        assert!(state.control.dashboard_week);
+        assert_eq!(state.control.dashboard_offset, 0);
         let (handled, effects) = reduce_smart_close(&mut state);
         assert!(handled && !effects.contains(&SideEffect::CloseDrawer));
         assert!(state.drawer.compact && state.drawer.sidebar_open);

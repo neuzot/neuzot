@@ -163,6 +163,27 @@ pub struct IconItem {
 }
 
 impl IconItem {
+    /// Map the entire raster to a flexible plot area. Use `raster` for artwork
+    /// or charts (such as a donut) that must preserve their aspect ratio.
+    pub fn plot(image: &RasterImage, [left, top, size, height]: [f32; 4]) -> Self {
+        Self {
+            source: IconSource::Raster(image.clone()),
+            left,
+            top,
+            size,
+            height,
+            uv: [0., 0., 1., 1.],
+        }
+    }
+
+    /// Draw one lane of a shared bar plot so labels can sit between the bars.
+    pub fn plot_row(image: &RasterImage, bounds: [f32; 4], index: usize, count: usize) -> Self {
+        let mut item = Self::plot(image, bounds);
+        let fraction = 1. / count.max(1) as f32;
+        item.uv = [0., index as f32 * fraction, 1., fraction];
+        item
+    }
+
     pub fn raster(image: &RasterImage, bounds: [f32; 4], zoom: f32, pan: [f32; 2]) -> Self {
         let ([left, top, size, height], uv) = image.placement(bounds, zoom, pan);
         Self { source: IconSource::Raster(image.clone()), left, top, size, height, uv }

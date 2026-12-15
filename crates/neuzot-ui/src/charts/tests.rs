@@ -63,6 +63,27 @@ fn donut_starts_at_top_and_keeps_center_clear() {
 }
 
 #[test]
+fn subpixel_runs_remain_visible_at_fractional_and_trailing_edges() {
+    let mut p = Pixmap::new(400, 100).unwrap();
+    let run = |start, end| timeline::Run {
+        lane: 0,
+        start,
+        end: Some(end),
+        color: red(),
+    };
+    timeline::draw(
+        &mut p,
+        0..86_400,
+        2,
+        &[run(42, 258), run(1_000, 1_001), run(86_399, 86_400)],
+    );
+    assert_eq!(alpha(&p, 0, 25), 255);
+    assert_eq!(alpha(&p, 5, 25), 255);
+    assert_eq!(alpha(&p, 399, 25), 255);
+    assert_eq!(alpha(&p, 399, 75), 0);
+}
+
+#[test]
 fn runs_clip_before_converting_large_timestamps() {
     let mut p = Pixmap::new(100, 40).unwrap();
     let t = u64::MAX - 100;

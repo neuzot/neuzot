@@ -93,6 +93,10 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             BeginMove(_) if d.mango.moving.is_some() => lang.pick("창 이동 취소", "Cancel window move"),
             BeginMove(_) => lang.pick("창 이동", "Move window"),
             OpenDashboard => lang.pick("에이전트 대시보드 열기", "Open agent dashboard"),
+            DashboardPage(page) => crate::ui::dashboard::page_title(page, lang),
+            DashboardPeriod(week) => crate::ui::dashboard::period(week, lang),
+            DashboardOffset(n) if n > d.control.dashboard_offset => lang.pick("다음 기록", "Next records"),
+            DashboardOffset(_) => lang.pick("이전 기록", "Previous records"),
             CloseDashboard => lang.pick("대시보드 닫기", "Close dashboard"),
             SidebarNotification(key) | ControlNotification(key) => {
                 let note = d.control.notification(key)?;
@@ -395,6 +399,8 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
         SetLanguage(choice) => n.set_toggled((choice == d.theme.ui_config.language).into()),
         SetSystemSubTab(tab) => select(d.kbd.system_tab == tab),
         SidebarPage(page) => select(d.control.sidebar_page == page),
+        DashboardPage(page) => select(d.control.dashboard_page == page),
+        DashboardPeriod(week) => select(d.control.dashboard_week == week),
         ControlNotification(key) => n.set_selected(d.control.selected == key.index),
         ControlSelectSection(i) => select(d.control.section as usize == i),
         ControlToggleDnd => n.set_toggled(d.control.snapshot.dnd_enabled.into()),
@@ -583,7 +589,7 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
         None
     };
     if tab == TabId::Ai && d.ai.dashboard_return.is_some() && !modal && !drawer.compact {
-        for (i, row) in crate::ui::dashboard::rows(&d.control.status, lang).into_iter().enumerate() {
+        for (i, row) in crate::ui::dashboard::accessible(&d.control, lang).into_iter().enumerate() {
             let name = format!("{} {}", row.key, row.value);
             let mut node = Node::new(Role::Label);
             node.set_value(name);
@@ -734,6 +740,10 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
             }
             _ => format!("{a:?}"),
         };
+        // A chart and its navigation icon open the same page. Expose one tab.
+        if matches!(a, DashboardPage(_)) && f.id(&key).is_some() {
+            continue;
+        }
         let id = f.add(parent, &key, node, Some(Target::Control(a)));
         if menu == Some(parent) {
             if (drawer.menu_open && drawer.hovered_action == Some(a))

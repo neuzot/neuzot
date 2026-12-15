@@ -896,6 +896,21 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     return;
                 }
                 if state.domain.drawer.active_tab == TabId::Ai && state.domain.ai.dashboard_return.is_some() {
+                    let page = state.domain.control.dashboard_page;
+                    let action = match key {
+                        103 | 104 | 108 | 109 => {
+                            state.dispatch(AppCommand::ScrollWheel { delta: if key < 108 { -1 } else { 1 } });
+                            return;
+                        }
+                        105 | 106 => ClickAction::DashboardPage(page.step(key == 106)),
+                        2..=7 => ClickAction::DashboardPage(crate::state::control_state::DashboardPage::Chart(
+                            crate::services::agent_metrics::Metric::ALL[(key - 2) as usize],
+                        )),
+                        11 | 14 => ClickAction::DashboardPage(Default::default()),
+                        17 => ClickAction::DashboardPeriod(!state.domain.control.dashboard_week),
+                        _ => return,
+                    };
+                    state.dispatch(AppCommand::Click(action));
                     return;
                 }
                 if state.domain.drawer.active_tab == TabId::Ai && state.domain.ai.history_open {

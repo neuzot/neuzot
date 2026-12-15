@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::services::agent_metrics::{Metric, Report};
 use crate::services::control_backend::{AudioNode, ControlSnapshot, NotificationItem};
 
 use super::{TabId, kbd_state::SystemSubTab};
@@ -69,6 +70,28 @@ pub enum SidebarPage {
     Calendar,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DashboardPage {
+    #[default]
+    Overview,
+    Chart(Metric),
+    Status,
+}
+
+impl DashboardPage {
+    pub fn step(self, forward: bool) -> Self {
+        let count = Metric::ALL.len() + 1;
+        let index = match self {
+            Self::Chart(m) => m as usize + 1,
+            _ => 0,
+        };
+        match (index + if forward { 1 } else { count - 1 }) % count {
+            0 => Self::Overview,
+            n => Self::Chart(Metric::ALL[n - 1]),
+        }
+    }
+}
+
 /// Notification IDs can be reused across replacements and daemon restarts.
 /// Only dispatch clicks against the exact list that produced their hitboxes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +110,10 @@ pub struct ControlState {
     pub sidebar_date: String,
     pub sidebar_pending: bool,
     pub status: crate::services::sidebar_status::Status,
+    pub report: Option<Box<Report>>,
+    pub dashboard_page: DashboardPage,
+    pub dashboard_week: bool,
+    pub dashboard_offset: usize,
     pub section: ControlSection,
     pub snapshot: ControlSnapshot,
     pub selected: usize,
@@ -112,6 +139,10 @@ impl ControlState {
             sidebar_date: String::new(),
             sidebar_pending: false,
             status: Default::default(),
+            report: None,
+            dashboard_page: DashboardPage::default(),
+            dashboard_week: false,
+            dashboard_offset: 0,
             section: ControlSection::Audio,
             snapshot: ControlSnapshot::default(),
             selected: 0,

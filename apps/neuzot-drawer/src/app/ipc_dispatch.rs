@@ -99,6 +99,12 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
         }
         IpcCommand::DrawerFocus => state.dispatch(AppCommand::DrawerSetFocus(true)),
         IpcCommand::OpenTab(tab) => state.dispatch(AppCommand::OpenTab(tab)),
+        IpcCommand::OpenDashboard => {
+            if state.domain.drawer.surface_mode != crate::state::drawer::SurfaceMode::Drawer {
+                state.dispatch(AppCommand::DrawerOpen);
+            }
+            state.dispatch(AppCommand::Click(crate::ui::ClickAction::OpenDashboard));
+        }
         IpcCommand::OpenApps => state.dispatch(AppCommand::OpenApps),
         IpcCommand::OpenSystemKeyboard => state.dispatch(AppCommand::OpenSystemKeyboard),
         IpcCommand::CycleTab { reverse } => state.dispatch(AppCommand::CycleTab { reverse }),

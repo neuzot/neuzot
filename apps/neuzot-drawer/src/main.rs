@@ -626,7 +626,7 @@ fn main() {
         let cmd_args = &args[1..];
         if cmd_args.is_empty() {
             eprintln!(
-                "Usage: neuzot-drawer ipc <drawer toggle|tab ai|tab translate|tab apps|tab files|tab term|tab system|tab memo|theme toggle|quit>"
+                "Usage: neuzot-drawer ipc <drawer toggle|tab ai|tab dashboard|tab translate|tab apps|tab files|tab term|tab system|tab memo|theme toggle|quit>"
             );
             std::process::exit(1);
         }
@@ -1127,7 +1127,22 @@ fn run_daemon() {
     let mut was_animating = false;
     let mut was_osd_animating = false;
     let mut next_sidebar_refresh = None;
+    let mut next_metrics = None;
     while !state.domain.drawer.should_quit {
+        if state.domain.ai.dashboard_return.is_some() && state.domain.drawer.surface_mode == SurfaceMode::Drawer {
+            let now = std::time::Instant::now();
+            let query = services::agent_metrics::Query {
+                week: state.domain.control.dashboard_week,
+                light: state.domain.theme.theme.is_light > 0.5,
+            };
+            if next_metrics.is_none_or(|(old, due)| old != query || now >= due)
+                && state.runtime.control_client.refresh_metrics(query)
+            {
+                next_metrics = Some((query, now + std::time::Duration::from_secs(5)));
+            }
+        } else {
+            next_metrics = None;
+        }
         if (state.domain.drawer.sidebar_open || state.domain.ai.dashboard_return.is_some()) && state.domain.drawer.surface_mode == SurfaceMode::Drawer {
             let now = std::time::Instant::now();
             if next_sidebar_refresh.is_none_or(|deadline| now >= deadline) {

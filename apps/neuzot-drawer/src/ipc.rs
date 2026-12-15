@@ -34,6 +34,7 @@ pub enum IpcCommand {
     SmartWidthCycle(mpsc::SyncSender<bool>),
     SmartWidthAdjust(i32, mpsc::SyncSender<bool>),
     OpenTab(TabId),
+    OpenDashboard,
     OpenApps,
     OpenSystemKeyboard,
     CycleTab { reverse: bool },
@@ -82,6 +83,7 @@ pub enum ParsedIpcLine {
     DrawerToggleSide,
     DrawerSetSide(DrawerSide),
     OpenTab(TabId),
+    OpenDashboard,
     OpenApps,
     OpenSystemKeyboard,
     CycleTab { reverse: bool },
@@ -157,6 +159,7 @@ pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
             Some(ParsedIpcLine::DrawerSetSide(DrawerSide::Right))
         }
         "tab ai" | "opentab ai" => Some(ParsedIpcLine::OpenTab(TabId::Ai)),
+        "tab dashboard" | "opentab dashboard" => Some(ParsedIpcLine::OpenDashboard),
         "tab translate" | "opentab translate" => Some(ParsedIpcLine::OpenTab(TabId::Translate)),
         "tab apps" | "opentab apps" => Some(ParsedIpcLine::OpenApps),
         "tab files" | "opentab files" => Some(ParsedIpcLine::OpenTab(TabId::Files)),
@@ -409,6 +412,9 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
                     }
                     ParsedIpcLine::OpenTab(tab) => {
                         let _ = tx.send(IpcCommand::OpenTab(tab));
+                    }
+                    ParsedIpcLine::OpenDashboard => {
+                        let _ = tx.send(IpcCommand::OpenDashboard);
                     }
                     ParsedIpcLine::OpenSystemKeyboard => {
                         let _ = tx.send(IpcCommand::OpenSystemKeyboard);
@@ -764,6 +770,7 @@ mod tests {
     fn parse_tabs_theme_volume_and_toast_preserving_case() {
         assert_eq!(parse_ipc_line("drawer smart-toggle"), Some(ParsedIpcLine::DrawerSmartToggle));
         assert_eq!(parse_ipc_line("tab ai"), Some(ParsedIpcLine::OpenTab(TabId::Ai)));
+        assert_eq!(parse_ipc_line("tab dashboard"), Some(ParsedIpcLine::OpenDashboard));
         assert_eq!(parse_ipc_line("tab translate"), Some(ParsedIpcLine::OpenTab(TabId::Translate)));
         assert_eq!(parse_ipc_line("tab apps"), Some(ParsedIpcLine::OpenApps));
         assert_eq!(parse_ipc_line("tab files"), Some(ParsedIpcLine::OpenTab(TabId::Files)));

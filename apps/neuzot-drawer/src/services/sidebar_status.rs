@@ -69,7 +69,7 @@ fn counts(dir: &Path, local: &str, remote: &str) -> Option<Branch> {
     Some(Branch { total, ahead })
 }
 
-fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
+fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
     fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -88,22 +88,13 @@ fn latest(paths: impl Iterator<Item = PathBuf>) -> Option<(PathBuf, SystemTime)>
         .max_by_key(|x| x.1)
 }
 
-fn codex_log(root: &Path) -> Option<(PathBuf, SystemTime)> {
-    let mut newest = None;
+pub(super) fn codex_logs(root: &Path) -> impl Iterator<Item = PathBuf> {
     // A conversation started on a previous day may still be in use.
-    for year in entries(root) {
-        for month in entries(&year) {
-            for day in entries(&month) {
-                let logs = entries(&day).filter(|p| p.extension().is_some_and(|v| v == "jsonl"));
-                if let Some(pair) = latest(logs)
-                    && newest.as_ref().is_none_or(|(_, t)| pair.1 > *t)
-                {
-                    newest = Some(pair);
-                }
-            }
-        }
-    }
-    newest
+    entries(root)
+        .flat_map(|year| entries(&year))
+        .flat_map(|month| entries(&month))
+        .flat_map(|day| entries(&day))
+        .filter(|p| p.extension().is_some_and(|v| v == "jsonl"))
 }
 
 // Parse only typed usage events and model identifiers from a bounded tail.
@@ -230,7 +221,7 @@ impl Monitor {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".codex"));
-        if let Some((path, stamp)) = codex_log(&codex.join("sessions")) {
+        if let Some((path, stamp)) = latest(codex_logs(&codex.join("sessions"))) {
             status.record_activity("Codex", stamp, now);
             if let Some((old, time, cached)) = &self.session
                 && old == &path

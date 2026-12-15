@@ -239,8 +239,9 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
 
     if domain.ai.dashboard_return.is_some() {
         domain.drawer.active_input_box = None;
-        super::dashboard::draw(&mut ui_frame, &domain.control.status, lang, [body_x, body_y, avail_w, body_h], ui);
+        super::dashboard::draw(&mut ui_frame, &domain.control, lang, [body_x, body_y, avail_w, body_h], ui);
         capsules.extend(ui_frame.capsules);
+        icons.extend(ui_frame.icons);
         texts.extend(ui_frame.texts);
         hitboxes.extend(ui_frame.hitboxes);
         return;

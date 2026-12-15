@@ -20,6 +20,14 @@ macro_rules! outline {
 
 pub fn svg_source(name: &str) -> Option<&'static str> {
     match name {
+        "chart-line" => outline!(r#"<path d="M3 3v15a3 3 0 0 0 3 3h15M7 14l4-5 4 3 6-8"/>"#),
+        "activity" => outline!(r#"<path d="M2 12h5l3-9 4 18 3-9h5"/>"#),
+        "chart-bar" => outline!(r#"<path d="M3 3v15a3 3 0 0 0 3 3h15M7 6h9M7 11h14M7 16h6"/>"#),
+        "chart-pie" => outline!(r#"<path d="M10 3a9 9 0 1 0 11 11H10ZM14 2v8h8a10 10 0 0 0-8-8Z"/>"#),
+        "history" => outline!(r#"<path d="M3 3v6h6M3 9a9 9 0 1 1 0 6m9-8v5l3 2"/>"#),
+        "grid-dots" => outline!(r#"<path stroke-width="3.5" d="M5 5h.01M12 5h.01M19 5h.01M5 12h.01M12 12h.01M19 12h.01M5 19h.01M12 19h.01M19 19h.01"/>"#),
+        "git-branch" => outline!(r#"<path d="M6 3v12m3 3a9 9 0 0 0 9-9"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/>"#),
+        "cpu" => outline!(r#"<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9Z"/>"#),
         "home" => outline!(r#"<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-8H9v8H4a1 1 0 0 1-1-1Z"/>"#),
         "layout-grid" => outline!(r#"<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>"#),
         "list" => outline!(r#"<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>"#),

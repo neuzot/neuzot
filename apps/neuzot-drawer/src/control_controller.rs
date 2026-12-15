@@ -45,6 +45,15 @@ impl AppState {
 
     pub(crate) fn handle_control_event(&mut self, ev: ControlEvent) {
         match ev {
+            ControlEvent::Metrics(report) => {
+                if self.domain.ai.dashboard_return.is_some()
+                    && report.query.week == self.domain.control.dashboard_week
+                    && self.domain.drawer.surface_mode == SurfaceMode::Drawer
+                {
+                    self.domain.control.report = Some(report);
+                    self.domain.drawer.dirty = true;
+                }
+            }
             ControlEvent::Sidebar(notes, media, status) => {
                 self.domain.control.sidebar_pending = false;
                 let snap = &mut self.domain.control.snapshot;
