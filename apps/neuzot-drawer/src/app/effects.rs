@@ -179,7 +179,7 @@ impl AppState {
                         self.refresh_term_snapshot();
                     } else {
                         self.insert_at_cursor(raw);
-                        if self.domain.drawer.active_tab == TabId::Apps {
+                        if self.domain.apps_active() {
                             self.domain.apps.reset_selection();
                         }
                     }
@@ -197,6 +197,9 @@ impl AppState {
                 | AppCommand::Click(ClickAction::MenuQuit)
                 | AppCommand::CycleTab { .. }
                 | AppCommand::OpenTab(_)
+                | AppCommand::OpenApps
+                | AppCommand::CycleFileSource { .. }
+                | AppCommand::AppsToggleViewMode
                 | AppCommand::ControlOpen(_)
                 | AppCommand::ControlToggle(_)
                 | AppCommand::Click(ClickAction::SidebarAlerts)
@@ -205,6 +208,7 @@ impl AppState {
                 | AppCommand::CheatsheetToggle
                 | AppCommand::Click(
                     ClickAction::SelectTab(_)
+                        | ClickAction::AppsSetViewMode(_)
                         | ClickAction::Files(_)
                         | ClickAction::MemoNew
                         | ClickAction::MemoOpen(_)
@@ -301,6 +305,9 @@ impl AppState {
                 SideEffect::SaveAppConfig => {
                     let mut cfg = crate::config::load_app_config();
                     cfg.apps.view_mode = self.domain.apps.view_mode.into();
+                    cfg.apps.show_search = self.domain.files.show_search;
+                    cfg.apps.show_hidden = self.domain.files.show_hidden;
+                    cfg.apps.preview = self.domain.files.preview.enabled;
                     cfg.ai.codex_model = self.domain.ai.codex_model.clone();
                     cfg.ai.backend = self.domain.ai.cli_backend.clone();
                     crate::config::save_app_config(&cfg);

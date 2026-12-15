@@ -52,6 +52,22 @@ mod tests {
     }
 
     #[test]
+    fn files_preferences_keep_legacy_app_settings() {
+        let mut cfg: AppConfig = serde_json::from_str(r#"{"apps":{"view_mode":"grid"}}"#).unwrap();
+        assert_eq!(cfg.apps.view_mode, AppsViewModeConfig::Grid);
+        assert!(cfg.apps.show_search);
+        assert!(!cfg.apps.show_hidden && !cfg.apps.preview);
+        cfg.apps.view_mode = AppsViewModeConfig::Files;
+        cfg.apps.show_search = false;
+        cfg.apps.show_hidden = true;
+        cfg.apps.preview = true;
+        let saved = serde_json::to_string(&cfg).unwrap();
+        let loaded: AppConfig = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.apps.view_mode.as_str(), "files");
+        assert!(!loaded.apps.show_search && loaded.apps.show_hidden && loaded.apps.preview);
+    }
+
+    #[test]
     fn v2_round_trip_shape() {
         let mut cfg = AppConfig::default();
         cfg.apps.view_mode = AppsViewModeConfig::Grid;

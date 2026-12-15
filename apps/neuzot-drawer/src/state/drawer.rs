@@ -180,7 +180,7 @@ pub struct AnimationInput {
     pub ai_hero_loop: bool,
     pub translate_running: bool,
     pub menu_trigger: Option<ClickAction>,
-    pub apps_is_grid: bool,
+    pub apps_view: super::apps_state::AppsViewMode,
 }
 
 impl DrawerWindowState {
@@ -214,7 +214,7 @@ impl DrawerWindowState {
             anim_menu_t: 0.0,
             anim_menu_owner: None,
             anim_copy_t: 0.0,
-            anim_apps_view_t: 0.0,
+            anim_apps_view_t: super::apps_state::AppsViewMode::List.position(),
             anim_clock: 0.0,
             anim_ai_gen_started: None,
             anim_hero_scramble_epoch: now,
@@ -406,7 +406,7 @@ impl DrawerWindowState {
             ai_hero_loop,
             translate_running,
             menu_trigger,
-            apps_is_grid,
+            apps_view,
         }: crate::state::drawer::AnimationInput,
     ) -> bool {
         let now = Instant::now();
@@ -478,8 +478,8 @@ impl DrawerWindowState {
             self.anim_copy_t = target_copy;
         }
 
-        // 3.8. Intent UI Toggle Group (Grid / List) smooth sliding highlight
-        let target_view = if apps_is_grid { 1.0 } else { 0.0 };
+        // Follow the Grid / List / Files segment even during a rapid reversal.
+        let target_view = apps_view.position();
         let view_diff = target_view - self.anim_apps_view_t;
         if view_diff.abs() > 0.003 {
             self.anim_apps_view_t += view_diff * copy_alpha;
@@ -668,7 +668,7 @@ mod tests {
                 ai_hero_loop: false,
                 translate_running: false,
                 menu_trigger: None,
-                apps_is_grid: false,
+                apps_view: crate::state::apps_state::AppsViewMode::List,
             });
             if still_anim {
                 active_frames += 1;

@@ -27,6 +27,7 @@ pub enum AppsViewModeConfig {
     #[default]
     List,
     Grid,
+    Files,
 }
 
 impl AppsViewModeConfig {
@@ -34,6 +35,7 @@ impl AppsViewModeConfig {
         match self {
             Self::List => "list",
             Self::Grid => "grid",
+            Self::Files => "files",
         }
     }
 }
@@ -42,12 +44,18 @@ impl AppsViewModeConfig {
 #[serde(default)]
 pub struct AppsConfig {
     pub view_mode: AppsViewModeConfig,
+    pub show_search: bool,
+    pub show_hidden: bool,
+    pub preview: bool,
 }
 
 impl Default for AppsConfig {
     fn default() -> Self {
         Self {
             view_mode: AppsViewModeConfig::List,
+            show_search: true,
+            show_hidden: false,
+            preview: false,
         }
     }
 }

@@ -7,8 +7,33 @@ use crate::config::AppsViewModeConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppsViewMode {
-    List,
     Grid,
+    List,
+    Files,
+}
+
+impl AppsViewMode {
+    pub const ALL: [Self; 3] = [Self::Grid, Self::List, Self::Files];
+
+    pub fn position(self) -> f32 {
+        self as u8 as f32
+    }
+
+    pub fn label(self, lang: crate::config::UiLanguage) -> &'static str {
+        match self {
+            Self::Grid => lang.pick("앱 격자", "App grid"),
+            Self::List => lang.pick("앱 목록", "App list"),
+            Self::Files => lang.pick("파일 탐색", "Browse files"),
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Grid => "layout-grid",
+            Self::List => "list",
+            Self::Files => "folder",
+        }
+    }
 }
 
 impl From<AppsViewModeConfig> for AppsViewMode {
@@ -16,6 +41,7 @@ impl From<AppsViewModeConfig> for AppsViewMode {
         match v {
             AppsViewModeConfig::List => Self::List,
             AppsViewModeConfig::Grid => Self::Grid,
+            AppsViewModeConfig::Files => Self::Files,
         }
     }
 }
@@ -25,6 +51,7 @@ impl From<AppsViewMode> for AppsViewModeConfig {
         match v {
             AppsViewMode::List => Self::List,
             AppsViewMode::Grid => Self::Grid,
+            AppsViewMode::Files => Self::Files,
         }
     }
 }
@@ -36,6 +63,7 @@ pub struct AppsState {
     pub scroll: usize,
     pub follow_selected: bool,
     pub view_mode: AppsViewMode,
+    pub last_app_view: AppsViewMode,
     pub last_grid_cols: usize,
     pub input: rice_input::InputBuffer,
     pub icon_path_cache: HashMap<String, Option<PathBuf>>,
@@ -86,6 +114,7 @@ impl AppsState {
             scroll: 0,
             follow_selected: true,
             view_mode: AppsViewMode::List,
+            last_app_view: AppsViewMode::List,
             last_grid_cols: 4,
             input: rice_input::InputBuffer::new(),
             icon_path_cache: HashMap::new(),
@@ -99,7 +128,7 @@ impl AppsState {
     }
 
     pub fn with_view_mode(mut self, mode: AppsViewMode) -> Self {
-        self.view_mode = mode;
+        self.set_view_mode(mode);
         self
     }
 
@@ -113,12 +142,14 @@ impl AppsState {
         entry.last_used = now;
     }
 
-    pub fn toggle_view_mode(&mut self) {
-        self.view_mode = match self.view_mode {
-            AppsViewMode::List => AppsViewMode::Grid,
-            AppsViewMode::Grid => AppsViewMode::List,
-        };
-        self.follow_selected = true;
+    pub fn set_view_mode(&mut self, mode: AppsViewMode) {
+        if mode != AppsViewMode::Files {
+            if self.last_app_view != mode {
+                self.follow_selected = true;
+            }
+            self.last_app_view = mode;
+        }
+        self.view_mode = mode;
     }
 
     pub fn reset_selection(&mut self) {
@@ -127,8 +158,10 @@ impl AppsState {
         self.follow_selected = true;
     }
 
-    pub fn filtered(&self, preedit: &str) -> Vec<(usize, &AppEntry)> {
-        let q_raw = if !preedit.is_empty() {
+    pub fn filtered(&self, preedit: &str, show_search: bool) -> Vec<(usize, &AppEntry)> {
+        let q_raw = if !show_search {
+            String::new()
+        } else if !preedit.is_empty() {
             rice_input::format_input_text(&self.input.text, self.input.cursor, preedit).0
         } else {
             self.input.text.clone()
@@ -618,7 +651,7 @@ mod tests {
         ];
         let mut st = AppsState::new(apps);
         st.input.text = "kitty".into();
-        let res = st.filtered("");
+        let res = st.filtered("", true);
         assert_eq!(res.len(), 3);
         assert_eq!(res[0].1.name, "Kitty");
         assert_eq!(res[1].1.name, "Kitty Configurator");
@@ -650,17 +683,17 @@ mod tests {
         let mut st = AppsState::new(apps);
 
         st.input.text = "vsc".into();
-        let res = st.filtered("");
+        let res = st.filtered("", true);
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].1.name, "Visual Studio Code");
 
         st.input.text = "fire dev".into();
-        let res = st.filtered("");
+        let res = st.filtered("", true);
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].1.name, "Firefox Developer Edition");
 
         st.input.text = "ffde".into();
-        let res = st.filtered("");
+        let res = st.filtered("", true);
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].1.name, "Firefox Developer Edition");
     }
@@ -675,19 +708,19 @@ mod tests {
 
         // Choseong search against Name[ko]
         st.input.text = "ㅌㅁㄴ".into();
-        let res = st.filtered("");
+        let res = st.filtered("", true);
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].1.name, "Kitty");
 
         // Dubeolsik Hangul keyboard mistype for "kitty" ("ㅏㅑㅅㅅㅛ")
         st.input.text = "ㅏㅑㅅㅅㅛ".into();
-        let res = st.filtered("");
+        let res = st.filtered("", true);
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].1.name, "Kitty");
 
         // Dubeolsik Hangul mistype for "fire" ("ㄹㅑㄱㄷ")
         st.input.text = "ㄹㅑㄱㄷ".into();
-        let res = st.filtered("");
+        let res = st.filtered("", true);
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].1.name, "Firefox");
     }
@@ -701,7 +734,7 @@ mod tests {
         let zed_id = apps[1].id.clone();
         let mut st = AppsState::new(apps);
         st.record_launch(&zed_id);
-        let res = st.filtered("");
+        let res = st.filtered("", true);
         assert_eq!(res[0].1.name, "Zed");
         assert_eq!(res[1].1.name, "Alpha");
     }

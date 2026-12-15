@@ -200,8 +200,8 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             MemoRetry => lang.pick("다시 시도", "Retry"),
             MemoOpen(i) => crate::ui::memo_tab::title(d.memo.notes.get(i)?.title(), lang),
             AppsClearSearch => lang.pick("앱 검색어 지우기", "Clear app search"),
-            AppsSetViewMode(true) => lang.pick("앱 그리드", "App grid"),
-            AppsSetViewMode(false) => lang.pick("앱 목록", "App list"),
+            AppsSetViewMode(mode) => mode.label(lang),
+            SettingsFiles(pref) => pref.label(lang),
             AiToggleSelector(kind) => return Some(selector_name(d, kind)),
             AiSkillsPage(n) => {
                 if n < 0 {
@@ -366,6 +366,14 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
                 }
             }
         }
+        AppsSetViewMode(mode) => {
+            n.set_role(Role::RadioButton);
+            n.set_toggled((d.apps.view_mode == mode).into());
+        }
+        SettingsFiles(pref) => {
+            n.set_role(Role::Switch);
+            n.set_toggled(pref.enabled(&d.files).into());
+        }
         SetLanguage(choice) => n.set_toggled((choice == d.theme.ui_config.language).into()),
         SetSystemSubTab(tab) => select(d.kbd.system_tab == tab),
         SidebarPage(page) => select(d.control.sidebar_page == page),
@@ -475,7 +483,7 @@ fn add_editor(d: &DomainState, f: &mut Frame<Target>, parent: NodeId) {
     let (key, name, role) = match tab {
         TabId::Ai => ("ai.input", lang.pick("메시지 입력", "Message input"), Role::MultilineTextInput),
         TabId::Translate => ("translate.input", lang.pick("번역 원문", "Source text"), Role::MultilineTextInput),
-        TabId::Apps => ("apps.input", lang.pick("앱 검색", "Search apps"), Role::SearchInput),
+        TabId::Files if d.apps_active() => ("apps.input", lang.pick("앱 검색", "Search apps"), Role::SearchInput),
         TabId::Files => {
             file_key = file_editor_key(d);
             let role = if d.files.editing.is_some() { Role::TextInput } else { Role::SearchInput };
@@ -565,7 +573,7 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
         }
     }
     let mut file_list = None;
-    if tab == TabId::Files && !modal && !drawer.compact {
+    if d.files_active() && !modal && !drawer.compact {
         let files = &d.files;
         if let Some(message) = files.status(lang) {
             f.add(panel, "files.status", named(Role::Status, message), None);
@@ -777,7 +785,10 @@ impl AppState {
                 self.dispatch(AppCommand::Click(action));
             }
             Target::Editor(tab) if self.domain.drawer.active_tab == tab && editor(&self.domain) => {
-                if tab == TabId::Files && frame.id(&file_editor_key(&self.domain)) != Some(req.target_node) {
+                if self.domain.apps_active() && frame.id("apps.input") != Some(req.target_node) {
+                    return;
+                }
+                if self.domain.files_active() && frame.id(&file_editor_key(&self.domain)) != Some(req.target_node) {
                     return;
                 }
                 if tab == TabId::Memo && frame.id(&memo_editor_key(&self.domain)) != Some(req.target_node) {
@@ -795,7 +806,7 @@ impl AppState {
                         buf.cursor = buf.text.len();
                         buf.sel_anchor = None;
                         self.domain.drawer.disarm_submit();
-                        if tab == TabId::Apps {
+                        if self.domain.apps_active() {
                             self.domain.apps.reset_selection();
                         } else if tab == TabId::Memo && self.domain.memo.view == MemoView::List {
                             self.domain.memo.sync_search();

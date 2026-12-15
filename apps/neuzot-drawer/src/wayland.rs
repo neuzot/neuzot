@@ -365,6 +365,15 @@ impl Dispatch<ZwpTextInputV3, ()> for AppState {
                 state.runtime.wl.ime_pending_commit = text;
             }
             zwp_text_input_v3::Event::Done { .. } => {
+                if state.domain.drawer.active_tab == TabId::Files
+                    && !state.domain.locus.is_open && state.domain.active_input().is_none()
+                {
+                    // A late composition must not become a hidden query or reach the next editor.
+                    state.runtime.wl.ime_pending_commit = None;
+                    state.runtime.wl.ime_pending_preedit = None;
+                    state.runtime.wl.ime_preedit.clear();
+                    return;
+                }
                 if let Some(committed) = state.runtime.wl.ime_pending_commit.take()
                     && !committed.is_empty()
                 {
@@ -399,7 +408,7 @@ impl Dispatch<ZwpTextInputV3, ()> for AppState {
                     } else {
                         state.disarm_submit();
                         state.insert_at_cursor(&committed);
-                        if state.domain.drawer.active_tab == TabId::Apps {
+                        if state.domain.apps_active() {
                             state.domain.apps.reset_selection();
                         }
                         state.domain.drawer.dirty = true;
@@ -561,7 +570,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     state.dispatch(AppCommand::CycleTab { reverse: state.runtime.wl.shift_down });
                     return;
                 }
-                if state.domain.drawer.active_tab == TabId::Files && state.handle_file_key(key) {
+                if key == 15 && !state.runtime.wl.ctrl_down
+                    && !state.runtime.wl.alt_down && !state.runtime.wl.super_down
+                    && state.domain.drawer.active_tab == TabId::Files
+                    && (state.domain.apps_active() || state.domain.files.editing.is_none())
+                {
+                    state.dispatch(AppCommand::CycleFileSource { reverse: state.runtime.wl.shift_down });
+                    return;
+                }
+                if state.domain.files_active() && state.handle_file_key(key) {
                     return;
                 }
                 if state.domain.control_active() && !state.runtime.wl.ctrl_down
@@ -597,7 +614,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     if !state.runtime.wl.shift_down
                         && state.domain.mango.drag.is_none()
                         && state.domain.mango.moving.is_none()
-                        && (state.domain.drawer.active_tab == TabId::Apps
+                        && (state.domain.apps_active()
                             || state.domain.keyboard_search_active())
                     {
                         if !state.runtime.wl.ime_preedit.is_empty() {
@@ -606,7 +623,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                             return;
                         }
                         if state.domain.active_input().is_some_and(|input| !input.text.is_empty()) {
-                            let clear = if state.domain.drawer.active_tab == TabId::Apps {
+                            let clear = if state.domain.apps_active() {
                                 ClickAction::AppsClearSearch
                             } else {
                                 ClickAction::ClearTermSearch
@@ -1007,11 +1024,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         return;
                     }
                 }
-                // Ctrl+G (Apps 탭): Grid / List 뷰 모드 토글
+                // Ctrl+G switches between app layouts.
                 if state.runtime.wl.ctrl_down
                     && !state.runtime.wl.shift_down
                     && key == 34
-                    && state.domain.drawer.active_tab == TabId::Apps
+                    && state.domain.apps_active()
                 {
                     state.dispatch(AppCommand::AppsToggleViewMode);
                     return;
@@ -1079,7 +1096,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                             *cursor = start;
                         }
                         state.clear_selection();
-                        if state.domain.drawer.active_tab == TabId::Apps {
+                        if state.domain.apps_active() {
                             state.domain.apps.reset_selection();
                         }
                         state.domain.drawer.dirty = true;
@@ -1094,6 +1111,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
 
                 match key {
                     1 => state.set_drawer_focus(false),
+                    14 | 111 if state.domain.apps_active() && !state.domain.files.show_search => {}
                     15 => {
                         if state.domain.drawer.active_tab == TabId::Ai
                             && state.domain.ai.is_cmd_palette_visible()
@@ -1120,7 +1138,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         state.domain.drawer.dirty = true;
                     }
                     103 => match state.domain.drawer.active_tab {
-                        TabId::Apps => {
+                        TabId::Files if state.domain.apps_active() => {
                             let step = if state.domain.apps.view_mode
                                 == crate::state::apps_state::AppsViewMode::Grid
                             {
@@ -1163,7 +1181,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         }
                     },
                     108 => match state.domain.drawer.active_tab {
-                        TabId::Apps => {
+                        TabId::Files if state.domain.apps_active() => {
                             let step = if state.domain.apps.view_mode
                                 == crate::state::apps_state::AppsViewMode::Grid
                             {
@@ -1196,10 +1214,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         }
                     },
                     105 => {
-                        if state.domain.drawer.active_tab == TabId::Apps
+                        if state.domain.apps_active()
                             && state.domain.apps.view_mode
                                 == crate::state::apps_state::AppsViewMode::Grid
-                            && state.domain.apps.input.text.is_empty()
+                            && (!state.domain.files.show_search || state.domain.apps.input.text.is_empty())
                         {
                             state.domain.apps.follow_selected = true;
                             state.domain.apps.selected =
@@ -1212,10 +1230,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         state.domain.drawer.dirty = true;
                     }
                     106 => {
-                        if state.domain.drawer.active_tab == TabId::Apps
+                        if state.domain.apps_active()
                             && state.domain.apps.view_mode
                                 == crate::state::apps_state::AppsViewMode::Grid
-                            && state.domain.apps.input.text.is_empty()
+                            && (!state.domain.files.show_search || state.domain.apps.input.text.is_empty())
                         {
                             state.domain.apps.follow_selected = true;
                             state.domain.apps.selected =
@@ -1242,7 +1260,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                             } else {
                                 state.delete_at_cursor();
                             }
-                            if state.domain.drawer.active_tab == TabId::Apps {
+                            if state.domain.apps_active() {
                                 state.domain.apps.reset_selection();
                             }
                             state.domain.drawer.dirty = true;
@@ -1282,7 +1300,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                                 state.dispatch(AppCommand::SubmitActiveInput);
                             }
                         }
-                        TabId::Apps => {
+                        TabId::Files if state.domain.apps_active() => {
                             state.disarm_submit();
                             state.launch_selected_app();
                         }
@@ -1301,7 +1319,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                             } else {
                                 state.backspace_at_cursor();
                             }
-                            if state.domain.drawer.active_tab == TabId::Apps {
+                            if state.domain.apps_active() {
                                 state.domain.apps.reset_selection();
                             }
                             state.domain.drawer.dirty = true;
@@ -1312,12 +1330,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         if !state.runtime.wl.ctrl_down
                             && !state.runtime.wl.alt_down
                             && !state.runtime.wl.super_down
+                            && (state.domain.drawer.active_tab != TabId::Files || state.domain.active_input().is_some())
                             && let Some(ch) = evdev_to_ascii(key, state.runtime.wl.shift_down)
                         {
                             let mut tmp = [0u8; 4];
                             let s_ch = ch.encode_utf8(&mut tmp);
                             state.insert_at_cursor(s_ch);
-                            if state.domain.drawer.active_tab == TabId::Apps {
+                            if state.domain.apps_active() {
                                 state.domain.apps.reset_selection();
                             }
                             state.domain.drawer.dirty = true;
@@ -1705,7 +1724,7 @@ impl PointerHandler for AppState {
                         {
                             continue;
                         }
-                        if self.domain.drawer.active_tab == TabId::Files
+                        if self.domain.files_active()
                             && self.domain.files.editing.is_none()
                             && self.domain.files.preview.wheel(x, y, delta, self.runtime.wl.ctrl_down)
                         {
@@ -1793,7 +1812,7 @@ impl PointerHandler for AppState {
                         continue;
                     }
                     if has_hitbox.is_none()
-                        && self.domain.drawer.active_tab == TabId::Files
+                        && self.domain.files_active()
                         && self.domain.files.editing.is_none()
                         && self.domain.files.preview.start_drag(px, py)
                     {

@@ -91,7 +91,7 @@ impl DomainState {
             TabId::System => {
                 !self.kbd.kbd_menu_open && target == ScrollTarget::System(self.kbd.system_tab)
             }
-            TabId::Apps => matches!(target, ScrollTarget::Apps(_)),
+            TabId::Files if self.apps_active() => matches!(target, ScrollTarget::Apps(_)),
             TabId::Files => self.files.editing.is_none()
                 && (target == ScrollTarget::Files
                     || (target == ScrollTarget::FilePreview && self.files.preview.enabled)),

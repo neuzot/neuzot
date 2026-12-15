@@ -46,6 +46,8 @@ pub enum AppCommand {
     DrawerToggleSide,
     DrawerSetSide(DrawerSide),
     OpenTab(TabId),
+    OpenApps,
+    CycleFileSource { reverse: bool },
     OpenSystemKeyboard,
     CycleTab { reverse: bool },
     CheatsheetToggle,

@@ -64,7 +64,7 @@ impl AppState {
         }
         self.runtime.wl.ime_preedit.clear();
         self.domain.drawer.reset_cursor_blink();
-        if tab == TabId::Apps {
+        if self.domain.apps_active() {
             self.domain.apps.reset_selection();
         } else if self.domain.keyboard_search_active() {
             self.domain.kbd.term_scroll = 0.0;
@@ -85,7 +85,7 @@ impl AppState {
         }
         self.runtime.wl.ime_preedit.clear();
         self.domain.drawer.reset_cursor_blink();
-        if tab == TabId::Apps {
+        if self.domain.apps_active() {
             self.domain.apps.reset_selection();
         } else if self.domain.keyboard_search_active() {
             self.domain.kbd.term_scroll = 0.0;

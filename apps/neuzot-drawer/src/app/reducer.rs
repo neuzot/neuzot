@@ -3,6 +3,8 @@ use crate::services::ai_backend::{AiEffort, ChatMessage};
 use crate::services::qmk_service;
 use crate::services::translate_provider::TranslateRequest;
 use crate::state::drawer::SurfaceMode;
+use crate::state::apps_state::AppsViewMode;
+use crate::state::files::{Action as FileAction, Preference};
 use crate::state::control_state::{ControlSection, ReturnTo};
 use crate::state::kbd_state::SystemSubTab;
 use crate::state::translate_state::{TargetLang, TranslateMode, TranslatePolicy};
@@ -71,9 +73,25 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
             }
         }
         AppCommand::AppsToggleViewMode => {
-            state.apps.toggle_view_mode();
-            effects.push(SideEffect::SaveAppConfig);
-            effects.push(SideEffect::Redraw);
+            let mode = if state.apps.view_mode == AppsViewMode::Grid {
+                AppsViewMode::List
+            } else {
+                AppsViewMode::Grid
+            };
+            set_files_view(state, mode, None, &mut effects);
+        }
+        AppCommand::CycleFileSource { reverse } => {
+            if state.apps_active() {
+                let source = if reverse { FileAction::Store } else { FileAction::Local };
+                set_files_view(state, AppsViewMode::Files, Some(source), &mut effects);
+            } else if state.files_active() && state.files.editing.is_none() {
+                if state.files.page.local() == reverse {
+                    set_files_view(state, state.apps.last_app_view, None, &mut effects);
+                } else {
+                    let source = if reverse { FileAction::Local } else { FileAction::Store };
+                    state.files_action(source, &mut effects);
+                }
+            }
         }
         AppCommand::DrawerToggle => {
             if state.drawer.surface_mode == SurfaceMode::Drawer {
@@ -108,7 +126,17 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                 effects.push(SideEffect::Redraw);
             }
         }
-        AppCommand::OpenTab(tab) => open_tab(state, tab, &mut effects),
+        // Direct IPC requests select the named view. The tab strip resumes the last view.
+        AppCommand::OpenApps => {
+            set_files_view(state, state.apps.last_app_view, None, &mut effects);
+            open_tab(state, TabId::Files, &mut effects);
+        }
+        AppCommand::OpenTab(tab) => {
+            if tab == TabId::Files {
+                set_files_view(state, AppsViewMode::Files, None, &mut effects);
+            }
+            open_tab(state, tab, &mut effects);
+        }
         // Legacy shortcut bindings now toggle the existing keyboard tab.
         AppCommand::CheatsheetToggle
             if state.drawer.surface_mode == SurfaceMode::Drawer
@@ -232,7 +260,7 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                         }
                         effects.push(SideEffect::Redraw);
                     }
-                    TabId::Apps => {
+                    TabId::Files if state.apps_active() => {
                         let step = if state.apps.view_mode == crate::state::apps_state::AppsViewMode::Grid {
                             state.apps.last_grid_cols.max(1)
                         } else {
@@ -348,6 +376,46 @@ fn close_control(state: &mut DomainState, effects: &mut Vec<SideEffect>) {
     }
 }
 
+fn set_files_view(
+    state: &mut DomainState,
+    mode: AppsViewMode,
+    source: Option<FileAction>,
+    effects: &mut Vec<SideEffect>,
+) {
+    let previous = state.apps.view_mode;
+    if previous == mode {
+        return;
+    }
+    if previous == AppsViewMode::Files {
+        state.files.leave();
+    }
+    state.apps.set_view_mode(mode);
+    // Drop old click/clipboard/IME targets before the incoming view is presented.
+    if previous == AppsViewMode::Files || mode == AppsViewMode::Files {
+        state.files.switch_input();
+    }
+    if state.drawer.active_tab == TabId::Files {
+        state.drawer.hitboxes.clear();
+        state.drawer.active_input_box = None;
+        state.drawer.mouse_selecting = false;
+        state.drawer.scroll_drag = None;
+        state.drawer.hovered_action = None;
+        state.drawer.disarm_submit();
+        state.drawer.reset_cursor_blink();
+        effects.push(SideEffect::ResetImeInput);
+        if mode == AppsViewMode::Files && state.drawer.surface_mode == SurfaceMode::Drawer {
+            let request = match source {
+                Some(FileAction::Local) if !state.files.page.local() => FileAction::Local,
+                Some(FileAction::Store) if state.files.page.local() => FileAction::Store,
+                _ => FileAction::Refresh,
+            };
+            state.files_action(request, effects);
+        }
+    }
+    effects.push(SideEffect::SaveAppConfig);
+    effects.push(SideEffect::Redraw);
+}
+
 fn open_tab(state: &mut DomainState, tab: TabId, effects: &mut Vec<SideEffect>) {
     if state.drawer.surface_mode != SurfaceMode::Drawer {
         effects.push(SideEffect::OpenDrawer(Some(tab)));
@@ -386,7 +454,7 @@ fn submit_active_input(state: &mut DomainState, effects: &mut Vec<SideEffect>) {
             prepare_drawer_translate(state, None, effects);
         }
         TabId::Files => state.files_action(crate::state::files::Action::Open, effects),
-        TabId::Apps | TabId::Term | TabId::System | TabId::Memo => {}
+        TabId::Term | TabId::System | TabId::Memo => {}
     }
 }
 
@@ -593,7 +661,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.ai.dashboard_return = None;
             if state.drawer.active_tab != TabId::from_index(idx) {
                 state.control.return_to = None;
-                if state.drawer.active_tab == TabId::Files {
+                if state.files_active() {
                     state.files.leave();
                 }
                 if state.drawer.active_tab == TabId::Memo {
@@ -601,7 +669,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 }
             }
             state.drawer.active_tab = TabId::from_index(idx);
-            if state.drawer.active_tab == TabId::Files {
+            if state.files_active() {
                 state.files_action(crate::state::files::Action::Refresh, effects);
             }
             if state.drawer.active_tab == TabId::Memo {
@@ -745,6 +813,9 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         }
         ClickAction::AppsClearSearch | ClickAction::ClearTermSearch => {
             let input = if action == ClickAction::AppsClearSearch {
+                if !state.apps_active() || !state.files.show_search {
+                    return;
+                }
                 state.apps.reset_selection();
                 state.drawer.anim_app_sel_vis = 0.0;
                 &mut state.apps.input
@@ -762,14 +833,12 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
         }
-        ClickAction::AppsSetViewMode(is_grid) => {
-            state.apps.view_mode = if is_grid {
-                crate::state::apps_state::AppsViewMode::Grid
-            } else {
-                crate::state::apps_state::AppsViewMode::List
-            };
-            state.apps.scroll = 0;
-            state.apps.follow_selected = true;
+        ClickAction::AppsSetViewMode(mode) => set_files_view(state, mode, None, effects),
+        ClickAction::SettingsFiles(pref) => {
+            state.files.toggle_preference(pref);
+            if pref == Preference::Search {
+                state.apps.reset_selection();
+            }
             effects.push(SideEffect::SaveAppConfig);
             effects.push(SideEffect::Redraw);
         }
@@ -1870,7 +1939,7 @@ mod tests {
     fn composing_syllable_stays_in_its_editor_when_leaving_the_drawer() {
         let mut st = mock_domain();
         st.drawer.surface_mode = SurfaceMode::Drawer;
-        for tab in [TabId::Ai, TabId::Translate, TabId::Apps] {
+        for tab in [TabId::Ai, TabId::Translate, TabId::Files] {
             st.drawer.active_tab = tab;
             let input = st.active_input_mut().unwrap();
             input.insert_text("한자 입력");
@@ -1882,7 +1951,7 @@ mod tests {
             assert!(!st.drawer.submit_armed);
             assert_eq!(st.active_input().unwrap().text, "한글 입력");
             assert_eq!(st.active_input().unwrap().cursor, "한글".len());
-            assert_eq!(st.apps.selected, if tab == TabId::Apps { 0 } else { 3 });
+            assert_eq!(st.apps.selected, if tab == TabId::Files { 0 } else { 3 });
             reduce(&mut st, AppCommand::CycleTab { reverse: false });
             assert!(!st.preserve_drawer_preedit(""));
             reduce(&mut st, AppCommand::CycleTab { reverse: true });
@@ -1931,7 +2000,7 @@ mod tests {
     #[test]
     fn app_search_survives_switches_and_clear_is_undoable() {
         let mut st = mock_domain();
-        st.drawer.active_tab = TabId::Apps;
+        st.drawer.active_tab = TabId::Files;
         st.apps.input.text = "편집기".into();
         st.apps.input.cursor = st.apps.input.text.len();
         st.apps.input.sel_anchor = Some(0);
@@ -1945,7 +2014,7 @@ mod tests {
         });
         assert!(st.press_scrollbar(407., 48.));
         reduce(&mut st, AppCommand::CycleTab { reverse: true });
-        reduce(&mut st, AppCommand::Click(ClickAction::SelectTab(TabId::Apps.index())));
+        reduce(&mut st, AppCommand::Click(ClickAction::SelectTab(TabId::Files.index())));
         assert_eq!(st.apps.input.selection_range(), Some((0, "편집기".len())));
         assert_eq!((st.apps.selected, st.apps.scroll), (5, 3));
         assert!(st.drawer.scroll_drag.is_none());
@@ -2244,6 +2313,92 @@ mod tests {
     }
 
     #[test]
+    fn files_sources_keep_queries_and_clipboard_ownership_in_both_directions() {
+        use crate::app::{clipboard::Destination, ClipboardRequestKind::PasteIntoActiveInput};
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        st.drawer.drawer_focused = true;
+        st.drawer.active_tab = TabId::Files;
+        let capture = |s: &DomainState| Destination::capture(s, PasteIntoActiveInput, None);
+        let switch = |s: &mut DomainState, mode| reduce(s, AppCommand::Click(ClickAction::AppsSetViewMode(mode)));
+        let cycle = |s: &mut DomainState, reverse| reduce(s, AppCommand::CycleFileSource { reverse });
+
+        let app = capture(&st);
+        assert!(app.is_some());
+        switch(&mut st, AppsViewMode::Grid);
+        assert!(app == capture(&st));
+        cycle(&mut st, false);
+        assert!(st.files_active() && st.files.page.local());
+        assert!(app != capture(&st));
+        assert!(st.preserve_drawer_preedit("문서"));
+        cycle(&mut st, false);
+        assert!(st.files_active() && !st.files.page.local());
+        st.active_input_mut().unwrap().insert_text("저장소");
+        cycle(&mut st, false);
+        assert!(st.apps_active());
+        assert_eq!(st.apps.view_mode, AppsViewMode::Grid);
+        st.active_input_mut().unwrap().insert_text("브라우저");
+        for expected in ["저장소", "문서", "브라우저"] {
+            cycle(&mut st, true);
+            assert_eq!(st.active_input().unwrap().text, expected);
+        }
+        switch(&mut st, AppsViewMode::List);
+        assert_eq!(st.active_input().unwrap().text, "브라우저");
+        reduce(&mut st, AppCommand::OpenTab(TabId::Files));
+        assert!(st.files_active() && st.files.page.local());
+        assert_eq!(st.active_input().unwrap().text, "문서");
+        st.files.editing = Some(FileAction::NewFolder);
+        st.files.name.insert_text("미완성");
+        assert!(cycle(&mut st, false).is_empty());
+        assert_eq!(st.active_input().unwrap().text, "미완성");
+        reduce(&mut st, AppCommand::Click(ClickAction::Files(FileAction::Cancel)));
+        reduce(&mut st, AppCommand::OpenApps);
+        assert_eq!(st.apps.view_mode, AppsViewMode::List);
+        assert_eq!(st.active_input().unwrap().text, "브라우저");
+    }
+
+    #[test]
+    fn files_settings_keep_queries_dormant_and_restore_them_without_loading_in_system() {
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        st.drawer.active_tab = TabId::System;
+        st.kbd.system_tab = SystemSubTab::Files;
+        st.apps.all_apps.push(crate::apps::AppEntry { name: "Music".into(), ..Default::default() });
+        st.apps.input.insert_text("not-a-match");
+        st.files.page.input.insert_text("report");
+        st.files.sync_filter("");
+        assert!(st.apps.filtered("", true).is_empty());
+        assert!(st.files.searching());
+        let toggle = |s: &mut DomainState, pref| {
+            let fx = reduce(s, AppCommand::Click(ClickAction::SettingsFiles(pref)));
+            assert!(fx.contains(&SideEffect::SaveAppConfig));
+        };
+        for pref in Preference::ALL {
+            toggle(&mut st, pref);
+        }
+        assert!(!st.files.show_search && st.files.preview.enabled && st.files.show_hidden);
+        assert!(!st.files.searching() && st.files.page.filter_current(false));
+        assert_eq!(st.apps.filtered("한", st.files.show_search).len(), 1);
+        let fx = reduce(&mut st, AppCommand::Click(ClickAction::AppsSetViewMode(AppsViewMode::Files)));
+        assert_eq!(st.drawer.active_tab, TabId::System);
+        assert!(!fx.iter().any(|e| matches!(e, SideEffect::FileRequest(_))));
+        let fx = reduce(&mut st, AppCommand::Click(ClickAction::SelectTab(TabId::Files.index())));
+        assert!(fx.iter().any(|e| matches!(e, SideEffect::FileRequest(_))));
+        assert!(st.files_active());
+        assert!(st.active_input().is_none() && st.active_input_mut().is_none());
+        assert!(!st.preserve_drawer_preedit("한"));
+        reduce(&mut st, AppCommand::OpenApps);
+        assert!(st.active_input().is_none() && st.active_input_mut().is_none());
+        assert!(!st.preserve_drawer_preedit("한"));
+        reduce(&mut st, AppCommand::OpenTab(TabId::System));
+        toggle(&mut st, Preference::Search);
+        assert!(st.files.show_search && st.files.page.filter_current(true));
+        assert_eq!(st.files.page.input.text, "report");
+        assert_eq!(st.apps.input.text, "not-a-match");
+        assert!(st.apps.filtered("", st.files.show_search).is_empty());
+    }
+
+    #[test]
     fn files_ignore_late_results_and_scope_clipboard_reads_to_one_editor() {
         use crate::app::{clipboard::Destination, ClipboardRequestKind::PasteIntoActiveInput};
         use crate::services::files::{Reply, ResultData};
@@ -2275,6 +2430,7 @@ mod tests {
         use crate::state::files::{Action, Location, Page, Row};
         let mut st = mock_domain();
         st.drawer.active_tab = TabId::Files;
+        st.apps.set_view_mode(AppsViewMode::Files);
         st.files.page = Page::new(Location::Objects("Work".into()));
         st.files.page.set_capacity(11);
         reduce(&mut st, AppCommand::Click(ClickAction::Files(Action::Up)));
@@ -2303,6 +2459,7 @@ mod tests {
             let mut st = mock_domain();
             st.drawer.surface_mode = SurfaceMode::Drawer;
             st.drawer.active_tab = TabId::Files;
+            st.apps.set_view_mode(AppsViewMode::Files);
             st.drawer.drawer_focused = focused;
             st.files.busy = Some(Busy::Attaching);
             st.ai.active_session_id = session.map(str::to_owned);
@@ -2339,11 +2496,14 @@ mod tests {
             (TabId::Translate, ScrollTarget::TranslateSource),
             (TabId::Translate, ScrollTarget::TranslateResult),
             (TabId::System, ScrollTarget::System(SystemSubTab::Keyboard)),
-            (TabId::Apps, ScrollTarget::Apps(4)),
+            (TabId::Files, ScrollTarget::Apps(4)),
             (TabId::Files, ScrollTarget::Files),
             (TabId::Memo, ScrollTarget::MemoList),
         ] {
             st.drawer.active_tab = tab;
+            if target == ScrollTarget::Files {
+                st.apps.set_view_mode(AppsViewMode::Files);
+            }
             let mut f = UiFrame::new(2., &st.theme.theme, None);
             f.scroll_indicator(800., 100., 600., ScrollBar::new(target, 32, 8, 0));
             st.drawer.hitboxes = f.hitboxes;
@@ -2368,7 +2528,7 @@ mod tests {
                 }
                 TabId::Translate => assert_eq!(st.translate.scroll, 32),
                 TabId::System => assert_eq!(st.kbd.term_scroll, 320.5),
-                TabId::Apps => {
+                TabId::Files if st.apps_active() => {
                     assert_eq!(st.apps.scroll, 128);
                     assert!(!st.apps.follow_selected);
                 }
@@ -2487,14 +2647,14 @@ mod tests {
         let mut st = mock_domain();
         st.drawer.surface_mode = SurfaceMode::Drawer;
 
-        let to_grid = reduce(&mut st, AppCommand::Click(ClickAction::AppsSetViewMode(true)));
+        let to_grid = reduce(&mut st, AppCommand::Click(ClickAction::AppsSetViewMode(AppsViewMode::Grid)));
         assert_eq!(
             st.apps.view_mode,
             crate::state::apps_state::AppsViewMode::Grid
         );
         assert!(to_grid.contains(&SideEffect::SaveAppConfig));
 
-        let to_list = reduce(&mut st, AppCommand::Click(ClickAction::AppsSetViewMode(false)));
+        let to_list = reduce(&mut st, AppCommand::Click(ClickAction::AppsSetViewMode(AppsViewMode::List)));
         assert_eq!(
             st.apps.view_mode,
             crate::state::apps_state::AppsViewMode::List
@@ -2506,8 +2666,8 @@ mod tests {
     fn apps_grid_wheel_scrolls_by_grid_cols() {
         let mut st = mock_domain();
         st.drawer.surface_mode = SurfaceMode::Drawer;
-        st.drawer.active_tab = TabId::Apps;
-        st.apps.view_mode = crate::state::apps_state::AppsViewMode::Grid;
+        st.drawer.active_tab = TabId::Files;
+        st.apps.set_view_mode(AppsViewMode::Grid);
         st.apps.last_grid_cols = 4;
         st.apps.scroll = 0;
 

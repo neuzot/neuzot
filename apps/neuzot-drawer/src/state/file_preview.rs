@@ -355,7 +355,7 @@ impl FilesState {
             && self.editing.is_none()
             && self.busy != Some(super::files::Busy::Reading)
         {
-            self.page.sync_filter(preedit, self.show_hidden);
+            self.sync_filter(preedit);
             self.page.current()
         } else {
             None

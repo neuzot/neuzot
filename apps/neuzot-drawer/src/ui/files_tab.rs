@@ -8,12 +8,13 @@ use crate::state::{
 };
 use crate::ui::{
     ButtonFlags, ButtonStyle, ClickAction::Files, UiFrame, popover::fit_label,
-    selection_range_for_display, tabs::TabDrawCtx,
+    tabs::TabDrawCtx,
 };
 use glyphon::Color;
 use neuzot_file_system::Kind;
 use neuzot_ui::shell::ShellMetrics;
 
+pub(super) mod header;
 mod preview;
 pub(crate) use preview::TextLayout;
 
@@ -149,10 +150,10 @@ fn icon(
     }
 }
 
-fn toolbar(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, lang: UiLanguage) {
+fn toolbar(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, y: f32, lang: UiLanguage) {
     use Action::*;
     let m = ctx.metrics;
-    let (x, y, w) = (ctx.body_x, ctx.body_y, ctx.avail_w);
+    let (x, w) = (ctx.body_x, ctx.avail_w);
     let h = m.button;
     let segment = ((w - 4. * h - m.gap) / 2.).min(5.5 * m.label);
     let th = frame.theme;
@@ -276,128 +277,6 @@ fn toolbar(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, lang: 
         false,
     );
     icon(frame, f, m, [right - h, top, h, h], TogglePreview, "eye");
-}
-
-fn field(
-    frame: &mut UiFrame<'_>,
-    drawer: &mut DrawerWindowState,
-    f: &mut FilesState,
-    ctx: &mut TabDrawCtx<'_>,
-    y: f32,
-    lang: UiLanguage,
-) {
-    let m = ctx.metrics;
-    let (x, w, h) = (ctx.body_x, ctx.avail_w, m.field);
-    let th = frame.theme;
-    let Some(input) = f.input() else {
-        return;
-    };
-    let (value, cursor) = rice_input::format_input_text(&input.text, input.cursor, ctx.ime_preedit);
-    let empty = value.is_empty();
-    let editing = f.editing.is_some();
-    let focused = ctx.focused && f.busy != Some(Busy::Changing);
-    frame.surface(
-        x,
-        y,
-        w,
-        h,
-        frame.radius_sm,
-        frame.border_w,
-        th.bg_elevated,
-        if focused {
-            th.accent
-        } else {
-            th.hairline_border
-        },
-        0.,
-        0.,
-    );
-    let left = x + if editing { m.gap } else { h };
-    let width = w - (left - x) - m.gap;
-    let fs = m.body;
-    let line = fs * 1.25;
-    let top = y + (h - line) / 2.;
-    if !editing {
-        if empty {
-            let [ix, iy, size] = m.icon_bounds([x, y, h, h]);
-            frame.lucide_icon("search", th.text_secondary, ix, iy, size);
-        } else {
-            frame.ghost_icon_button(
-                &m,
-                [x, y, h, h],
-                "x",
-                th.text_secondary,
-                Files(Action::Clear),
-            );
-        }
-    }
-    let (cx, scroll) = if empty {
-        (0., 0.)
-    } else {
-        ctx.measurer
-            .measure_cursor_offset(&value, cursor, width, 100_000., fs)
-    };
-    if focused && (ctx.cursor_vis || !ctx.ime_preedit.is_empty()) {
-        frame.surface(
-            left + cx,
-            top,
-            m.focus_line,
-            line,
-            ctx.s,
-            0.,
-            ctx.cursor_bar_col,
-            ctx.cursor_bar_col,
-            0.,
-            0.,
-        );
-    }
-    if let Some((from, to)) = selection_range_for_display(input, ctx.ime_preedit) {
-        for [rx, ry, rw, rh] in ctx
-            .measurer
-            .measure_selection_range_rects(&value, width, 100_000., fs, from, to)
-        {
-            let high = (ry - scroll).max(0.);
-            let low = (ry + rh - scroll).min(line);
-            if low > high {
-                frame.surface(
-                    left + rx,
-                    top + high,
-                    rw,
-                    low - high,
-                    ctx.s,
-                    0.,
-                    ctx.sel_bg_col,
-                    ctx.sel_bg_col,
-                    0.,
-                    0.,
-                );
-            }
-        }
-    }
-    drawer.active_input_box = Some((left, top, width, line, fs));
-    *ctx.desired_ime_rect = Some([left + cx, top, m.focus_line, line]);
-    f.input_scroll = scroll;
-    frame.texts.push(TextItem {
-        spans: vec![],
-        text: if empty {
-            f.input_label(lang).to_string()
-        } else {
-            value
-        },
-        left,
-        top: top - scroll,
-        width,
-        height: 100_000.,
-        font_size: fs,
-        color: if empty {
-            th.text_secondary
-        } else {
-            th.text_primary
-        },
-        bold: false,
-        align: TextAlign::Left,
-        clip_y: Some([top, top + line]),
-    });
 }
 
 fn size_label(bytes: u64) -> String {
@@ -751,7 +630,13 @@ fn edit(
             false,
         );
     } else {
-        field(frame, drawer, f, ctx, top, lang);
+        f.input_scroll = header::field(frame, drawer, ctx, [top, w], header::Field {
+            input: &f.name,
+            label: f.input_label(lang),
+            clear: None,
+            app_count: None,
+            enabled: f.busy != Some(Busy::Changing),
+        });
     }
     let status_y = top + m.field;
     if let Some(message) = f.status(lang) {
@@ -809,22 +694,24 @@ fn edit(
 
 pub(crate) fn draw_files_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     let lang = domain.theme.ui_config.language;
+    domain.drawer.active_input_box = None;
+    if domain.files.editing.is_none() {
+        domain.files.sync_filter(ctx.ime_preedit);
+        header::draw(domain, ctx, None);
+    }
     let drawer = &mut domain.drawer;
     let f = &mut domain.files;
     let mut frame = UiFrame::new(ctx.s, &domain.theme.theme, drawer.hovered_action)
         .with_hover_t(drawer.anim_hover_t);
-    drawer.active_input_box = None;
     f.preview.bounds = [0.; 4];
     f.preview.viewport = [0.; 4];
     let m = ctx.metrics;
     if let Some(action) = f.editing {
         edit(&mut frame, drawer, f, ctx, lang, action);
     } else {
-        f.page.sync_filter(ctx.ime_preedit, f.show_hidden);
-        toolbar(&mut frame, f, ctx, lang);
-        let y = ctx.body_y + 2. * (m.button + m.gap);
-        field(&mut frame, drawer, f, ctx, y, lang);
-        let top = y + m.field + m.gap;
+        let y = ctx.body_y + header::height(m, f.show_search) + m.gap;
+        toolbar(&mut frame, f, ctx, y, lang);
+        let top = y + 2. * (m.button + m.gap);
         let bottom = ctx.body_y + ctx.body_h - 2. * m.button - m.tight;
         let area = [ctx.body_x, top, ctx.avail_w, bottom - top];
         if f.preview.enabled

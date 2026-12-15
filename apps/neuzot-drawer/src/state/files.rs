@@ -8,6 +8,33 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preference {
+    Search,
+    Hidden,
+    Preview,
+}
+
+impl Preference {
+    pub const ALL: [Self; 3] = [Self::Search, Self::Hidden, Self::Preview];
+
+    pub fn label(self, lang: UiLanguage) -> &'static str {
+        match self {
+            Self::Search => lang.pick("검색창 표시", "Show search"),
+            Self::Hidden => lang.pick("숨김 파일 표시", "Show hidden files"),
+            Self::Preview => lang.pick("미리보기", "Preview"),
+        }
+    }
+
+    pub fn enabled(self, files: &FilesState) -> bool {
+        match self {
+            Self::Search => files.show_search,
+            Self::Hidden => files.show_hidden,
+            Self::Preview => files.preview.enabled,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Local,
     Store,
@@ -76,7 +103,8 @@ impl Action {
     pub fn shortcut(self) -> &'static str {
         use Action::*;
         match self {
-            Local | Store => "Tab",
+            Local => "Shift+Tab",
+            Store => "Tab",
             Up => "Alt+↑",
             Home => "Alt+Home",
             Refresh | Retry => "F5",
@@ -266,10 +294,13 @@ impl Page {
         self.reveal();
     }
 
-    pub fn sync_filter(&mut self, preedit: &str, hidden: bool) {
+    pub fn sync_filter(&mut self, preedit: &str, hidden: bool, show_search: bool) {
         let hidden = self.local() && hidden;
-        let (text, _) = rice_input::format_input_text(&self.input.text, self.input.cursor, preedit);
-        let filter = text.to_lowercase();
+        let filter = if show_search {
+            rice_input::format_input_text(&self.input.text, self.input.cursor, preedit).0.to_lowercase()
+        } else {
+            String::new()
+        };
         if self.filter != filter || self.hidden != hidden {
             self.filter = filter;
             self.hidden = hidden;
@@ -279,8 +310,8 @@ impl Page {
         }
     }
 
-    pub fn filter_current(&self) -> bool {
-        self.filter == self.input.text.to_lowercase()
+    pub fn filter_current(&self, show_search: bool) -> bool {
+        if show_search { self.filter == self.input.text.to_lowercase() } else { self.filter.is_empty() }
     }
 
     fn refilter(&mut self) {
@@ -406,6 +437,7 @@ pub struct FilesState {
     pub page: Page,
     pub other: Page,
     pub show_hidden: bool,
+    pub show_search: bool,
     pub editing: Option<Action>,
     pub name: InputBuffer,
     pub notice: Option<Notice>,
@@ -425,6 +457,7 @@ impl FilesState {
             home,
             preview: Default::default(),
             show_hidden: false,
+            show_search: true,
             editing: None,
             name: InputBuffer::new(),
             notice: None,
@@ -437,11 +470,50 @@ impl FilesState {
         }
     }
 
+    pub fn with_config(mut self, cfg: &crate::config::AppsConfig) -> Self {
+        self.show_search = cfg.show_search;
+        self.show_hidden = cfg.show_hidden;
+        self.preview.enabled = cfg.preview;
+        self
+    }
+
+    /// The toolbar, shortcuts and System settings share the same preferences.
+    pub fn toggle_preference(&mut self, pref: Preference) {
+        self.last_click = None;
+        match pref {
+            Preference::Search => {
+                self.show_search = !self.show_search;
+                if self.editing.is_none() {
+                    self.switch_input();
+                }
+            }
+            Preference::Hidden => self.show_hidden = !self.show_hidden,
+            Preference::Preview => {
+                self.preview.enabled = !self.preview.enabled;
+                if self.preview.enabled {
+                    self.page.reveal();
+                }
+                return;
+            }
+        }
+        if self.editing.is_none() {
+            self.sync_filter("");
+        }
+    }
+
+    pub fn searching(&self) -> bool {
+        self.show_search && !self.page.input.text.is_empty()
+    }
+
+    pub fn sync_filter(&mut self, preedit: &str) {
+        self.page.sync_filter(preedit, self.show_hidden, self.show_search);
+    }
+
     pub fn input(&self) -> Option<&InputBuffer> {
         match self.editing {
             Some(Action::Trash) => None,
             Some(_) => Some(&self.name),
-            None => Some(&self.page.input),
+            None => self.show_search.then_some(&self.page.input),
         }
     }
 
@@ -452,7 +524,7 @@ impl FilesState {
         match self.editing {
             Some(Action::Trash) => None,
             Some(_) => Some(&mut self.name),
-            None => Some(&mut self.page.input),
+            None => self.show_search.then_some(&mut self.page.input),
         }
     }
 
@@ -592,7 +664,7 @@ impl FilesState {
             Home => page.local(),
             Refresh => self.busy.is_none(),
             Retry => self.busy.is_none() && page.load_error.is_some(),
-            Clear => true,
+            Clear => self.show_search,
             ToggleHidden => page.local(),
             More => page.more && self.busy.is_none(),
             _ if self.busy.is_some() => false,
@@ -620,7 +692,7 @@ impl FilesState {
             Some(Action::Cancel)
         } else if self.preview.enabled {
             Some(Action::TogglePreview)
-        } else if !self.page.input.text.is_empty() {
+        } else if self.searching() {
             Some(Action::Clear)
         } else {
             None
@@ -643,7 +715,7 @@ impl FilesState {
     }
 
     pub fn shortcut(&self, action: Action) -> &'static str {
-        if action == Action::Trash && !self.page.input.text.is_empty() {
+        if action == Action::Trash && self.searching() {
             "Ctrl+Shift+Del"
         } else {
             action.shortcut()
@@ -689,15 +761,33 @@ mod tests {
         assert_eq!(page.current().unwrap().name(), "Photo");
         assert!(!page.more);
         page.input.insert_text("RE");
-        page.sync_filter("p", false);
+        page.sync_filter("p", false, true);
         assert_eq!(page.current().unwrap().name(), "Report");
-        assert!(!page.filter_current());
+        assert!(!page.filter_current(true));
         page.input.select_all();
         page.input.insert_text("문서");
-        page.sync_filter("", false);
+        page.sync_filter("", false, true);
         assert_eq!(page.filtered.len(), 3);
         assert_eq!(page.scroll, 0);
         assert_eq!(page.location.parent(), Some(Location::Spaces));
+    }
+
+    #[test]
+    fn hidden_search_suspends_the_filter_without_clearing_or_editing_the_query() {
+        let mut f = FilesState::new("/home/fixture".into());
+        f.page = Page::new(Location::Objects("Lab".into()));
+        f.page.install(None, vec![object(1, "Report"), object(2, "Photo")], None);
+        f.page.input.insert_text("photo");
+        f.sync_filter("");
+        assert_eq!(f.page.filtered, [1]);
+        f.toggle_preference(Preference::Search);
+        f.sync_filter("한");
+        assert_eq!(f.page.filtered, [0, 1]);
+        assert!(f.input_mut().is_none() && !f.allowed(Action::Clear));
+        assert_eq!(f.escape(), None);
+        f.toggle_preference(Preference::Search);
+        assert_eq!(f.input().unwrap().text, "photo");
+        assert_eq!(f.page.filtered, [1]);
     }
 
     #[test]

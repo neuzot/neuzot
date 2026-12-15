@@ -21,13 +21,15 @@ fn drawer_scene_review() {
                     });
                     d.drawer.active_tab = match case {
                         "ai" => TabId::Ai,
-                        "apps" => TabId::Apps,
-                        "files" => TabId::Files,
+                        "apps" | "files" => TabId::Files,
                         "term" => TabId::Term,
                         "system" => TabId::System,
                         _ => TabId::Translate,
                     };
                     d.drawer.anim_tab_pos = d.drawer.active_tab.index() as f32;
+                    if case == "files" {
+                        d.apps.set_view_mode(crate::state::apps_state::AppsViewMode::Files);
+                    }
                     if case != "empty" {
                         d.translate.input.text = "The meeting has moved to Friday.".into();
                         if case == "long" {
@@ -737,7 +739,7 @@ fn keyhub_actions_fit_both_sidebar_widths() {
 fn english_app_search_uses_a_short_placeholder_in_the_compact_drawer() {
     let mut d = test_domain();
     d.theme.ui_config.language = crate::config::UiLanguage::En;
-    d.drawer.active_tab = TabId::Apps;
+    d.drawer.active_tab = TabId::Files;
     d.drawer.sidebar_open = true;
     d.drawer.width = 440;
     d.drawer.height = 800;
@@ -876,6 +878,167 @@ fn memo_list_and_editor_share_the_drawer_language_and_keep_distinct_accessible_i
 }
 
 #[test]
+fn files_switch_is_compact_and_stable_across_sources_and_settings() {
+    use crate::config::UiLanguage::{En, Ko};
+    use crate::state::{apps_state::AppsViewMode, drawer::DrawerSide, files::{Action, Preference}, kbd_state::SystemSubTab};
+    use neuzot_ui::{accessibility::{Frame, Rect, Role}, glass::IconSource};
+
+    let check = |d: &mut DomainState| {
+        let lang = d.theme.ui_config.language;
+        let show = d.files.show_search;
+        let width = d.drawer.width;
+        let scale = d.drawer.scale;
+        let s = scale as f32;
+        let mut previous = None;
+        for mode in AppsViewMode::ALL.into_iter().map(Some).chain([None]) {
+            d.drawer.active_tab = if let Some(mode) = mode {
+                d.apps.set_view_mode(mode);
+                TabId::Files
+            } else {
+                TabId::System
+            };
+            d.drawer.anim_tab_pos = d.drawer.active_tab.index() as f32;
+            d.drawer.anim_apps_view_t = d.apps.view_mode.position();
+            let scene = build_drawer_scene(d, "", &mut StubTextMeasurer);
+            let mut frame = Frame::window("Files", Rect::ZERO);
+            crate::accessibility::build(d, &scene, &mut frame);
+            let controls: Vec<_> = scene.hitboxes.iter()
+                .filter(|h| matches!(h.action, ClickAction::AppsSetViewMode(_))).collect();
+            assert_eq!(controls.len(), 3);
+            let mut right = d.drawer.sidebar_width() as f32;
+            for (hit, target) in controls.iter().zip(AppsViewMode::ALL) {
+                assert_eq!(hit.action, ClickAction::AppsSetViewMode(target));
+                assert!((24.0..=28.0).contains(&hit.w) && hit.w == hit.h);
+                assert!(hit.x + 0.01 >= right && hit.y + hit.h <= 560.1, "{width} {hit:?}");
+                right = hit.x + hit.w;
+                assert!(right <= width as f32 + 0.01);
+                assert!(scene.icons.iter().any(|i| {
+                    matches!(i.source, IconSource::Lucide { name, .. } if name == target.icon())
+                        && (i.left + i.size / 2. - (hit.x + hit.w / 2.) * s).abs() < 0.01
+                        && (i.top + i.size / 2. - (hit.y + hit.h / 2.) * s).abs() < 0.01
+                        && i.size <= 16. * s
+                }));
+                let node = frame.node(frame.id(&format!("{:?}", hit.action)).unwrap());
+                assert_eq!(node.role(), Role::RadioButton);
+                assert_eq!(node.label(), Some(target.label(lang)));
+                assert_eq!(node.toggled(), Some((target == d.apps.view_mode).into()));
+            }
+            if let Some(mode) = mode {
+                let position = (controls[0].x, controls[0].y);
+                if let Some(last) = previous {
+                    assert_eq!(last, position);
+                }
+                previous = Some(position);
+                assert_eq!(d.drawer.active_input_box.is_some(), show);
+                assert_eq!(scene.desired_ime_rect.is_some(), show);
+                if let Some((x, _, w, _, _)) = d.drawer.active_input_box {
+                    assert!(w > 0. && x + w < controls[0].x * s);
+                }
+                if mode == AppsViewMode::Files {
+                    for action in [Action::Local, Action::Store] {
+                        let source = scene.hitboxes.iter().find(|h| h.action == ClickAction::Files(action)).unwrap();
+                        assert!(source.w >= 24. && source.h >= 24. && source.y >= controls[0].y + controls[0].h);
+                        let title = scene.texts.iter().find(|t| t.text == action.label(lang)).unwrap();
+                        assert!(title.font_size >= 11. * s);
+                    }
+                }
+                let file_input = format!("files.input.{}", d.files.input_epoch);
+                assert_eq!(frame.id("apps.input").is_some(), show && mode != AppsViewMode::Files);
+                assert_eq!(frame.id(&file_input).is_some(), show && mode == AppsViewMode::Files);
+            } else {
+                let menu = scene.hitboxes.iter().find(|h| h.action == ClickAction::SetSystemSubTab(SystemSubTab::Files)).unwrap();
+                assert!(menu.w >= 24. && menu.h >= 24. && menu.x + menu.w <= width as f32 + 0.1);
+                let mut bottom = controls[0].y + controls[0].h;
+                for pref in Preference::ALL {
+                    let action = ClickAction::SettingsFiles(pref);
+                    let hit = scene.hitboxes.iter().find(|h| h.action == action).unwrap();
+                    assert!(hit.y >= bottom - 0.01 && hit.w >= 24. && hit.h >= 24.);
+                    bottom = hit.y + hit.h;
+                    assert!(bottom <= 560.1 && hit.x + hit.w <= width as f32 + 0.1);
+                    let node = frame.node(frame.id(&format!("{action:?}")).unwrap());
+                    let label = scene.texts.iter().find(|t| t.text == pref.label(lang)).unwrap();
+                    assert!(label.font_size >= 11. * s && label.left + label.width <= hit.x * s + 0.01,
+                        "{width} {scale} {lang:?} {pref:?} label {}px", label.font_size / s);
+                    assert_eq!(node.role(), Role::Switch);
+                    assert_eq!(node.label(), Some(pref.label(lang)));
+                    assert_eq!(node.toggled(), Some(pref.enabled(&d.files).into()));
+                }
+            }
+        }
+    };
+
+    let mut d = test_domain();
+    d.drawer.height = 560;
+    d.drawer.drawer_focused = true;
+    d.kbd.system_tab = SystemSubTab::Files;
+    for (width, font) in [
+        (320, 13.), (360, 32.), (400, 16.), (440, 20.), (480, 17.), (600, 32.), (900, 17.), (1400, 32.),
+    ] {
+        d.drawer.width = width;
+        d.drawer.font_size = font;
+        for (side, theme) in [(DrawerSide::Left, ThemeMode::Dark), (DrawerSide::Right, ThemeMode::Light)] {
+            d.drawer.side = side;
+            d.theme.theme = Theme::from_mode(theme);
+            for scale in [1, 2] {
+                d.drawer.scale = scale;
+                for lang in [Ko, En] {
+                    d.theme.ui_config.language = lang;
+                    for (sidebar, show) in [(true, true), (true, false), (false, true), (false, false)] {
+                        d.drawer.sidebar_open = sidebar;
+                        d.files.show_search = show;
+                        check(&mut d);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn files_switch_stays_in_bounds_while_sliding_in_from_either_side() {
+    use crate::state::apps_state::AppsViewMode;
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Files;
+    d.drawer.width = 320;
+    d.drawer.height = 560;
+    d.theme.ui_config.inner_pad = 4.;
+    for sidebar in [false, true] {
+        d.drawer.sidebar_open = sidebar;
+        for tab in [TabId::Ai, TabId::Memo] {
+            d.drawer.anim_tab_pos = tab.index() as f32;
+            for mode in AppsViewMode::ALL {
+                d.apps.set_view_mode(mode);
+                let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                let hit = scene.hitboxes.iter().find(|h|
+                    h.action == ClickAction::AppsSetViewMode(AppsViewMode::Files)).unwrap();
+                assert!(hit.x + hit.w <= d.drawer.width as f32 + 0.01);
+                let (left, _, width, _, _) = d.drawer.active_input_box.unwrap();
+                assert!(left >= d.drawer.sidebar_width() as f32 && left + width <= hit.x);
+            }
+        }
+    }
+}
+
+#[test]
+fn hiding_search_never_hides_the_file_name_editor() {
+    use crate::state::{apps_state::AppsViewMode, files::Action};
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Files;
+    d.apps.set_view_mode(AppsViewMode::Files);
+    d.files.show_search = false;
+    d.files.page.input.insert_text("private query");
+    d.drawer.height = 800;
+    for action in [Action::NewFile, Action::NewFolder, Action::Rename] {
+        d.files.editing = Some(action);
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        assert!(d.drawer.active_input_box.is_some() && scene.desired_ime_rect.is_some());
+        assert!(!scene.texts.iter().any(|t| t.text.contains("private query")));
+        assert!(!scene.hitboxes.iter().any(|h| matches!(h.action, ClickAction::AppsSetViewMode(_))));
+        assert!(d.active_input_mut().is_some());
+    }
+}
+
+#[test]
 fn file_controls_fit_both_languages_and_keep_their_accessible_names() {
     use crate::config::UiLanguage::{Ko, En};
     use crate::state::files::{Action, Row};
@@ -887,6 +1050,7 @@ fn file_controls_fit_both_languages_and_keep_their_accessible_names() {
     let (directory, entries) = Directory::read(root).unwrap();
     let mut d = test_domain();
     d.drawer.active_tab = TabId::Files;
+    d.apps.set_view_mode(crate::state::apps_state::AppsViewMode::Files);
     d.drawer.anim_tab_pos = TabId::Files.index() as f32;
     d.drawer.sidebar_open = true;
     d.drawer.height = 560;
@@ -953,6 +1117,7 @@ fn file_preview_keeps_list_focus_and_exposes_only_the_current_document() {
 
     let mut d = test_domain();
     d.drawer.active_tab = TabId::Files;
+    d.apps.set_view_mode(crate::state::apps_state::AppsViewMode::Files);
     d.drawer.anim_tab_pos = TabId::Files.index() as f32;
     d.drawer.sidebar_open = true;
     d.drawer.drawer_focused = true;

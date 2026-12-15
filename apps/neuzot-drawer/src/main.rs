@@ -124,7 +124,7 @@ impl AppState {
         if self.domain.drawer.active_tab == TabId::Memo {
             self.domain.memo.refresh();
         }
-        if !self.domain.drawer.compact && self.domain.drawer.active_tab == TabId::Files {
+        if !self.domain.drawer.compact && self.domain.files_active() {
             let mut effects = Vec::new();
             self.domain.files_action(state::files::Action::Refresh, &mut effects);
             self.execute_effects(effects);
@@ -398,7 +398,7 @@ impl AppState {
                 self.domain.apps.reset_selection();
             }
         }
-        if self.domain.drawer.active_tab == TabId::Apps {
+        if self.domain.apps_active() {
             self.domain.drawer.hitboxes.clear();
         }
         self.domain.drawer.dirty = true;
@@ -421,12 +421,12 @@ impl AppState {
     }
 
     pub(crate) fn filtered_apps(&self) -> Vec<(usize, &crate::apps::AppEntry)> {
-        let pre = if self.domain.drawer.active_tab == TabId::Apps {
+        let pre = if self.domain.apps_active() {
             self.runtime.wl.ime_preedit.as_str()
         } else {
             ""
         };
-        self.domain.apps.filtered(pre)
+        self.domain.apps.filtered(pre, self.domain.files.show_search)
     }
 
     pub(crate) fn launch_selected_app(&mut self) {
@@ -494,7 +494,7 @@ impl AppState {
                 ai_hero_loop: self.domain.theme.ui_config.ai_hero_loop_refresh,
                 translate_running: self.domain.translate.running,
                 menu_trigger,
-                apps_is_grid: self.domain.apps.view_mode == state::apps_state::AppsViewMode::Grid,
+                apps_view: self.domain.apps.view_mode,
             })
     }
 
@@ -709,15 +709,19 @@ fn run_daemon() {
     let control_client = ControlClientHandle::spawn(control_tx);
     let (term_tx, term_rx) = channel::channel::<services::term_pty::TermEvent>();
     let persisted = load_persisted_drawer_state();
+    let files_config = config::load_app_config().apps;
+    let initial_view = state::apps_state::AppsViewMode::from(files_config.view_mode);
+    let mut drawer = DrawerWindowState::new(
+        persisted.font_size,
+        persisted.drawer_width,
+        persisted.width_preset,
+    )
+    .with_side(persisted.side);
+    drawer.anim_apps_view_t = initial_view.position();
 
     let domain = DomainState {
         memo: Default::default(),
-        drawer: DrawerWindowState::new(
-            persisted.font_size,
-            persisted.drawer_width,
-            persisted.width_preset,
-        )
-        .with_side(persisted.side),
+        drawer,
         theme: {
             let (ui_config, ui_config_mtime) = config::load_ui_config();
             let colors_css_mtime = std::fs::metadata(theme::colors_css_path())
@@ -750,12 +754,11 @@ fn run_daemon() {
         apps: {
             let all_apps = load_desktop_apps();
             let frecency = load_app_frecency(&all_apps);
-            let app_config = config::load_app_config();
             AppsState::new(all_apps)
                 .with_frecency(frecency)
-                .with_view_mode(app_config.apps.view_mode.into())
+                .with_view_mode(initial_view)
         },
-        files: state::files::FilesState::new(paths::home_dir()),
+        files: state::files::FilesState::new(paths::home_dir()).with_config(&files_config),
         hub: Default::default(),
         kbd: KbdState::new(load_kbd_keymap()),
         locus: LocusState::new(),
@@ -1185,8 +1188,9 @@ fn run_daemon() {
                 && state.domain.drawer.drawer_focused
                 && matches!(
                     state.domain.drawer.active_tab,
-                    TabId::Ai | TabId::Translate | TabId::Apps | TabId::Files | TabId::Memo
+                    TabId::Ai | TabId::Translate | TabId::Files | TabId::Memo
                 )
+                && state.domain.active_input().is_some()
             {
                 let vis = (state.domain.drawer.cursor_blink_epoch.elapsed().as_millis() / 530)
                     .is_multiple_of(2);

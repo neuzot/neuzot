@@ -653,7 +653,10 @@ fn humanize_spawn(full_arg: &str, short_arg: &str, lang: crate::config::UiLangua
         return lang.pick("기본 파일 매니저 실행", "Open file manager").to_string();
     }
     if full_arg.contains("tab apps") {
-        return lang.pick("Apps 탭 열기", "Open Apps tab").to_string();
+        return lang.pick("파일에서 앱 보기", "Show apps in Files").to_string();
+    }
+    if full_arg.contains("tab files") {
+        return lang.pick("파일 탐색 열기", "Browse files").to_string();
     }
     if full_arg.contains("tab ai") {
         return lang.pick("AI 탭 열기", "Open AI tab").to_string();

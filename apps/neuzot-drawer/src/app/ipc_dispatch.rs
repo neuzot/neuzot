@@ -99,6 +99,7 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
         }
         IpcCommand::DrawerFocus => state.dispatch(AppCommand::DrawerSetFocus(true)),
         IpcCommand::OpenTab(tab) => state.dispatch(AppCommand::OpenTab(tab)),
+        IpcCommand::OpenApps => state.dispatch(AppCommand::OpenApps),
         IpcCommand::OpenSystemKeyboard => state.dispatch(AppCommand::OpenSystemKeyboard),
         IpcCommand::CycleTab { reverse } => state.dispatch(AppCommand::CycleTab { reverse }),
         IpcCommand::CheatsheetToggle => state.dispatch(AppCommand::CheatsheetToggle),

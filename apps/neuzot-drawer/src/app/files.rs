@@ -2,7 +2,7 @@ use super::{AppCommand, SideEffect};
 use crate::AppState;
 use crate::services::file_preview::Request as PreviewRequest;
 use crate::services::files::{Reply, Request, ResultData, Work};
-use crate::state::files::{Action, Busy, FilesState, Location, Notice, PAGE_SIZE, Page, Row};
+use crate::state::files::{Action, Busy, FilesState, Location, Notice, PAGE_SIZE, Page, Preference, Row};
 use crate::state::scrollbar::ScrollTarget;
 use crate::state::{DomainState, TabId, drawer::SurfaceMode};
 use crate::ui::ClickAction;
@@ -77,7 +77,7 @@ impl FilesState {
 impl DomainState {
     pub(crate) fn files_action(&mut self, action: Action, effects: &mut Vec<SideEffect>) {
         use Action::*;
-        if self.drawer.active_tab != TabId::Files || !self.files.allowed(action) {
+        if !self.files_active() || !self.files.allowed(action) {
             return;
         }
         let f = &mut self.files;
@@ -96,7 +96,7 @@ impl DomainState {
         if matches!(
             action,
             Select(_) | Activate(_) | Open | Rename | Trash | Terminal | Attach | CopyPath
-        ) && !f.page.filter_current()
+        ) && !f.page.filter_current(f.show_search)
         {
             return;
         }
@@ -138,18 +138,11 @@ impl DomainState {
                 f.page.limit = f.page.limit.saturating_add(PAGE_SIZE);
                 f.read(effects);
             }
-            ToggleHidden => {
-                f.show_hidden = !f.show_hidden;
-                f.last_click = None;
-                f.page.sync_filter("", f.show_hidden);
-            }
-            TogglePreview => {
-                f.preview.enabled = !f.preview.enabled;
-                f.last_click = None;
-                if f.preview.enabled {
-                    f.page.reveal();
-                }
+            ToggleHidden | TogglePreview => {
+                let pref = if action == ToggleHidden { Preference::Hidden } else { Preference::Preview };
+                f.toggle_preference(pref);
                 self.drawer.scroll_drag = None;
+                effects.push(SideEffect::SaveAppConfig);
             }
             ZoomIn | ZoomOut | ZoomFit | PreviousPage | NextPage | TogglePlayback => {
                 f.preview.apply(action);
@@ -157,7 +150,7 @@ impl DomainState {
             Clear => {
                 f.page.input.select_all();
                 f.page.input.backspace();
-                f.page.sync_filter("", f.show_hidden);
+                f.sync_filter("");
                 f.switch_input();
             }
             Select(i) | Activate(i) => {
@@ -236,6 +229,7 @@ impl DomainState {
     }
 
     pub(crate) fn finish_files(&mut self, reply: Reply) -> Vec<SideEffect> {
+        let files_active = self.files_active();
         let f = &mut self.files;
         if reply.serial != f.serial {
             return vec![];
@@ -243,7 +237,7 @@ impl DomainState {
         let busy = f.busy.take();
         let mut effects = vec![SideEffect::Redraw];
         let drawer = &mut self.drawer;
-        if busy.is_some() && drawer.active_tab == TabId::Files {
+        if busy.is_some() && files_active {
             drawer
                 .hitboxes
                 .retain(|h| !matches!(h.action, ClickAction::Files(_)));
@@ -251,7 +245,7 @@ impl DomainState {
         }
         match reply.result {
             Ok(ResultData::Feedback(path, notice)) => {
-                if drawer.active_tab != TabId::Files
+                if !files_active
                     || f.editing.is_some()
                     || f.page.current().and_then(Row::path) != Some(path.as_path())
                 {
@@ -264,14 +258,14 @@ impl DomainState {
             }
             Ok(_) if busy.is_none() => return vec![],
             Ok(ResultData::Listing(dir, rows)) => {
-                f.page.sync_filter("", f.show_hidden);
+                f.sync_filter("");
                 f.page.install(dir, rows, f.focus.take().as_ref());
             }
             Ok(ResultData::Changed(path)) => {
                 f.finish_edit();
                 if let Some(path) = path {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    if !name
+                    if f.show_search && !name
                         .to_lowercase()
                         .contains(&f.page.input.text.to_lowercase())
                     {
@@ -286,7 +280,7 @@ impl DomainState {
             }
             Ok(ResultData::Attachment(att, generation, session)) => {
                 if drawer.surface_mode == SurfaceMode::Drawer
-                    && drawer.active_tab == TabId::Files
+                    && files_active
                     && drawer.drawer_focused
                     && !drawer.compact
                     && !drawer.menu_open
@@ -319,10 +313,10 @@ impl DomainState {
 
 impl AppState {
     pub(crate) fn sync_file_preview(&mut self) {
+        let visible = self.domain.files_active()
+            && self.domain.drawer.surface_mode == SurfaceMode::Drawer
+            && !self.domain.drawer.compact;
         let drawer = &mut self.domain.drawer;
-        let visible = drawer.surface_mode == SurfaceMode::Drawer
-            && drawer.active_tab == TabId::Files
-            && !drawer.compact;
         let files = &mut self.domain.files;
         if let Some(request) = files.sync_preview(visible, &self.runtime.wl.ime_preedit) {
             if !matches!(request, PreviewRequest::Playback { .. })
@@ -371,16 +365,9 @@ impl AppState {
             }
         } else {
             match key {
-                15 if !ctrl && !alt => {
-                    if f.page.local() {
-                        Store
-                    } else {
-                        Local
-                    }
-                }
                 103 if alt => Up,
                 102 if alt => Home,
-                14 if !ctrl && f.page.input.text.is_empty() && wl.ime_preedit.is_empty() => Up,
+                14 if !ctrl && !f.searching() && wl.ime_preedit.is_empty() => Up,
                 63 => Refresh,
                 19 if ctrl => Refresh,
                 35 if ctrl => ToggleHidden,
@@ -389,7 +376,7 @@ impl AppState {
                 46 if ctrl && shift => CopyPath,
                 20 if ctrl => Terminal,
                 30 if ctrl && shift => Attach,
-                33 if ctrl => {
+                33 if ctrl && f.show_search => {
                     self.domain.files.page.input.select_all();
                     self.domain.drawer.reset_cursor_blink();
                     self.domain.drawer.dirty = true;
@@ -398,7 +385,7 @@ impl AppState {
                 60 => Rename,
                 61 if !ctrl && !shift && !alt => TogglePreview,
                 111 if ctrl && shift => Trash,
-                111 if !ctrl && f.page.input.text.is_empty() && wl.ime_preedit.is_empty() => Trash,
+                111 if !ctrl && !f.searching() && wl.ime_preedit.is_empty() => Trash,
                 28 | 96 => Open,
                 103 | 108 | 104 | 109 => {
                     if key == 109 && f.page.more && f.page.selected + 1 == f.page.filtered.len() {

@@ -5,7 +5,7 @@ use crate::state::DomainState;
 use crate::state::apps_state::{AppsViewMode, cached_icon};
 use crate::theme;
 use crate::ui::tabs::TabDrawCtx;
-use crate::ui::{ClickAction, HitBox, UiFrame, selection_range_for_display};
+use crate::ui::{ClickAction, HitBox, UiFrame, files_tab::header};
 
 /// The last painted rows define the Enter target, including a partial final
 /// grid row. A queued scroll or an unpainted search must not launch a stale app.
@@ -37,133 +37,10 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
     let body_y = ctx.body_y;
     let body_h = ctx.body_h;
     let glass_card_bg = ctx.glass_card_bg;
-    let focused = ctx.focused;
-    let cursor_vis = ctx.cursor_vis;
-    let cursor_bar_col = ctx.cursor_bar_col;
-    let sel_bg_col = ctx.sel_bg_col;
-    let ime_preedit = ctx.ime_preedit;
-    let capsules = &mut *ctx.capsules;
-    let icons = &mut *ctx.icons;
-    let texts = &mut *ctx.texts;
-    let hitboxes = &mut *ctx.hitboxes;
-    let measurer = &mut *ctx.measurer;
-    let desired_ime_rect_ref = &mut *ctx.desired_ime_rect;
-    let mut ui_frame = UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action)
-        .with_hover_t(domain.drawer.anim_hover_t);
-
-    let search_h = ctx.metrics.field;
-    let search_fs = ctx.metrics.body;
-
-    // 우측 Intent UI Toggle Group: [ 󰕰 Grid | 󰉹 List ]
-    let tg_gap = ctx.metrics.gap;
-    let tg_w = (104.0 * s * ui).min(avail_w * 0.42).max(96.0 * s);
-    let search_w = (avail_w - tg_w - tg_gap).max(120.0 * s);
-    let tg_x = body_x + search_w + tg_gap;
-    let tg_half_w = tg_w * 0.5;
     let is_grid = domain.apps.view_mode == AppsViewMode::Grid;
     let is_light = domain.theme.theme.is_light > 0.5;
     let palette = neuzot_ui::GlassPalette::for_mode(is_light);
-    let tg_border = palette.divider;
-
-    // 검색 입력창
-    ui_frame.surface(
-        body_x,
-        body_y,
-        search_w,
-        search_h,
-        ui_frame.radius_sm,
-        ui_frame.border_w,
-        domain.theme.theme.bg_elevated,
-        if focused { domain.theme.theme.accent } else { tg_border },
-        0.0,
-        0.0,
-    );
-
-    // Toggle Group 외곽 컨테이너
-    ui_frame.surface(
-        tg_x,
-        body_y,
-        tg_w,
-        search_h,
-        8.0 * s,
-        1.0 * s,
-        glass_card_bg,
-        tg_border,
-        0.0,
-        0.0,
-    );
-    // 슬라이딩 활성 세그먼트 배경 (Grid = 좌측 0, List = 우측 1)
-    let view_t = domain.drawer.anim_apps_view_t.clamp(0.0, 1.0);
-    let active_seg_x = tg_x + (1.0 - view_t) * tg_half_w;
-    ui_frame.surface(
-        active_seg_x + 2.0 * s,
-        body_y + 2.0 * s,
-        tg_half_w - 4.0 * s,
-        search_h - 4.0 * s,
-        6.0 * s,
-        0.0,
-        domain.theme.theme.bg_surface_high,
-        tg_border,
-        0.25,
-        0.0,
-    );
-    // 중앙 1px 세로 구분선 (Intent UI Toggle Group 시그니처)
-    ui_frame.surface(
-        tg_x + tg_half_w - 0.5 * s,
-        body_y + 1.0 * s,
-        1.0 * s,
-        search_h - 2.0 * s,
-        0.0,
-        0.0,
-        tg_border,
-        [0.0; 4],
-        0.0,
-        0.0,
-    );
-    let tg_fs = (11.2 * s * ui).clamp(9.5 * s, search_h * 0.42);
-    for (seg_idx, (lbl, target_grid)) in [(lang.pick("격자", "Grid"), true), (lang.pick("목록", "List"), false)]
-        .into_iter()
-        .enumerate()
-    {
-        let sx = tg_x + (seg_idx as f32) * tg_half_w;
-        let active = is_grid == target_grid;
-        let act = ClickAction::AppsSetViewMode(target_grid);
-        let hov_f = ui_frame.hover_factor(act, false);
-        if !active && hov_f > 0.01 {
-            ui_frame.surface(
-                sx + 2.0 * s,
-                body_y + 2.0 * s,
-                tg_half_w - 4.0 * s,
-                search_h - 4.0 * s,
-                6.0 * s,
-                0.0,
-                domain.theme.theme.bg_elevated,
-                [0.0; 4],
-                0.0,
-                hov_f,
-            );
-        }
-        texts.push(TextItem {
-            spans: Vec::new(),
-            text: lbl.to_string(),
-            left: sx,
-            top: body_y + (search_h - tg_fs * 1.25) * 0.5,
-            width: tg_half_w,
-            height: search_h,
-            font_size: tg_fs,
-            color: if active {
-                domain.theme.theme.text_primary
-            } else {
-                domain.theme.theme.text_secondary
-            },
-            bold: active,
-            align: TextAlign::Center,
-            clip_y: None,
-        });
-        ui_frame.hitbox_px(sx, body_y, tg_half_w, search_h, act);
-    }
-
-    let list_y = body_y + search_h + ctx.metrics.gap;
+    let list_y = body_y + header::height(ctx.metrics, domain.files.show_search) + ctx.metrics.gap;
     let list_h = (body_y + body_h - list_y).max(60.0 * s);
     let name_fs = ctx.metrics.body;
     let comment_fs = (12.0 * s * ui.sqrt()).clamp(11.0 * s, 16.0 * s);
@@ -191,7 +68,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
     };
 
     let (total_filtered, sel_idx, scroll_idx, max_scroll_idx, filtered) = {
-        let all_filtered = domain.apps.filtered(ime_preedit);
+        let all_filtered = domain.apps.filtered(ctx.ime_preedit, domain.files.show_search);
         let total = all_filtered.len();
         let (sel, scr, max_scr) = if total == 0 {
             (0, 0, 0)
@@ -245,135 +122,13 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
         avail_w
     };
     let tile_w = (content_w - grid_gap * ((grid_cols - 1) as f32)) / (grid_cols as f32);
-    let query_is_empty = domain.apps.input.text.is_empty() && ime_preedit.is_empty();
-    let search_icon_sz = ctx.metrics.icon.min(search_h * 0.5);
-    let search_text_top = body_y + (search_h - search_fs * 1.25) * 0.5;
-    let count_w = (34.0 * s * ui).min(search_w * 0.25);
-    let search_text_left = body_x + 10.0 * s + search_icon_sz + 8.0 * s;
-    if query_is_empty {
-        icons.push(IconItem::lucide(
-            "search",
-            domain.theme.theme.text_secondary,
-            body_x + 10.0 * s,
-            body_y + (search_h - search_icon_sz) * 0.5,
-            search_icon_sz,
-        ));
-    } else {
-        // Reuse the leading icon slot so the query and result count never move.
-        ui_frame.ghost_icon_button(
-            &ctx.metrics,
-            [body_x, body_y, search_text_left - body_x, search_h],
-            "x",
-            domain.theme.theme.text_secondary,
-            ClickAction::AppsClearSearch,
-        );
-        icons.append(&mut ui_frame.icons);
-    }
-    let search_text_w = (search_w - count_w - (search_text_left - body_x) - 8.0 * s).max(60.0 * s);
-    domain.drawer.active_input_box = Some((
-        search_text_left,
-        search_text_top,
-        search_text_w,
-        search_h,
-        search_fs,
-    ));
-    let (search_text, search_cursor_byte) = if query_is_empty {
-        (lang.pick("앱 검색", if search_text_w < search_fs * 7.0 { "Search" } else { "Search apps" }).to_string(), 0)
-    } else {
-        rice_input::format_input_text(
-            &domain.apps.input.text,
-            domain.apps.input.cursor,
-            ime_preedit,
-        )
-    };
-    if !query_is_empty
-        && let Some((sel_s, sel_e)) = selection_range_for_display(&domain.apps.input, ime_preedit)
-    {
-        let rects = measurer.measure_selection_range_rects(
-            &search_text,
-            search_text_w,
-            search_h,
-            search_fs,
-            sel_s,
-            sel_e,
-        );
-        for [rx, ry, rw, rh] in rects {
-            ui_frame.surface(
-                search_text_left + rx - 2.0 * s,
-                search_text_top + ry,
-                rw + 4.0 * s,
-                rh,
-                3.0 * s,
-                0.0,
-                sel_bg_col,
-                sel_bg_col,
-                0.0,
-                0.0,
-            );
-        }
-    }
-    let (app_cx, app_cy) = if query_is_empty {
-        (-3.0 * s, 0.0)
-    } else {
-        measurer.measure_cursor_offset(
-            &search_text,
-            search_cursor_byte,
-            search_text_w,
-            search_h,
-            search_fs,
-        )
-    };
-    *desired_ime_rect_ref = Some([
-        search_text_left + app_cx.max(0.0),
-        search_text_top + app_cy,
-        2.0 * s,
-        search_fs * 1.25,
-    ]);
-    if focused && (cursor_vis || !ime_preedit.is_empty()) {
-        ui_frame.surface(
-            search_text_left + app_cx,
-            search_text_top + app_cy + search_fs * 0.08,
-            1.5 * s,
-            search_fs * 1.15,
-            0.5 * s,
-            0.0,
-            cursor_bar_col,
-            cursor_bar_col,
-            0.0,
-            0.0,
-        );
-    }
-    texts.push(TextItem {
-        spans: Vec::new(),
-        text: search_text,
-        left: search_text_left,
-        top: body_y + (search_h - search_fs * 1.25) * 0.5,
-        width: search_text_w,
-        height: search_h,
-        font_size: search_fs,
-        color: if query_is_empty {
-            domain.theme.theme.text_secondary
-        } else {
-            domain.theme.theme.text_primary
-        },
-        bold: false,
-        align: TextAlign::Left,
-        clip_y: None,
-    });
-    let count_fs = (11.0 * s * ui).clamp(10.0 * s, 16.0 * s);
-    texts.push(TextItem {
-        spans: Vec::new(),
-        text: format!("{total_filtered}"),
-        left: body_x + search_w - count_w - (6.0 * s),
-        top: body_y + (search_h - count_fs * 1.25) * 0.5,
-        width: count_w,
-        height: search_h,
-        font_size: count_fs,
-        color: domain.theme.theme.text_secondary,
-        bold: false,
-        align: TextAlign::Center,
-        clip_y: None,
-    });
+    header::draw(domain, ctx, Some(total_filtered));
+    let capsules = &mut *ctx.capsules;
+    let icons = &mut *ctx.icons;
+    let texts = &mut *ctx.texts;
+    let hitboxes = &mut *ctx.hitboxes;
+    let mut ui_frame = UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action)
+        .with_hover_t(domain.drawer.anim_hover_t);
 
     if filtered.is_empty() {
         let e_title_fs = (14.0 * s * ui).clamp(12.0 * s, 22.0 * s);
@@ -381,7 +136,11 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
         let ey = list_y + (list_h - (e_title_fs * 1.4 + e_sub_fs * 1.4)) * 0.42;
         texts.push(TextItem {
             spans: Vec::new(),
-            text: lang.pick("일치하는 앱이 없습니다", "No matching apps").to_string(),
+            text: if domain.files.show_search {
+                lang.pick("일치하는 앱이 없습니다", "No matching apps")
+            } else {
+                lang.pick("앱이 없습니다", "No apps available")
+            }.to_string(),
             left: body_x,
             top: ey,
             width: avail_w,
@@ -394,7 +153,11 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
         });
         texts.push(TextItem {
             spans: Vec::new(),
-            text: lang.pick("다른 이름으로 검색해 보세요", "Try a different name").to_string(),
+            text: if domain.files.show_search {
+                lang.pick("다른 이름으로 검색해 보세요", "Try a different name").to_string()
+            } else {
+                String::new()
+            },
             left: body_x,
             top: ey + e_title_fs * 1.4 + 4.0 * s,
             width: avail_w,

@@ -9,15 +9,17 @@ pub enum SystemSubTab {
     Graphic,
     KeyHub,
     Control,
+    Files,
 }
 
 impl SystemSubTab {
-    pub const ALL: [SystemSubTab; 5] = [
+    pub const ALL: [SystemSubTab; 6] = [
         SystemSubTab::Appearance,
         SystemSubTab::Keyboard,
         SystemSubTab::Graphic,
         SystemSubTab::KeyHub,
         SystemSubTab::Control,
+        SystemSubTab::Files,
     ];
 
     pub fn label(self, lang: crate::config::UiLanguage) -> &'static str {
@@ -27,6 +29,7 @@ impl SystemSubTab {
             Self::Graphic => lang.pick("그래픽", "Graphics"),
             Self::Control => lang.pick("제어 센터", "Control Center"),
             Self::KeyHub => lang.pick("키허브", "KeyHub"),
+            Self::Files => lang.pick("파일", "Files"),
         }
     }
 }

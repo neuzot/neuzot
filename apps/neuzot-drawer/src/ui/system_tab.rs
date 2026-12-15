@@ -1,4 +1,5 @@
 use crate::state::scrollbar::{ScrollBar, ScrollTarget};
+mod files;
 mod keyhub;
 use crate::config::{UiColorField, UiLanguage, UiNumField};
 use crate::renderer::{TextAlign, TextItem};
@@ -63,7 +64,11 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
     let lang = domain.theme.ui_config.language;
     let sys_cfg = &domain.theme.ui_config.system;
     let bar_h = (sys_cfg.sub_bar_h.clamp(20.0, 48.0) * s * ui).max(24.0 * s);
-    let top_div_y = body_y + bar_h + 3.0 * s;
+    let count = SystemSubTab::ALL.len();
+    let cols = if avail_w < 284. * s { 3 } else { count };
+    let bar_step = bar_h + 3. * s;
+    let top_div_y = body_y + count.div_ceil(cols) as f32 * bar_step;
+    let btn_w = (avail_w - 4. * s * (cols - 1) as f32) / cols as f32;
     let ind_col = [
         domain.theme.theme.accent[0],
         domain.theme.theme.accent[1],
@@ -71,11 +76,10 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
         0.95,
     ];
 
-    let mut cx = body_x;
-    for sub in SystemSubTab::ALL {
+    for (index, sub) in SystemSubTab::ALL.into_iter().enumerate() {
         let active = domain.kbd.system_tab == sub;
-        let count = SystemSubTab::ALL.len() as f32;
-        let btn_w = (avail_w - 4.0 * s * (count - 1.0)) / count;
+        let cx = body_x + (index % cols) as f32 * (btn_w + 4. * s);
+        let cy = body_y + (index / cols) as f32 * bar_step;
         let label = match sub {
             SystemSubTab::Control if btn_w < ctx.metrics.caption * 9. => lang.pick("제어", "Control"),
             SystemSubTab::Keyboard if btn_w < ctx.metrics.caption * 5. => lang.pick("키보드", "Keys"),
@@ -86,7 +90,7 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
         let font_size = ctx.metrics.caption.min(btn_w / units);
         ui_frame.button_styled(
             ButtonStyle::Ghost,
-            [cx, body_y, btn_w, bar_h, 6.0 * s],
+            [cx, cy, btn_w, bar_h, 6.0 * s],
             label,
             (
                 font_size,
@@ -108,7 +112,7 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
             let ind_h = (2.0 * s).max(2.0);
             ui_frame.surface(
                 cx + ind_inset,
-                top_div_y - ind_h + 1.0 * s,
+                cy + bar_step - ind_h,
                 (btn_w - ind_inset * 2.0).max(16.0 * s),
                 ind_h,
                 ind_h * 0.5,
@@ -119,7 +123,6 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
                 0.0,
             );
         }
-        cx += btn_w + 4.0 * s;
     }
 
     ui_frame.surface(
@@ -144,7 +147,7 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
     let m = ctx.metrics;
     let row_h = (m.button / s).round() * s + m.gap;
     let sub_y = language_y + row_h;
-    let sub_h = (body_h - (bar_h + 4.0 * s + sub_gap + row_h)).max(60.0 * s);
+    let sub_h = (body_y + body_h - sub_y - s).max(60.0 * s);
 
     // Match the two rightmost action columns in the compact KeyHub layout.
     let button_w = ((sub_w - 2.0 * m.tight) / 3.0).min(m.caption * 7.5);
@@ -183,6 +186,11 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
     let mut kbd_menu_anchor: Option<PopoverAnchor> = None;
 
     match domain.kbd.system_tab {
+        SystemSubTab::Files => {
+            domain.kbd.term_scroll = 0.;
+            domain.kbd.term_max_scroll = 0.;
+            files::draw(&mut ui_frame, domain, m, [sub_x, sub_y, sub_w, sub_h]);
+        }
         SystemSubTab::Control => {
             domain.kbd.term_scroll = 0.;
             domain.kbd.term_max_scroll = 0.;
@@ -253,6 +261,7 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
     }
 
     ctx.capsules.append(&mut ui_frame.capsules);
+    ctx.icons.append(&mut ui_frame.icons);
     ctx.texts.append(&mut ui_frame.texts);
     ctx.hitboxes.append(&mut ui_frame.hitboxes);
 

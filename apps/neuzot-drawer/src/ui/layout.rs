@@ -320,7 +320,12 @@ pub(crate) fn build_drawer_scene(
         .clamp(-1.0, 1.0)
         * 18.0
         * s;
-    let slide = if sidebar_w > 0.0 { tab_slide_px.clamp(-inner_pad, inner_pad) } else { tab_slide_px };
+    // Keep the entire three-way view switch reachable throughout the tab transition.
+    let slide = if sidebar_w > 0.0 || domain.drawer.active_tab == TabId::Files {
+        tab_slide_px.clamp(-inner_pad, inner_pad)
+    } else {
+        tab_slide_px
+    };
     let body_x = shell.content.x + slide;
     let body_h = (shell.content.y + shell.content.height - body_y).max(120.0 * s);
     let mut glass_card_bg = domain.theme.theme.bg_chat_olive;
@@ -808,7 +813,7 @@ mod tests {
     #[test]
     fn search_clear_target_fits_before_input_even_with_no_results() {
         let mut d = test_domain();
-        d.drawer.active_tab = TabId::Apps;
+        d.drawer.active_tab = TabId::Files;
         d.drawer.height = 800;
         d.drawer.font_size = 32.0;
         for width in [320, 360, 400, 440, 480, 600, 900, 1400] {

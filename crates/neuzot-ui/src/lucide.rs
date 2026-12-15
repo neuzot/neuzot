@@ -21,6 +21,8 @@ macro_rules! outline {
 pub fn svg_source(name: &str) -> Option<&'static str> {
     match name {
         "home" => outline!(r#"<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-8H9v8H4a1 1 0 0 1-1-1Z"/>"#),
+        "layout-grid" => outline!(r#"<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>"#),
+        "list" => outline!(r#"<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>"#),
         "folder" => outline!(r#"<path d="M2 7V6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/>"#),
         "file" => outline!(r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6"/>"#),
         "folder-plus" => outline!(r#"<path d="M2 7V6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM9 13h6m-3-3v6"/>"#),
@@ -145,6 +147,9 @@ mod tests {
     #[test]
     fn all_embedded_lucide_icons_rasterize_cleanly() {
         const ALL: &[&str] = &[
+            "layout-grid",
+            "list",
+            "folder",
             "arrow-up",
             "check",
             "chevron-down",

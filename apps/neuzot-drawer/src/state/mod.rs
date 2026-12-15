@@ -28,18 +28,16 @@ use translate_state::TranslateState;
 pub enum TabId {
     Ai = 0,
     Translate = 1,
-    Apps = 2,
-    Files = 3,
-    Term = 4,
-    System = 5,
-    Memo = 6,
+    Files = 2,
+    Term = 3,
+    System = 4,
+    Memo = 5,
 }
 
 impl TabId {
-    pub const ALL: [TabId; 7] = [
+    pub const ALL: [TabId; 6] = [
         TabId::Ai,
         TabId::Translate,
-        TabId::Apps,
         TabId::Files,
         TabId::Term,
         TabId::System,
@@ -58,7 +56,6 @@ impl TabId {
         match self {
             Self::Ai => "AI",
             Self::Translate => lang.pick("번역", "Translate"),
-            Self::Apps => lang.pick("앱", "Apps"),
             Self::Files => lang.pick("파일", "Files"),
             Self::Term => lang.pick("터미널", "Terminal"),
             Self::System => lang.pick("시스템", "System"),
@@ -92,6 +89,14 @@ pub struct DomainState {
 }
 
 impl DomainState {
+    pub fn apps_active(&self) -> bool {
+        self.drawer.active_tab == TabId::Files && self.apps.view_mode != apps_state::AppsViewMode::Files
+    }
+
+    pub fn files_active(&self) -> bool {
+        self.drawer.active_tab == TabId::Files && self.apps.view_mode == apps_state::AppsViewMode::Files
+    }
+
     /// Return true when the wheel belongs to an overlay or editor.
     /// Pointer and panel coordinates are logical, editor geometry is physical.
     pub fn route_editor_wheel(&mut self, x: f32, y: f32, delta: i32, preedit: usize) -> bool {
@@ -174,7 +179,7 @@ impl DomainState {
             return false;
         };
         input.insert_text(text);
-        if self.drawer.active_tab == TabId::Apps {
+        if self.apps_active() {
             self.apps.reset_selection();
         } else if self.keyboard_search_active() {
             self.kbd.term_scroll = 0.0;
@@ -194,7 +199,7 @@ impl DomainState {
             TabId::Ai if self.ai.is_cmd_palette_visible() => Some(AiToggleCmdPalette),
             TabId::Memo if self.memo.view == memo::MemoView::Editor => Some(MemoList),
             TabId::Translate => self.translation_panel(),
-            TabId::Files => self.files.escape().map(Files),
+            TabId::Files if self.files_active() => self.files.escape().map(Files),
             TabId::Term if self.kbd.term_search_open => Some(TermToggleSearch),
             TabId::System if self.kbd.kbd_menu_open => Some(ToggleKbdMenu),
             _ => None,
@@ -236,7 +241,7 @@ impl DomainState {
                 memo::MemoView::List => &self.memo.search,
                 memo::MemoView::Editor => &self.memo.editor,
             }),
-            TabId::Apps => Some(&self.apps.input),
+            TabId::Files if self.apps_active() => self.files.show_search.then_some(&self.apps.input),
             TabId::Files => self.files.input(),
             TabId::System if self.keyboard_search_active() => Some(&self.kbd.input),
             TabId::Term | TabId::System => None,
@@ -263,7 +268,7 @@ impl DomainState {
                 memo::MemoView::List => &mut self.memo.search,
                 memo::MemoView::Editor => &mut self.memo.editor,
             }),
-            TabId::Apps => Some(&mut self.apps.input),
+            TabId::Files if self.apps_active() => self.files.show_search.then_some(&mut self.apps.input),
             TabId::Files => self.files.input_mut(),
             TabId::System if self.keyboard_search_active() => Some(&mut self.kbd.input),
             TabId::Term | TabId::System => None,
@@ -282,7 +287,8 @@ mod tests {
             assert_eq!(tab.index(), i);
         }
         assert_eq!(TabId::Ai.next(), TabId::Translate);
-        assert_eq!(TabId::Apps.next(), TabId::Files);
+        assert_eq!(TabId::Translate.next(), TabId::Files);
+        assert_eq!(TabId::Files.next(), TabId::Term);
         assert_eq!(TabId::Term.prev(), TabId::Files);
         assert_eq!(TabId::Term.next(), TabId::System);
         assert_eq!(TabId::System.next(), TabId::Memo);
