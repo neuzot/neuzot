@@ -1367,7 +1367,7 @@ Gtk.main()
                     wait(lambda: "메시지 입력" in snapshot("dashboard-return"), "return to composer")
                     print("PASS dashboard ko/en, missing Git, branch counts, model and quota", flush=True)
                 if wants("gui-search"):
-                    desktop("click", snapshot("before-sidebar-menu")["메뉴"]["ref_id"])
+                    gesture("key", "Shift_L+F10")
                     time.sleep(0.4)
                     menu = snapshot("sidebar-menu")
                     assert "Omni-Locus 열기" not in opened and "Omni-Locus 열기" in menu

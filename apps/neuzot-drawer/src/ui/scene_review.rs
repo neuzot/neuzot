@@ -373,10 +373,11 @@ fn sidebar_context_keeps_targets_stable_and_limits_notification_details() {
                 assert!(count.bold);
                 assert!(count.left + count.width <= (alerts.x + alerts.w) * scale as f32);
                 assert!(!scene.hitboxes.iter().any(|h| h.action == ToggleSidebar));
-                assert!(get(ToggleMenu).x < sidebar as f32);
+                assert!(!scene.hitboxes.iter().any(|h| h.action == OpenSidebarMenu));
+                assert!(!scene.texts.iter().any(|t| t.text == "⋯" && t.left < sidebar as f32 * scale as f32));
                 assert_eq!(
                     scene.texts.iter().any(|t| t.text == "12.13 일"),
-                    width >= 900
+                    width >= 600
                 );
                 assert!(!scene.texts.iter().any(|t| t.text.contains("private")));
                 assert_eq!(

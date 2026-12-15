@@ -16,6 +16,9 @@ pub fn query_drawer_state(state: &DomainState) -> &'static str {
 
 pub fn reduce_smart_close(state: &mut DomainState) -> (bool, Vec<SideEffect>) {
     let handled = state.drawer.surface_mode != SurfaceMode::None && state.drawer.drawer_focused;
+    if handled && state.drawer.menu_open {
+        return (true, reduce(state, AppCommand::DismissOverlays));
+    }
     if handled && state.ai.dashboard_return.is_some() {
         return (true, reduce(state, AppCommand::Click(ClickAction::CloseDashboard)));
     }
@@ -51,6 +54,22 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
     let mut effects = Vec::new();
     match cmd {
         AppCommand::Click(action) => reduce_click(state, action, &mut effects),
+        AppCommand::SidebarMenuAt([x, y]) => {
+            let drawer = &state.drawer;
+            if !drawer.in_sidebar(x) || !(0.0..drawer.height as f32).contains(&y) {
+                return effects;
+            }
+            // The right edge stays fixed when the compact rail expands.
+            let offset = if drawer.compact && drawer.side == crate::state::drawer::DrawerSide::Right {
+                drawer.expanded_width().saturating_sub(drawer.width) as f32
+            } else {
+                0.
+            };
+            reduce_click(state, ClickAction::OpenSidebarMenu, &mut effects);
+            if state.drawer.menu_open {
+                state.drawer.menu_anchor = [x + offset, y];
+            }
+        }
         AppCommand::AppsToggleViewMode => {
             state.apps.toggle_view_mode();
             effects.push(SideEffect::SaveAppConfig);
@@ -269,7 +288,7 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                 || state.ai.effort_menu_open
                 || state.kbd.kbd_menu_open
             {
-                state.drawer.menu_open = false;
+                dismiss_sidebar_menu(state, true, &mut effects);
                 state.drawer.info_modal_open = false;
                 state.ai.selector = None;
                 state.ai.effort_menu_open = false;
@@ -289,7 +308,7 @@ fn open_control(state: &mut DomainState, section: Option<ControlSection>, effect
         state.control.set_section(section);
     }
     if !state.control_active() {
-        state.drawer.menu_open = false;
+        state.drawer.close_menu();
         state.drawer.info_modal_open = false;
         let previous = ReturnTo {
             tab: state.drawer.active_tab,
@@ -507,7 +526,24 @@ pub(crate) fn apply_backend(state: &mut DomainState, backend: &str, effects: &mu
     state.ai.cli_backend = backend.to_owned();
 }
 
+fn dismiss_sidebar_menu(state: &mut DomainState, restore: bool, effects: &mut Vec<SideEffect>) {
+    let compact = restore && state.drawer.menu_from_compact && !state.drawer.compact;
+    state.drawer.close_menu();
+    if compact {
+        reduce_click(state, ClickAction::ToggleCompact, effects);
+    }
+}
+
 fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<SideEffect>) {
+    if action == ClickAction::OpenSidebarMenu
+        && (!state.drawer.sidebar_open || state.drawer.info_modal_open
+            || state.mango.drag.is_some() || state.files.preview.is_dragging()
+            || state.drawer.scroll_drag.is_some() || state.drawer.mouse_selecting
+            || state.drawer.output_selecting || state.kbd.term_selecting
+            || state.kbd.term_app_drag.is_some() || state.kbd.term_mouse_pending.is_some())
+    {
+        return;
+    }
     state.drawer.scroll_drag = None;
     let mut closed_overlay = false;
     let moving = state.mango.moving.take();
@@ -515,8 +551,9 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
     if moving.is_some() {
         effects.push(SideEffect::Redraw);
     }
-    if state.drawer.menu_open && action != ClickAction::ToggleMenu {
-        state.drawer.menu_open = false;
+    if state.drawer.menu_open && action != ClickAction::OpenSidebarMenu {
+        let restore = matches!(action, ClickAction::ToggleTheme | ClickAction::MenuLocus | ClickAction::OpenWindows);
+        dismiss_sidebar_menu(state, restore, effects);
         closed_overlay = true;
     }
     if state.ai.selector.is_some()
@@ -1263,12 +1300,21 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         | ClickAction::ControlToggleBtPower) => {
             effects.push(SideEffect::ControlClick(act));
         }
-        ClickAction::ToggleMenu => {
-            state.drawer.menu_open = !state.drawer.menu_open;
+        ClickAction::OpenSidebarMenu => {
+            let drawer = &mut state.drawer;
+            if !drawer.menu_open {
+                drawer.menu_from_compact = drawer.compact;
+            }
+            drawer.menu_anchor = [8., 36.];
+            drawer.menu_open = true;
+            drawer.hitboxes.clear();
+            drawer.hovered_action = None;
+            if !drawer.drawer_focused || drawer.compact {
+                effects.push(SideEffect::SetDrawerFocus(true));
+            }
             effects.push(SideEffect::Redraw);
         }
         ClickAction::MenuInfo => {
-            state.drawer.menu_open = false;
             state.drawer.info_modal_open = !state.drawer.info_modal_open;
             effects.push(SideEffect::Redraw);
         }
@@ -1397,10 +1443,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::SaveUiConfig);
             effects.push(SideEffect::Redraw);
         }
-        ClickAction::MenuQuit => {
-            state.drawer.menu_open = false;
-            effects.push(SideEffect::Quit);
-        }
+        ClickAction::MenuQuit => effects.push(SideEffect::Quit),
         act @ (ClickAction::ControlMediaPrev | ClickAction::ControlMediaPlayPause
         | ClickAction::ControlMediaNext) => effects.push(SideEffect::ControlClick(act)),
     }
@@ -1426,6 +1469,57 @@ mod tests {
     use crate::theme::{Theme, ThemeMode};
     use crate::tr_popup::PopupTranslateConfig;
     use crate::config::UiConfig;
+
+    #[test]
+    fn sidebar_context_menu_ignores_other_areas_and_preserves_the_draft() {
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        st.ai.input.text = "초안".into();
+        let open = AppCommand::SidebarMenuAt([14., 120.]);
+        assert!(reduce(&mut st, open.clone()).is_empty());
+        st.drawer.sidebar_open = true;
+        let edge = st.drawer.sidebar_width() as f32;
+        assert!(reduce(&mut st, AppCommand::SidebarMenuAt([edge, 10.])).is_empty());
+        st.drawer.info_modal_open = true;
+        assert!(reduce(&mut st, open.clone()).is_empty());
+        st.drawer.info_modal_open = false;
+        st.mango.drag = Some((42, 14., 120.));
+        assert!(reduce(&mut st, open.clone()).is_empty());
+        st.mango.drag = None;
+        st.ai.selector = Some(crate::state::ai_state::AiSelector::Model);
+        reduce(&mut st, open);
+        assert!(st.drawer.menu_open && st.ai.selector.is_none());
+        reduce(&mut st, AppCommand::SidebarMenuAt([21., 300.]));
+        assert_eq!(st.drawer.menu_anchor, [21., 300.]);
+        reduce(&mut st, AppCommand::Click(ClickAction::ToggleTheme));
+        assert!(!st.drawer.menu_open && st.drawer.sidebar_open);
+        assert_eq!(st.ai.input.text, "초안");
+    }
+
+    #[test]
+    fn dismissing_the_rail_menu_restores_compact_on_both_sides() {
+        use crate::state::drawer::DrawerSide;
+        for side in [DrawerSide::Left, DrawerSide::Right] {
+            let mut st = mock_domain();
+            st.drawer.side = side;
+            st.drawer.surface_mode = SurfaceMode::Drawer;
+            st.drawer.enter_compact();
+            st.drawer.width = st.drawer.dock_width();
+            let rail = st.drawer.width;
+            let effects = reduce(&mut st, AppCommand::SidebarMenuAt([20., 200.]));
+            assert!(effects.contains(&SideEffect::SetDrawerFocus(true)));
+            let offset = if side == DrawerSide::Right { st.drawer.expanded_width() - rail } else { 0 };
+            assert_eq!(st.drawer.menu_anchor, [20. + offset as f32, 200.]);
+            st.drawer.compact = false;
+            st.drawer.drawer_focused = true;
+            st.drawer.width = st.drawer.dock_width();
+            let (handled, effects) = reduce_smart_close(&mut st);
+            assert!(handled && st.drawer.compact && !st.drawer.menu_open);
+            assert_eq!(st.drawer.dock_width(), rail);
+            assert!(effects.contains(&SideEffect::SyncDrawerSize));
+            assert!(!effects.contains(&SideEffect::CloseDrawer));
+        }
+    }
 
     #[test]
     fn sidebar_preserves_draft_and_routes_launch() {

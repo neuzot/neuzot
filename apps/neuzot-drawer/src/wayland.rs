@@ -486,6 +486,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     state.domain.preserve_drawer_preedit(&state.runtime.wl.ime_preedit);
                     state.domain.files.leave();
                     state.domain.drawer.drawer_focused = false;
+                    if state.domain.drawer.menu_open {
+                        state.dispatch(AppCommand::DismissOverlays);
+                    }
                     state.runtime
                         .drawer_watch_active
                         .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -516,15 +519,25 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                 if state.domain.drawer.surface_mode == SurfaceMode::None {
                     return;
                 }
-                if state.domain.drawer.info_modal_open || state.domain.drawer.menu_open {
-                    if key == 1 {
-                        if state.domain.drawer.info_modal_open {
-                            state.domain.drawer.info_modal_open = false;
-                        } else {
-                            state.domain.drawer.menu_open = false;
-                        }
-                        state.domain.drawer.dirty = true;
+                let menu_key = key == 139 || (key == 68 && state.runtime.wl.shift_down
+                    && !state.runtime.wl.ctrl_down && !state.runtime.wl.alt_down
+                    && !state.runtime.wl.super_down);
+                if state.domain.drawer.menu_open {
+                    if key == 1 || menu_key {
+                        state.dispatch(AppCommand::DismissOverlays);
+                    } else if let Some(action) = state.domain.drawer.menu_key(key) {
+                        state.dispatch(AppCommand::Click(action));
                     }
+                    return;
+                }
+                if state.domain.drawer.info_modal_open {
+                    if key == 1 {
+                        state.dispatch(AppCommand::Click(ClickAction::CloseInfoModal));
+                    }
+                    return;
+                }
+                if menu_key && state.domain.drawer.sidebar_open && !state.is_term_cli_active() {
+                    state.dispatch(AppCommand::Click(ClickAction::OpenSidebarMenu));
                     return;
                 }
                 if state.domain.drawer.compact {
@@ -1751,9 +1764,15 @@ impl PointerHandler for AppState {
                         .rev()
                         .find(|hb| hb.contains(px, py))
                         .map(|hb| hb.action);
-                    if self.domain.drawer.in_sidebar(px)
-                        && !self.domain.drawer.info_modal_open && !self.domain.drawer.menu_open
-                    {
+                    if self.domain.drawer.menu_open {
+                        match has_hitbox {
+                            Some(ClickAction::ModalCard) => {}
+                            Some(action) => self.dispatch(AppCommand::Click(action)),
+                            None => self.dispatch(AppCommand::DismissOverlays),
+                        }
+                        continue;
+                    }
+                    if self.domain.drawer.in_sidebar(px) && !self.domain.drawer.info_modal_open {
                         match has_hitbox {
                             Some(ClickAction::MapFocus(id)) => {
                                 self.domain.mango.drag = Some((id,px,py));
@@ -1765,8 +1784,7 @@ impl PointerHandler for AppState {
                         continue;
                     }
                     if has_hitbox.is_none()
-                        && (self.domain.drawer.menu_open
-                            || self.domain.drawer.info_modal_open
+                        && (self.domain.drawer.info_modal_open
                             || self.domain.ai.selector.is_some()
                             || self.domain.ai.effort_menu_open)
                     {
@@ -1782,7 +1800,6 @@ impl PointerHandler for AppState {
                         continue;
                     }
                     if has_hitbox.is_none()
-                        && !self.domain.drawer.menu_open
                         && !self.domain.drawer.info_modal_open
                         && self.is_term_cli_active()
                         && self.domain.kbd.term_viewport.contains_px(px * s, py * s)
@@ -1814,7 +1831,6 @@ impl PointerHandler for AppState {
                         continue;
                     }
                     if has_hitbox.is_none()
-                        && !self.domain.drawer.menu_open
                         && !self.domain.drawer.info_modal_open
                         && let Some((bx, by, bw, bh, bfs)) = self.domain.drawer.active_input_box
                         && px * s >= bx - 6.0 * s
@@ -1855,7 +1871,6 @@ impl PointerHandler for AppState {
                         continue;
                     }
                     if has_hitbox.is_none()
-                        && !self.domain.drawer.menu_open
                         && !self.domain.drawer.info_modal_open
                         && let Some(obox) = self
                             .domain
@@ -1915,12 +1930,17 @@ impl PointerHandler for AppState {
                     }
                 }
                 PointerEventKind::Press { button: 273, .. } => {
-                    if self.domain.drawer.in_sidebar(event.position.0 as f32) {
+                    let (px, py) = (event.position.0 as f32, event.position.1 as f32);
+                    if self.domain.drawer.in_sidebar(px) {
+                        self.dispatch(AppCommand::SidebarMenuAt([px, py]));
+                        continue;
+                    }
+                    if self.domain.drawer.menu_open {
+                        self.dispatch(AppCommand::DismissOverlays);
                         continue;
                     }
                     // Windows PowerShell / Terminal style right-click: copy if selected, else paste
                     if self.is_term_cli_active() {
-                        let (px, py) = (event.position.0 as f32, event.position.1 as f32);
                         let s = self.domain.drawer.scale.max(1) as f32;
                         if self.domain.kbd.term_viewport.contains_px(px * s, py * s) {
                             if !self.domain.drawer.drawer_focused {

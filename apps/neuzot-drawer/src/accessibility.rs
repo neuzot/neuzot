@@ -18,6 +18,7 @@ use neuzot_ui::accessibility::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target {
     Control(ClickAction),
+    Sidebar,
     Editor(TabId),
 }
 
@@ -126,7 +127,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             }
             MenuLocus => lang.pick("Omni-Locus 열기", "Open Omni-Locus"),
             OpenWindows => lang.pick("창 전체 보기", "Show all windows"),
-            ToggleMenu => lang.pick("메뉴", "Menu"),
+            OpenSidebarMenu => return None,
             MenuInfo => lang.pick("정보", "About"),
             MenuQuit => lang.pick("종료", "Quit"),
             CloseInfoModal => lang.pick("정보 닫기", "Close About"),
@@ -346,7 +347,6 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
         ControlToggleBtPower => n.set_toggled(d.control.snapshot.bluetooth.powered.into()),
         ControlToggleWifi => n.set_toggled(d.control.snapshot.wifi_enabled.unwrap_or(false).into()),
         TermSelectSession(i) => select(d.kbd.term_snapshot.active_session == i),
-        ToggleMenu => n.set_expanded(d.drawer.menu_open),
         ToggleCompact => n.set_expanded(!d.drawer.compact),
         ToggleSidebar => n.set_expanded(d.drawer.sidebar_open),
         ToggleKbdMenu => n.set_expanded(d.kbd.kbd_menu_open),
@@ -409,6 +409,7 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
 fn editor(d: &DomainState) -> bool {
     !d.locus.is_open
         && !d.drawer.info_modal_open
+        && !d.drawer.menu_open
         && d.drawer.active_input_box.is_some()
         && d.active_input().is_some()
         && !(d.drawer.active_tab == TabId::Ai && d.ai.is_waiting_auth_code())
@@ -520,7 +521,10 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
         )
     };
     let sidebar = if drawer.sidebar_open && !modal {
-        Some(f.add(ROOT, "sidebar", named(Role::Group, lang.pick("작업공간", "Workspaces")), None))
+        let mut group = named(Role::Group, lang.pick("작업공간", "Workspaces"));
+        group.set_bounds(rect(0., 0., drawer.sidebar_width() as f32, drawer.height as f32));
+        group.add_action(Action::ShowContextMenu);
+        Some(f.add(ROOT, "sidebar", group, Some(Target::Sidebar)))
     } else {
         None
     };
@@ -678,7 +682,9 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
         };
         let id = f.add(parent, &key, node, Some(Target::Control(a)));
         if menu == Some(parent) {
-            if d.ai.selector_row == Some(menu_index) && d.ai.selector.is_some() {
+            if (drawer.menu_open && drawer.hovered_action == Some(a))
+                || (d.ai.selector_row == Some(menu_index) && d.ai.selector.is_some())
+            {
                 f.focus(id);
             }
             menu_index += 1;
@@ -710,6 +716,12 @@ impl AppState {
             return;
         };
         match target {
+            Target::Sidebar if req.action == Action::ShowContextMenu
+                && self.domain.drawer.sidebar_open && !self.domain.drawer.info_modal_open
+                && !self.domain.drawer.menu_open =>
+            {
+                self.dispatch(AppCommand::Click(ClickAction::OpenSidebarMenu));
+            }
             Target::Control(action) if req.action == Action::Click => {
                 if !self
                     .domain

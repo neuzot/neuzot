@@ -1,7 +1,7 @@
 use crate::renderer::{CapsuleInstance, IconItem, TextAlign, TextItem};
 use crate::state::DomainState;
 use crate::ui::popover::{
-    PopoverAnchor, PopoverItem, PopoverList, PopoverPlacement, PopoverRenderCtx,
+    PopoverAnchor, PopoverItem, PopoverList, PopoverRenderCtx,
 };
 use crate::ui::{ClickAction, HitBox, UiFrame};
 
@@ -19,19 +19,15 @@ impl PopoverList for DrawerMenuPopover {
     fn items(&self) -> Vec<PopoverItem> {
         vec![
             PopoverItem::new(
-                format!("Theme: {}", self.theme_label),
+                format!("{}: {}", self.lang.pick("테마", "Theme"), self.theme_label),
                 ClickAction::ToggleTheme,
             ),
             PopoverItem::new(self.lang.pick("Omni-Locus 열기", "Open Omni-Locus"), ClickAction::MenuLocus),
             PopoverItem::new(self.lang.pick("창 전체 보기", "All windows"), ClickAction::OpenWindows),
             PopoverItem::new(self.lang.pick("사이드바 접기", "Hide sidebar"), ClickAction::ToggleSidebar),
-            PopoverItem::new("Info", ClickAction::MenuInfo),
-            PopoverItem::new("Quit", ClickAction::MenuQuit).danger(true),
+            PopoverItem::new(self.lang.pick("정보", "Info"), ClickAction::MenuInfo),
+            PopoverItem::new(self.lang.pick("종료", "Quit"), ClickAction::MenuQuit).danger(true),
         ]
-    }
-
-    fn placement(&self) -> PopoverPlacement {
-        PopoverPlacement::Below
     }
 
     fn width_bounds(&self, scale: f32) -> (f32, f32) {
@@ -47,9 +43,6 @@ pub(crate) fn draw_modals_and_menu(
     panel_x: f32,
     panel_w: f32,
     panel_h: f32,
-    inner_pad: f32,
-    header_y: f32,
-    header_h: f32,
     body_y: f32,
     overlay_capsules: &mut Vec<CapsuleInstance>,
     overlay_icons: &mut Vec<IconItem>,
@@ -177,16 +170,14 @@ pub(crate) fn draw_modals_and_menu(
     overlay_texts.extend(frame.texts);
     hitboxes.extend(frame.hitboxes);
 
-    let menu_t = domain.drawer.menu_progress(ClickAction::ToggleMenu);
-    if domain.drawer.menu_open || menu_t > 0.01 {
-        let anchor = hitboxes
-            .iter()
-            .rev()
-            .find(|hit| hit.action == ClickAction::ToggleMenu)
-            .map(|hit| PopoverAnchor::new(hit.x * s, hit.y * s, hit.w * s, hit.h * s))
-            .unwrap_or_else(|| {
-                PopoverAnchor::new(panel_x + inner_pad, header_y, header_h, header_h)
-            });
+    let menu_t = domain.drawer.menu_progress(ClickAction::OpenSidebarMenu);
+    if domain.drawer.menu_open || (menu_t > 0.01 && !domain.drawer.info_modal_open) {
+        let [x, y] = domain.drawer.menu_anchor;
+        let anchor = PopoverAnchor::new(x * s, y * s, 0., 0.);
+        if domain.drawer.menu_open {
+            // Expose only the menu to pointer and accessibility hit testing.
+            hitboxes.clear();
+        }
         let menu_popover = DrawerMenuPopover {
             lang: domain.theme.ui_config.language,
             anchor,

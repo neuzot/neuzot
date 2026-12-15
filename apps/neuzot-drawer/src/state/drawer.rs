@@ -160,6 +160,9 @@ pub struct DrawerWindowState {
     pub compact: bool,
     pub sidebar_open: bool,
     pub menu_open: bool,
+    /// Logical coordinates, retained during the closing animation.
+    pub menu_anchor: [f32; 2],
+    pub menu_from_compact: bool,
     pub info_modal_open: bool,
     pub settings_word_input: String,
     pub settings_word_editing: Option<usize>,
@@ -230,6 +233,8 @@ impl DrawerWindowState {
             compact: false,
             sidebar_open: false,
             menu_open: false,
+            menu_anchor: [8., 36.],
+            menu_from_compact: false,
             info_modal_open: false,
             settings_word_input: String::new(),
             settings_word_editing: None,
@@ -237,7 +242,38 @@ impl DrawerWindowState {
         }
     }
 
+    /// The popup owns the presented hitboxes until it is dismissed.
+    pub fn menu_key(&mut self, key: u32) -> Option<ClickAction> {
+        let (card, rows) = self.hitboxes.split_first()?;
+        if !self.menu_open || card.action != ClickAction::ModalCard || rows.is_empty() {
+            return None;
+        }
+        let current = rows.iter().position(|h| Some(h.action) == self.hovered_action);
+        let last = rows.len() - 1;
+        let index = match key {
+            103 => current.map_or(last, |i| i.checked_sub(1).unwrap_or(last)),
+            108 => current.map_or(0, |i| (i + 1) % rows.len()),
+            28 | 96 => return current.map(|i| rows[i].action),
+            _ => return None,
+        };
+        self.hovered_action = Some(rows[index].action);
+        self.anim_hover_t = 1.;
+        self.dirty = true;
+        None
+    }
+
+    pub fn close_menu(&mut self) {
+        if self.menu_open {
+            self.menu_open = false;
+            self.menu_from_compact = false;
+            self.hitboxes.clear();
+            self.hovered_action = None;
+            self.dirty = true;
+        }
+    }
+
     pub fn enter_compact(&mut self) {
+        self.close_menu();
         self.compact = true;
         self.sidebar_open = true;
         self.drawer_focused = false;
@@ -424,7 +460,7 @@ impl DrawerWindowState {
             self.anim_app_sel_vis = target_app_sel;
         }
 
-        let trigger = if self.menu_open { Some(ClickAction::ToggleMenu) } else { menu_trigger };
+        let trigger = if self.menu_open { Some(ClickAction::OpenSidebarMenu) } else { menu_trigger };
         animating |= self.step_menu(trigger, dt);
 
         // 3.7. Animated Copy Icon spring morph (copy icon <-> green check circle)
@@ -568,7 +604,7 @@ mod tests {
     #[test]
     fn switching_menus_restarts_the_transition_and_stops_at_140_ms() {
         let mut drawer = DrawerWindowState::new(14.0, 440, 0);
-        let first = ClickAction::ToggleMenu;
+        let first = ClickAction::OpenSidebarMenu;
         let second = ClickAction::AiToggleEffortMenu;
         assert!(drawer.step_menu(Some(first), 0.140));
         assert_eq!(drawer.menu_progress(first), 1.0);

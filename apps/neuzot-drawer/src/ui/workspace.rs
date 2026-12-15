@@ -238,10 +238,10 @@ pub(super) fn draw(
     ) || state.moving.is_some()
         || state.drag.is_some();
     let head = (32. * s).min(h * 0.16);
-    let menu = (32. * s).min(w * 0.37);
+    let expand_w = if drawer.compact { (32. * s).min(w * 0.37) } else { 0. };
     let clock = &control.sidebar_time;
     let date = &control.sidebar_date;
-    let space = w - menu;
+    let space = w - expand_w;
     let time_w = if space >= 112. * s && !date.is_empty() {
         let width = 65. * s;
         label(
@@ -256,13 +256,15 @@ pub(super) fn draw(
         space
     };
     label(f, [x, y, time_w, head], clock, (w / 7.).min(19. * s), true);
-    f.menu_button(
-        [x + w - menu, y, menu, head],
-        if drawer.compact { ToggleCompact } else { ToggleMenu },
-        if !drawer.compact { "⋯" } else if matches!(drawer.side, crate::state::drawer::DrawerSide::Right) { "«" } else { "»" },
-        17. * s,
-        drawer.menu_open,
-    );
+    if drawer.compact {
+        f.menu_button(
+            [x + space, y, expand_w, head],
+            ToggleCompact,
+            if matches!(drawer.side, crate::state::drawer::DrawerSide::Right) { "«" } else { "»" },
+            17. * s,
+            false,
+        );
+    }
     let top = y + head + gap;
     let mut slots: Vec<_> = state
         .windows

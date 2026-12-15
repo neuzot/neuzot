@@ -410,9 +410,6 @@ pub(crate) fn build_drawer_scene(
         0.0,
         shell_w,
         panel_h,
-        inner_pad,
-        header_y,
-        header_h,
         body_y,
         &mut overlay_capsules,
         &mut overlay_icons,
@@ -535,7 +532,7 @@ mod tests {
         let mut measure = StubTextMeasurer;
         let mut scene = build_drawer_scene(&mut domain, "", &mut measure);
         let right = domain.drawer.width as f32;
-        for action in [ClickAction::ToggleMenu, ClickAction::SelectTab(2)] {
+        for action in [ClickAction::OpenSidebarMenu, ClickAction::SelectTab(2)] {
             scene.hitboxes.push(HitBox {
                 x: right - 20.0,
                 y: 580.0,
@@ -978,7 +975,7 @@ mod tests {
             }
             assert!(get(MapFocus(9)).y > get(MapFocus(8)).y);
             assert!(domain.drawer.in_sidebar(get(MapFocus(7)).x));
-            assert!(get(ToggleMenu).w > 0.0);
+            assert!(!scene.hitboxes.iter().any(|h| h.action == OpenSidebarMenu));
             domain.mango.drag = Some((7, 0., 0.));
             domain.drawer.hovered_action = Some(MapFocus(9));
             let drag = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
@@ -998,21 +995,38 @@ mod tests {
     }
 
     #[test]
-    fn date_menu_has_six_contiguous_actions_in_both_languages() {
+    fn sidebar_menu_tracks_the_pointer_and_owns_all_clicks() {
+        use crate::app::{AppCommand, reducer::reduce};
+        use neuzot_ui::accessibility::{Action, Frame, Rect};
         use crate::config::UiLanguage::{En, Ko};
         use ClickAction::*;
         let mut d = test_domain();
         d.drawer.sidebar_open = true;
-        d.drawer.menu_open = true;
         d.drawer.height = 800;
+        d.drawer.font_size = 32.;
         for lang in [Ko, En] {
             d.theme.ui_config.language = lang;
-            for (width, scale) in [(360, 1), (1400, 2)] {
+            for (width, scale, y) in [(360, 1, 30.), (440, 2, 799.), (1400, 2, 350.)] {
                 d.drawer.width = width;
                 d.drawer.scale = scale;
+                let idle = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                let mut frame = Frame::window("probe", Rect::ZERO);
+                crate::accessibility::build(&d, &idle, &mut frame);
+                assert!(frame.node(frame.id("sidebar").unwrap()).supports_action(Action::ShowContextMenu));
+                assert!(frame.id("OpenSidebarMenu").is_none());
+                let x = d.drawer.sidebar_width() as f32 - 5.;
+                reduce(&mut d, AppCommand::SidebarMenuAt([x, y]));
                 let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
-                let card = scene.hitboxes.iter().rposition(|h| h.action == ModalCard).unwrap();
-                let rows = &scene.hitboxes[card + 1..];
+                let (card, rows) = scene.hitboxes.split_first().unwrap();
+                assert_eq!(card.action, ModalCard);
+                assert!((card.x - x).abs() < 0.01 && card.x + card.w <= width as f32);
+                assert!(card.y >= 0. && card.y + card.h <= 800.);
+                if y > 700. {
+                    assert!(card.y + card.h < y);
+                } else {
+                    assert!(card.y > y && card.y - y < 10.);
+                }
+                assert!(scene.overlay_texts.iter().any(|t| t.text == lang.pick("종료", "Quit")));
                 assert_eq!(
                     rows.iter().map(|h| h.action).collect::<Vec<_>>(),
                     [ToggleTheme, MenuLocus, OpenWindows, ToggleSidebar, MenuInfo, MenuQuit]
@@ -1020,6 +1034,14 @@ mod tests {
                 for pair in rows.windows(2) {
                     assert!((pair[0].y + pair[0].h - pair[1].y).abs() < 0.01);
                 }
+                d.drawer.hitboxes = scene.hitboxes;
+                assert_eq!(d.drawer.menu_key(28), None);
+                d.drawer.menu_key(108);
+                assert_eq!(d.drawer.menu_key(28), Some(ToggleTheme));
+                d.drawer.menu_key(103);
+                assert_eq!(d.drawer.hovered_action, Some(MenuQuit));
+                reduce(&mut d, AppCommand::DismissOverlays);
+                assert!(!d.drawer.menu_open && d.drawer.hitboxes.is_empty());
             }
         }
     }
@@ -1033,11 +1055,9 @@ mod tests {
             domain.drawer.active_tab = tab;
             let scene = build_drawer_scene(&mut domain, "", &mut measurer);
             assert!(!scene.hitboxes.iter().any(|h| h.action == ClickAction::OpenWindows));
-            assert!(
-                scene
-                    .hitboxes
-                    .iter()
-                    .any(|h| h.action == if domain.drawer.sidebar_open { ClickAction::ToggleMenu } else { ClickAction::ToggleSidebar })
+            assert_eq!(
+                scene.hitboxes.iter().any(|h| h.action == ClickAction::ToggleSidebar),
+                !domain.drawer.sidebar_open
             );
             for target in TabId::ALL {
                 assert!(scene.hitboxes.iter().any(|h|

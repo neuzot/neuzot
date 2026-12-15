@@ -69,7 +69,7 @@ pub enum ClickAction {
     OpenDashboard,
     CloseDashboard,
     CycleLayout,
-    ToggleMenu,
+    OpenSidebarMenu,
     MenuInfo,
     MenuQuit,
     CloseInfoModal,

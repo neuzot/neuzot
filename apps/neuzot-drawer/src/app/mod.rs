@@ -36,6 +36,7 @@ pub enum SystemThemeOp {
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppCommand {
     Click(ClickAction),
+    SidebarMenuAt([f32; 2]),
     AppsToggleViewMode,
     DrawerToggle,
     DrawerSmartToggle,

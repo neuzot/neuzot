@@ -235,7 +235,7 @@ impl AppState {
                     if self.domain.memo.flush() {
                         self.domain.drawer.should_quit = true;
                     } else {
-                        self.domain.drawer.menu_open = false;
+                        self.domain.drawer.close_menu();
                         self.domain.drawer.info_modal_open = false;
                         if self.domain.locus.is_open {
                             self.close_locus();

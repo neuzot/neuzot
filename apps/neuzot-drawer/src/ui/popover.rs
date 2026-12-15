@@ -19,8 +19,6 @@ pub enum PopoverPlacement {
     Above,
     /// Centered above the trigger, constrained to the content column.
     Dropdown { left: f32, right: f32 },
-    /// Always prefers opening below the anchor (clamped to drawer bounds).
-    Below,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -169,7 +167,6 @@ pub fn compute_popover_rect(spec: &PopoverSpec, content_w: f32, content_h: f32) 
     let space_above = (spec.anchor_y - gap) - margin;
 
     let placed_below = match spec.placement {
-        PopoverPlacement::Below => true,
         PopoverPlacement::Above | PopoverPlacement::Dropdown { .. } => false,
         PopoverPlacement::Auto => {
             if space_below >= h {

@@ -268,6 +268,10 @@ impl Preview {
         true
     }
 
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     pub fn start_drag(&mut self, x: f32, y: f32) -> bool {
         if self.enabled
             && self.raster().is_some()
@@ -515,9 +519,11 @@ mod tests {
         assert_eq!(p.zoom, 1.25);
         assert!(!p.start_drag(50., 25.));
         assert!(p.start_drag(80., 50.));
+        assert!(p.is_dragging());
         assert!(p.drag_to(5., 90.));
         assert_eq!(p.pan, [1., 0.]);
         assert!(p.end_drag());
+        assert!(!p.is_dragging());
         for _ in 0..20 {
             assert!(p.key(13, true, false, false));
         }

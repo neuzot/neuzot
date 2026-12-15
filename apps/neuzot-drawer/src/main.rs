@@ -300,6 +300,9 @@ impl AppState {
         if self.domain.drawer.surface_mode != SurfaceMode::Drawer {
             return;
         }
+        if !focused && self.domain.drawer.menu_open {
+            self.dispatch(app::AppCommand::DismissOverlays);
+        }
         let expanding = focused && self.domain.drawer.compact;
         if expanding {
             self.domain.drawer.compact = false;
@@ -368,7 +371,7 @@ impl AppState {
         self.domain.drawer.scroll_drag = None;
         self.domain.ai.close_popups();
         self.domain.kbd.kbd_menu_open = false;
-        self.domain.drawer.menu_open = false;
+        self.domain.drawer.close_menu();
         self.domain.drawer.info_modal_open = false;
         self.runtime.renderer = None;
         self.runtime.wl.drawer_pointer.record(false);
