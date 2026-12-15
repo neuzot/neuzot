@@ -1,5 +1,4 @@
 mod cursor;
-mod clipboard_adapter;
 pub mod drm;
 mod gmk70;
 pub mod winit;

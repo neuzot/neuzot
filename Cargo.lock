@@ -2448,6 +2448,7 @@ dependencies = [
  "smithay",
  "tracing",
  "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]
@@ -2624,11 +2625,9 @@ dependencies = [
  "fuser",
  "neuzot-proto",
  "rusqlite",
- "rustix 1.1.6",
  "serde",
  "serde_json",
  "tokio",
- "wl-clipboard-rs",
  "zbus",
 ]
 

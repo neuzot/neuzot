@@ -377,6 +377,10 @@ pub trait XwmHandler {
         panic!("`allow_selection_access` returned true without `send_selection` implementation to handle transfers.");
     }
 
+    /// A real X client became owner. Its TARGETS reply may be delayed or
+    /// never arrive, so the previous source is already obsolete.
+    fn selection_pending(&mut self, _xwm: XwmId, _selection: SelectionTarget) {}
+
     /// A new selection was set by an X client with provided mime_types
     fn new_selection(&mut self, xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
         let _ = (xwm, selection, mime_types);
@@ -1159,7 +1163,18 @@ impl X11Wm {
                 .set_selection_owner(x11rb::NONE, selection.atom, selection.timestamp)?;
         }
 
+        // A Wayland owner can disappear without another X event to flush us.
+        self.conn.flush()?;
         Ok(())
+    }
+
+    /// The X selection belongs to our proxy window, not an X application.
+    pub fn is_selection_mirror(&self, target: SelectionTarget) -> bool {
+        let selection = match target {
+            SelectionTarget::Clipboard => &self.clipboard,
+            SelectionTarget::Primary => &self.primary,
+        };
+        selection.owner == selection.window
     }
 
     /// Request to transfer the active `selection` for the provided `mime_type` to the provided file descriptor.
@@ -1773,8 +1788,8 @@ where
             };
 
             selection.owner = n.owner;
+            selection.timestamp = n.timestamp;
             if selection.owner == selection.window {
-                selection.timestamp = n.timestamp;
                 return Ok(());
             }
 
@@ -1794,6 +1809,9 @@ where
                 xwm.atoms._WL_SELECTION,
                 n.timestamp,
             )?;
+            let target = selection.type_;
+            drop(_guard);
+            state.selection_pending(xwm_id, target);
         }
         Event::SelectionNotify(n) => {
             let selection = match n.selection {
@@ -1804,6 +1822,14 @@ where
 
             match n.target {
                 x if x == xwm.atoms.TARGETS => {
+                    // An earlier TARGETS request may complete after ownership
+                    // passed to our own mirror or to a different X client.
+                    if selection.owner == selection.window
+                        || selection.owner == x11rb::NONE
+                        || n.time != selection.timestamp
+                    {
+                        return Ok(());
+                    }
                     if let Some(prop) = conn
                         .get_property(
                             true,

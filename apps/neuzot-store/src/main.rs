@@ -1,5 +1,4 @@
 mod clipboard;
-mod clipboard_session;
 use neuzot_store::{db, model};
 mod fuse_fs;
 mod service;
@@ -25,13 +24,6 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         None | Some("serve") => run_server(),
-        Some("clipboard-session") => match clipboard_session::run() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("[neuzot-store] clipboard session: {e}");
-                ExitCode::from(1)
-            }
-        },
         Some(_) => match run_cli(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

@@ -47,7 +47,6 @@ use crate::{
 };
 
 pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
-    let mut adapter;
     let mut display: Display<NeuzotCompState> = Display::new()?;
     let dh = display.handle();
 
@@ -140,7 +139,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let bg_color = Color32F::new(0.045, 0.055, 0.085, 1.0);
-    adapter = super::clipboard_adapter::ClipboardAdapter::start(&socket_name);
+    state.clipboard = crate::clipboard::Bridge::start();
 
     let mut callbacks = super::CallbackClock::default();
     let x11_host = backend.window().window_handle().is_ok_and(|handle| {
@@ -148,7 +147,6 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
     });
     let mut previous_wheel = None;
     loop {
-        adapter.reap();
         state.poll_settings_reload();
         ipc_server.poll(&mut state);
         let _ = xwayland_loop.dispatch(Some(Duration::ZERO), &mut state);

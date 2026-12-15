@@ -554,7 +554,6 @@ impl DrmRuntime {
 }
 
 pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
-    let mut adapter;
     let mut event_loop: EventLoop<'static, DrmRuntime> = EventLoop::try_new()?;
     let loop_handle = event_loop.handle();
     let loop_signal = event_loop.get_signal();
@@ -965,9 +964,9 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
 
-    adapter = super::clipboard_adapter::ClipboardAdapter::start(&socket_name);
+    runtime.state.clipboard = crate::clipboard::Bridge::start();
     runtime.render_and_present();
-    event_loop.run(None, &mut runtime, |_| adapter.reap())?;
+    event_loop.run(None, &mut runtime, |_| {})?;
     info!("Exiting neuzot-comp (drm-kms)");
     Ok(())
 }

@@ -14,6 +14,7 @@ use super::{SelectionHandler, SelectionTarget};
 pub(crate) struct SeatData<U: Clone + Sync + Send + 'static> {
     known_devices: Vec<SelectionDevice>,
     clipboard_selection: Option<OfferReplySource<U>>,
+    clipboard_owner_lost: bool,
     clipboard_selection_focus: Option<Client>,
     primary_selection: Option<OfferReplySource<U>>,
     primary_selection_focus: Option<Client>,
@@ -71,6 +72,7 @@ impl<U: Clone + Send + Sync + 'static> SeatData<U> {
                 _ => source.cancel(),
             }
         }
+        self.clipboard_owner_lost = false;
         self.clipboard_selection = new_selection;
         self.send_selection::<D>(dh, SelectionTarget::Clipboard, None, true)
     }
@@ -108,6 +110,12 @@ impl<U: Clone + Send + Sync + 'static> SeatData<U> {
     /// Get the current selection which will be used as a clipboard selection.
     pub fn get_clipboard_selection(&self) -> Option<&OfferReplySource<U>> {
         self.clipboard_selection.as_ref()
+    }
+
+    /// Preserve an implicit clear until the compositor can retire its mirror,
+    /// even when a focus change or a data device bind discovered it first.
+    pub fn take_clipboard_owner_lost(&mut self) -> bool {
+        std::mem::take(&mut self.clipboard_owner_lost)
     }
 
     /// Get the current selection which will be used as a primary selection.
@@ -152,6 +160,9 @@ impl<U: Clone + Send + Sync + 'static> SeatData<U> {
             // Trigger data-control reload when selection is gone.
             update_data_control |= true;
             *selection = None;
+            if ty == SelectionTarget::Clipboard {
+                self.clipboard_owner_lost = true;
+            }
 
             // NOTE when selection provider dies, we need to refresh the state in each data device.
             restrict_to = None;
@@ -238,6 +249,7 @@ impl<U: Clone + Send + Sync + 'static> Default for SeatData<U> {
         Self {
             known_devices: Vec::new(),
             clipboard_selection: None,
+            clipboard_owner_lost: false,
             clipboard_selection_focus: None,
             primary_selection: None,
             primary_selection_focus: None,

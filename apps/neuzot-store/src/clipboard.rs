@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd as StdOwnedFd;
@@ -11,7 +11,7 @@ use std::sync::{
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
-use zbus::{fdo, interface, object_server::SignalEmitter, zvariant::OwnedFd};
+use zbus::{fdo, interface, message::Header, object_server::SignalEmitter, zvariant::OwnedFd};
 
 const MAX_FORMATS: usize = 32;
 const MAX_FORMAT_BYTES: u64 = 64 * 1024 * 1024;
@@ -179,20 +179,28 @@ impl ClipboardVault {
         Ok(result)
     }
 
+    // Compare and commit under the same vault lock, after reading every FD.
+    // A slow transfer must never undo a newer selection or an explicit clear.
+    fn commit_current(
+        &mut self,
+        origin: &str,
+        expected: u64,
+        formats: Vec<(String, Vec<u8>)>,
+    ) -> Result<u64, String> {
+        if expected != self.state.revision {
+            return Err("StaleRevision".into());
+        }
+        self.set_current(origin, formats)
+    }
+
     fn apply_set_current(
         &mut self,
         origin: &str,
         formats: Vec<(String, Vec<u8>)>,
     ) -> Result<u64, String> {
         validate_formats(&formats)?;
-        if let Some(current) = &self.state.current
-            && self.entry_matches(current, &formats)
-        {
-            self.state.origin_session_id = origin.to_string();
-            self.save()?;
-            return Ok(self.state.revision);
-        }
-
+        // Reuse history bytes, but never conflate two independent copy
+        // operations. Even selecting the same data invalidates older writers.
         if let Some(existing_index) = self
             .state
             .history
@@ -203,7 +211,11 @@ impl ClipboardVault {
             entry.copied_at = now_unix();
             self.state.current = Some(entry.clone());
             self.state.history.insert(0, entry);
-            self.state.revision = self.state.revision.saturating_add(1);
+            self.state.revision = self
+                .state
+                .revision
+                .checked_add(1)
+                .ok_or("RevisionExhausted")?;
             self.state.origin_session_id = origin.to_string();
             self.save()?;
             return Ok(self.state.revision);
@@ -256,7 +268,11 @@ impl ClipboardVault {
             formats: stored_formats,
         };
         self.state.next_id = id.saturating_add(1);
-        self.state.revision = self.state.revision.saturating_add(1);
+        self.state.revision = self
+            .state
+            .revision
+            .checked_add(1)
+            .ok_or("RevisionExhausted")?;
         self.state.origin_session_id = origin.to_string();
         self.state.current = Some(entry.clone());
         self.state.history.insert(0, entry);
@@ -276,7 +292,11 @@ impl ClipboardVault {
     fn apply_clear_current(&mut self, origin: &str) -> Result<u64, String> {
         self.state.current = None;
         self.state.origin_session_id = origin.to_string();
-        self.state.revision = self.state.revision.saturating_add(1);
+        self.state.revision = self
+            .state
+            .revision
+            .checked_add(1)
+            .ok_or("RevisionExhausted")?;
         self.save()?;
         self.remove_orphan_payloads();
         Ok(self.state.revision)
@@ -297,9 +317,16 @@ impl ClipboardVault {
             .find(|entry| entry.id == id)
             .cloned()
             .ok_or("NotFound")?;
+        if entry.formats.iter().all(|format| format.size_bytes == 0) {
+            return Err("InvalidFormat".into());
+        }
         self.state.current = Some(entry);
         self.state.origin_session_id.clear();
-        self.state.revision = self.state.revision.saturating_add(1);
+        self.state.revision = self
+            .state
+            .revision
+            .checked_add(1)
+            .ok_or("RevisionExhausted")?;
         self.save()?;
         Ok(self.state.revision)
     }
@@ -397,7 +424,7 @@ fn history_bytes(entries: &[StoredEntry]) -> u64 {
 }
 
 fn validate_formats(formats: &[(String, Vec<u8>)]) -> Result<(), String> {
-    if formats.is_empty() || formats.len() > MAX_FORMATS {
+    if formats.len() > MAX_FORMATS || formats.iter().all(|(_, bytes)| bytes.is_empty()) {
         return Err("InvalidFormat".into());
     }
     let mut total = 0u64;
@@ -429,9 +456,14 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
+struct Registration {
+    caller: String,
+    observed: AtomicU64,
+}
+
 pub struct ClipboardService {
     vault: Arc<AsyncMutex<ClipboardVault>>,
-    sessions: Arc<Mutex<HashSet<String>>>,
+    sessions: Mutex<HashMap<String, Arc<Registration>>>,
     next_session: AtomicU64,
 }
 
@@ -439,9 +471,82 @@ impl ClipboardService {
     pub fn new(vault: Arc<AsyncMutex<ClipboardVault>>) -> Self {
         Self {
             vault,
-            sessions: Arc::new(Mutex::new(HashSet::new())),
+            sessions: Mutex::new(HashMap::new()),
             next_session: AtomicU64::new(1),
         }
+    }
+
+    async fn register(&self, header: &Header<'_>) -> fdo::Result<(String, u64)> {
+        let caller = header
+            .sender()
+            .ok_or_else(|| fdo::Error::Failed("InvalidSession".into()))?;
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let id = format!(
+            "{epoch:x}-{:x}",
+            self.next_session.fetch_add(1, Ordering::Relaxed)
+        );
+        // Serialize registration and its baseline with every commit. Keep
+        // the vault -> sessions lock order used by update_session.
+        let vault = self.vault.lock().await;
+        let observed = vault.state.revision;
+        let registration = Registration {
+            caller: caller.as_str().to_owned(),
+            observed: AtomicU64::new(observed),
+        };
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), Arc::new(registration));
+        Ok((id, observed))
+    }
+
+    fn check_session(&self, id: &str, header: &Header<'_>) -> fdo::Result<Arc<Registration>> {
+        // The origin is visible in change events. It is not a bearer secret.
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions
+            .get(id)
+            .filter(|s| {
+                header
+                    .sender()
+                    .is_some_and(|caller| s.caller == caller.as_str())
+            })
+            .cloned()
+            .ok_or_else(|| fdo::Error::Failed("InvalidSession".into()))
+    }
+
+    fn read_complete(formats: Vec<(String, u64, OwnedFd)>) -> fdo::Result<Vec<(String, Vec<u8>)>> {
+        if formats.is_empty() || formats.len() > MAX_FORMATS {
+            return Err(fdo::Error::Failed("InvalidFormat".into()));
+        }
+        let mut total = 0;
+        let mut completed = Vec::with_capacity(formats.len());
+        for (mime, size, fd) in formats {
+            if size == 0 || size > MAX_FORMAT_BYTES || total + size > MAX_SELECTION_BYTES {
+                return Err(fdo::Error::Failed("InvalidSize".into()));
+            }
+            // Commit accepts completed files, never a pending stream. No
+            // caller can hold a commit open by keeping a pipe writer alive.
+            let file = File::from(StdOwnedFd::from(fd));
+            let meta = file
+                .metadata()
+                .map_err(|e| fdo::Error::Failed(e.to_string()))?;
+            if !meta.is_file() || meta.len() != size {
+                return Err(fdo::Error::Failed("IncompleteTransfer".into()));
+            }
+            let mut bytes = Vec::new();
+            file.take(size + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| fdo::Error::Failed(e.to_string()))?;
+            if bytes.len() as u64 != size {
+                return Err(fdo::Error::Failed("IncompleteTransfer".into()));
+            }
+            total += size;
+            completed.push((mime, bytes));
+        }
+        Ok(completed)
     }
 
     async fn read_fds(formats: Vec<(String, OwnedFd)>) -> fdo::Result<Vec<(String, Vec<u8>)>> {
@@ -491,14 +596,44 @@ impl ClipboardService {
         Ok(owned.into())
     }
 
-    async fn emit_changed(
+    async fn update(
+        &self,
         emitter: &SignalEmitter<'_>,
-        vault: &AsyncMutex<ClipboardVault>,
-    ) -> fdo::Result<()> {
-        let (revision, origin, formats) = vault.lock().await.current_metadata();
+        change: impl FnOnce(&mut ClipboardVault) -> fdo::Result<u64>,
+    ) -> fdo::Result<u64> {
+        // The revision, origin and formats must describe the same successful
+        // transaction, even when another client writes before signal delivery.
+        let (revision, origin, formats) = {
+            let mut vault = self.vault.lock().await;
+            change(&mut vault)?;
+            vault.current_metadata()
+        };
         Self::current_changed(emitter, revision, origin, formats)
             .await
-            .map_err(|e| fdo::Error::Failed(e.to_string()))
+            .map_err(|e| fdo::Error::Failed(e.to_string()))?;
+        Ok(revision)
+    }
+
+    async fn update_session(
+        &self,
+        emitter: &SignalEmitter<'_>,
+        header: &Header<'_>,
+        id: &str,
+        expected: u64,
+        formats: Option<Vec<(String, Vec<u8>)>>,
+    ) -> fdo::Result<u64> {
+        self.update(emitter, |vault| {
+            let registration = self.check_session(id, header)?;
+            let rev = match formats {
+                Some(formats) => vault.commit_current(id, expected, formats),
+                None if expected == vault.state.revision => vault.clear_current(id),
+                None => Err("StaleRevision".into()),
+            }
+            .map_err(fdo::Error::Failed)?;
+            registration.observed.store(rev, Ordering::Release);
+            Ok(rev)
+        })
+        .await
     }
 }
 
@@ -525,96 +660,103 @@ impl ClipboardService {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> fdo::Result<u64> {
         let formats = Self::read_fds(formats).await?;
-        let revision = self
-            .vault
-            .lock()
-            .await
-            .set_current("", formats)
-            .map_err(fdo::Error::Failed)?;
-        Self::emit_changed(&emitter, &self.vault).await?;
-        Ok(revision)
+        self.update(&emitter, |vault| {
+            vault.set_current("", formats).map_err(fdo::Error::Failed)
+        })
+        .await
     }
 
     async fn clear_current(
         &self,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> fdo::Result<u64> {
-        let revision = self
-            .vault
-            .lock()
-            .await
-            .clear_current("")
-            .map_err(fdo::Error::Failed)?;
-        Self::emit_changed(&emitter, &self.vault).await?;
-        Ok(revision)
+        self.update(&emitter, |vault| {
+            vault.clear_current("").map_err(fdo::Error::Failed)
+        })
+        .await
     }
 
-    async fn register_session(&self) -> String {
-        let id = format!(
-            "{}-{}",
-            std::process::id(),
-            self.next_session.fetch_add(1, Ordering::Relaxed)
-        );
-        self.sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id.clone());
-        id
+    async fn register_session(&self, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
+        self.register(&header).await.map(|(id, _)| id)
     }
 
-    async fn unregister_session(&self, session_id: &str) {
+    async fn register_session_with_revision(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<(String, u64)> {
+        self.register(&header).await
+    }
+
+    async fn unregister_session(
+        &self,
+        session_id: &str,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<()> {
+        self.check_session(session_id, &header)?;
         self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(session_id);
+        Ok(())
+    }
+
+    async fn get_snapshot(
+        &self,
+        session_id: &str,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<(u64, String, Vec<(String, u64)>)> {
+        let registration = self.check_session(session_id, &header)?;
+        let vault = self.vault.lock().await;
+        registration
+            .observed
+            .store(vault.state.revision, Ordering::Release);
+        Ok(vault.current_metadata())
+    }
+
+    async fn commit_current(
+        &self,
+        session_id: &str,
+        expected: u64,
+        formats: Vec<(String, u64, OwnedFd)>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> fdo::Result<u64> {
+        self.check_session(session_id, &header)?;
+        let formats = Self::read_complete(formats)?;
+        self.update_session(&emitter, &header, session_id, expected, Some(formats))
+            .await
     }
 
     async fn import_current(
         &self,
         session_id: &str,
         formats: Vec<(String, OwnedFd)>,
+        #[zbus(header)] header: Header<'_>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> fdo::Result<u64> {
-        if !self
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(session_id)
-        {
-            return Err(fdo::Error::Failed("InvalidSession".into()));
-        }
+        // Existing clients without an explicit base can only write against
+        // the revision they registered, observed, or committed themselves.
+        let expected = self
+            .check_session(session_id, &header)?
+            .observed
+            .load(Ordering::Acquire);
         let formats = Self::read_fds(formats).await?;
-        let revision = self
-            .vault
-            .lock()
+        self.update_session(&emitter, &header, session_id, expected, Some(formats))
             .await
-            .set_current(session_id, formats)
-            .map_err(fdo::Error::Failed)?;
-        Self::emit_changed(&emitter, &self.vault).await?;
-        Ok(revision)
     }
 
     async fn clear_from_session(
         &self,
         session_id: &str,
+        #[zbus(header)] header: Header<'_>,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> fdo::Result<u64> {
-        if !self
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(session_id)
-        {
-            return Err(fdo::Error::Failed("InvalidSession".into()));
-        }
-        let revision = self
-            .vault
-            .lock()
+        let expected = self
+            .check_session(session_id, &header)?
+            .observed
+            .load(Ordering::Acquire);
+        self.update_session(&emitter, &header, session_id, expected, None)
             .await
-            .clear_current(session_id)
-            .map_err(fdo::Error::Failed)?;
-        Self::emit_changed(&emitter, &self.vault).await?;
-        Ok(revision)
     }
 
     async fn list_history(&self, limit: u32) -> Vec<HistoryItem> {
@@ -636,14 +778,10 @@ impl ClipboardService {
         id: u64,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> fdo::Result<u64> {
-        let revision = self
-            .vault
-            .lock()
-            .await
-            .restore(id)
-            .map_err(fdo::Error::Failed)?;
-        Self::emit_changed(&emitter, &self.vault).await?;
-        Ok(revision)
+        self.update(&emitter, |vault| {
+            vault.restore(id).map_err(fdo::Error::Failed)
+        })
+        .await
     }
 
     async fn delete_history(&self, id: u64) -> fdo::Result<bool> {
@@ -674,6 +812,84 @@ impl ClipboardService {
 #[cfg(test)]
 mod vault_tests {
     use super::*;
+    #[test]
+    fn commits_are_conditional_and_explicit_clear_wins_over_late_data() {
+        let dir =
+            std::env::temp_dir().join(format!("nz-commit-{}-{}", std::process::id(), now_unix()));
+        let mut vault = ClipboardVault::open(dir.clone()).unwrap();
+        let item = |s: &str| vec![("text/plain".into(), s.as_bytes().to_vec())];
+        assert_eq!(vault.commit_current("A", 0, item("one")).unwrap(), 1);
+        assert_eq!(vault.commit_current("B", 1, item("two")).unwrap(), 2);
+        assert_eq!(
+            vault.commit_current("A", 1, item("late")).unwrap_err(),
+            "StaleRevision"
+        );
+        assert_eq!(
+            vault.commit_current("A", 2, item("")).unwrap_err(),
+            "InvalidFormat"
+        );
+        assert_eq!(
+            vault.current_metadata(),
+            (2, "B".into(), vec![("text/plain".into(), 3)])
+        );
+        assert_eq!(vault.current_payload(2, "text/plain").unwrap(), b"two");
+        assert_eq!(vault.clear_current("").unwrap(), 3);
+        assert_eq!(
+            vault.commit_current("B", 2, item("late")).unwrap_err(),
+            "StaleRevision"
+        );
+        let disk = ClipboardVault::open(dir.clone()).unwrap();
+        assert_eq!(disk.current_metadata(), (3, String::new(), vec![]));
+        assert_eq!(disk.history(10).len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn identical_bytes_are_a_new_generation_but_share_one_history_entry() {
+        let dir = std::env::temp_dir().join(format!(
+            "nz-identical-{}-{}",
+            std::process::id(),
+            now_unix()
+        ));
+        let mut vault = ClipboardVault::open(dir.clone()).unwrap();
+        let copy = || vec![("text/plain".to_string(), b"same".to_vec())];
+        assert_eq!(vault.set_current("first", copy()).unwrap(), 1);
+        assert_eq!(vault.set_current("second", copy()).unwrap(), 2);
+        assert_eq!(vault.history(10).len(), 1);
+        assert_eq!(vault.current_metadata().1, "second");
+        assert_eq!(
+            vault.commit_current("old", 1, copy()).unwrap_err(),
+            "StaleRevision"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_incomplete_format_invalidates_the_whole_commit() {
+        let text = || {
+            (
+                "text/plain".into(),
+                4,
+                ClipboardService::payload_fd(b"text".to_vec()).unwrap(),
+            )
+        };
+        assert_eq!(
+            ClipboardService::read_complete(vec![text()]).unwrap()[0].1,
+            b"text"
+        );
+        for size in [0, 2, 4] {
+            let invalid = (
+                "image/png".into(),
+                size,
+                ClipboardService::payload_fd(vec![1, 2, 3]).unwrap(),
+            );
+            assert!(ClipboardService::read_complete(vec![text(), invalid]).is_err());
+        }
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let pipe = ("text/plain".into(), 1, StdOwnedFd::from(reader).into());
+        assert!(ClipboardService::read_complete(vec![pipe]).is_err());
+    }
+
     #[test]
     fn preserve_payloads_and_rollback_failed_save() {
         let dir =

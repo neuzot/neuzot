@@ -338,6 +338,21 @@ where
     }
 }
 
+/// Identity of the live client selection. Compositor selections have separate
+/// user data and must not be re-imported as an application copy.
+pub fn current_data_device_selection_source<D>(seat: &Seat<D>) -> Option<super::SelectionSource>
+where
+    D: SeatHandler + DataDeviceHandler + 'static,
+{
+    let data = seat.user_data().get::<RefCell<SeatData<D::SelectionUserData>>>()?;
+    match data.borrow().get_clipboard_selection() {
+        Some(OfferReplySource::Client(provider)) if provider.alive() => {
+            Some(super::SelectionSource { provider: provider.clone() })
+        }
+        _ => None,
+    }
+}
+
 /// Gets the user_data for the currently active selection, if set by the compositor
 #[instrument(name = "wayland_data_device", level = "debug", skip_all, fields(seat = seat.name()))]
 pub fn current_data_device_selection_userdata<D>(seat: &Seat<D>) -> Option<Ref<'_, D::SelectionUserData>>
@@ -374,9 +389,8 @@ where
     if matches!(data.get_clipboard_selection(), Some(OfferReplySource::Client(source)) if !source.alive()) {
         // send_selection drops a dead source and updates every data-control device.
         data.send_selection::<D>(dh, SelectionTarget::Clipboard, None, true);
-        return true;
     }
-    false
+    data.take_clipboard_owner_lost()
 }
 
 /// Clear the current selection for this seat

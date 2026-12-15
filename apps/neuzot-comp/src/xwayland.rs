@@ -8,8 +8,7 @@ use smithay::{
     wayland::{
         selection::{
             data_device::{
-                clear_data_device_selection, current_data_device_selection_userdata,
-                request_data_device_client_selection, set_data_device_selection,
+                current_data_device_selection_userdata, request_data_device_client_selection,
             },
             primary_selection::{
                 clear_primary_selection, current_primary_selection_userdata,
@@ -26,7 +25,10 @@ use smithay::{
 };
 use tracing::{error, info, warn};
 
-use crate::state::{NeuzotCompState, ResizeEdges};
+use crate::{
+    clipboard::{Origin, SelectionData},
+    state::{NeuzotCompState, ResizeEdges},
+};
 
 /// Spawns `Xwayland` and attaches its readiness/lifecycle events to `loop_handle`.
 pub fn spawn_xwayland(
@@ -222,6 +224,12 @@ impl XwmHandler for NeuzotCompState {
     ) {
         match selection {
             SelectionTarget::Clipboard => {
+                if let Some(SelectionData::Saved(offer)) =
+                    current_data_device_selection_userdata(&self.seat).as_deref()
+                {
+                    self.clipboard.send(*offer, mime_type, fd);
+                    return;
+                }
                 if let Err(err) = request_data_device_client_selection(&self.seat, mime_type, fd) {
                     warn!(
                         ?err,
@@ -242,25 +250,40 @@ impl XwmHandler for NeuzotCompState {
         }
     }
 
+    fn selection_pending(&mut self, _xwm: XwmId, selection: SelectionTarget) {
+        if selection == SelectionTarget::Clipboard {
+            self.begin_clipboard_source(Origin::X11);
+        }
+    }
+
     fn new_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
+        let origin = if self
+            .xwm
+            .as_ref()
+            .is_some_and(|xwm| xwm.is_selection_mirror(selection))
+        {
+            Origin::InternalMirror
+        } else {
+            Origin::X11
+        };
         match selection {
-            SelectionTarget::Clipboard => {
-                set_data_device_selection(&self.display_handle, &self.seat, mime_types, ());
-            }
+            SelectionTarget::Clipboard => self.offer_clipboard(origin, mime_types),
+            SelectionTarget::Primary if origin == Origin::InternalMirror => {}
             SelectionTarget::Primary => {
                 self.primary_activity.update(!mime_types.is_empty());
-                set_primary_selection(&self.display_handle, &self.seat, mime_types, ());
+                set_primary_selection(
+                    &self.display_handle,
+                    &self.seat,
+                    mime_types,
+                    SelectionData::X11,
+                );
             }
         }
     }
 
     fn cleared_selection(&mut self, _xwm: XwmId, selection: SelectionTarget) {
         match selection {
-            SelectionTarget::Clipboard => {
-                if current_data_device_selection_userdata(&self.seat).is_some() {
-                    clear_data_device_selection(&self.display_handle, &self.seat);
-                }
-            }
+            SelectionTarget::Clipboard => self.clipboard_owner_gone(Origin::X11),
             SelectionTarget::Primary => {
                 if current_primary_selection_userdata(&self.seat).is_some() {
                     self.primary_activity.update(false);

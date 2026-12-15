@@ -1,6 +1,7 @@
 mod backend;
 mod browser;
 mod blur;
+mod clipboard;
 mod config;
 mod fx;
 mod handlers;

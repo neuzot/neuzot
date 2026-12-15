@@ -45,7 +45,7 @@ use smithay::{
         selection::{
             data_device::{cleanup_data_device_selection, DataDeviceState},
             primary_selection::PrimarySelectionState, wlr_data_control::DataControlState,
-            SelectionHandler, SelectionTarget,
+            SelectionTarget,
         },
         session_lock::{LockSurface, SessionLockManagerState},
         shell::{
@@ -249,6 +249,7 @@ pub struct NeuzotCompState {
     pub primary_activity: PrimaryActivity,
     pub primary_selection_state: PrimarySelectionState,
     pub data_control_state: DataControlState,
+    pub(crate) clipboard: crate::clipboard::Bridge,
 
     pub _text_input_state: TextInputManagerState,
     pub _input_method_state: InputMethodManagerState,
@@ -497,6 +498,7 @@ impl NeuzotCompState {
             primary_activity: PrimaryActivity::default(),
             primary_selection_state,
             data_control_state,
+            clipboard: Default::default(),
             _text_input_state: text_input_state,
             _input_method_state: input_method_state,
             _virtual_keyboard_state: virtual_keyboard_state,
@@ -925,12 +927,21 @@ impl NeuzotCompState {
         );
     }
 
-    // A clipboard owner can exit without destroying a window or changing focus.
-    // Wake the session adapter before the next paste has to discover the loss.
+    pub(crate) fn mirror_selection(&mut self, ty: SelectionTarget, types: Option<Vec<String>>) {
+        if let Some(xwm) = self.xwm.as_mut() {
+            if let Err(err) = xwm.new_selection(ty, types) {
+                warn!(?err, ?ty, "Failed to mirror selection to XWayland");
+            }
+        }
+    }
+
+    // An implicit owner exit can make a confirmed copy eligible. An
+    // explicit clear goes through SelectionHandler and revokes eligibility.
     pub(crate) fn finish_client_dispatch(&mut self) {
         if cleanup_data_device_selection(&self.display_handle, &self.seat) {
-            self.new_selection(SelectionTarget::Clipboard, None, self.seat.clone());
+            self.clipboard_owner_gone(crate::clipboard::Origin::Wayland);
         }
+        self.dispatch_clipboard();
         self.finish_destroyed_windows();
     }
 
@@ -1873,7 +1884,12 @@ mod tests {
         assert!(matches!(probe(), Err(SelectionRequestError::NoSelection)));
 
         // A replacement from XWayland is compositor-owned and must survive.
-        set_data_device_selection(&display.handle(), &seat, vec!["text/plain".into()], ());
+        set_data_device_selection(
+            &display.handle(),
+            &seat,
+            vec!["text/plain".into()],
+            crate::clipboard::SelectionData::X11,
+        );
         state.finish_client_dispatch();
         assert!(current_data_device_selection_userdata(&seat).is_some());
     }

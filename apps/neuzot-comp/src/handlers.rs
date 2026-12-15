@@ -512,7 +512,7 @@ impl SeatHandler for NeuzotCompState {
 }
 
 impl SelectionHandler for NeuzotCompState {
-    type SelectionUserData = ();
+    type SelectionUserData = crate::clipboard::SelectionData;
 
     fn new_selection(
         &mut self,
@@ -523,16 +523,13 @@ impl SelectionHandler for NeuzotCompState {
         if matches!(ty, SelectionTarget::Primary) {
             self.primary_activity.update(source.is_some());
             self.primary_activity.owner = source.as_ref().and_then(|s| s.primary_client()).map(|c| c.id());
-        }
-        if let Some(xwm) = self.xwm.as_mut() {
-            let mime_types = source.map(|s| s.mime_types());
-            if let Err(err) = xwm.new_selection(ty, mime_types) {
-                warn!(
-                    ?err,
-                    ?ty,
-                    "Failed to propagate Wayland selection to XWayland"
-                );
-            }
+            self.mirror_selection(ty, source.map(|s| s.mime_types()));
+        } else if let Some(source) = source {
+            let origin = crate::clipboard::Origin::Wayland;
+            self.begin_clipboard_source(origin);
+            self.offer_clipboard(origin, source.mime_types());
+        } else {
+            self.clear_clipboard();
         }
     }
 
@@ -542,8 +539,12 @@ impl SelectionHandler for NeuzotCompState {
         mime_type: String,
         fd: OwnedFd,
         _seat: Seat<Self>,
-        _user_data: &Self::SelectionUserData,
+        user_data: &Self::SelectionUserData,
     ) {
+        if let crate::clipboard::SelectionData::Saved(offer) = user_data {
+            self.clipboard.send(*offer, mime_type, fd);
+            return;
+        }
         if let Some(xwm) = self.xwm.as_mut() {
             if let Err(err) = xwm.send_selection(ty, mime_type, fd, self.loop_handle.clone()) {
                 warn!(
