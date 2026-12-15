@@ -2444,6 +2444,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "neuzot-proto",
+ "serde",
  "serde_json",
  "smithay",
  "tracing",

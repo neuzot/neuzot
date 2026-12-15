@@ -105,6 +105,14 @@
 
 메모 한 개는 UTF-8 Markdown 파일 한 개다. 기본 폴더는 `$XDG_DATA_HOME/neuzot-memo`이며 기본 설정에서는 `~/.local/share/neuzot-memo`다. 다른 기기에는 이 폴더의 `.md` 파일을 복사해 읽을 수 있다. 기존 동기화 폴더를 사용하려면 드로어 프로세스의 `NEUZOT_MEMO_DIR`에 그 폴더의 절대 경로를 지정한다. 제목을 고쳐도 파일 이름은 유지한다. 편집하는 동안 원본의 변경이나 삭제를 발견하면 로컬 수정 내용을 새 파일에 저장한다.
 
+## 로그인 후 작업 이어 가기
+
+로그아웃하거나 컴포지터가 갑자기 종료된 뒤 다시 로그인하면 앱과 창 배치가 돌아온다. 복원할 창이 있으면 Locus를 자동으로 열지 않는다. 뒤늦게 열린 창도 사용자가 이미 선택한 창의 포커스를 빼앗지 않아야 한다. 같은 앱의 창은 열린 순서대로 자리를 배정한다. 문서와 탭의 복구 범위는 앱마다 다르며 터미널은 새 셸로 열린다.
+
+- `neuzot-ctl session status`로 현재 복원 결과를 확인한다. `neuzot-ctl session disable`로 다음 로그인부터 기록과 복원을 끄고, `neuzot-ctl session enable`로 다시 켠다. 꺼 둔 동안에는 마지막 기록을 보존한다.
+- 로그아웃 뒤에도 빌드를 계속하려면 계정에서 한 번 `neuzot-ctl job enable`을 실행한 뒤 프로젝트 폴더에서 `neuzot-ctl job start build -- cargo build --release`로 빌드를 시작한다. 이 설정은 로그아웃 후에도 계정의 사용자 서비스 관리자를 유지한다.
+- `neuzot-ctl job list`로 실행 중인 작업을 찾고 `neuzot-ctl job status build`와 `neuzot-ctl job logs build`로 상태와 출력을 확인한다. 중단하려면 `neuzot-ctl job stop build`를 실행한다. 이미 터미널에서 시작한 작업은 자동으로 옮겨지지 않으며 재부팅하면 작업이 종료된다.
+
 ## 셸 표시 언어
 
 시스템 탭에서 **한국어**와 **English**를 선택할 수 있다. 두 이름은 전환 후에도 그대로 보여 사용자가 원래 언어로 돌아갈 수 있게 한다. 선택은 `$XDG_CONFIG_HOME/rice-shell/ui.json`의 `language`에 `ko` 또는 `en`으로 저장한다. 기본 경로는 `~/.config/rice-shell/ui.json`이다. 기존 설정에 언어가 없으면 한국어를 사용한다.

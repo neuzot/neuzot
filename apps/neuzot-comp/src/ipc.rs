@@ -32,6 +32,8 @@ pub fn default_ipc_socket_path() -> PathBuf {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpcCommand {
     Status,
+    SessionStart,
+    SessionStatus,
     Monitors,
     Clients,
     Focused,
@@ -90,6 +92,8 @@ pub fn parse_ipc_command(line: &str) -> Result<IpcCommand, String> {
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
     match parts.as_slice() {
         ["status"] => Ok(IpcCommand::Status),
+        ["session-start"] => Ok(IpcCommand::SessionStart),
+        ["session-status"] => Ok(IpcCommand::SessionStatus),
         ["monitors"] => Ok(IpcCommand::Monitors),
         ["clients"] => Ok(IpcCommand::Clients),
         ["browser", target, action] => {
@@ -408,6 +412,11 @@ fn workspace_wrap_and_skip_empty() {
 pub fn execute_ipc_command(cmd: IpcCommand, state: &mut NeuzotCompState) -> String {
     match cmd {
         IpcCommand::Status => format_status_json(state),
+        IpcCommand::SessionStart => match state.start_session() {
+            Ok(()) => state.session_status().to_string(),
+            Err(err) => serde_json::json!({"ok": false, "error": err.to_string()}).to_string(),
+        },
+        IpcCommand::SessionStatus => state.session_status().to_string(),
         IpcCommand::Monitors => format_monitors_json(state),
         IpcCommand::Clients => format_clients_json(state),
         IpcCommand::DialTarget(at) => match state.dial_target(at) {
@@ -590,6 +599,7 @@ fn client_json(state: &NeuzotCompState, ws_idx: usize, entry: &ManagedWindow) ->
     let geo = state
         .space
         .element_geometry(&entry.window)
+        .filter(|r| r.size.w > 0 && r.size.h > 0)
         .unwrap_or(entry.last_geo);
     serde_json::json!({
         "id": entry.id,

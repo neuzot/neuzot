@@ -48,6 +48,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<RunOptions, Stri
                        neuzot-comp ipc <status|monitors|clients|focused|cursor|ws 1..9/prev/next/prev-used/next-used|move-ws 1..9/prev/next|move-tile left/right/up/down|resize-focused width/height <delta>|layout ...|focus next|prev|focus-dir left|right|up|down|focus-id <id>|toggle-floating|toggle-maximized|toggle-fullscreen|close|spawn-terminal|spawn <cmd...>|reload|quit>\n\
                      \n\
                      SETTINGS:\n\
+                       neuzot-comp ipc session-start  Enable checkpoints and restore once after desktop startup\n\
+                       neuzot-comp ipc session-status Show session recovery progress\n\
                        ~/.config/neuzot/comp.json & ~/.config/neuzot/keybinds.json (auto-reloaded, or Super + R)\n\
                      \n\
                      HOTKEYS (defaults):\n\

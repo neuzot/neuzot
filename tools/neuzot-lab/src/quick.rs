@@ -1,6 +1,8 @@
 use crate::output;
 mod drawer_stress;
+mod frame;
 pub(crate) mod keyhub_gui;
+pub(crate) mod session_recovery;
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
 use std::{
@@ -96,6 +98,8 @@ pub enum Check {
     DrawerStress,
     #[command(long_flag = "keyhub-gui")]
     KeyhubGui,
+    #[command(long_flag = "session-recovery")]
+    SessionRecovery,
 }
 
 pub fn clients(check: Check) -> Result<()> {
@@ -121,6 +125,10 @@ pub fn clients(check: Check) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("missing Wayland socket"))?;
     ensure!(ipc(&["focused"])?.is_null(), "unexpected initial focus");
     let marker = match check {
+        Check::SessionRecovery => {
+            session_recovery::run(&mut server, socket)?;
+            session_recovery::PASS
+        }
         Check::DrawerStress => {
             drawer_stress::run(socket)?;
             "PASS drawer IPC stress"

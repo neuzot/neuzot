@@ -80,6 +80,7 @@ pub const WORKSPACE_COUNT: usize = 9;
 const MIN_WINDOW_W: i32 = 160;
 const MIN_WINDOW_H: i32 = 120;
 mod resize;
+mod session;
 pub(crate) use resize::ResizeAxis;
 
 #[derive(Default)]
@@ -226,6 +227,7 @@ pub struct NeuzotCompState {
     pub start_time: Instant,
     pub socket_name: String,
     pub should_exit: bool,
+    session: Option<session::Session>,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -477,6 +479,7 @@ impl NeuzotCompState {
             start_time: Instant::now(),
             socket_name,
             should_exit: false,
+            session: None,
             compositor_state,
             xdg_shell_state,
             _xdg_decoration_state: xdg_decoration_state,
@@ -769,6 +772,10 @@ impl NeuzotCompState {
     }
 
     pub fn add_window(&mut self, window: Window) {
+        self.manage_window(window, false, false);
+    }
+
+    fn manage_window(&mut self, window: Window, maximized: bool, fullscreen: bool) {
         if let Some(toplevel) = window.toplevel() {
             let mode = resolve_decoration_mode(self.settings.decoration_mode, None);
             toplevel.with_pending_state(|state| {
@@ -782,18 +789,23 @@ impl NeuzotCompState {
         let mut initial = default_floating_geometry(zone);
         let offset = (self.workspaces[ws].len() % 5) as i32 * 32;
         initial.loc += Point::from((offset, offset));
-        self.workspaces[ws].push(ManagedWindow {
+        let entry = ManagedWindow {
             id,
             window,
             floating: self.layout_mode == LayoutMode::Floating,
             snap: None,
-            fullscreen: false,
-            maximized: false,
+            fullscreen,
+            maximized,
             floating_geo: Some(crate::layout::fit_float(initial, zone)),
             scroll_width: None,
             row_weight: 1.0,
             last_geo: Rectangle::default(),
-        });
+        };
+        if let Some(slot) = self.restore_slot(&entry) {
+            self.place_restored(entry, slot);
+            return;
+        }
+        self.workspaces[ws].push(entry);
         self.focused_idx[ws] = Some(self.workspaces[ws].len() - 1);
         self.retile();
     }
@@ -945,6 +957,7 @@ impl NeuzotCompState {
         }
         self.dispatch_clipboard();
         self.finish_destroyed_windows();
+        self.poll_session();
     }
 
     fn finish_destroyed_windows(&mut self) {
@@ -1041,10 +1054,16 @@ impl NeuzotCompState {
     }
 
     pub fn set_window_fullscreen(&mut self, surface: &WlSurface, fullscreen: bool) {
+        if self.defer_window_state(surface, None, Some(fullscreen)) {
+            return;
+        }
         self.set_window_state(surface, fullscreen, |e| &mut e.fullscreen);
     }
 
     pub fn set_window_maximized(&mut self, surface: &WlSurface, maximized: bool) {
+        if self.defer_window_state(surface, Some(maximized), None) {
+            return;
+        }
         self.set_window_state(surface, maximized, |e| &mut e.maximized);
     }
 
@@ -1288,11 +1307,12 @@ impl NeuzotCompState {
         self.retile_with_ack(None);
     }
 
-    fn retile_with_ack(&mut self, requested: Option<u64>) {
+    fn configure_workspace(&mut self, ws: usize, requested: Option<u64>) {
         let zone = self.non_exclusive_zone();
-        self.layout_zone = Some(zone);
+        if ws == self.active_ws {
+            self.layout_zone = Some(zone);
+        }
         let output_rect = Rectangle::from_size(self.output_size);
-        let ws = self.active_ws;
 
         // A newly focused client must not receive input behind the old fullscreen surface.
         for (i, entry) in self.workspaces[ws].iter_mut().enumerate() {
@@ -1333,9 +1353,8 @@ impl NeuzotCompState {
 
         let focused = self.focused_idx[ws];
         for (i, (entry, &rect)) in self.workspaces[ws].iter_mut().zip(rects.iter()).enumerate() {
-            let is_focused = focused == Some(i);
+            let is_focused = ws == self.active_ws && focused == Some(i);
             entry.last_geo = rect;
-
 
             if let Some(toplevel) = entry.window.toplevel() {
                 toplevel.with_pending_state(|state| {
@@ -1373,7 +1392,12 @@ impl NeuzotCompState {
                 let _ = x11.set_maximized(entry.maximized);
             }
         }
+    }
 
+    fn retile_with_ack(&mut self, requested: Option<u64>) {
+        let ws = self.active_ws;
+        self.configure_workspace(ws, requested);
+        let focused = self.focused_idx[ws];
         // Activation was assigned above. Smithay map_element(..., true) would
         // override it whenever a floating window stacks above a tiled one.
         // Stable order within each group. Elevated fullscreen or maximized
@@ -1580,6 +1604,7 @@ impl NeuzotCompState {
     }
 
     pub fn focus_surface_at(&mut self, pos: Point<f64, Logical>, serial: Serial) {
+        self.preserve_session_input();
         if self.locked {
             self.sync_keyboard_focus(serial);
             return;
@@ -1632,6 +1657,7 @@ impl NeuzotCompState {
     }
 
     pub fn focus_delta(&mut self, delta: isize) {
+        self.preserve_session_input();
         let ws = self.active_ws;
         if self.workspaces[ws].is_empty() {
             return;
@@ -1664,6 +1690,7 @@ impl NeuzotCompState {
     }
 
     pub fn focus_direction(&mut self, dir: FocusDirection) {
+        self.preserve_session_input();
         let ws = self.active_ws;
         if self.workspaces[ws].len() <= 1 {
             return;
@@ -1688,6 +1715,7 @@ impl NeuzotCompState {
                 } else {
                     self.retile();
                 }
+                self.preserve_session_input();
                 return;
             }
         }

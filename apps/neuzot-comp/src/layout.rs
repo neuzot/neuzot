@@ -20,7 +20,8 @@ impl FocusDirection {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LayoutMode {
     Floating,
     CenterTile,
@@ -346,7 +347,8 @@ pub fn fit_float(mut rect: Rect, area: Rect) -> Rect {
     rect
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Snap { Left, Right, Maximize }
 
 impl Snap {

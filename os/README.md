@@ -4,6 +4,32 @@ The Fedora bootc image builds the workspace with its local Smithay patch. It shi
 
 New accounts use the compositor's built-in shortcuts. Super+Enter opens Foot, Super+Q closes a window and Super+Shift+E ends the session. Run `neuzot-ctl locus` to toggle Locus. An account's nonempty `~/.config/neuzot/keybinds.json` replaces the built-in bindings. The image leaves that file alone because the development keymap calls personal scripts absent from the image.
 
+## Session recovery
+
+The image starts at the greetd login prompt on VT 1. After authentication, `neuzot-autostart` imports the new display environment, then asks the compositor to restore once. A standalone or nested compositor leaves the saved session alone by default.
+
+The compositor samples managed windows every 500 ms and flushes on a clean exit. A crash can lose changes since the last successful write. The private file `${XDG_STATE_HOME:-$HOME/.local/state}/neuzot/session/last.json` contains app IDs, the active workspace, layout, window order, focus, floating rectangles, snap, maximization, fullscreen, tile ratios and scroller state. Titles, commands, arguments, environment variables and window contents stay out of the file. A malformed checkpoint is kept as `rejected-*.json`. A second session cannot write to the same profile while the first owns it.
+
+GIO launches installed desktop entries matching a saved ID or a unique startup class. Hidden, terminal-mode, missing and ambiguous entries are skipped. Up to 128 placements and 32 launches are considered. Existing windows are reused. Each app receives one launch, except Foot and Kitty, which open fresh shells for individual windows. Additional windows, documents, unsaved changes and tabs depend on the application's own recovery support. During the first 15 seconds, windows with the same ID claim placements in saved order. If every launch fails and no eligible window appears, the previous checkpoint survives an empty logout.
+
+- `neuzot-ctl session status` shows whether recovery is active, how many windows were requested, placed, pending or expired, and whether the writer reported a failure.
+- `neuzot-ctl session disable` skips both reading and writing from the next login and retains the previous file. `neuzot-ctl session enable` removes the `${XDG_CONFIG_HOME:-$HOME/.config}/neuzot/session.disabled` marker. Set `NEUZOT_SESSION_RESTORE=0` in the session environment to skip one login.
+
+## Long-running jobs
+
+Run noninteractive work in a named systemd user service from the start. The first command enables lingering for the account, so the user manager can stay up after the last logout. This affects all of the account's user services and may require authorization.
+
+```bash
+neuzot-ctl job enable
+neuzot-ctl job start build -- cargo build --release
+neuzot-ctl job list
+neuzot-ctl job status build
+neuzot-ctl job logs build
+neuzot-ctl job stop build
+```
+
+Each job starts in the current directory with the caller's PATH, no terminal input and output in the journal. The service uses the user manager's environment with display and compositor variables removed. A duplicate running name is rejected. Finished services are collected and their logs remain available subject to journal retention. Existing terminal processes are unaffected. Jobs end on reboot. If no other service needs lingering, `loginctl disable-linger "$UID"` reverses the account setting.
+
 ## Quickstart
 
 ```bash

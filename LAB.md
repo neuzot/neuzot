@@ -2,7 +2,7 @@
 
 Run from the project root. Nothing starts at login. Kun and other clients can use the same commands.
 
-`tools/lab` launches the standalone Rust crate in `tools/neuzot-lab` through offline, locked Cargo. The lab has its own lockfile. The launcher builds into `~/.cache/neuzot-test/<checkout>/runner` so a different checkout cannot replace the runner between sandbox stages. The runner, sandbox probe, recovery tests and graphical checks (`quick`, `drawer-stress`, `keyhub-gui`) use Rust. Historical run IDs remain readable. A source fingerprint change requires a fresh run.
+`tools/lab` launches the standalone Rust crate in `tools/neuzot-lab` through offline, locked Cargo. The lab has its own lockfile. The launcher builds into `~/.cache/neuzot-test/<checkout>/runner` so a different checkout cannot replace the runner between sandbox stages. The runner, sandbox probe, recovery tests and graphical checks (`quick`, `session-recovery`, `drawer-stress`, `keyhub-gui`) use Rust. Historical run IDs remain readable. A source fingerprint change requires a fresh run.
 
 ## Choosing a check
 
@@ -22,6 +22,7 @@ git status --short -uall
 tools/lab status
 tools/lab run                         # namespace, Unix socket and private bus probe
 tools/lab run neuzot-comp quick --goal "Reproduce X11 focus"
+tools/lab run neuzot-comp session-recovery os --goal "Recover the desktop after clean exit and compositor loss"
 tools/lab run drawer-stress --goal "Measure drawer state latency and resources across restart"
 tools/lab run keyhub-gui --goal "Switch away from the native vault prompt and cancel in Korean and English"
 tools/lab run neuzot-comp neuzot-drawer services os --goal "Acceptance"
@@ -36,10 +37,13 @@ Use the run directory basename as RUN_ID. Omitting it selects the most recently 
 | doctor (always first) | Compares host and child namespaces, checks device and environment separation, exercises Unix bind/connect/data and a private session bus. |
 | One or more crate names | Calls `tools/verify.sh`. Invariants, locked check, Clippy and tests. Use `neuzot-lab` for the runner's separate manifest. See `out/{invariants,check,clippy,test}.log`. |
 | quick | Rust and Zenity, real nested compositor, native and X11 client mapping, focus, capture, close and exit. Partial GUI coverage only. |
+| session-recovery | Private Wayland and X11 clients, GIO desktop entries, clean logout, early and late client identification, SIGKILL of a nested compositor and deliberate window closure. Checks the checkpoint, placement, focus, launch count and distinct decoded frames against both logs. Inspect `out/neuzot-gui-*/logout.png` and `crash.png`. Requires Xvfb, xdotool, Zenity, GIO and grim. |
 | keyhub-gui | Runs `neuzot-keyhub vault create` in fresh Korean and English profiles on private Wayland. Checks the sibling prompt process, keyboard focus after clicking another window and back, a localized title, and Esc cancellation. Requires both KeyHub binaries, Xvfb, xdotool, grim and the existing Zenity reference client. |
 | drawer-stress | Optional private Xvfb check. Simulates delayed, lost and busy replies, rejects duplicate actions and recovers a stale socket after terminating a test child. At 1280×800 and 5120×2160, checks 20 focus switches, 100 sequential reads (median, p95, max), 8 clients × 10 concurrent reads, and 12 full close/open cycles. Checks IPC while a mock microphone command waits, then verifies the real idle daemon creates a lock surface on the private 5K display without submitting credentials. Tracks RSS, FDs, threads and the exact clipboard watcher lifetime. More than two additional FDs or threads after warmup or a surviving watcher fails the check. RSS is reported for comparison because renderer allocations vary. Requires xdotool and grim. |
 | services | Locked build and existing private-bus Store, Clipboard registration, Tray, Notifications and Portal checks. |
-| os | Static OS image recipe, unit and session checks. No boot, install, user manager changes or hardware tests. |
+| os | Static OS image recipe and unit checks, then the real recovery and background job scripts with a mock user manager in a private profile. No boot, install, user manager changes or hardware tests. |
+
+For logout survival, use a disposable VM with the target image. Start a named job, record its `MainPID` and `InvocationID` with `systemctl --user show neuzot-job-NAME.service`, then log out of every session for that account. After login, verify both values and check that its output advanced during the gap. Repeat after terminating only the guest compositor. Stop the test job and discard the VM. The isolated `os` stage alone cannot establish process survival.
 
 ### KeyHub prompt evidence
 

@@ -188,6 +188,7 @@ impl CompositorHandler for NeuzotCompState {
         }
 
         // Handle xdg toplevel commits.
+        self.map_deferred_toplevel(surface);
         if let Some(window) = self.find_window_by_surface(surface) {
             window.on_commit();
             let initial_configure_sent = with_states(surface, |states| {
@@ -308,11 +309,22 @@ impl XdgShellHandler for NeuzotCompState {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // Most clients supply the app ID and parent after creating the role.
+        if self.defer_for_restore(&surface) {
+            return;
+        }
         let window = Window::new_wayland_window(surface);
         self.add_window(window);
     }
 
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        if let Some(id) = self.find_window_id_by_surface(surface.wl_surface()) {
+            self.retry_session_placement(id);
+        }
+    }
+
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.forget_deferred_toplevel(&surface);
         // Match the role itself. A late destroy must not remove a replacement
         // role on the same wl_surface, or an unrelated XWayland window.
         let id = self.workspaces.iter().flatten().find_map(|entry| {
@@ -698,10 +710,16 @@ impl XdgActivationHandler for NeuzotCompState {
     fn request_activation(
         &mut self,
         token: XdgActivationToken,
-        _token_data: XdgActivationTokenData,
+        token_data: XdgActivationTokenData,
         surface: WlSurface,
     ) {
-        if let Some(id) = self.find_window_id_by_surface(&surface) {
+        // GTK can supply a serial even for a self-activation at startup.
+        // Honor requests from another client, such as the app launcher.
+        let self_activation = token_data.client_id == surface.client().map(|c| c.id());
+        if let Some(id) = self
+            .find_window_id_by_surface(&surface)
+            .filter(|id| !self_activation || !self.is_startup_activation(*id))
+        {
             info!(window_id = id, "Activating window via xdg_activation_v1");
             self.focus_by_id(id);
         }

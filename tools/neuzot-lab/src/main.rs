@@ -375,6 +375,9 @@ fn evidence(stage: &str, out: &Path, log: &str) -> bool {
     if stage == "keyhub-gui" {
         return quick::keyhub_gui::evidence(&dir, log);
     }
+    if stage == "session-recovery" {
+        return quick::session_recovery::evidence(&dir, log);
+    }
     let marker = match stage {
         "quick" => "PASS quick Wayland",
         "drawer-stress" => "PASS drawer IPC stress",

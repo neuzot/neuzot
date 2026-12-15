@@ -1,19 +1,17 @@
 //! Launch the actual vault CLI inside the lab's private Wayland desktop.
 //! No prompt protocol simulation, user profile, real input device or live bus.
+use super::frame::{HEIGHT, WIDTH, frame_hash, verify_pair};
 use super::{Process, ipc, output, resize_host, wait, window};
 use anyhow::{Context, Result, ensure};
-use sha2::{Digest, Sha256};
 use std::{
     env, fs,
-    io::{BufReader, ErrorKind},
+    io::ErrorKind,
     path::Path,
     process::{Command, Stdio},
 };
 
 const CLI: &str = "/target/debug/neuzot-keyhub";
 const PROMPT: &str = "/target/debug/neuzot-keyhub-prompt";
-const WIDTH: u32 = 1280;
-const HEIGHT: u32 = 800;
 pub(super) const PASS: &str = "PASS keyhub-gui native vault creation cancelled in KO and EN";
 
 #[derive(Clone, Copy)]
@@ -220,47 +218,14 @@ fn marker(language: &str, hash: &str) -> String {
     )
 }
 
-fn frame_hash(path: &Path) -> Result<String> {
-    ensure!(
-        path.symlink_metadata()?.is_file(),
-        "expected a screenshot file"
-    );
-    let mut reader = png::Decoder::new(BufReader::new(fs::File::open(path)?)).read_info()?;
-    let info = reader.info();
-    ensure!(
-        (info.width, info.height) == (WIDTH, HEIGHT),
-        "wrong screenshot dimensions"
-    );
-    ensure!(
-        matches!(info.color_type, png::ColorType::Rgb | png::ColorType::Rgba)
-            && info.bit_depth == png::BitDepth::Eight,
-        "unexpected screenshot format"
-    );
-    let mut pixels = vec![0; reader.output_buffer_size().context("invalid PNG size")?];
-    let frame = reader.next_frame(&mut pixels)?;
-    reader.finish()?;
-    let stride = frame.color_type.samples();
-    ensure!(
-        pixels.chunks_exact(stride).any(|p| p[..3] != pixels[..3]),
-        "blank screenshot"
-    );
-    Ok(format!("{:x}", Sha256::digest(pixels)))
-}
-
 pub(crate) fn evidence(dir: &Path, log: &str) -> bool {
-    let Ok(inner) = fs::read_to_string(dir.join("run.log")) else {
-        return false;
-    };
-    let verified = |line: &str| [log, &inner].iter().all(|s| s.lines().any(|l| l == line));
-    if !verified(PASS) {
-        return false;
-    }
-    let check = |locale: Locale| {
-        let language = locale.tag();
-        let hash = frame_hash(&dir.join(format!("keyhub-{language}.png"))).ok()?;
-        verified(&marker(language, &hash)).then_some(hash)
-    };
-    matches!((check(Locale::Ko), check(Locale::En)), (Some(ko), Some(en)) if ko != en)
+    verify_pair(
+        dir,
+        log,
+        PASS,
+        [("ko", "keyhub-ko.png"), ("en", "keyhub-en.png")],
+        marker,
+    )
 }
 
 #[cfg(test)]
@@ -293,16 +258,7 @@ mod tests {
         Ok(())
     }
 
-    fn screenshot(path: &Path, color: u8) -> Result<String> {
-        let mut pixels = vec![0; (WIDTH * HEIGHT * 3) as usize];
-        let half = pixels.len() / 2;
-        pixels[half..].fill(color);
-        let mut encoder = png::Encoder::new(fs::File::create(path)?, WIDTH, HEIGHT);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_compression(png::Compression::Fastest);
-        encoder.write_header()?.write_image_data(&pixels)?;
-        Ok(format!("{:x}", Sha256::digest(pixels)))
-    }
+    use super::super::frame::screenshot;
 
     #[test]
     fn keyhub_evidence_binds_both_languages_to_their_own_frames() -> Result<()> {

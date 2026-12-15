@@ -19,7 +19,7 @@ use smithay::{
         xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
     },
     xwayland::{
-        xwm::{Reorder, ResizeEdge, XwmId},
+        xwm::{Reorder, ResizeEdge, WmWindowProperty, XwmId},
         X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
     },
 };
@@ -105,6 +105,14 @@ impl XwmHandler for NeuzotCompState {
         info!(title = %window.title(), class = %window.class(), "Mapped XWayland window");
         let win = Window::new_x11_window(window);
         self.add_window(win);
+    }
+
+    fn property_notify(&mut self, _xwm: XwmId, window: X11Surface, property: WmWindowProperty) {
+        if property == WmWindowProperty::Class {
+            if let Some(id) = self.find_window_id_by_x11(&window) {
+                self.retry_session_placement(id);
+            }
+        }
     }
 
     fn mapped_override_redirect_window(&mut self, _xwm: XwmId, window: X11Surface) {

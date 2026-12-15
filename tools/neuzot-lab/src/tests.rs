@@ -85,6 +85,19 @@ fn graphical_evidence_checks_quick_and_drawer_stress() -> Result<()> {
 }
 
 #[test]
+fn session_recovery_is_an_independent_stage() -> Result<()> {
+    validate("session-recovery")?;
+    assert!(gui::graphical("session-recovery"));
+    assert!(matches!(
+        Cli::try_parse_from(["lab", "clients", "--session-recovery"])?.action,
+        Action::Clients {
+            check: Some(quick::Check::SessionRecovery)
+        }
+    ));
+    Ok(())
+}
+
+#[test]
 fn drawer_stress_is_an_independent_stage() -> Result<()> {
     let Action::Run { stages, .. } = Cli::try_parse_from(["lab", "run", "drawer-stress"])?.action
     else {

@@ -63,6 +63,7 @@ RUN dnf install -y \
       tuigreet \
       dbus-tools \
       dbus-daemon \
+      glib2 \
       openssl-libs \
       polkit \
       pipewire \

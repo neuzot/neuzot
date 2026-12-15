@@ -4,10 +4,14 @@ pub fn list() {
     println!("tools/lab run <stage> [more stages...] --goal <goal>");
     println!("Graphical checks (each runs in a fresh sandbox):");
     println!("quick               Wayland and X11 clients, focus and capture");
+    println!("session-recovery    Desktop launch and placement across logout and compositor crash");
     println!("drawer-stress       IPC latency, resource lifetime and idle lock");
     println!("keyhub-gui          Native vault prompt, focus switching and Esc in KO/EN");
 }
 
 pub fn graphical(stage: &str) -> bool {
-    matches!(stage, "quick" | "drawer-stress" | "keyhub-gui")
+    matches!(
+        stage,
+        "quick" | "drawer-stress" | "keyhub-gui" | "session-recovery"
+    )
 }

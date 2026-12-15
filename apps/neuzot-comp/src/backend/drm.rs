@@ -756,6 +756,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
     loop_handle.insert_source(libinput_backend, move |event, _, rt| match event {
         InputEvent::Keyboard { event } => {
             rt.state.notify_activity();
+            rt.state.preserve_session_input();
             let serial = SERIAL_COUNTER.next_serial();
             let time = event.time_msec();
             let key_state = event.state();
@@ -967,6 +968,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
     runtime.state.clipboard = crate::clipboard::Bridge::start();
     runtime.render_and_present();
     event_loop.run(None, &mut runtime, |_| {})?;
+    runtime.state.finish_session();
     info!("Exiting neuzot-comp (drm-kms)");
     Ok(())
 }

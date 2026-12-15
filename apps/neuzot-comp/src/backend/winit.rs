@@ -164,6 +164,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                 InputEvent::Keyboard { event } => {
                     previous_wheel = None;
                     state.notify_activity();
+                    state.preserve_session_input();
                     let serial = SERIAL_COUNTER.next_serial();
                     let time = event.time_msec();
                     let key_state = event.state();
@@ -274,14 +275,10 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             apply_comp_action(action, &mut state);
         }
 
-        if state.should_exit {
+        if state.should_exit || matches!(status, PumpStatus::Exit(_)) {
+            state.finish_session();
             info!("Exiting neuzot-comp (winit)");
             return Ok(());
-        }
-
-        match status {
-            PumpStatus::Continue => (),
-            PumpStatus::Exit(_) => return Ok(()),
         }
 
         while let Some(stream) = listener.accept()? {

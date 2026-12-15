@@ -22,6 +22,13 @@ Usage: neuzot-ctl <command> [args...]
 
 Commands:
   status                       Show Neuzot 0S services, neuzot-comp state, and store stats
+  session [status|enable|disable]
+                               Show recovery progress or change the next login
+  job enable                   Allow user services to survive the last logout (linger)
+  job start NAME -- PROGRAM [ARG...]
+                               Start an independent background service in this directory
+  job list                     List current background services
+  job status|logs|stop NAME     Inspect, read the journal, or stop a job
   comp <ipc-args...>           Forward IPC command to neuzot-comp (status, ws, layout, ...)
   locus [toggle|open|close]    Control Omni-Locus palette (default: toggle)
   control [audio|network|bluetooth|display|close]
@@ -31,6 +38,71 @@ Commands:
   lock                         Lock screen immediately via neuzot-lock
   restart [service|all]        Restart neuzot-<service>.service (or all core services)
 EOF
+}
+
+cmd_session() {
+    if (( $# > 1 )); then usage >&2; return 2; fi
+    local marker="${XDG_CONFIG_HOME:-$HOME/.config}/neuzot/session.disabled"
+    case "${1:-status}" in
+        status) exec neuzot-comp ipc session-status ;;
+        disable)
+            mkdir -p -- "${marker%/*}"
+            if [[ ! -e $marker ]]; then
+                (set -C; : > "$marker")
+            fi
+            echo "Session recovery disabled from next login. Existing checkpoints are retained."
+            ;;
+        enable)
+            rm -f -- "$marker"
+            echo "Session recovery enabled from next login."
+            ;;
+        *) echo "Usage: neuzot-ctl session [status|enable|disable]" >&2; return 2 ;;
+    esac
+}
+
+cmd_job() {
+    local verb="${1:-list}" name="${2:-}" unit
+    case "$verb" in
+        enable|list)
+            if (( $# > 1 )); then usage >&2; return 2; fi
+            if [[ $verb == enable ]]; then
+                exec loginctl enable-linger "$UID"
+            fi
+            exec systemctl --user list-units --all --no-pager 'neuzot-job-*.service'
+            ;;
+        start|status|logs|stop) ;;
+        *) usage >&2; return 2 ;;
+    esac
+    if [[ ! $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]]; then
+        echo "Use a job name of 1-64 letters, digits, underscores or hyphens, starting with a letter or digit." >&2
+        return 2
+    fi
+    unit="neuzot-job-$name.service"
+    if [[ $verb == start ]]; then
+        if [[ ${3:-} != -- || -z ${4:-} ]]; then
+            echo "Usage: neuzot-ctl job start NAME -- PROGRAM [ARG...]" >&2
+            return 2
+        fi
+        shift 3
+        if [[ $(loginctl show-user "$UID" --property=Linger --value) != yes ]]; then
+            echo "Logout survival requires linger. Run 'neuzot-ctl job enable' once for this account." >&2
+            return 1
+        fi
+        # Use a service, with its own cgroup and stdio. Neither a terminal
+        # hangup nor stopping graphical-session.target should end the work.
+        exec systemd-run --user --unit="$unit" --description="Neuzot job $name" \
+            --slice=background.slice --service-type=exec --collect --same-dir \
+            --expand-environment=no --setenv="PATH=$PATH" \
+            --property=StandardInput=null --property=StandardOutput=journal --property=StandardError=journal \
+            --property="UnsetEnvironment=WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID NEUZOT_COMP_SOCK XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID MOZ_ENABLE_WAYLAND GTK_USE_PORTAL QT_QPA_PLATFORM" \
+            -- "$@"
+    fi
+    if (( $# != 2 )); then usage >&2; return 2; fi
+    case "$verb" in
+        status) exec systemctl --user --no-pager status "$unit" ;;
+        logs)   exec journalctl --user --no-pager --unit="$unit" ;;
+        stop)   exec systemctl --user stop "$unit" ;;
+    esac
 }
 
 cmd_status() {
@@ -92,6 +164,8 @@ main() {
     shift || true
     case "$cmd" in
         status)  cmd_status ;;
+        session) cmd_session "$@" ;;
+        job)     cmd_job "$@" ;;
         comp)    exec neuzot-comp ipc "$@" ;;
         locus)   exec "$SHELL_BIN" ipc locus "${1:-toggle}" ;;
         control) exec "$SHELL_BIN" ipc control "${1:-audio}" ;;

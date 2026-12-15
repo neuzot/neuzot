@@ -34,10 +34,11 @@ awk '
     builder && /^RUN cargo build --release --locked --workspace$/ { built = manifest && patch && crates && apps && openssl_headers }
     runtime && $1 == "openssl-libs" { openssl = 1 }
     runtime && $1 == "dbus-daemon" { dbus = 1 }
+    runtime && $1 == "glib2" { gio = 1 }
     runtime && /^RUN systemctl enable greetd.service / { enabled = 1 }
-    END { exit !(built && enabled && openssl && dbus) }
+    END { exit !(built && enabled && openssl && dbus && gio) }
 ' os/Containerfile || {
-    echo "FAIL: Expected workspace inputs, OpenSSL, D-Bus and greetd" >&2
+    echo "FAIL: Expected workspace inputs, OpenSSL, GIO, D-Bus and greetd" >&2
     exit 1
 }
 check_installed() {
@@ -109,5 +110,17 @@ for f in \
     fi
     echo "PASS: $f exists and is non-empty"
 done
+
+awk '
+    /^\[/ {section=$0}
+    section == "[terminal]" && /^vt = 1$/ { terminal = 1 }
+    section == "[initial_session]" { automatic = 1 }
+    section == "[default_session]" && /^command = "tuigreet .*--cmd \/usr\/local\/bin\/neuzot-session"/ { greeter = 1 }
+    END { exit !(terminal && greeter && !automatic) }
+' os/rootfs/etc/greetd/config.toml || {
+    echo "FAIL: Expected an authenticated Neuzot session on VT 1" >&2
+    exit 1
+}
+bash os/scripts/test-session.sh
 
 echo "=== All Neuzot 0S Pipeline Checks Passed ==="
