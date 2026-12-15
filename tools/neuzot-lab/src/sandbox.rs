@@ -173,8 +173,7 @@ pub fn command(stage: &str, target: &Path, out: &Path, jobs: usize) -> Result<Co
         "doctor"=>cmd.args(["/opt/lab","probe"]).args(namespaces()?),
         "services"=>cmd.args(["bash","-ec","cargo build --locked -p neuzot-store -p neuzot-notify -p neuzot-portal -p neuzot-tray && tools/services-smoke.sh /target/debug"]),
         "os"=>cmd.args(["bash","os/scripts/verify-os.sh"]),
-        "quick"=>cmd.args(["tools/verify-gui.sh","--quick"]),
-        "drawer-stress"=>cmd.args(["tools/verify-gui.sh","--drawer-stress"]),
+        name if gui::graphical(name) => cmd.arg("tools/verify-gui.sh").arg(format!("--{name}")),
         name => cmd.args(["tools/verify.sh", name]),
     };
     Ok(cmd)

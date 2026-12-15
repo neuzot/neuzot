@@ -34,11 +34,10 @@ awk '
     builder && /^RUN cargo build --release --locked --workspace$/ { built = manifest && patch && crates && apps && openssl_headers }
     runtime && $1 == "openssl-libs" { openssl = 1 }
     runtime && $1 == "dbus-daemon" { dbus = 1 }
-    runtime && $1 == "zenity" { dialogs = 1 }
     runtime && /^RUN systemctl enable greetd.service / { enabled = 1 }
-    END { exit !(built && enabled && openssl && dbus && dialogs) }
+    END { exit !(built && enabled && openssl && dbus) }
 ' os/Containerfile || {
-    echo "FAIL: Expected workspace inputs, OpenSSL, D-Bus, Zenity and greetd" >&2
+    echo "FAIL: Expected workspace inputs, OpenSSL, D-Bus and greetd" >&2
     exit 1
 }
 check_installed() {
@@ -53,7 +52,7 @@ check_installed() {
         exit 1
     }
 }
-for bin in neuzot-comp neuzot-drawer neuzot-memo neuzot-store neuzot-portal neuzot-polkit neuzot-notify neuzot-tray neuzot-lock neuzot-keyhub neuzot-mouse-popup; do
+for bin in neuzot-comp neuzot-drawer neuzot-memo neuzot-store neuzot-portal neuzot-polkit neuzot-notify neuzot-tray neuzot-lock neuzot-keyhub neuzot-keyhub-prompt neuzot-mouse-popup; do
     check_installed "$bin"
 done
 echo "PASS: Local Smithay, locked build, desktop binaries, drawer helpers and greetd"

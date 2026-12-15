@@ -57,7 +57,13 @@ impl Desktop {
         if local.as_deref() != Some(folder) && folder != Path::new("/usr/local/bin") {
             return Err(fail("Run the installed KeyHub binary for a transition"));
         }
-        for bin in ["neuzot-keyhub", "neuzot-drawer", "neuzot-mouse-popup"] {
+        for bin in [
+            "neuzot-keyhub",
+            "neuzot-keyhub-prompt",
+            "neuzot-comp",
+            "neuzot-drawer",
+            "neuzot-mouse-popup",
+        ] {
             let metadata = folder.join(bin).symlink_metadata()?;
             if !metadata.is_file()
                 || metadata.permissions().mode() & 0o111 == 0
@@ -76,9 +82,6 @@ impl Desktop {
         }
         if env::var_os("XDG_DESKTOP_PORTAL_DIR").is_some() {
             return Err(fail("Check the custom portal directory before switching"));
-        }
-        if !Path::new("/usr/bin/zenity").is_file() {
-            return Err(fail("Missing masked dialog helper"));
         }
         Ok(())
     }

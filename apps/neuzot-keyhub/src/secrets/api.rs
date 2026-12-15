@@ -1,15 +1,16 @@
 //! AI provider keys are separate from searchable Secret Service objects.
 //! The private protocol passes only provider IDs, status and socket descriptors.
+pub(super) mod personal;
 use super::*;
 use neuzot_shell_common::{
     config::UiLanguage,
     keyhub::credentials::{self, MAX_KEY},
     services::ai_backend::{backend_display_name, is_supported_backend},
 };
+use private::PersonalData;
 use std::{
     io::{IsTerminal, Read},
     os::fd::OwnedFd,
-    process::{Command, Stdio},
     time::Duration,
 };
 use tokio::{
@@ -17,8 +18,22 @@ use tokio::{
     net::UnixStream,
     time::timeout,
 };
+use vault::Records;
 
-pub(super) struct Manager(pub(super) Shared);
+pub(super) struct Manager<D: Records>(pub(super) Shared<D>);
+pub(super) struct System(pub(super) Shared);
+pub(super) struct Personal(
+    pub(super) Shared<PersonalData>,
+    pub(super) Arc<tokio::sync::Notify>,
+);
+
+fn selected<D: Records>(state: &State<D>) -> Result<()> {
+    state.unlocked()?;
+    if D::PERSONAL != credentials::personal_configured()? {
+        return Err(Error::AccessDenied);
+    }
+    Ok(())
+}
 const MANAGERS: &[&str] = &["neuzot-keyhub"];
 const CONSUMERS: &[&str] = &["neuzot-drawer", "neuzot-mouse-popup"];
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -60,8 +75,17 @@ fn provider(id: &str) -> Result<()> {
         .ok_or(Error::InvalidArgs)
 }
 
+async fn read_value(pid: u32, source: zbus::zvariant::OwnedFd) -> Result<Bytes> {
+    let mut stream = channel(pid, source)?.take(MAX_KEY as u64 + 1);
+    let mut value = Zeroizing::new(Vec::with_capacity(MAX_KEY + 1));
+    timeout(TIMEOUT, stream.read_to_end(&mut value))
+        .await
+        .map_err(|_| Error::Failed)??;
+    Ok(value)
+}
+
 #[interface(name = "org.neuzot.KeyHub1")]
-impl Manager {
+impl<D: Records> Manager<D> {
     async fn status(
         &self,
         #[zbus(header)] h: Header<'_>,
@@ -77,40 +101,63 @@ impl Manager {
         let ids = if state.vault.locked() {
             Vec::new()
         } else {
-            state.vault.data().api_keys.keys().cloned().collect()
+            state.vault.data().keys().keys().cloned().collect()
         };
         Ok((state.vault.locked(), ids))
     }
 
+    async fn epoch(
+        &self,
+        #[zbus(header)] h: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+    ) -> Result<u64> {
+        caller(conn, &h, MANAGERS).await?;
+        Ok(self.0.lock().await.generation)
+    }
+
+    async fn revision(
+        &self,
+        #[zbus(header)] h: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+    ) -> Result<u64> {
+        caller(conn, &h, MANAGERS).await?;
+        let state = self.0.lock().await;
+        selected(&state)?;
+        Ok(state.generation)
+    }
+
     async fn store(
         &self,
-        id: &str,
+        request: &str,
         source: zbus::zvariant::OwnedFd,
         #[zbus(header)] h: Header<'_>,
         #[zbus(connection)] conn: &Connection,
     ) -> Result<()> {
+        let (revision, id): (u64, &str) =
+            serde_json::from_str(request).map_err(|_| Error::InvalidArgs)?;
         provider(id)?;
         let pid = caller(conn, &h, MANAGERS).await?;
-        let mut stream = channel(pid, source)?.take(MAX_KEY as u64 + 1);
-        let mut value = Zeroizing::new(Vec::with_capacity(MAX_KEY + 1));
-        timeout(TIMEOUT, stream.read_to_end(&mut value))
-            .await
-            .map_err(|_| Error::Failed)??;
+        let value = read_value(pid, source).await?;
         if !credentials::valid_key(&value) {
             return Err(Error::InvalidArgs);
         }
         let mut state = self.0.lock().await;
-        state.unlocked()?;
+        selected(&state)?;
+        if state.generation != revision {
+            return Err(Error::AccessDenied);
+        }
         state.vault.edit(true, |db, key| {
             let sealed = crypto::seal(key, format!("api-key:{id}").as_bytes(), &value)?;
-            db.api_keys.insert(id.to_owned(), sealed);
+            db.keys_mut().insert(id.to_owned(), sealed);
             Ok(())
         })?;
+        state.generation += 1;
         Ok(())
     }
 
     async fn remove(
         &self,
+        revision: u64,
         id: &str,
         #[zbus(header)] h: Header<'_>,
         #[zbus(connection)] conn: &Connection,
@@ -118,10 +165,17 @@ impl Manager {
         provider(id)?;
         caller(conn, &h, MANAGERS).await?;
         let mut state = self.0.lock().await;
-        state.unlocked()?;
+        selected(&state)?;
+        if state.generation != revision {
+            return Err(Error::AccessDenied);
+        }
         state.vault.edit(true, |db, _| {
-            db.api_keys.remove(id).map(drop).ok_or_else(crypto::invalid)
+            db.keys_mut()
+                .remove(id)
+                .map(drop)
+                .ok_or_else(crypto::invalid)
         })?;
+        state.generation += 1;
         Ok(())
     }
 
@@ -135,7 +189,9 @@ impl Manager {
         provider(id)?;
         let pid = caller(conn, &h, CONSUMERS).await?;
         let mut stream = channel(pid, target)?;
-        let Some(value) = self.0.lock().await.vault.api_key(id)? else {
+        let state = self.0.lock().await;
+        selected(&state)?;
+        let Some(value) = state.vault.api_key(id)? else {
             return Ok(false);
         };
         timeout(TIMEOUT, stream.write_all(&value))
@@ -146,81 +202,238 @@ impl Manager {
     }
 }
 
-fn cancel() -> ! {
-    std::process::exit(2)
-}
-
-fn prompt_key(name: &str) -> io::Result<Bytes> {
-    let title = format!(
-        "KeyHub · {name} {}",
-        UiLanguage::current().pick("API 키", "API key")
-    );
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    Ok(rt
-        .block_on(prompt::password(&title))
-        .unwrap_or_else(|| cancel()))
-}
-
-fn confirm_removal(name: &str) -> io::Result<()> {
-    let lang = UiLanguage::current();
-    let question = match lang {
-        UiLanguage::Ko => format!("{name} API 키를 삭제할까요?"),
-        UiLanguage::En => format!("Delete the {name} API key?"),
-    };
-    let result = Command::new("/usr/bin/zenity")
-        .args([
-            "--question",
-            "--title",
-            "KeyHub",
-            "--no-markup",
-            "--text",
-            &question,
-            "--timeout=120",
-            "--default-cancel",
-            "--ok-label",
-            lang.pick("삭제", "Delete"),
-            "--cancel-label",
-            lang.pick("취소", "Cancel"),
-        ])
-        .env_remove("CREDENTIALS_DIRECTORY")
-        .env("GTK_USE_PORTAL", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
-    if !result.success() {
-        cancel();
+#[interface(name = "org.neuzot.KeyHub.System1")]
+impl System {
+    async fn list_applications(
+        &self,
+        #[zbus(header)] h: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+    ) -> Result<Vec<(String, String)>> {
+        caller(conn, &h, &["neuzot-drawer"]).await?;
+        let state = self.0.lock().await;
+        state.unlocked()?;
+        Ok(state
+            .vault
+            .data()
+            .collections
+            .values()
+            .flat_map(|col| {
+                col.items
+                    .values()
+                    .map(|item| (col.label.clone(), item.label.clone()))
+            })
+            .collect())
     }
+
+    async fn lock_vault(
+        &self,
+        #[zbus(header)] h: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+    ) -> Result<()> {
+        caller(conn, &h, MANAGERS).await?;
+        let mut state = self.0.lock().await;
+        state.seal()?;
+        session::signal_lock(conn).await;
+        service::locked_changed(conn, state.vault.data()).await;
+        Ok(())
+    }
+
+    async fn unlock_vault(
+        &self,
+        request: &str,
+        fd: zbus::zvariant::OwnedFd,
+        #[zbus(header)] h: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+    ) -> Result<()> {
+        let pid = caller(conn, &h, MANAGERS).await?;
+        let password = read_value(pid, fd).await?;
+        let lease = session::Lease::acquire().await?;
+        let mut state = self.0.lock().await;
+        if request != state.generation.to_string() || !state.vault.locked() {
+            return Err(Error::AccessDenied);
+        }
+        state.authenticate(&password)?;
+        session::arm(conn, &self.0, &mut state, lease);
+        service::locked_changed(conn, state.vault.data()).await;
+        Ok(())
+    }
+    async fn create_vault(
+        &self,
+        mode: &str,
+        fd: zbus::zvariant::OwnedFd,
+        #[zbus(header)] h: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+    ) -> Result<()> {
+        let pid = caller(conn, &h, MANAGERS).await?;
+        let password = read_value(pid, fd).await?;
+        let state = self.0.lock().await;
+        selected(&state)?;
+        if !credentials::system_enabled()?
+            || !(mode == "import" || mode == "empty" && state.vault.data().api_keys.is_empty())
+        {
+            return Err(Error::AccessDenied);
+        }
+        private::create(&password, Some(&state.vault))?;
+        Ok(())
+    }
+}
+
+#[interface(name = "org.neuzot.KeyHub.Personal1")]
+impl Personal {
+    async fn lock_vault(
+        &self,
+        #[zbus(header)] h: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+    ) -> Result<()> {
+        caller(conn, &h, MANAGERS).await?;
+        let mut state = self.0.lock().await;
+        state.seal()?;
+        session::signal_lock(conn).await;
+        Ok(())
+    }
+
+    async fn unlock_vault(
+        &self,
+        domain: &str,
+        fd: zbus::zvariant::OwnedFd,
+        #[zbus(header)] h: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+    ) -> Result<()> {
+        let pid = caller(conn, &h, MANAGERS).await?;
+        let password = read_value(pid, fd).await?;
+        let lease = session::Lease::acquire().await?;
+        let mut state = self.0.lock().await;
+        if domain != state.generation.to_string() || !state.vault.locked() {
+            return Err(Error::AccessDenied);
+        }
+        state.authenticate(&password)?;
+        if let Err(err) = state.vault.purge_expired(vault::now()) {
+            state.vault.lock();
+            return Err(err.into());
+        }
+        session::arm(conn, &self.0, &mut state, lease);
+        self.1.notify_one();
+        Ok(())
+    }
+
+    async fn list_personal(
+        &self,
+        #[zbus(header)] h: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+    ) -> Result<Vec<credentials::PersonalSummary>> {
+        caller(conn, &h, &["neuzot-keyhub", "neuzot-drawer"]).await?;
+        let state = self.0.lock().await;
+        state.unlocked()?;
+        let now = vault::now();
+        Ok(state
+            .vault
+            .data()
+            .items
+            .values()
+            .map(|i| credentials::PersonalSummary {
+                entry: i.entry.clone(),
+                previous: i
+                    .previous
+                    .iter()
+                    .rev()
+                    .filter(|(_, p)| now < p.expires)
+                    .map(|(&revision, p)| credentials::PasswordVersion {
+                        revision,
+                        replaced: p.replaced,
+                        expires: p.expires,
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+
+    async fn store_personal(
+        &self,
+        metadata: &str,
+        source: zbus::zvariant::OwnedFd,
+        #[zbus(header)] h: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+    ) -> Result<()> {
+        let pid = caller(conn, &h, MANAGERS).await?;
+        let (revision, entry, days) =
+            serde_json::from_str(metadata).map_err(|_| Error::InvalidArgs)?;
+        let value = read_value(pid, source).await?;
+        if value.is_empty()
+            || value.len() > MAX_KEY
+            || value.iter().any(|b| matches!(b, 0 | b'\r' | b'\n'))
+            || std::str::from_utf8(&value).is_err()
+        {
+            return Err(Error::InvalidArgs);
+        }
+        personal::apply(&self.0, revision, entry, Some(value), days).await?;
+        self.1.notify_one();
+        Ok(())
+    }
+
+    async fn remove_personal(
+        &self,
+        revision: u64,
+        entry: personal::Entry,
+        #[zbus(header)] h: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+    ) -> Result<()> {
+        caller(conn, &h, MANAGERS).await?;
+        personal::apply(&self.0, revision, entry, None, 0).await
+    }
+
+    async fn reveal_personal(
+        &self,
+        request: &str,
+        fd: zbus::zvariant::OwnedFd,
+        #[zbus(header)] h: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+    ) -> Result<()> {
+        let pid = caller(conn, &h, MANAGERS).await?;
+        let (epoch, entry, previous): (u64, personal::Entry, Option<u64>) =
+            serde_json::from_str(request).map_err(|_| Error::InvalidArgs)?;
+        let mut stream = channel(pid, fd)?;
+        let mut password = Zeroizing::new(Vec::with_capacity(MAX_KEY + 1));
+        timeout(
+            TIMEOUT,
+            (&mut stream)
+                .take(MAX_KEY as u64 + 1)
+                .read_to_end(&mut password),
+        )
+        .await
+        .map_err(|_| Error::Failed)??;
+        let state = self.0.lock().await;
+        state.unlocked()?;
+        if state.generation != epoch
+            || state.vault.data().items.get(&entry.id).map(|i| &i.entry) != Some(&entry)
+        {
+            return Err(Error::AccessDenied);
+        }
+        state.vault.reauthenticate(&password)?;
+        let value = state
+            .vault
+            .personal_value(entry.id, previous, vault::now())?;
+        timeout(TIMEOUT, stream.write_all(&value))
+            .await
+            .map_err(|_| Error::Failed)??;
+        stream.shutdown().await?;
+        Ok(())
+    }
+}
+
+fn confirm_removal(proxy: &zbus::blocking::Proxy<'_>, name: &str) -> io::Result<()> {
+    let question = match UiLanguage::current() {
+        UiLanguage::Ko => format!("{name} 삭제할까요?"),
+        UiLanguage::En => format!("Delete {name}?"),
+    };
+    dialog::Form::Confirm { title: &question }.open(Some(proxy))?;
     Ok(())
 }
 
-// Use the same owner-bound, expiring prompt as any Secret Service client.
-async fn unlock(api: &zbus::Proxy<'_>) -> Result<bool> {
-    let conn = api.connection();
-    let service = zbus::Proxy::new(conn, api.destination().clone(), ROOT, SERVICE).await?;
-    let collection = collection_path(LOGIN);
-    let (ready, request): (Vec<Path>, Path) = service.call("Unlock", &(vec![collection],)).await?;
-    if request == none() {
-        return Ok(!ready.is_empty());
-    }
-    let dialog = zbus::Proxy::new(
-        conn,
-        api.destination().clone(),
-        &request,
-        "org.freedesktop.Secret.Prompt",
-    )
-    .await?;
-    let mut completed = dialog.receive_signal("Completed").await?;
-    dialog.call::<_, _, ()>("Prompt", &("",)).await?;
-    let message = completed.next().await.ok_or(Error::Failed)?;
-    let (dismissed, _): (bool, OwnedValue) = message.body().deserialize()?;
-    Ok(!dismissed)
-}
-
 pub(super) fn command(args: &[String]) -> io::Result<()> {
-    let proxy = credentials::endpoint()?;
+    if args == ["unlock"] && credentials::personal_configured()? {
+        return private::command(args);
+    }
+    let proxy = credentials::api_endpoint()?;
     let (locked, ids): (bool, Vec<String>) =
         proxy.call("Status", &()).map_err(|_| crypto::invalid())?;
     if args == ["status"] {
@@ -234,20 +447,17 @@ pub(super) fn command(args: &[String]) -> io::Result<()> {
         if !locked {
             return Ok(());
         }
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        return match rt
-            .block_on(async { timeout(Duration::from_secs(130), unlock(proxy.inner())).await })
-        {
-            Ok(Ok(true)) => Ok(()),
-            _ => Err(io::Error::other("Keyring remains locked")),
-        };
+        return private::system_command(args);
     }
     let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
     let [op, id, options @ ..] = args else {
         return Err(invalid());
     };
+    let revision: u64 = proxy.call("Revision", &()).map_err(|_| crypto::invalid())?;
+    if op == "personal" && credentials::personal_configured()? && !locked {
+        let personal = credentials::personal_manager(&proxy)?;
+        return personal::command(&personal, revision, id, options);
+    }
     if !is_supported_backend(id) {
         return Err(invalid());
     }
@@ -267,23 +477,34 @@ pub(super) fn command(args: &[String]) -> io::Result<()> {
                 }
                 value
             } else if options.is_empty() {
-                prompt_key(name)?
+                let title = format!("{name} {}", UiLanguage::current().pick("API 키", "API key"));
+                dialog::Form::Api { title: &title }
+                    .open(Some(&proxy))?
+                    .secret()?
             } else {
                 return Err(invalid());
             };
             if !credentials::valid_key(&key) {
                 return Err(invalid());
             }
-            credentials::send_value(&proxy, "Store", id, &key)
+            credentials::send_value(
+                &proxy,
+                "Store",
+                &serde_json::to_string(&(revision, id))?,
+                &key,
+            )
         }
         "delete" if ids.contains(id) => {
             if options.is_empty() {
-                confirm_removal(name)?;
+                confirm_removal(
+                    &proxy,
+                    &format!("{name} {}", UiLanguage::current().pick("API 키", "API key")),
+                )?;
             } else if options != ["--yes"] {
                 return Err(invalid());
             }
             proxy
-                .call("Remove", &(id,))
+                .call("Remove", &(revision, id))
                 .map_err(|_| io::Error::other("Key removal failed"))
         }
         _ => Err(invalid()),

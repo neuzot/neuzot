@@ -108,6 +108,7 @@ fn private_secret_service() {
     let home = dir.path();
     fs::copy(BIN, home.join("neuzot-keyhub")).unwrap();
     fs::copy(env::current_exe().unwrap(), home.join("neuzot-drawer")).unwrap();
+    fs::copy(env::current_exe().unwrap(), home.join("neuzot-comp")).unwrap();
     fs::write(home.join("test-only"), b"").unwrap();
     fs::File::options()
         .mode(0o600)
@@ -119,7 +120,7 @@ fn private_secret_service() {
         .unwrap();
     let status = Command::new("/usr/bin/dbus-run-session")
         .arg("--")
-        .arg(env::current_exe().unwrap())
+        .arg(home.join("neuzot-comp"))
         .args(["--exact", "private_secret_service", "--nocapture"])
         .env_clear()
         .current_dir(home)
@@ -136,7 +137,47 @@ fn private_secret_service() {
     assert!(status.success());
 }
 
+fn screen(response: &'static [u8], connections: usize) -> std::sync::mpsc::Receiver<UnixStream> {
+    let listener = std::os::unix::net::UnixListener::bind("neuzot-comp.sock").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for _ in 0..connections {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = [0; 14];
+            stream.read_exact(&mut request).unwrap();
+            assert_eq!(&request, b"hold-unlocked\n");
+            stream.write_all(response).unwrap();
+            tx.send(stream).unwrap();
+        }
+    });
+    rx
+}
+
 fn private_bus() {
+    // A previous desktop version rejects the new IPC. Even an explicit stdin
+    // creation must leave no vault directory or changed AI provider route.
+    let legacy = screen(b"unknown command\n", 1);
+    let mut create = Command::new("./neuzot-keyhub")
+        .args(["vault", "create", "--stdin"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    create
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"synthetic-old-screen-password")
+        .unwrap();
+    let output = create.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("updated desktop"));
+    drop(legacy.recv_timeout(Duration::from_secs(3)).unwrap());
+    assert!(!std::path::Path::new("data/neuzot/keyhub-personal").exists());
+    fs::remove_file("neuzot-comp.sock").unwrap();
     let a = conn();
     let b = conn();
     assert!(Command::new(BIN).arg("init").status().unwrap().success());
@@ -253,6 +294,18 @@ fn private_bus() {
         .call::<_, _, ()>("Close", &())
         .unwrap();
     assert!(item.call_method("GetSecret", &(&session,)).is_err());
+    client(
+        "secret-tool",
+        &[
+            "store",
+            "--label=Personal fixture",
+            "neuzot-kind",
+            "token",
+            "name",
+            "sample",
+        ],
+        b"dummy value",
+    );
     verify_management(&a, &root);
     let portal = verify_portal(&a, &b);
     let _: (Vec<Path>, Path) = root.call("Lock", &(&found,)).unwrap();
@@ -281,7 +334,13 @@ fn private_bus() {
     assert!(col.get_property::<bool>("Locked").unwrap());
     drop(server);
     run_consumer("unavailable");
-    let _restart = start(&a);
+    let restart = start(&a);
+    run_consumer("locked");
+    client(
+        "./neuzot-keyhub",
+        &["keyring", "unlock", "--stdin"],
+        b"fixture-stub-credential",
+    );
     run_consumer("ready");
     client("./neuzot-keyhub", &["api", "delete", "codex", "--yes"], b"");
     run_consumer("removed");
@@ -305,6 +364,107 @@ fn private_bus() {
             .is_empty()
     );
     eprintln!("PASS libsecret, private sessions, lock, aliases, portal and encrypted restart");
+    let manager = "./neuzot-keyhub";
+    let inspect = |name: &'static str| {
+        Proxy::new(
+            &a,
+            name,
+            "/org/neuzot/KeyHub",
+            "org.freedesktop.DBus.Introspectable",
+        )
+        .unwrap()
+        .call::<_, _, String>("Introspect", &())
+        .unwrap()
+    };
+    let system = inspect("org.neuzot.KeyHub");
+    assert!(!system.contains("StorePersonal") && !system.contains("ListPersonal"));
+    assert!(system.contains("org.neuzot.KeyHub.System1"));
+    let password = b"fixture-vault-passphrase";
+    let old_vault = "data/neuzot/keyhub/vault";
+    let old_data = fs::read(old_vault).unwrap();
+    let mut empty = Command::new(manager)
+        .args(["vault", "create", "--stdin"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    empty.stdin.take().unwrap().write_all(password).unwrap();
+    assert!(!empty.wait().unwrap().success());
+    assert!(!std::path::Path::new("data/neuzot/keyhub-personal").exists());
+    run_consumer("removed");
+    let current = screen(b"ok\n", 2);
+    client(
+        manager,
+        &["vault", "create", "--import-api", "--stdin"],
+        password,
+    );
+    drop(current.recv_timeout(Duration::from_secs(3)).unwrap());
+    let unlocked = current.recv_timeout(Duration::from_secs(3)).unwrap();
+    fs::remove_file("neuzot-comp.sock").unwrap();
+    client(
+        manager,
+        &["api", "set", "codex", "--stdin"],
+        b"fixture-codex-token",
+    );
+    client(
+        manager,
+        &["api", "personal", "add", "token", "--stdin"],
+        b"Service\nuser\nexample.invalid\npersonal-fixture-key",
+    );
+    client(
+        manager,
+        &["api", "personal", "add", "password", "--stdin"],
+        b"Mail\nuser\nexample.invalid\ninitial-fixture-password",
+    );
+    client(
+        manager,
+        &[
+            "api",
+            "personal",
+            "edit",
+            "2:1",
+            "--stdin",
+            "--keep-days",
+            "7",
+        ],
+        b"replacement-fixture-password",
+    );
+    assert_eq!(
+        fs::read(old_vault).unwrap(),
+        old_data,
+        "legacy store changed during opt-in"
+    );
+    run_consumer("private");
+    let private = inspect("org.neuzot.KeyHub.Personal");
+    assert!(private.contains("StorePersonal") && private.contains("ListPersonal"));
+    assert!(!private.contains("CreateVault") && !private.contains("org.neuzot.KeyHub.System1"));
+    fs::write("neuzot-keyhub-switching", b"").unwrap();
+    drop(restart);
+    run_consumer("private");
+    // Closing the live compositor stream revokes the private service too.
+    drop(unlocked);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !String::from_utf8(client(manager, &["vault", "status"], b""))
+        .unwrap()
+        .contains("\"locked\"")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "vault stayed open after screen lock"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    run_consumer("private-locked");
+    client(manager, &["vault", "unlock", "--stdin"], password);
+    run_consumer("private");
+    let personal = "data/neuzot/keyhub-personal/vault";
+    fs::rename(personal, "missing").unwrap();
+    run_consumer("unavailable");
+    fs::rename("missing", personal).unwrap();
+    assert_eq!(fs::read(old_vault).unwrap(), old_data);
+    eprintln!(
+        "PASS explicit AI key migration, independent providers, no fallback and no dual writes"
+    );
 }
 
 fn portal_token(client: &Connection, id: &str) -> zbus::Result<Vec<u8>> {
@@ -335,7 +495,13 @@ fn verify_portal(a: &Connection, b: &Connection) -> Vec<u8> {
     let bytes = portal_token(a, "org.example.First").unwrap();
     assert_eq!(bytes.len(), 64);
     assert_eq!(portal_token(a, "org.example.First").unwrap(), bytes);
-    assert_ne!(portal_token(a, "org.example.Second").unwrap(), bytes);
+    let second = portal_token(a, "org.example.Second").unwrap();
+    assert_ne!(second, bytes);
+    let query = HashMap::from([("app_id", "org.example.First")]);
+    let (found, locked): (Vec<Path>, Vec<Path>) = proxy(a, ROOT, SERVICE)
+        .call("SearchItems", &(query,))
+        .unwrap();
+    assert!(found.is_empty() && locked.is_empty());
     let service = proxy(a, ROOT, SERVICE);
     let original: Path = service.call("ReadAlias", &("default",)).unwrap();
     let (other, _): (Path, Path) = service
@@ -366,7 +532,8 @@ fn verify_portal(a: &Connection, b: &Connection) -> Vec<u8> {
         ],
         b"other-value",
     );
-    assert!(portal_token(a, "org.example.Second").is_err());
+    // Once assigned, an unrelated app cannot replace or disable the token.
+    assert_eq!(portal_token(a, "org.example.Second").unwrap(), second);
     assert!(portal_token(a, "").is_err());
     check_portal_cancellation(a, b);
     bytes
@@ -519,11 +686,47 @@ fn provider_consumer() {
     let status = credentials::status();
     match state.as_str() {
         "inactive" => assert_eq!(status, credentials::Status::Inactive),
-        "locked" => assert_eq!(status, credentials::Status::Locked),
+        "locked" | "private-locked" => assert_eq!(status, credentials::Status::Locked),
+        "private" => assert!(
+            ["gemini", "agy", "claude", "codex"]
+                .iter()
+                .all(|id| status.contains(id))
+        ),
         "unavailable" => assert_eq!(status, credentials::Status::Unavailable),
         "ready" | "unsafe-path" => assert!(status.contains("codex")),
         "removed" => assert!(!status.contains("codex") && status.contains("agy")),
         _ => panic!("unexpected state"),
+    }
+    if matches!(state.as_str(), "ready" | "locked") {
+        let api = credentials::endpoint().unwrap();
+        // Even the drawer cannot classify or mutate arbitrary login entries.
+        assert!(api.call_method("ListPersonal", &()).is_err());
+    }
+    if matches!(state.as_str(), "private" | "private-locked") {
+        let p = credentials::personal_endpoint().unwrap();
+        let result = p.call::<_, _, Vec<credentials::PersonalSummary>>("ListPersonal", &());
+        if state == "private" {
+            let entries = result.unwrap();
+            assert_eq!(entries.len(), 2);
+            assert!(entries[0].previous.is_empty());
+            let login = &entries[1];
+            assert_eq!(login.entry.revision, 2);
+            assert_eq!(login.previous.len(), 1);
+            let previous = &login.previous[0];
+            assert_eq!(previous.revision, 1);
+            assert_eq!(previous.expires - previous.replaced, 7 * 86400);
+            let entry = &entries[0].entry;
+            assert_eq!(entry.name, "Service");
+            assert_eq!(entry.account, "user");
+            assert_eq!(entry.site, "example.invalid");
+            assert!(p.call_method("RemovePersonal", &(0u64, entry)).is_err());
+            let metadata = serde_json::to_string(&(0u64, entry)).unwrap();
+            assert!(
+                credentials::send_value(&p, "StorePersonal", &metadata, b"not-allowed").is_err()
+            );
+        } else {
+            assert!(result.is_err());
+        }
     }
     let registry = AiBackendRegistry::default_registry();
     for id in ["codex", "agy", "gemini", "claude"] {
@@ -574,7 +777,10 @@ fn provider_consumer() {
                 break;
             }
         }
-        if matches!(state.as_str(), "locked" | "unavailable" | "unsafe-path") {
+        if matches!(
+            state.as_str(),
+            "locked" | "private-locked" | "unavailable" | "unsafe-path"
+        ) {
             assert!(
                 all.contains("키허브") || all.contains("KeyHub"),
                 "{id}: {all}"

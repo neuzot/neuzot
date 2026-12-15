@@ -288,6 +288,7 @@ pub(super) fn import(dir: PathBuf, password: &[u8]) -> io::Result<()> {
             &scratch.path().join("data/keyrings/v1"),
         )?;
         read_snapshot(scratch.path(), counts, db, key)?;
+        portal::separate_legacy_tokens(db, key)?;
         rustix::fs::renameat_with(
             rustix::fs::CWD,
             saved.path(),
@@ -302,7 +303,8 @@ pub(super) fn import(dir: PathBuf, password: &[u8]) -> io::Result<()> {
         .collections
         .values()
         .map(|c| c.items.len())
-        .sum::<usize>();
+        .sum::<usize>()
+        + vault.data().portal_keys.len();
     println!("Imported {total} persistent items from an encrypted oo7 snapshot");
     Ok(())
 }

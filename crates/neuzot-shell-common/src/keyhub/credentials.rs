@@ -19,6 +19,40 @@ use zbus::blocking::{Proxy, connection::Builder, fdo::DBusProxy};
 use zeroize::Zeroizing;
 
 pub const BUS: &str = "org.neuzot.KeyHub";
+pub const PERSONAL_BUS: &str = "org.neuzot.KeyHub.Personal";
+pub const PERSONAL_DIR: &str = "neuzot/keyhub-personal";
+
+/// Only returned to a verified manager or the open drawer. A revision is
+/// required for every change, even when the display name has not changed.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, zbus::zvariant::Type,
+)]
+pub struct Entry {
+    pub id: u64,
+    pub revision: u64,
+    pub kind: String,
+    pub name: String,
+    pub account: String,
+    pub site: String,
+}
+/// Metadata only. The drawer cannot retrieve current or prior secrets.
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, zbus::zvariant::Type,
+)]
+pub struct PasswordVersion {
+    pub revision: u64,
+    pub replaced: u64,
+    pub expires: u64,
+}
+
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, zbus::zvariant::Type,
+)]
+pub struct PersonalSummary {
+    pub entry: Entry,
+    pub previous: Vec<PasswordVersion>,
+}
+
 pub const OBJECT: &str = "/org/neuzot/KeyHub";
 const IFACE: &str = "org.neuzot.KeyHub1";
 pub const MAX_KEY: usize = 4096;
@@ -39,7 +73,35 @@ impl Status {
     }
 }
 
-fn enabled() -> io::Result<bool> {
+pub fn personal_dir() -> io::Result<PathBuf> {
+    if !env::var_os("XDG_DATA_HOME").is_some_and(|v| Path::new(&v).is_absolute())
+        && !env::var_os("HOME").is_some_and(|v| Path::new(&v).is_absolute())
+    {
+        return Err(denied());
+    }
+    Ok(paths::data_home().join(PERSONAL_DIR))
+}
+
+/// A damaged or unreadable private store must never select a different login.
+pub fn personal_configured() -> io::Result<bool> {
+    let dir = personal_dir()?;
+    let meta = match dir.symlink_metadata() {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let uid = fs::metadata("/proc/self")?.uid();
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(denied());
+    }
+    let data = dir.join("vault").symlink_metadata()?;
+    if !data.is_file() || data.uid() != uid || data.mode() & 0o077 != 0 || data.nlink() != 1 {
+        return Err(denied());
+    }
+    Ok(true)
+}
+
+pub fn system_enabled() -> io::Result<bool> {
     if paths::runtime_dir()
         .join("neuzot-keyhub-switching")
         .try_exists()?
@@ -55,23 +117,63 @@ fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
 }
 
-/// Pin the *unique* owner of both service names for the entire exchange. A
-/// replacement daemon must be rechecked before it can receive another request.
+/// System probes always check both owners, even with an open personal vault.
 pub fn endpoint() -> io::Result<Proxy<'static>> {
+    connect(false)?.ok_or_else(denied)
+}
+
+fn manager(proxy: &Proxy<'_>, interface: &'static str) -> io::Result<Proxy<'static>> {
+    Proxy::new_owned(
+        proxy.connection().clone(),
+        proxy.destination().to_owned(),
+        OBJECT,
+        interface,
+    )
+    .map_err(|_| denied())
+}
+
+pub fn personal_manager(proxy: &Proxy<'_>) -> io::Result<Proxy<'static>> {
+    manager(proxy, "org.neuzot.KeyHub.Personal1")
+}
+
+pub fn personal_endpoint() -> io::Result<Proxy<'static>> {
+    personal_manager(&connect(true)?.ok_or_else(denied)?)
+}
+
+pub fn system_manager() -> io::Result<Proxy<'static>> {
+    manager(&endpoint()?, "org.neuzot.KeyHub.System1")
+}
+
+pub fn api_endpoint() -> io::Result<Proxy<'static>> {
+    connect(personal_configured()?)?.ok_or_else(denied)
+}
+
+// GetNameOwner is passive. Pin the unique destination so a replacement process
+// can never receive the second half of a request initiated with its predecessor.
+fn connect(personal: bool) -> io::Result<Option<Proxy<'static>>> {
     let conn = Builder::session()
         .map_err(|_| denied())?
         .method_timeout(TIMEOUT)
         .build()
         .map_err(|_| denied())?;
     let bus = DBusProxy::new(&conn).map_err(|_| denied())?;
+    let name = if personal { PERSONAL_BUS } else { BUS };
+    if !bus
+        .name_has_owner(name.try_into().unwrap())
+        .map_err(|_| denied())?
+    {
+        return Ok(None);
+    }
     let owner = bus
-        .get_name_owner(BUS.try_into().unwrap())
+        .get_name_owner(name.try_into().unwrap())
         .map_err(|_| denied())?;
-    let secrets = bus
-        .get_name_owner("org.freedesktop.secrets".try_into().unwrap())
-        .map_err(|_| denied())?;
-    if owner != secrets {
-        return Err(denied());
+    if !personal {
+        let secrets = bus
+            .get_name_owner("org.freedesktop.secrets".try_into().unwrap())
+            .map_err(|_| denied())?;
+        if owner != secrets {
+            return Err(denied());
+        }
     }
     let pid = bus
         .get_connection_unix_process_id(owner.as_ref().into())
@@ -79,7 +181,9 @@ pub fn endpoint() -> io::Result<Proxy<'static>> {
     if !peer_matches(pid, "neuzot-keyhub")? {
         return Err(denied());
     }
-    Proxy::new_owned(conn, owner, OBJECT, IFACE).map_err(|_| denied())
+    Proxy::new_owned(conn, owner, OBJECT, IFACE)
+        .map(Some)
+        .map_err(|_| denied())
 }
 
 pub fn peer_matches(pid: u32, sibling: &str) -> io::Result<bool> {
@@ -88,19 +192,40 @@ pub fn peer_matches(pid: u32, sibling: &str) -> io::Result<bool> {
     Ok(expected.ino() == actual.ino() && expected.dev() == actual.dev())
 }
 
-pub fn status() -> Status {
-    match enabled() {
-        Ok(false) => return Status::Inactive,
-        Err(_) => return Status::Unavailable,
-        Ok(true) => {}
-    }
-    match endpoint().and_then(|p| {
-        p.call::<_, _, (bool, Vec<String>)>("Status", &())
-            .map_err(|_| denied())
-    }) {
+fn read_status(proxy: &Proxy<'_>) -> Status {
+    match proxy.call::<_, _, (bool, Vec<String>)>("Status", &()) {
         Ok((true, _)) => Status::Locked,
         Ok((false, ids)) => Status::Ready(ids),
         Err(_) => Status::Unavailable,
+    }
+}
+
+pub fn personal_status() -> Status {
+    match personal_configured() {
+        Ok(false) => Status::Inactive,
+        Err(_) => Status::Unavailable,
+        Ok(true) => match connect(true) {
+            Ok(Some(proxy)) => read_status(&proxy),
+            Ok(None) => Status::Locked,
+            Err(_) => Status::Unavailable,
+        },
+    }
+}
+
+pub fn system_status() -> Status {
+    match system_enabled() {
+        Ok(false) => Status::Inactive,
+        Err(_) => Status::Unavailable,
+        Ok(true) => endpoint()
+            .map(|p| read_status(&p))
+            .unwrap_or(Status::Unavailable),
+    }
+}
+
+pub fn status() -> Status {
+    match personal_status() {
+        Status::Inactive => system_status(),
+        other => other,
     }
 }
 
@@ -117,13 +242,13 @@ pub fn send_value(proxy: &Proxy<'_>, method: &str, id: &str, value: &[u8]) -> io
 }
 
 fn fetch(id: &str) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    if !is_supported_backend(id) || !enabled()? {
+    if !is_supported_backend(id) || !(personal_configured()? || system_enabled()?) {
         return Ok(None);
     }
     let (reader, writer) = UnixStream::pair()?;
     reader.set_read_timeout(Some(TIMEOUT))?;
     let fd = zbus::zvariant::OwnedFd::from(OwnedFd::from(writer));
-    let present: bool = endpoint()?
+    let present: bool = api_endpoint()?
         .call("Provide", &(id, fd))
         .map_err(|_| denied())?;
     if !present {

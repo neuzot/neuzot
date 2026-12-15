@@ -1,5 +1,6 @@
 use crate::output;
 mod drawer_stress;
+pub(crate) mod keyhub_gui;
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
 use std::{
@@ -67,7 +68,37 @@ fn window(title: &str, socket: &str, x11: Option<&str>) -> Result<(Process, u64)
     Ok((client, id))
 }
 
-pub fn clients(drawer_stress: bool) -> Result<()> {
+fn resize_host(width: u32, height: u32) -> Result<String> {
+    // Xvfb has no window manager. Select the single visible winit host explicitly.
+    let host = output(Command::new("xdotool").args(["search", "--onlyvisible", "--name", "."]))?;
+    ensure!(host.lines().count() == 1, "ambiguous host window: {host}");
+    output(Command::new("xdotool").args([
+        "windowfocus",
+        &host,
+        "windowsize",
+        &host,
+        &width.to_string(),
+        &height.to_string(),
+    ]))?;
+    wait("output resize", || {
+        let monitors = ipc(&["monitors"])?;
+        let screen = &monitors["monitors"][0];
+        Ok((screen["width"] == width && screen["height"] == height).then_some(()))
+    })?;
+    Ok(host)
+}
+
+#[derive(clap::Subcommand, Clone, Copy, Default)]
+pub enum Check {
+    #[default]
+    Quick,
+    #[command(long_flag = "drawer-stress")]
+    DrawerStress,
+    #[command(long_flag = "keyhub-gui")]
+    KeyhubGui,
+}
+
+pub fn clients(check: Check) -> Result<()> {
     ensure!(
         env::current_exe()? == Path::new("/opt/lab")
             && env::var("NEUZOT_LAB")? == "1"
@@ -89,13 +120,30 @@ pub fn clients(drawer_stress: bool) -> Result<()> {
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("missing Wayland socket"))?;
     ensure!(ipc(&["focused"])?.is_null(), "unexpected initial focus");
-    if drawer_stress {
-        drawer_stress::run(socket)?;
-        ipc(&["quit"])?;
-        ensure!(wait("compositor exit", || Ok(server.0.try_wait()?))?.success());
-        println!("PASS drawer IPC stress");
-        return Ok(());
-    }
+    let marker = match check {
+        Check::DrawerStress => {
+            drawer_stress::run(socket)?;
+            "PASS drawer IPC stress"
+        }
+        Check::KeyhubGui => {
+            keyhub_gui::run(socket)?;
+            keyhub_gui::PASS
+        }
+        Check::Quick => {
+            quick(socket)?;
+            "PASS quick Wayland, XWayland, IPC and capture"
+        }
+    };
+    ipc(&["quit"])?;
+    ensure!(
+        wait("compositor exit", || Ok(server.0.try_wait()?))?.success(),
+        "compositor shutdown failed"
+    );
+    println!("{marker}");
+    Ok(())
+}
+
+fn quick(socket: &str) -> Result<()> {
     let info = output(
         Command::new("timeout")
             .args(["5", "wayland-info"])
@@ -145,11 +193,5 @@ pub fn clients(drawer_stress: bool) -> Result<()> {
             .filter(|all| all.iter().all(|c| c["id"] != id))
             .map(|_| ()))
     })?;
-    ipc(&["quit"])?;
-    ensure!(
-        wait("compositor exit", || Ok(server.0.try_wait()?))?.success(),
-        "compositor shutdown failed"
-    );
-    println!("PASS quick Wayland, XWayland, IPC and capture");
     Ok(())
 }

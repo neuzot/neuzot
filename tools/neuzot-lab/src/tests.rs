@@ -97,8 +97,27 @@ fn drawer_stress_is_an_independent_stage() -> Result<()> {
     assert!(matches!(
         flags.action,
         Action::Clients {
-            drawer_stress: true
+            check: Some(quick::Check::DrawerStress)
         }
     ));
+    Ok(())
+}
+
+#[test]
+fn keyhub_gui_is_a_distinct_graphical_stage() -> Result<()> {
+    validate("keyhub-gui")?;
+    assert!(gui::graphical("keyhub-gui"));
+    assert!(validate("keyhub-gui-extra").is_err());
+    assert!(matches!(
+        Cli::try_parse_from(["lab", "clients", "--keyhub-gui"])?.action,
+        Action::Clients {
+            check: Some(quick::Check::KeyhubGui)
+        }
+    ));
+    assert!(matches!(
+        Cli::try_parse_from(["lab", "clients"])?.action,
+        Action::Clients { check: None }
+    ));
+    assert!(Cli::try_parse_from(["lab", "clients", "--keyhub-gui", "--drawer-stress"]).is_err());
     Ok(())
 }

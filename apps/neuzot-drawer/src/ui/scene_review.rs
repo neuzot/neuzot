@@ -681,12 +681,13 @@ fn minimap_icon_keeps_its_target_and_has_no_idle_disc() {
 
 #[test]
 fn keyhub_actions_fit_both_sidebar_widths() {
-    use crate::state::{kbd_state::SystemSubTab, keyhub::Action};
+    use crate::state::{kbd_state::SystemSubTab, keyhub::{Action, Browser, Section}};
     use neuzot_shell_common::keyhub::{Provider, credentials::Status};
     let mut d = test_domain();
     d.drawer.active_tab = TabId::System;
     d.drawer.sidebar_open = true;
     d.kbd.system_tab = SystemSubTab::KeyHub;
+    d.hub.section = Section::Providers;
     d.hub.snapshot.providers = ["Codex", "Antigravity", "Gemini", "Claude"]
         .into_iter()
         .map(|name| Provider {
@@ -701,15 +702,45 @@ fn keyhub_actions_fit_both_sidebar_widths() {
             for scale in [1, 2] {
                 d.drawer.scale = scale;
                 for (status, count) in [
-                    (Status::Inactive, 13), (Status::Locked, 14), (Status::Unavailable, 13),
-                    (Status::Ready(vec!["codex".into(), "claude".into()]), 19)
+                    (Status::Inactive, 16), (Status::Locked, 17), (Status::Unavailable, 16),
+                    (Status::Ready(vec!["codex".into(), "claude".into()]), 22)
                 ] {
-                    d.hub.keyring = status;
+                    d.hub.stores.personal = status;
                     let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
                     let buttons: Vec<_> = scene.hitboxes.iter()
                         .filter(|h| matches!(h.action, ClickAction::KeyHub(_))).collect();
-                    assert_eq!(buttons.len(), count, "{width} {scale} {lang:?} {:?}", d.hub.keyring);
-                    if count == 19 {
+                    assert_eq!(buttons.len(), count, "{width} {scale} {lang:?} {:?}", d.hub.stores.personal);
+                    d.hub.section = Section::Browsers;
+                    d.hub.browsers = vec![Browser::FirefoxDev, Browser::Brave, Browser::Chromium];
+                    let browsers = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                    for browser in &d.hub.browsers {
+                        for action in [Action::Accounts(*browser), Action::SiteData(*browser)] {
+                            assert!(browsers.hitboxes.iter().any(|h| h.action == ClickAction::KeyHub(action)));
+                            assert!(browsers.texts.iter().any(|t| t.text == action.label(lang)));
+                        }
+                    }
+                    d.hub.section = Section::Providers;
+                    if count == 22 {
+                        d.hub.section = Section::Personal;
+                        use neuzot_shell_common::keyhub::credentials::{Entry, PasswordVersion, PersonalSummary};
+                        d.hub.stores.details = crate::state::keyhub::Details::Personal(vec![
+                            PersonalSummary {
+                                entry: Entry {id: 42, revision: 2, kind: "password".into(), name: "Long name ".repeat(12), account: "me@example.invalid".into(), site: "mail.example.invalid".into()},
+                                previous: vec![PasswordVersion {revision: 1, replaced: crate::state::keyhub::now(), expires: crate::state::keyhub::now() + 86400}],
+                            },
+                            PersonalSummary {
+                                entry: Entry {id: 67, revision: 1, kind: "token".into(), name: "Test".into(), account: String::new(), site: String::new()},
+                                previous: vec![],
+                            },
+                        ]);
+                        let personal = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                        for action in [Action::Section(Section::Providers), Action::Section(Section::Personal), Action::AddPassword, Action::AddToken, Action::EditItem(42), Action::ViewItem(42), Action::ViewPrevious(42, 1), Action::DeleteItem(67), Action::LockVault] {
+                            assert!(personal.hitboxes.iter().any(|h| h.action == ClickAction::KeyHub(action)));
+                            assert!(personal.texts.iter().any(|t| t.text == action.label(lang)));
+                        }
+                        d.hub.section = Section::Providers;
+                    }
+                    if count == 22 {
                         for a in [Action::ReplaceKey(0), Action::AddKey(1), Action::RemoveKey(3)] {
                             assert!(buttons.iter().any(|h| h.action == ClickAction::KeyHub(a)));
                             assert!(scene.texts.iter().any(|t| t.text == a.label(lang)));

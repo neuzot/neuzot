@@ -3,11 +3,14 @@
 mod api;
 mod collection;
 mod crypto;
+mod dialog;
 mod item;
 mod migration;
 mod portal;
+mod private;
 mod prompt;
 mod service;
+mod session;
 pub(crate) mod vault;
 
 use collection::CollectionObject;
@@ -36,7 +39,7 @@ const API: &str = "org.neuzot.KeyHub";
 const PORTAL: &str = "org.freedesktop.impl.portal.desktop.neuzot_keyhub";
 type Props = HashMap<String, OwnedValue>;
 type WireSecret = (Path, Vec<u8>, Vec<u8>, String);
-type Shared = Arc<Mutex<State>>;
+type Shared<D = Database> = Arc<Mutex<State<D>>>;
 type Result<T> = std::result::Result<T, Error>;
 
 // Messages deliberately exclude caller-supplied labels, attributes and values.
@@ -194,22 +197,24 @@ struct Client {
     owner: String,
     transport: Transport,
 }
-struct State {
-    vault: Vault,
+struct State<D: vault::Records = Database> {
+    vault: vault::Encrypted<D>,
     serial: u64,
     sessions: HashMap<Path, Client>,
     prompts: HashMap<Path, Pending>,
     generation: u64,
+    access: tokio::sync::watch::Sender<bool>,
 }
 
-impl State {
-    fn new(vault: Vault) -> Self {
+impl<D: vault::Records> State<D> {
+    fn new(vault: vault::Encrypted<D>) -> Self {
         Self {
             vault,
             serial: 0,
             sessions: HashMap::new(),
             prompts: HashMap::new(),
             generation: 0,
+            access: tokio::sync::watch::channel(false).0,
         }
     }
     fn next(&mut self, kind: &str) -> Path {
@@ -223,6 +228,9 @@ impl State {
             Ok(())
         }
     }
+}
+
+impl State {
     fn session(&self, p: &Path, owner: &str) -> Result<&Transport> {
         self.sessions
             .get(p)
@@ -307,6 +315,7 @@ async fn request_name(conn: &Connection, name: &'static str) -> Result<()> {
 async fn run(vault: Vault) -> Result<()> {
     let conn = Connection::session().await?;
     let shared = Arc::new(Mutex::new(State::new(vault)));
+    session::start(&conn, &shared).await?;
     let bus = fdo::DBusProxy::new(&conn).await?;
     let mut changes = bus.receive_name_owner_changed().await?;
     let server = conn.object_server();
@@ -315,6 +324,12 @@ async fn run(vault: Vault) -> Result<()> {
         .at(
             neuzot_shell_common::keyhub::credentials::OBJECT,
             api::Manager(shared.clone()),
+        )
+        .await?;
+    server
+        .at(
+            neuzot_shell_common::keyhub::credentials::OBJECT,
+            api::System(shared.clone()),
         )
         .await?;
     server
@@ -355,6 +370,15 @@ pub fn command(args: &[String]) -> io::Result<()> {
     if args.first().is_some_and(|arg| arg == "api") {
         return api::command(&args[1..]);
     }
+    if args.first().is_some_and(|arg| arg == "vault") {
+        return private::command(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| arg == "keyring") {
+        return private::system_command(&args[1..]);
+    }
+    if args == ["personal-service"] {
+        return private::service();
+    }
     let dir = vault::directory()?;
     let password = vault::credential()?;
     match args.first().map(String::as_str) {
@@ -371,6 +395,10 @@ pub fn command(args: &[String]) -> io::Result<()> {
                     vault.value(cid, id)?;
                     count += 1;
                 }
+            }
+            for app in vault.data().portal_keys.keys() {
+                vault.portal_key(app)?;
+                count += 1;
             }
             for id in vault.data().api_keys.keys() {
                 vault.api_key(id)?;

@@ -244,8 +244,8 @@ impl Service {
         let mut state = self.0.lock().await;
         let objects = known_paths(state.vault.data(), objects);
         if !objects.is_empty() {
-            state.generation += 1;
-            state.vault.lock();
+            state.seal()?;
+            session::signal_lock(conn).await;
             locked_changed(conn, state.vault.data()).await;
         }
         Ok((objects, none()))

@@ -2,7 +2,7 @@
 
 Run from the project root. Nothing starts at login. Kun and other clients can use the same commands.
 
-`tools/lab` launches the standalone Rust crate in `tools/neuzot-lab` through offline, locked Cargo. The lab has its own lockfile. The launcher builds into `~/.cache/neuzot-test/<checkout>/runner` so a different checkout cannot replace the runner between sandbox stages. The runner, sandbox probe, recovery tests and graphical checks (`quick`, `drawer-stress`) use Rust. Historical run IDs remain readable. A source fingerprint change requires a fresh run.
+`tools/lab` launches the standalone Rust crate in `tools/neuzot-lab` through offline, locked Cargo. The lab has its own lockfile. The launcher builds into `~/.cache/neuzot-test/<checkout>/runner` so a different checkout cannot replace the runner between sandbox stages. The runner, sandbox probe, recovery tests and graphical checks (`quick`, `drawer-stress`, `keyhub-gui`) use Rust. Historical run IDs remain readable. A source fingerprint change requires a fresh run.
 
 ## Choosing a check
 
@@ -23,6 +23,7 @@ tools/lab status
 tools/lab run                         # namespace, Unix socket and private bus probe
 tools/lab run neuzot-comp quick --goal "Reproduce X11 focus"
 tools/lab run drawer-stress --goal "Measure drawer state latency and resources across restart"
+tools/lab run keyhub-gui --goal "Switch away from the native vault prompt and cancel in Korean and English"
 tools/lab run neuzot-comp neuzot-drawer services os --goal "Acceptance"
 tools/lab status RUN_ID
 tools/lab resume RUN_ID
@@ -35,9 +36,16 @@ Use the run directory basename as RUN_ID. Omitting it selects the most recently 
 | doctor (always first) | Compares host and child namespaces, checks device and environment separation, exercises Unix bind/connect/data and a private session bus. |
 | One or more crate names | Calls `tools/verify.sh`. Invariants, locked check, Clippy and tests. Use `neuzot-lab` for the runner's separate manifest. See `out/{invariants,check,clippy,test}.log`. |
 | quick | Rust and Zenity, real nested compositor, native and X11 client mapping, focus, capture, close and exit. Partial GUI coverage only. |
+| keyhub-gui | Runs `neuzot-keyhub vault create` in fresh Korean and English profiles on private Wayland. Checks the sibling prompt process, keyboard focus after clicking another window and back, a localized title, and Esc cancellation. Requires both KeyHub binaries, Xvfb, xdotool, grim and the existing Zenity reference client. |
 | drawer-stress | Optional private Xvfb check. Simulates delayed, lost and busy replies, rejects duplicate actions and recovers a stale socket after terminating a test child. At 1280×800 and 5120×2160, checks 20 focus switches, 100 sequential reads (median, p95, max), 8 clients × 10 concurrent reads, and 12 full close/open cycles. Checks IPC while a mock microphone command waits, then verifies the real idle daemon creates a lock surface on the private 5K display without submitting credentials. Tracks RSS, FDs, threads and the exact clipboard watcher lifetime. More than two additional FDs or threads after warmup or a surviving watcher fails the check. RSS is reported for comparison because renderer allocations vary. Requires xdotool and grim. |
 | services | Locked build and existing private-bus Store, Clipboard registration, Tray, Notifications and Portal checks. |
 | os | Static OS image recipe, unit and session checks. No boot, install, user manager changes or hardware tests. |
+
+### KeyHub prompt evidence
+
+The test types only `labdummy` and never submits. Zenity supplies the unrelated window used for switching. The compositor must report the native `neuzot-keyhub-prompt` child of the tested CLI under the pointer. Esc must close it, restore focus to the other client and return CLI status 2 without creating `$XDG_DATA_HOME/neuzot/keyhub-personal/vault`.
+
+Inspect `out/neuzot-gui-*/keyhub-ko.png` and `keyhub-en.png` in the stage directory. The runner checks for `금고` or `vault` in the corresponding window title and binds both decoded 1280×800 captures to the pixel hashes in both logs. Missing, blank, truncated or identical captures fail. Review the screenshots for the actual wording and layout. This stage does not test successful vault creation or unlocking.
 
 ## Execution and recovery
 

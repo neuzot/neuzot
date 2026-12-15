@@ -5,8 +5,9 @@ pub fn list() {
     println!("Graphical checks (each runs in a fresh sandbox):");
     println!("quick               Wayland and X11 clients, focus and capture");
     println!("drawer-stress       IPC latency, resource lifetime and idle lock");
+    println!("keyhub-gui          Native vault prompt, focus switching and Esc in KO/EN");
 }
 
 pub fn graphical(stage: &str) -> bool {
-    matches!(stage, "quick" | "drawer-stress")
+    matches!(stage, "quick" | "drawer-stress" | "keyhub-gui")
 }

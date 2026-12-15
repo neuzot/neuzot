@@ -79,6 +79,37 @@ fn encrypted_oo7_copy() {
     assert!(status.success());
 }
 
+fn manager(args: &[&str], input: &[u8], success: bool) -> Vec<u8> {
+    let mut child = Command::new("timeout")
+        .arg("12")
+        .arg(BIN)
+        .args(args)
+        .env_remove("CREDENTIALS_DIRECTORY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_ne!(out.status.code(), Some(124), "manager timed out");
+    assert_eq!(
+        out.status.success(),
+        success,
+        "command {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if !input.is_empty() {
+        for stream in [&out.stdout, &out.stderr] {
+            assert!(!stream.windows(input.len()).any(|w| w == input));
+        }
+    }
+    out.stdout
+}
+
+const PRIVATE_PASSWORD: &[u8] = b"isolated-personal-passphrase";
+const PERSONAL: &str = "data/neuzot/keyhub-personal/vault";
+
 fn private_migration() {
     let conn = Builder::session()
         .unwrap()
@@ -104,6 +135,143 @@ fn private_migration() {
         assert!(Instant::now() < deadline, "oo7 did not start");
         thread::sleep(Duration::from_millis(30));
     }
+    let private_bus = neuzot_shell_common::keyhub::credentials::PERSONAL_BUS;
+    assert!(!bus.name_has_owner(private_bus.try_into().unwrap()).unwrap());
+    assert!(!Path::new(PERSONAL).exists());
+    let status = manager(&["vault", "status"], b"", true);
+    assert!(String::from_utf8(status).unwrap().contains("unconfigured"));
+    assert!(!bus.name_has_owner(private_bus.try_into().unwrap()).unwrap());
+    assert!(!Path::new(PERSONAL).exists());
+    manager(&["vault", "create", "--stdin"], b"short", false);
+    manager(&["vault", "create", "--stdin"], PRIVATE_PASSWORD, true);
+    let private_pid = bus
+        .get_connection_unix_process_id(private_bus.try_into().unwrap())
+        .unwrap();
+    let personal = |args: &[&str], input: &[u8]| manager(args, input, true);
+    let check_personal = || {
+        let status = personal(&["api", "status"], b"");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&status).unwrap(),
+            serde_json::json!({"locked":false,"configured":["codex"]})
+        );
+        assert_eq!(
+            bus.get_connection_unix_process_id(private_bus.try_into().unwrap())
+                .unwrap(),
+            private_pid
+        );
+    };
+    personal(&["api", "set", "codex", "--stdin"], b"mock-codex-private");
+    let add = ["api", "personal", "add", "password", "--stdin"];
+    let input = "개인 메일\naccount-fixture\nexample.invalid\n  fixture password  ".as_bytes();
+    personal(&add, input);
+    manager(&add, input, false);
+    let edit = |target: &str, retention: &str, ok: bool| {
+        manager(
+            &[
+                "api",
+                "personal",
+                "edit",
+                target,
+                "--stdin",
+                "--keep-days",
+                retention,
+            ],
+            b"new-private-fixture-password",
+            ok,
+        );
+    };
+    edit("1:1", "7", true);
+    let changed = fs::read(PERSONAL).unwrap();
+    edit("1:1", "0", false);
+    edit("1:2", "366", false);
+    assert_eq!(fs::read(PERSONAL).unwrap(), changed);
+    manager(&["vault", "create", "--stdin"], PRIVATE_PASSWORD, false);
+    manager(
+        &["api", "personal", "add", "token", "--stdin"],
+        b"site\n\n\nline\nline",
+        false,
+    );
+    let before = fs::read(PERSONAL).unwrap();
+    for private in [
+        "개인 메일",
+        "account-fixture",
+        "example.invalid",
+        "fixture password",
+        "new-private-fixture-password",
+        "mock-codex-private",
+        "isolated-personal-passphrase",
+    ] {
+        assert!(
+            !before
+                .windows(private.len())
+                .any(|v| v == private.as_bytes())
+        );
+    }
+    assert!(!Path::new("data/neuzot/keyhub/vault").exists());
+    let backup = env::current_dir().unwrap().join("encrypted-copy");
+    let backup = backup.to_str().unwrap();
+    personal(&["vault", "backup", backup], b"");
+    manager(&["vault", "backup", backup], b"", false);
+    assert_eq!(fs::read(backup).unwrap(), before);
+    let recovered = env::current_dir().unwrap().join("new-device");
+    let restore = |path: &str, passphrase: &[u8]| {
+        let mut child = Command::new(BIN)
+            .args(["vault", "restore", path, "--stdin"])
+            .env("XDG_DATA_HOME", &recovered)
+            .env_remove("CREDENTIALS_DIRECTORY")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(passphrase).unwrap();
+        child.wait().unwrap().success()
+    };
+    let target = recovered.join("neuzot/keyhub-personal/vault");
+    assert!(!restore(backup, b"wrong-recovery-passphrase"));
+    assert!(!target.exists());
+    let damaged = env::current_dir().unwrap().join("damaged");
+    credential(&damaged, &before[..before.len() - 1]);
+    assert!(!restore(damaged.to_str().unwrap(), PRIVATE_PASSWORD));
+    assert!(!target.exists());
+    assert!(restore(backup, PRIVATE_PASSWORD));
+    assert_eq!(fs::read(&target).unwrap(), before);
+    assert!(!restore(backup, PRIVATE_PASSWORD));
+    assert_eq!(fs::read(&target).unwrap(), before);
+    eprintln!("PASS recovery on a new data root, rejected damage, wrong password and overwrite");
+    personal(&["vault", "lock"], b"");
+    manager(&["api", "set", "codex", "--stdin"], b"blocked", false);
+    manager(
+        &["vault", "unlock", "--stdin"],
+        b"incorrect-passphrase",
+        false,
+    );
+    assert!(
+        String::from_utf8(personal(&["vault", "status"], b""))
+            .unwrap()
+            .contains(r#""locked""#)
+    );
+    personal(&["vault", "unlock", "--stdin"], PRIVATE_PASSWORD);
+    check_personal();
+    let private = Proxy::new(
+        &conn,
+        private_bus,
+        "/org/neuzot/KeyHub",
+        "org.neuzot.KeyHub1",
+    )
+    .unwrap();
+    assert!(private.call_method("ListPersonal", &()).is_err());
+    assert!(private.call_method("LockVault", &()).is_err());
+    let impostor = Proxy::new(&conn, private_bus, ROOT, SERVICE).unwrap();
+    assert!(impostor.call_method("ReadAlias", &("default",)).is_err());
+    assert_eq!(
+        bus.get_connection_unix_process_id(BUS.try_into().unwrap())
+            .unwrap(),
+        daemon.0.id()
+    );
+    eprintln!(
+        "PASS personal vault with real oo7, private metadata, rejection, explicit lock and backup"
+    );
     let service = Proxy::new(&conn, BUS, ROOT, SERVICE).unwrap();
     let alias: OwnedObjectPath = service.call("ReadAlias", &("default",)).unwrap();
     let all: Vec<OwnedObjectPath> = service.get_property("Collections").unwrap();
@@ -135,7 +303,9 @@ fn private_migration() {
     let props = Props::from([
         (
             "org.freedesktop.Secret.Item.Label".into(),
-            Value::from("Flatpak fixture").try_into_owned().unwrap(),
+            Value::from("Secret Portal token for org.example.Migrated")
+                .try_into_owned()
+                .unwrap(),
         ),
         (
             "org.freedesktop.Secret.Item.Attributes".into(),
@@ -220,6 +390,7 @@ fn private_migration() {
         !bus.name_has_owner("org.neuzot.KeyHub".try_into().unwrap())
             .unwrap()
     );
+    check_personal();
     drop(daemon);
     let mut keyhub = Process(Command::new(BIN).arg("secrets").spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -275,13 +446,7 @@ fn private_migration() {
     let (items, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
         migrated.call("SearchItems", &(query,)).unwrap();
     assert!(locked.is_empty());
-    assert_eq!(items.len(), 1);
-    let attrs: std::collections::HashMap<String, String> =
-        Proxy::new(&conn, BUS, &items[0], "org.freedesktop.Secret.Item")
-            .unwrap()
-            .get_property("Attributes")
-            .unwrap();
-    assert_eq!(attrs, metadata);
+    assert!(items.is_empty(), "portal keys must not be searchable");
     conn.request_name("org.freedesktop.portal.Desktop").unwrap();
     let portal = Proxy::new(
         &conn,
@@ -312,6 +477,55 @@ fn private_migration() {
     eprintln!("PASS encrypted oo7 migration, retained owner, backup and independent lookup");
     conn.release_name("org.freedesktop.portal.Desktop").unwrap();
     check_frontend(&conn);
+    let (found, hidden): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = migrated
+        .call(
+            "SearchItems",
+            &(std::collections::HashMap::<String, String>::new(),),
+        )
+        .unwrap();
+    assert_eq!(
+        found.len(),
+        1,
+        "only the one application record is enumerable"
+    );
+    assert!(hidden.is_empty());
+    let _: (Vec<OwnedObjectPath>, OwnedObjectPath) = migrated.call("Lock", &(found,)).unwrap();
+    check_personal();
+    personal(
+        &["api", "set", "codex", "--stdin"],
+        b"private-key-after-switch",
+    );
+    let updated_private = fs::read(PERSONAL).unwrap();
+    assert_ne!(updated_private, before);
+    drop(keyhub);
+    let mut restored = Process(
+        Command::new(OO7)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while bus
+        .get_connection_unix_process_id(BUS.try_into().unwrap())
+        .ok()
+        != Some(restored.0.id())
+    {
+        assert!(restored.0.try_wait().unwrap().is_none() && Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(30));
+    }
+    check_personal();
+    assert_eq!(fs::read(PERSONAL).unwrap(), updated_private);
+    let read = Command::new("timeout")
+        .args(["8", "secret-tool", "lookup", "example", "portable"])
+        .output()
+        .unwrap();
+    assert!(read.status.success());
+    assert_eq!(read.stdout, b"synthetic-value-only");
+    assert_eq!(fs::read(source).unwrap(), saved);
+    eprintln!(
+        "PASS independent private vault over oo7 -> KeyHub -> oo7 with app edits and app lock"
+    );
 }
 
 fn check_frontend(conn: &zbus::blocking::Connection) {

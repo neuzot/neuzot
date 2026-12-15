@@ -71,8 +71,8 @@ enum Action {
     },
     #[command(hide = true)]
     Clients {
-        #[arg(long)]
-        drawer_stress: bool,
+        #[command(subcommand)]
+        check: Option<quick::Check>,
     },
 }
 
@@ -372,6 +372,9 @@ fn evidence(stage: &str, out: &Path, log: &str) -> bool {
     if !fs::read_to_string(dir.join("exit-code")).is_ok_and(|s| s.trim() == "0") {
         return false;
     }
+    if stage == "keyhub-gui" {
+        return quick::keyhub_gui::evidence(&dir, log);
+    }
     let marker = match stage {
         "quick" => "PASS quick Wayland",
         "drawer-stress" => "PASS drawer IPC stress",
@@ -450,8 +453,8 @@ fn main() -> Result<ExitCode> {
             sandbox::probe(namespaces)?;
             return Ok(ExitCode::SUCCESS);
         }
-        Action::Clients { drawer_stress } => {
-            quick::clients(*drawer_stress)?;
+        Action::Clients { check } => {
+            quick::clients(check.unwrap_or_default())?;
             return Ok(ExitCode::SUCCESS);
         }
         _ => {}

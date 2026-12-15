@@ -7,14 +7,40 @@
 ## 사용자 동작
 
 - **로그인**은 Kitty에서 제공자의 CLI 인증을 시작한다. Codex는 `codex login`을 실행한다. 설치 표시는 로그인 성공 여부와 별개다.
-- **키 추가**, **키 변경**, **삭제**는 키허브 키링을 활성화하고 잠금을 푼 경우에만 표시된다. 입력은 별도 가림 창에서 받는다. 삭제에는 확인이 필요하다. CLI를 제거한 뒤에도 등록한 키는 삭제할 수 있다.
+- **키 추가**, **키 변경**, **삭제**는 개인 금고를 열면 표시된다. 기존 키허브 시스템 키링에 AI 키를 보관하던 경우에는 개인 금고를 만들기 전까지 해당 키링을 사용한다. 입력은 별도 가림 창에서 받는다. 삭제에는 확인이 필요하다. CLI를 제거한 뒤에도 등록한 키는 삭제할 수 있다.
 - **새로고침**은 설치 상태와 키 등록 여부를 다시 읽는다. 키링이 잠기면 **잠금 해제**로 복구 암호를 입력한다. 잠긴 동안 등록 목록은 표시하지 않는다.
 - 활성화한 키링에서 등록한 키를 가져오지 못하면 실행을 중단한다. 키를 등록하지 않은 제공자는 기존 CLI 로그인과 기존 환경 설정을 계속 사용한다. 개인 설정 파일을 자동으로 읽어 이관하거나 삭제하지 않는다.
 - 채팅은 `$XDG_CONFIG_HOME/rice-shell/config.json`의 `ai.backend`, 심층 번역은 같은 디렉터리의 `keyhub.json`에 `translation`으로 저장한다. 첫 분리 전에는 같은 설정을 따른다. 채팅 기본값을 처음 변경할 때 이전 심층 번역 선택을 보존한다.
 
+## 개인 금고
+
+1. **시스템 → 키허브 → 개인 금고**에서 금고를 만들고 고유한 암호를 두 번 입력한다. 최소 12바이트다. 이 암호를 잃으면 백업도 열 수 없다. 기존 키허브 앱 키링에 AI 키가 있으면 잠금을 풀고 **기존 AI 키를 복사해 금고 만들기**를 선택한다. 원본은 보존한다.
+2. **비밀번호 추가** 또는 **토큰 추가**에서 이름, 계정, 사이트, 값을 입력한다. 같은 종류에서 이름·계정·사이트가 모두 같은 항목은 중복으로 만들 수 없다. 개인 항목은 표준 Secret Service와 앱 키링 검색에 노출되지 않는다.
+3. 사이트에서 변경이 성공한 다음 해당 항목의 **변경**을 눌러 새 비밀번호를 저장한다. 사이트의 비밀번호는 키허브가 바꾸거나 변경 성공을 자동 감지하지 않는다. 이전 값의 보관 기간은 매번 1~365일로 지정하며 기본은 7일이다. **0일은 해당 항목의 모든 이전 비밀번호를 즉시 지운다.** 토큰과 AI 키에는 이력이 없다.
+4. **보기**와 **이전 값 보기**는 금고 암호를 다시 확인한 뒤 가려진 값으로 연다. 로그인에 이전 값을 자동으로 쓰지 않는다. 드로어에는 값이 전달되지 않는다. 삭제 시 이력도 함께 삭제한다.
+5. 이전 값은 각각의 만료 시각부터 조회할 수 없다. 금고가 열려 있을 때는 다음 만료 시각에 정리하고, 잠겨 있을 때는 다음에 열 때 목록을 표시하기 전에 정리한다. 이미 만든 백업에는 이전 값이 남을 수 있다.
+
+개인 금고는 `$XDG_DATA_HOME/neuzot/keyhub-personal/vault`에 저장된다. 앱 키링 전환과 복구는 이 파일을 건드리지 않는다. 개인 금고를 구성한 이후에는 잠금·손상 시 다른 키링으로 우회하지 않는다. 화면 잠금 또는 절전 시 열린 금고를 잠근다. 잠금을 해제한 후 금고를 다시 열어야 한다.
+
+```sh
+neuzot-keyhub vault status
+neuzot-keyhub vault create
+neuzot-keyhub vault lock
+neuzot-keyhub vault unlock
+neuzot-keyhub vault backup /absolute/path/to/new-backup
+neuzot-keyhub vault restore /absolute/path/to/new-backup
+```
+
+백업은 새 파일로만 만들며, 복원은 개인 금고가 없는 프로필에서만 가능하다. 복원 시 원래 금고 암호로 검증한다. 기존 파일은 덮어쓰지 않는다. `--stdin`을 명시하면 보호된 입력 스트림을 사용할 수 있다. 비밀번호 수정 시에는 `api personal edit ID:REV --stdin --keep-days 7`처럼 보관 기간을 명시한다. 값은 인자로 넘기지 않는다.
+
+## 앱 키링과 브라우저
+
+- **앱 키링**은 키허브로 전환하여 잠금을 푼 경우 앱이 저장한 항목의 이름을 읽기 전용으로 보여 준다. 일반 앱의 로그인 항목은 개인 금고에서 편집할 수 없다. 앱의 잠금 해제 요청은 알림으로 안내한다.
+- **앱 키링 → 브라우저 설정**은 키링 전환 없이 사용할 수 있다. 설치된 브라우저의 **저장된 계정** 또는 **쿠키·사이트 데이터** 설정으로 이동한다. Firefox에서는 개인 정보 및 보안 화면에서 사이트 데이터를 관리한다. 사용하는 프로필을 확인하고 변경한다. 사이트 데이터를 지우면 로그아웃될 수 있다. 브라우저의 계정과 로그인 토큰을 키링으로 가져오지 않는다.
+
 ## 키 관리
 
-키허브를 전환한 세션에서는 아래 명령도 사용할 수 있다. `api status`는 등록한 제공자 ID와 잠금 상태만 반환한다.
+개인 금고 또는 기존 키허브 앱 키링을 구성하면 아래 명령을 사용할 수 있다. `api status`는 등록한 제공자 ID와 잠금 상태만 반환한다.
 
 ```sh
 neuzot-keyhub api status
@@ -37,6 +63,7 @@ neuzot-keyhub api unlock
 ## 프로세스와 신뢰 범위
 
 - `neuzot-keyhub serve`는 설정 전용 서비스다. 기본 소켓은 `$XDG_RUNTIME_DIR/neuzot-keyhub.sock`이고 60초간 요청이 없으면 종료한다. 이 소켓으로 키를 전송하지 않는다. 테스트에서는 `NEUZOT_KEYHUB_SOCKET`을 사용자 소유 디렉터리의 절대 경로로 지정할 수 있다.
+- `neuzot-keyhub personal-service`는 개인 금고를 열 때만 시작한다. `org.neuzot.KeyHub.Personal`에서 별도로 동작한다. `neuzot-keyhub-prompt`는 사용자 요청에 따라 여는 일반 Wayland 창이다. 부모 프로세스와 익명 소켓으로 한 번 통신한다.
 - `neuzot-keyhub secrets`는 별도 장기 실행 서비스다. [Secret Service](https://specifications.freedesktop.org/secret-service/latest/)의 서비스, 컬렉션, 항목, 세션, 프롬프트와 [Secret 포털](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.impl.portal.Secret.html)을 제공한다. 다른 서비스의 이름을 강제로 가져오거나 대기열에 등록하지 않는다.
 - `login`과 사용자가 만든 컬렉션은 영속 저장한다. `session`은 메모리에만 유지한다. 잠금은 저장소 전체에 적용한다. 잠긴 상태에서도 일반 키링 검색용 메타데이터는 보일 수 있으므로 라벨이나 속성에 비밀값을 넣지 않는다. 세션의 소유자는 요청한 D-Bus 연결이다. 호환을 위해 [표준 DH 전송 방식](https://specifications.freedesktop.org/secret-service/latest/ch07s03.html)과 `plain`을 지원한다. 일반 데스크톱 앱은 잠금 해제된 표준 키링에 접근할 수 있다.
 - 포털은 데스크톱 포털의 고유 버스 소유자만 호출할 수 있다. [oo7의 앱별 토큰 형식](https://github.com/linux-credentials/oo7/blob/0.7.3/portal/src/main.rs)을 유지한다. 앱 ID가 비어 있거나 같은 ID의 항목이 여럿이면 거부한다. 이관한 토큰은 64바이트 바이너리 형식을 검사한다.
@@ -46,4 +73,4 @@ neuzot-keyhub api unlock
 
 ## 격리 검증
 
-저장소 루트에서 `tools/lab run neuzot-keyhub neuzot-shell-common neuzot-drawer neuzot-mouse gui-sidebar services os --goal "Verify KeyHub"`를 사용한다. 테스트는 가짜 키, 임시 홈과 사설 버스를 쓴다. oo7 호환 검사는 설치된 `/usr/libexec/oo7-daemon`을 사용한다. 사용자 서비스 전환은 모의 관리자로 검사하고 생성한 유닛은 `systemd-analyze`로 오프라인 검증한다. 실제 사용자 세션, TPM, 유료 API에 대한 검증은 별도다.
+저장소 루트에서 `tools/lab run neuzot-keyhub neuzot-shell-common neuzot-drawer neuzot-mouse neuzot-comp keyhub-gui services os --goal "Verify KeyHub"`를 사용한다. 테스트는 가짜 키, 임시 홈과 사설 버스를 쓴다. oo7 호환 검사는 설치된 `/usr/libexec/oo7-daemon`을 사용한다. 사용자 서비스 전환은 모의 관리자로 검사하고 생성한 유닛은 `systemd-analyze`로 오프라인 검증한다. 실제 사용자 세션, TPM, 유료 API에 대한 검증은 별도다.

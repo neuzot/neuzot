@@ -293,7 +293,21 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             SetLanguage(choice) => choice.pick("한국어", "English"),
             KeyHub(action) => {
                 return Some(match action.index() {
-                    None if action == crate::state::keyhub::Action::Unlock => action.label(lang).into(),
+                    None if action != crate::state::keyhub::Action::Refresh => {
+                        use crate::state::keyhub::Action;
+                        match action {
+                            Action::Accounts(b) | Action::SiteData(b) => format!("{} {}", b.name(), action.label(lang)),
+                            Action::ViewPrevious(id, version) => {
+                                let entry = &d.hub.item(id)?.entry;
+                                format!("{} · {} · {} #{}", entry.name, entry.account, action.label(lang), version)
+                            }
+                            Action::ViewItem(id) | Action::EditItem(id) | Action::DeleteItem(id) => {
+                                let entry = &d.hub.item(id)?.entry;
+                                format!("{} · {} · {} {}", entry.name, entry.account, id, action.label(lang))
+                            }
+                            _ => action.label(lang).into(),
+                        }
+                    }
                     Some(i) if matches!(action, crate::state::keyhub::Action::RemoveKey(_)) => format!("{} {}", d.hub.snapshot.providers.get(i)?.name, lang.pick("API 키 삭제", "Delete API key")),
                     Some(i) => format!("{} {}", d.hub.snapshot.providers.get(i)?.name, action.label(lang)),
                     None => d.theme.ui_config.language.pick("느좃키허브 새로고침", "Refresh Neuzot KeyHub").into(),
@@ -355,6 +369,10 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
         }
         KeyHub(action) => {
             use crate::state::keyhub::Action as HubAction;
+            if let HubAction::Section(section) = action {
+                n.set_role(Role::RadioButton);
+                n.set_toggled((d.hub.section == section).into());
+            }
             if !d.hub.available(action) {
                 n.set_disabled();
             }

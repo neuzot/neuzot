@@ -270,6 +270,7 @@ pub struct NeuzotCompState {
 
     pub overview: bool,
     pub locked: bool,
+    pub lock_watchers: crate::ipc::LockWatchers,
     pub(crate) drawer_focus: Option<WlSurface>,
     pub(crate) pending_browser: Option<(u64, neuzot_proto::browser::BrowserCommand, Instant)>,
     pub lock_surface: Option<LockSurface>,
@@ -517,6 +518,7 @@ impl NeuzotCompState {
             popups: PopupManager::default(),
             overview: false,
             locked: false,
+            lock_watchers: Default::default(),
             drawer_focus: None,
             pending_browser: None,
             lock_surface: None,

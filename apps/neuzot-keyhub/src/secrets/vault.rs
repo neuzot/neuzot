@@ -16,6 +16,7 @@ use std::{
 use zeroize::Zeroizing;
 
 const MAGIC: &[u8] = b"Neuzot KeyHub\x00\x01";
+pub(super) const PERSONAL_MAGIC: &[u8] = b"Neuzot Personal Vault\x00\x01";
 const MAX_FILE: usize = 64 * 1024 * 1024;
 const MAX_SESSION: usize = 8 * 1024 * 1024;
 pub const CREDENTIAL: &str = "neuzot-keyhub.password";
@@ -165,6 +166,11 @@ pub struct Database {
     // Deliberately outside the collections exported by Secret Service.
     #[serde(default)]
     pub api_keys: BTreeMap<String, Vec<u8>>,
+    // Neither these tokens nor their app IDs are Secret Service items.
+    #[serde(default)]
+    pub portal_keys: BTreeMap<String, Vec<u8>>,
+    #[serde(default)]
+    pub portal_version: u8,
     #[serde(skip, default = "session_collection")]
     session: Collection,
 }
@@ -176,6 +182,8 @@ impl Default for Database {
             collections: BTreeMap::from([(LOGIN, Collection::new("Login".into()))]),
             aliases: BTreeMap::from([("default".into(), LOGIN)]),
             api_keys: BTreeMap::new(),
+            portal_keys: BTreeMap::new(),
+            portal_version: 1,
             session: session_collection(),
         }
     }
@@ -206,7 +214,7 @@ impl Database {
             .sum::<usize>();
         if bytes > MAX_SESSION
             || self.session.items.len() > 1024
-            || count > 16384
+            || count + self.portal_keys.len() > 16384
             || self.collections.len() > 256
             || self.aliases.len() > 256
         {
@@ -301,13 +309,62 @@ pub struct ItemInput {
     pub value: Bytes,
 }
 
-pub struct Vault {
+// The format and its authenticated header are selected by the Rust type.
+// A personal vault has no collections, aliases, portal tokens or session items.
+pub trait Records:
+    Clone + Serialize + serde::de::DeserializeOwned + Default + Send + Sync + 'static
+{
+    const HEADER: &'static [u8];
+    const PERSONAL: bool;
+    fn check(&self) -> io::Result<()>;
+    fn opened(&mut self, _key: &Key) -> io::Result<()> {
+        self.check()
+    }
+    fn keys(&self) -> &BTreeMap<String, Vec<u8>>;
+    fn keys_mut(&mut self) -> &mut BTreeMap<String, Vec<u8>>;
+}
+
+impl Records for Database {
+    const HEADER: &'static [u8] = MAGIC;
+    const PERSONAL: bool = false;
+    fn check(&self) -> io::Result<()> {
+        self.check_limits()?;
+        if self.collections.contains_key(&SESSION)
+            || self
+                .aliases
+                .values()
+                .any(|id| !self.collections.contains_key(id))
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+    fn opened(&mut self, key: &Key) -> io::Result<()> {
+        self.check()?;
+        match self.portal_version {
+            0 => super::portal::separate_legacy_tokens(self, key),
+            1 => Ok(()),
+            _ => Err(invalid()),
+        }
+    }
+    fn keys(&self) -> &BTreeMap<String, Vec<u8>> {
+        &self.api_keys
+    }
+    fn keys_mut(&mut self) -> &mut BTreeMap<String, Vec<u8>> {
+        &mut self.api_keys
+    }
+}
+
+pub type Vault = Encrypted<Database>;
+pub(super) type PersonalVault = Encrypted<super::private::PersonalData>;
+
+pub struct Encrypted<D: Records> {
     dir: PathBuf,
     _lock: File,
     digest: [u8; 32],
     salt: [u8; 16],
     key: Option<Key>,
-    data: Database,
+    data: D,
 }
 
 fn take_lock(dir: &Path, create: bool) -> io::Result<File> {
@@ -327,22 +384,22 @@ fn take_lock(dir: &Path, create: bool) -> io::Result<File> {
     Ok(lock)
 }
 
-fn read_vault(dir: &Path) -> io::Result<Vec<u8>> {
+fn read_vault(dir: &Path, magic: &[u8]) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     private_file(&dir.join("vault"), false)?
         .take(MAX_FILE as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_FILE || !bytes.starts_with(MAGIC) {
+    if bytes.len() > MAX_FILE || !bytes.starts_with(magic) {
         return Err(invalid());
     }
     Ok(bytes)
 }
 
-impl Vault {
+impl<D: Records> Encrypted<D> {
     pub fn create(
         dir: PathBuf,
         password: &[u8],
-        populate: impl FnOnce(&mut Database, &Key) -> io::Result<()>,
+        populate: impl FnOnce(&mut D, &Key) -> io::Result<()>,
     ) -> io::Result<Self> {
         let lock = take_lock(&dir, true)?;
         if dir.join("vault").try_exists()? {
@@ -350,9 +407,9 @@ impl Vault {
         }
         let salt = crypto::random()?;
         let key = crypto::derive(password, &salt)?;
-        let mut data = Database::default();
+        let mut data = D::default();
         populate(&mut data, &key)?;
-        data.check_limits()?;
+        data.check()?;
         let mut vault = Self {
             dir,
             _lock: lock,
@@ -366,24 +423,17 @@ impl Vault {
     }
 
     pub fn load(dir: PathBuf, password: &[u8]) -> io::Result<Self> {
+        let magic = D::HEADER;
         let lock = take_lock(&dir, false)?;
-        let bytes = read_vault(&dir)?;
-        let (salt, blob) = bytes[MAGIC.len()..]
+        let bytes = read_vault(&dir, magic)?;
+        let (salt, blob) = bytes[magic.len()..]
             .split_at_checked(16)
             .ok_or_else(invalid)?;
         let salt = salt.try_into().map_err(|_| invalid())?;
         let key = crypto::derive(password, &salt)?;
-        let plain = crypto::open(&key, MAGIC, blob)?;
-        let data: Database = serde_json::from_slice(&plain).map_err(|_| invalid())?;
-        data.check_limits()?;
-        if data.collections.contains_key(&SESSION)
-            || data
-                .aliases
-                .values()
-                .any(|id| !data.collections.contains_key(id))
-        {
-            return Err(invalid());
-        }
+        let plain = crypto::open(&key, magic, blob)?;
+        let mut data: D = serde_json::from_slice(&plain).map_err(|_| invalid())?;
+        data.opened(&key)?;
         Ok(Self {
             dir,
             _lock: lock,
@@ -394,7 +444,7 @@ impl Vault {
         })
     }
 
-    pub fn data(&self) -> &Database {
+    pub fn data(&self) -> &D {
         &self.data
     }
 
@@ -404,19 +454,80 @@ impl Vault {
 
     pub fn lock(&mut self) {
         self.key = None;
+        if D::PERSONAL {
+            self.data = D::default();
+        }
     }
 
     pub fn unlock(&mut self, password: &[u8]) -> io::Result<()> {
-        let bytes = read_vault(&self.dir)?;
+        let bytes = read_vault(&self.dir, D::HEADER)?;
         if sha256(&bytes) != self.digest {
             return Err(invalid());
         }
         let key = crypto::derive(password, &self.salt)?;
-        crypto::open(&key, MAGIC, &bytes[MAGIC.len() + 16..])?;
+        let plain = crypto::open(&key, D::HEADER, &bytes[D::HEADER.len() + 16..])?;
+        if D::PERSONAL {
+            let data: D = serde_json::from_slice(&plain).map_err(|_| invalid())?;
+            data.check()?;
+            self.data = data;
+        }
         self.key = Some(key);
         Ok(())
     }
 
+    pub fn api_key(&self, provider: &str) -> io::Result<Option<Bytes>> {
+        let key = self.key.as_ref().ok_or(io::ErrorKind::PermissionDenied)?;
+        let Some(sealed) = self.data.keys().get(provider) else {
+            return Ok(None);
+        };
+        crypto::open(key, format!("api-key:{provider}").as_bytes(), sealed).map(Some)
+    }
+
+    /// Publish the new view only once the complete sealed file has replaced the old one.
+    pub fn edit<T>(
+        &mut self,
+        persist: bool,
+        f: impl FnOnce(&mut D, &Key) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let key = self.key.as_ref().ok_or(io::ErrorKind::PermissionDenied)?;
+        let mut next = self.data.clone();
+        let value = f(&mut next, key)?;
+        next.check()?;
+        if persist {
+            self.digest = self.write(&next, false)?;
+        }
+        self.data = next;
+        Ok(value)
+    }
+
+    fn write(&self, data: &D, create: bool) -> io::Result<[u8; 32]> {
+        let key = self.key.as_ref().ok_or(io::ErrorKind::PermissionDenied)?;
+        let serialized = Zeroizing::new(serde_json::to_vec(data).map_err(|_| invalid())?);
+        if serialized.len() > MAX_FILE - 128 {
+            return Err(invalid());
+        }
+        let blob = crypto::seal(key, D::HEADER, &serialized)?;
+        let encrypted = [D::HEADER, &self.salt, &blob].concat();
+        let mut temp = tempfile::NamedTempFile::new_in(&self.dir)?;
+        temp.write_all(&encrypted)?;
+        temp.as_file().sync_all()?;
+        let path = self.dir.join("vault");
+        if create {
+            temp.persist_noclobber(path).map_err(|e| e.error)?;
+        } else {
+            if sha256(&read_vault(&self.dir, D::HEADER)?) != self.digest {
+                return Err(invalid());
+            }
+            temp.persist(path).map_err(|e| e.error)?;
+        }
+        // A failure here is an indeterminate commit. The digest guard then
+        // prevents a later stale write until the service is restarted.
+        File::open(&self.dir)?.sync_all()?;
+        Ok(sha256(&encrypted))
+    }
+}
+
+impl Vault {
     pub fn value(&self, collection: u64, id: u64) -> io::Result<Bytes> {
         let key = self.key.as_ref().ok_or(io::ErrorKind::PermissionDenied)?;
         let item = self
@@ -427,55 +538,72 @@ impl Vault {
         item.value(id, key)
     }
 
-    pub fn api_key(&self, provider: &str) -> io::Result<Option<Bytes>> {
-        let Some(sealed) = self.data.api_keys.get(provider) else {
-            return Ok(None);
+    pub fn portal_key(&self, app: &str) -> io::Result<Option<Bytes>> {
+        let key = self.key.as_ref().ok_or(io::ErrorKind::PermissionDenied)?;
+        self.data
+            .portal_keys
+            .get(app)
+            .map(|sealed| {
+                let bytes = crypto::open(key, format!("portal:{app}").as_bytes(), sealed)?;
+                if bytes.len() != 64 {
+                    return Err(invalid());
+                }
+                Ok(bytes)
+            })
+            .transpose()
+    }
+}
+
+impl PersonalVault {
+    pub(super) fn personal_value(
+        &self,
+        id: u64,
+        previous: Option<u64>,
+        now: u64,
+    ) -> io::Result<Bytes> {
+        let key = self.key.as_ref().ok_or(io::ErrorKind::PermissionDenied)?;
+        let item = self.data.items.get(&id).ok_or_else(invalid)?;
+        let sealed = match previous {
+            Some(version) => {
+                &item
+                    .previous
+                    .get(&version)
+                    .filter(|p| now < p.expires)
+                    .ok_or_else(invalid)?
+                    .sealed
+            }
+            None => &item.sealed,
         };
-        let key = self.key.as_ref().ok_or(io::ErrorKind::PermissionDenied)?;
-        crypto::open(key, format!("api-key:{provider}").as_bytes(), sealed).map(Some)
+        crypto::open(key, &id.to_be_bytes(), sealed)
     }
 
-    /// Publish the new view only once the complete sealed file has replaced the old one.
-    pub fn edit<T>(
-        &mut self,
-        persist: bool,
-        f: impl FnOnce(&mut Database, &Key) -> io::Result<T>,
-    ) -> io::Result<T> {
-        let key = self.key.as_ref().ok_or(io::ErrorKind::PermissionDenied)?;
-        let mut next = self.data.clone();
-        let value = f(&mut next, key)?;
-        next.check_limits()?;
-        if persist {
-            self.digest = self.write(&next, false)?;
+    pub(super) fn next_expiry(&self) -> Option<u64> {
+        self.data
+            .items
+            .values()
+            .flat_map(|i| i.previous.values().map(|v| v.expires))
+            .min()
+    }
+
+    pub(super) fn purge_expired(&mut self, now: u64) -> io::Result<()> {
+        if self.next_expiry().is_some_and(|t| t <= now) {
+            self.edit(true, |db, _| {
+                for item in db.items.values_mut() {
+                    item.previous.retain(|_, version| version.expires > now);
+                }
+                Ok(())
+            })?;
         }
-        self.data = next;
-        Ok(value)
+        Ok(())
     }
 
-    fn write(&self, data: &Database, create: bool) -> io::Result<[u8; 32]> {
+    pub(super) fn reauthenticate(&self, password: &[u8]) -> io::Result<()> {
         let key = self.key.as_ref().ok_or(io::ErrorKind::PermissionDenied)?;
-        let serialized = Zeroizing::new(serde_json::to_vec(data).map_err(|_| invalid())?);
-        if serialized.len() > MAX_FILE - 128 {
+        let check = crypto::derive(password, &self.salt)?;
+        if !openssl::memcmp::eq(&key[..], &check[..]) {
             return Err(invalid());
         }
-        let blob = crypto::seal(key, MAGIC, &serialized)?;
-        let encrypted = [MAGIC, &self.salt, &blob].concat();
-        let mut temp = tempfile::NamedTempFile::new_in(&self.dir)?;
-        temp.write_all(&encrypted)?;
-        temp.as_file().sync_all()?;
-        let path = self.dir.join("vault");
-        if create {
-            temp.persist_noclobber(path).map_err(|e| e.error)?;
-        } else {
-            if sha256(&read_vault(&self.dir)?) != self.digest {
-                return Err(invalid());
-            }
-            temp.persist(path).map_err(|e| e.error)?;
-        }
-        // A failure here is an indeterminate commit. The digest guard then
-        // prevents a later stale write until the service is restarted.
-        File::open(&self.dir)?.sync_all()?;
-        Ok(sha256(&encrypted))
+        Ok(())
     }
 }
 

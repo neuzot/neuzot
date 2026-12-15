@@ -343,7 +343,7 @@ impl AppState {
         self.domain.ai.dashboard_return = None;
         self.domain.control.visible = false;
         self.domain.control.return_to = None;
-        self.domain.hub.visible = false;
+        self.domain.hub.hide();
         self.runtime.accessibility = None;
         self.domain.drawer.compact = false;
         self.domain.drawer.sidebar_open = false;
@@ -522,7 +522,11 @@ impl AppState {
                 state::keyhub::Action::Refresh,
             )));
         }
-        self.domain.hub.visible = hub_visible;
+        if hub_visible {
+            self.domain.hub.visible = true;
+        } else if self.domain.hub.visible {
+            self.domain.hub.hide();
+        }
         if self.domain.drawer.active_tab == TabId::System {
             if self.domain.kbd.keymap.layers.is_empty() {
                 self.domain.kbd.keymap = load_kbd_keymap();
@@ -694,6 +698,10 @@ fn run_daemon() {
 
     let (volume_tx, volume_rx) = channel::channel();
     let (hub_tx, hub_rx) = channel::channel::<state::keyhub::Reply>();
+    let (vault_tx, vault_rx) = channel::channel();
+    std::thread::spawn(move || {
+        let _ = state::keyhub::watch_changes(|| vault_tx.send(()).is_ok());
+    });
     let (files_tx, files_rx) = channel::channel();
     let files_tx = services::files::spawn(files_tx);
     let (preview_tx, preview_rx) = channel::sync_channel(3);
@@ -937,6 +945,15 @@ fn run_daemon() {
             }
         })
         .expect("Failed to insert control_rx");
+
+    loop_handle
+        .insert_source(vault_rx, |event, _, state| {
+            if let channel::Event::Msg(()) = event {
+                state.domain.hub.invalidate();
+                state.domain.drawer.dirty = true;
+            }
+        })
+        .expect("Failed to insert vault_rx");
 
     loop_handle
         .insert_source(hub_rx, |event, _, state| {

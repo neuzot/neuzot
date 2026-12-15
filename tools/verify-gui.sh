@@ -2,13 +2,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset NEUZOT_TEST_CHILD
-if [[ ( ${1:-} == --quick || ${1:-} == --drawer-stress ) && ${NEUZOT_LAB:-} != 1 ]]; then
-    [[ $# == 1 ]] || { echo "Use tools/lab run for multiple stages" >&2; exit 2; }
-    exec tools/lab run "${1#--}"
-fi
-if [[ $# != 1 || ( $1 != --quick && $1 != --drawer-stress ) ]]; then
-    echo "usage: $0 [--quick|--drawer-stress]. See tools/lab suites" >&2
+if [[ $# != 1 || ( $1 != --quick && $1 != --drawer-stress && $1 != --keyhub-gui ) ]]; then
+    echo "usage: $0 [--quick|--drawer-stress|--keyhub-gui]. See tools/lab suites" >&2
     exit 2
+fi
+if [[ ${NEUZOT_LAB:-} != 1 ]]; then
+    exec tools/lab run "${1#--}"
 fi
 export PATH="$HOME/.cache/neuzot-test/xvfb/bin:$PATH"
 export NEUZOT_SMOKE_DIR="$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/neuzot-gui-XXXXXXXX")"
@@ -22,6 +21,10 @@ if [[ $1 == --drawer-stress ]]; then
     packages+=(-p neuzot-drawer -p neuzot-lock)
     args+=(--drawer-stress)
     screen=5120x2160x24
+elif [[ $1 == --keyhub-gui ]]; then
+    # Require both current targets even if the checkout's build cache has old binaries.
+    packages+=(-p neuzot-keyhub --bin neuzot-comp --bin neuzot-keyhub --bin neuzot-keyhub-prompt)
+    args+=(--keyhub-gui)
 fi
 cargo build --locked "${packages[@]}"
 runtime=$(mktemp -d)

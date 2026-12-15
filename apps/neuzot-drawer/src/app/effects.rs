@@ -291,8 +291,9 @@ impl AppState {
                 }
                 SideEffect::KeyHub(action, id) => {
                     let tx = self.runtime.hub_tx.clone();
+                    let section = self.domain.hub.section;
                     std::thread::spawn(move || {
-                        let _ = tx.send(crate::state::keyhub::execute(action, &id));
+                        let _ = tx.send(crate::state::keyhub::execute(action, &id, section));
                     });
                 }
                 SideEffect::LoadAgyModels => {

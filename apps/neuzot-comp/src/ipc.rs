@@ -240,12 +240,63 @@ impl IpcServer {
             }
         }
         self.pending.retain_mut(|peer| {
-            peer.advance(|line| match parse_ipc_command(line) {
-                Ok(cmd) => execute_ipc_command(cmd, state),
-                Err(err) => serde_json::json!({"ok":false,"error":err}).to_string(),
+            peer.advance(|line, stream| {
+                if line == "hold-unlocked" {
+                    state.lock_watchers.subscribe(stream, state.locked);
+                    return None;
+                }
+                Some(match parse_ipc_command(line) {
+                    Ok(cmd) => execute_ipc_command(cmd, state),
+                    Err(err) => serde_json::json!({"ok":false,"error":err}).to_string(),
+                })
             })
         });
     }
+}
+
+/// The socket itself represents one unlocked interval. Closing it revokes
+/// every outstanding holder. Unlocking never revives an old connection.
+#[derive(Default)]
+pub struct LockWatchers(Vec<UnixStream>);
+
+impl LockWatchers {
+    fn subscribe(&mut self, socket: &UnixStream, locked: bool) {
+        if locked { return; }
+        self.0.retain_mut(|s| {
+            s.read(&mut [0]).is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+        });
+        if self.0.len() >= 32 { return; }
+        let Ok(mut stream) = socket.try_clone() else { return };
+        if stream.write_all(b"ok\n").is_ok() {
+            self.0.push(stream);
+        }
+    }
+
+    pub fn revoke(&mut self) {
+        self.0.clear();
+    }
+}
+
+#[test]
+fn unlocked_connections_expire_permanently_at_lock() {
+    let mut watchers = LockWatchers::default();
+    let mut connect = |locked| {
+        let (client, server) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        watchers.subscribe(&server, locked);
+        client.set_nonblocking(true).unwrap();
+        client
+    };
+    let mut client = connect(false);
+    let mut bytes = [0; 3];
+    client.read_exact(&mut bytes).unwrap();
+    assert_eq!(&bytes, b"ok\n");
+    for _ in 0..64 {
+        connect(false).read_exact(&mut bytes).unwrap();
+    }
+    assert_eq!(connect(true).read(&mut bytes).unwrap(), 0);
+    watchers.revoke();
+    assert_eq!(client.read(&mut bytes).unwrap(), 0);
 }
 
 struct Pending {
@@ -266,7 +317,7 @@ impl Pending {
     }
 
     // At most one read and one write per peer per compositor tick.
-    fn advance(&mut self, execute: impl FnOnce(&str) -> String) -> bool {
+    fn advance(&mut self, execute: impl FnOnce(&str, &UnixStream) -> Option<String>) -> bool {
         if self.started.elapsed() > std::time::Duration::from_secs(5) {
             return false;
         }
@@ -287,7 +338,8 @@ impl Pending {
             let Ok(line) = std::str::from_utf8(&self.input) else {
                 return false;
             };
-            let mut bytes = execute(line).into_bytes();
+            let Some(reply) = execute(line, &self.stream) else { return false };
+            let mut bytes = reply.into_bytes();
             bytes.push(b'\n');
             self.output = Some((bytes, 0));
         }
@@ -310,12 +362,12 @@ fn fragmented_command_runs_once() {
     let (mut client, server) = UnixStream::pair().unwrap();
     let mut peer = Pending::new(server).unwrap();
     client.write_all(b"sta").unwrap();
-    assert!(peer.advance(|_| panic!()));
-    assert!(peer.advance(|_| panic!()));
+    assert!(peer.advance(|_, _| panic!()));
+    assert!(peer.advance(|_, _| panic!()));
     client.write_all(b"tus\n").unwrap();
-    assert!(!peer.advance(|s| {
+    assert!(!peer.advance(|s, _| {
         assert_eq!(s, "status");
-        "ok".into()
+        Some("ok".into())
     }));
     let mut buf = [0; 3];
     client.read_exact(&mut buf).unwrap();

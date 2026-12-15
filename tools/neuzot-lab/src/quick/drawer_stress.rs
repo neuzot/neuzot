@@ -1,5 +1,5 @@
 //! Executed only by /opt/lab inside the private PID namespace and Xvfb.
-use super::{Process, ipc, output, wait};
+use super::{Process, ipc, output, resize_host, wait};
 use anyhow::{Context, Result, ensure};
 use std::{
     env, fs,
@@ -280,22 +280,7 @@ fn delayed_audio(path: &Path) -> Result<()> {
 }
 
 fn exercise(socket: &str, path: &Path, width: u32, height: u32) -> Result<()> {
-    // Xvfb has no window manager. Select the single visible winit host explicitly.
-    let host = output(Command::new("xdotool").args(["search", "--onlyvisible", "--name", "."]))?;
-    ensure!(host.lines().count() == 1, "ambiguous host window: {host}");
-    output(Command::new("xdotool").args([
-        "windowfocus",
-        &host,
-        "windowsize",
-        &host,
-        &width.to_string(),
-        &height.to_string(),
-    ]))?;
-    wait("output resize", || {
-        let monitors = ipc(&["monitors"])?;
-        let screen = &monitors["monitors"][0];
-        Ok((screen["width"] == width && screen["height"] == height).then_some(()))
-    })?;
+    resize_host(width, height)?;
     let baseline = watchers()?;
     if width == 1280 {
         let mut victim = launch(socket, path)?;

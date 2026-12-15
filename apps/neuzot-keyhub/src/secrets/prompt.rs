@@ -1,6 +1,6 @@
 use super::*;
 use neuzot_shell_common::config::UiLanguage;
-use std::{process::Stdio, time::Duration};
+use std::time::Duration;
 
 pub(super) struct Pending {
     pub owner: String,
@@ -19,45 +19,51 @@ impl Drop for Pending {
 
 pub(super) struct Prompt(Shared, Path);
 
-pub(super) async fn ask_unlock() -> Option<Bytes> {
-    static DIALOG: Mutex<()> = Mutex::const_new(());
-    let _guard = DIALOG.try_lock().ok()?;
-    let title = UiLanguage::current().pick("키허브 키링 잠금 해제", "Unlock KeyHub keyring");
-    password(title).await
-}
-
-pub(super) async fn password(title: &str) -> Option<Bytes> {
-    let lang = UiLanguage::current();
-    let mut cmd = tokio::process::Command::new("/usr/bin/zenity");
-    cmd.args([
-        "--password",
-        "--title",
-        title,
-        "--ok-label",
-        lang.pick("확인", "OK"),
-        "--cancel-label",
-        lang.pick("취소", "Cancel"),
-    ])
-    .env_remove("CREDENTIALS_DIRECTORY")
-    .env("GTK_USE_PORTAL", "0")
-    .stdin(Stdio::null())
-    .stderr(Stdio::null())
-    .kill_on_drop(true);
-    let output = tokio::time::timeout(Duration::from_secs(120), cmd.output())
-        .await
-        .ok()?
-        .ok()?;
-    let mut data = Zeroizing::new(output.stdout);
-    if !output.status.success() {
-        return None;
+// A background app cannot open a focused password field. Concurrent clients
+// wait on the same user-driven unlock from the drawer and keep separate replies.
+pub(super) async fn wait_for_unlock(conn: &Connection, shared: &Shared, generation: u64) -> bool {
+    let (mut access, first) = {
+        let state = shared.lock().await;
+        if state.generation != generation {
+            return false;
+        }
+        if !state.vault.locked() {
+            return true;
+        }
+        let first = state.access.receiver_count() == 0;
+        (state.access.subscribe(), first)
+    };
+    if first {
+        let lang = UiLanguage::current();
+        let body = lang.pick(
+            "시스템 → 키허브 → 앱 키링에서 잠금을 해제하세요.",
+            "Unlock in System → KeyHub → App keyring.",
+        );
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            conn.call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "Notify",
+                &(
+                    "KeyHub",
+                    0u32,
+                    "",
+                    lang.pick("앱 키링이 잠겨 있습니다", "App keyring locked"),
+                    body,
+                    Vec::<String>::new(),
+                    Props::new(),
+                    -1i32,
+                ),
+            ),
+        )
+        .await;
     }
-    if data.last() == Some(&b'\n') {
-        data.pop();
-    }
-    if data.is_empty() || data.len() > 4096 || data.iter().any(|b| matches!(b, 0 | b'\r' | b'\n')) {
-        return None;
-    }
-    Some(data)
+    matches!(
+        tokio::time::timeout(Duration::from_secs(120), access.changed()).await,
+        Ok(Ok(()))
+    ) && *access.borrow()
 }
 
 impl Prompt {
@@ -119,6 +125,7 @@ impl Prompt {
         if request.owner != owner(&header)? {
             return Err(Error::AccessDenied);
         }
+        let generation = request.generation;
         if request.task.is_some() {
             return Err(Error::InvalidArgs);
         }
@@ -126,17 +133,13 @@ impl Prompt {
         let path = self.1.clone();
         let conn = conn.clone();
         request.task = Some(tokio::spawn(async move {
-            let input = ask_unlock().await;
+            let opened = wait_for_unlock(&conn, &shared, generation).await;
             let mut state = shared.lock().await;
             let Some(mut request) = state.prompts.remove(&path) else {
                 return;
             };
             request.task.take();
-            let ok = request.generation == state.generation
-                && input.is_some_and(|value| state.vault.unlock(&value).is_ok());
-            if ok {
-                service::locked_changed(&conn, state.vault.data()).await;
-            }
+            let ok = opened && request.generation == state.generation && state.unlocked().is_ok();
             let _ = Self::complete(&conn, &path, &request, ok).await;
         }));
         Ok(())

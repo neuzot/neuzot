@@ -638,6 +638,7 @@ impl SessionLockHandler for NeuzotCompState {
     fn lock(&mut self, confirmation: SessionLocker) {
         self.overview = false;
         self.locked = true;
+        self.lock_watchers.revoke();
         confirmation.lock();
         self.sync_keyboard_focus(SERIAL_COUNTER.next_serial());
     }

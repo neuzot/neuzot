@@ -24,24 +24,26 @@ impl Request {
     }
 }
 
-impl Portal {
-    async fn token(&self, conn: &Connection, app: &str) -> Result<Bytes> {
-        let mut state = self.0.lock().await;
-        state.unlocked()?;
-        let db = state.vault.data();
-        let attrs = Attributes::from([("app_id".into(), app.into())]);
-        // Preserve existing portal tokens during migration. Never guess between
-        // unrelated records or hand another type of credential to a sandbox.
-        let mut candidate = None;
-        for (&cid, col) in &db.collections {
-            for (&id, item) in &col.items {
-                if item.matches(&attrs) && candidate.replace((cid, id, item)).is_some() {
-                    return Err(Error::Failed);
-                }
-            }
-        }
-        if let Some((cid, id, item)) = candidate {
+// Only examine the original offline oo7 snapshot or the pre-separation
+// format, never reinterpret a record created by a live Secret Service client.
+pub(super) fn separate_legacy_tokens(db: &mut Database, key: &crypto::Key) -> io::Result<()> {
+    let mut candidates = HashMap::new();
+    let mut counts = HashMap::new();
+    for (&cid, col) in &db.collections {
+        for (&id, item) in &col.items {
+            let Some(app) = item.attrs.get("app_id") else {
+                continue;
+            };
+            *counts.entry(app.clone()).or_insert(0usize) += 1;
+            // Unknown binary candidates must not silently turn into new tokens.
             if item.mime != "application/octet-stream"
+                && !item.label.starts_with("Secret Portal token for ")
+            {
+                continue;
+            }
+            if !valid_app(app)
+                || item.label != format!("Secret Portal token for {app}")
+                || item.mime != "application/octet-stream"
                 || !item
                     .attrs
                     .keys()
@@ -50,60 +52,98 @@ impl Portal {
                     .attrs
                     .get("xdg:schema")
                     .is_some_and(|v| v != "org.freedesktop.Secret.Generic")
+                || item
+                    .attrs
+                    .get("xdg:content-type")
+                    .is_some_and(|v| v != &item.mime)
+                || db.portal_keys.contains_key(app)
+                || candidates.insert(app.clone(), (cid, id)).is_some()
             {
-                return Err(Error::Failed);
+                return Err(crypto::invalid());
             }
-            let value = state.vault.value(cid, id)?;
-            if value.len() != 64 {
-                return Err(Error::Failed);
-            }
-            return Ok(value);
         }
-        let cid = db.alias("default").unwrap_or(LOGIN);
-        let input = vault::ItemInput {
-            label: format!("Secret Portal token for {app}"),
-            attrs,
-            mime: "application/octet-stream".into(),
-            value: crypto::portal_key()?,
-        };
-        let (id, _) = state
-            .vault
-            .edit(true, |db, key| db.put(key, cid, input, false))?;
-        ItemObject::register(conn, &self.0, cid, id).await?;
-        collection::notify(
-            conn,
-            state.vault.data(),
-            cid,
-            id,
-            collection::Event::Created,
-        )
-        .await?;
-        Ok(state.vault.value(cid, id)?)
+    }
+    for (app, (cid, id)) in candidates {
+        if counts[&app] != 1 {
+            return Err(crypto::invalid());
+        }
+        let item = db
+            .change(cid)?
+            .items
+            .remove(&id)
+            .ok_or_else(crypto::invalid)?;
+        let value = item.value(id, key)?;
+        if value.len() != 64 {
+            return Err(crypto::invalid());
+        }
+        let context = format!("portal:{app}");
+        let sealed = crypto::seal(key, context.as_bytes(), &value)?;
+        if !openssl::memcmp::eq(&crypto::open(key, context.as_bytes(), &sealed)?, &value) {
+            return Err(crypto::invalid());
+        }
+        db.portal_keys.insert(app, sealed);
+    }
+    db.portal_version = 1;
+    Ok(())
+}
+
+fn valid_app(app: &str) -> bool {
+    !app.is_empty() && app.len() <= 255 && !app.chars().any(char::is_control)
+}
+
+impl Portal {
+    async fn token(&self, app: &str) -> Result<Bytes> {
+        let mut state = self.0.lock().await;
+        state.unlocked()?;
+        if let Some(token) = state.vault.portal_key(app)? {
+            return Ok(token);
+        }
+        // A legacy-looking but unrecognized record needs manual resolution.
+        // An app may not seed a portal key by forging searchable attributes.
+        if state.vault.data().collections.values().any(|c| {
+            c.items
+                .values()
+                .any(|i| i.attrs.get("app_id").is_some_and(|id| id == app))
+        }) {
+            return Err(Error::Failed);
+        }
+        let value = crypto::portal_key()?;
+        state.vault.edit(true, |db, key| {
+            let token = crypto::seal(key, format!("portal:{app}").as_bytes(), &value)?;
+            db.portal_keys.insert(app.into(), token);
+            Ok(())
+        })?;
+        Ok(value)
     }
 
     async fn deliver(&self, conn: &Connection, app: &str, fd: OwnedFd, cancelled: &Notify) -> u32 {
-        let locked_at = {
+        let (epoch, locked) = {
             let state = self.0.lock().await;
-            state.vault.locked().then_some(state.generation)
+            (state.generation, state.vault.locked())
         };
-        if let Some(generation) = locked_at {
-            let input = tokio::select! {
+        if locked {
+            let opened = tokio::select! {
                 _ = cancelled.notified() => return 1,
-                value = prompt::ask_unlock() => value,
+                value = prompt::wait_for_unlock(conn, &self.0, epoch) => value,
             };
-            let Some(password) = input else { return 1 };
-            let mut state = self.0.lock().await;
-            if state.generation != generation || state.vault.unlock(&password).is_err() {
+            if !opened {
+                return 1;
+            }
+        }
+        let mut access = {
+            let state = self.0.lock().await;
+            if state.generation != epoch || state.unlocked().is_err() {
                 return 2;
             }
-            service::locked_changed(conn, state.vault.data()).await;
-        }
-        let Ok(value) = self.token(conn, app).await else {
+            state.access.subscribe()
+        };
+        let Ok(value) = self.token(app).await else {
             return 2;
         };
         tokio::select! {
             biased;
             _ = cancelled.notified() => 1,
+            _ = access.changed() => 1,
             sent = tokio::time::timeout(Duration::from_secs(2), send_token(fd, &value)) => {
                 if matches!(sent, Ok(Ok(()))) { 0 } else { 2 }
             },
@@ -141,9 +181,7 @@ impl Portal {
         if !handle
             .as_str()
             .starts_with("/org/freedesktop/portal/desktop/request/")
-            || app_id.is_empty()
-            || app_id.len() > 255
-            || app_id.chars().any(char::is_control)
+            || !valid_app(app_id)
         {
             return Err(Error::InvalidArgs);
         }

@@ -103,14 +103,34 @@ fn serve_one(mut stream: UnixStream) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
+    let result = command();
+    if result
+        .as_ref()
+        .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
+    {
+        std::process::exit(2);
+    }
+    result
+}
+
+fn command() -> io::Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.is_empty() || args == ["--help"] || args == ["-h"] {
         println!(
             "Neuzot KeyHub
   serve                                   Start the settings socket
-  api status | unlock                     Inspect or unlock the active keyring
+  vault status | lock | unlock [--stdin]  Inspect, lock or open the personal vault
+  vault create [--import-api] [--stdin]   Create without switching the system keyring
+  vault backup PATH                       Copy the encrypted vault to a new absolute path
+  vault restore PATH [--stdin]            Verify and restore into an unconfigured profile
+  keyring lock | unlock [--stdin]         Manage only the active KeyHub system keyring
+  api status | unlock                     Inspect or unlock the selected AI key store
   api set ID [--stdin]                    Store a provider key (masked by default)
   api delete ID [--yes]                   Delete a provider key
+  api personal add password|token [--stdin]
+  api personal edit ID:REV [--stdin --keep-days DAYS]
+  api personal view ID:REV [PREVIOUS_REV]  Reauthenticate before viewing
+  api personal remove ID:REV               Confirm deletion in a native window
   transition status                       Inspect the transition journal
   transition prepare [--empty]            Prepare without switching services
   transition refresh --confirm            Archive the old snapshot and re-import

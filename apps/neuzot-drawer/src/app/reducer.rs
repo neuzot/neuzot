@@ -1203,10 +1203,21 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             }
         }
         ClickAction::KeyHub(action) => {
-            if let Some(id) = state.hub.start(action) {
-                use crate::state::keyhub::Action;
-                if matches!(action, Action::Login(_) | Action::AddKey(_) | Action::ReplaceKey(_)
-                    | Action::RemoveKey(_) | Action::Unlock) {
+            use crate::state::keyhub::Action;
+            if let Action::Section(section) = action {
+                if state.hub.available(action) {
+                    state.hub.section = section;
+                    state.hub.stores.details = crate::state::keyhub::Details::None;
+                    if matches!(section, crate::state::keyhub::Section::Personal | crate::state::keyhub::Section::Applications)
+                        && let Some(id) = state.hub.start(Action::Refresh) {
+                        effects.push(SideEffect::KeyHub(Action::Refresh, id));
+                    }
+                    state.hub.notice = None;
+                    state.kbd.term_scroll = 0.;
+                    effects.push(SideEffect::Redraw);
+                }
+            } else if let Some(id) = state.hub.start(action) {
+                if action.opens_window() {
                     effects.push(SideEffect::SetDrawerFocus(false));
                 }
                 effects.push(SideEffect::KeyHub(action, id));
@@ -2807,12 +2818,40 @@ mod tests {
     }
 
     #[test]
+    fn keyhub_personal_metadata_is_scoped_to_the_selected_tab() {
+        use crate::state::keyhub::{Action, Section};
+        use neuzot_shell_common::keyhub::credentials::Status;
+        let mut st = mock_domain();
+        st.hub.stores.personal = Status::Ready(vec![]);
+        let select = |section| AppCommand::Click(ClickAction::KeyHub(Action::Section(section)));
+        assert_eq!(reduce(&mut st, select(Section::Personal)),
+            vec![SideEffect::KeyHub(Action::Refresh, String::new()), SideEffect::Redraw]);
+        assert!(!st.hub.available(Action::AddPassword));
+        st.hub.pending = None;
+        st.hub.stores.details = crate::state::keyhub::Details::Personal(vec![
+            neuzot_shell_common::keyhub::credentials::PersonalSummary {
+                entry: neuzot_shell_common::keyhub::credentials::Entry {
+                    id: 31, revision: 1, kind: "token".into(), name: "Example".into(),
+                    account: String::new(), site: String::new(),
+                },
+                previous: vec![],
+            },
+        ]);
+        assert!(st.hub.available(Action::EditItem(31)));
+        assert!(!st.hub.available(Action::DeleteItem(32)));
+        reduce(&mut st, select(Section::Browsers));
+        assert!(st.hub.stores.personal_items().is_none());
+        assert!(!st.hub.available(Action::EditItem(31)));
+    }
+
+    #[test]
     fn keyhub_releases_keyboard_before_opening_a_secret_prompt() {
         use crate::state::keyhub::Action;
         use neuzot_shell_common::keyhub::{Provider, credentials::Status};
         let mut st = mock_domain();
+        st.hub.section = crate::state::keyhub::Section::Providers;
         st.hub.snapshot.providers.push(Provider { id: "codex".into(), ..Provider::default() });
-        st.hub.keyring = Status::Ready(vec![]);
+        st.hub.stores.personal = Status::Ready(vec![]);
         let command = AppCommand::Click(ClickAction::KeyHub(Action::AddKey(0)));
         let effects = reduce(&mut st, command);
         assert_eq!(effects, vec![SideEffect::SetDrawerFocus(false),
