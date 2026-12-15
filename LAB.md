@@ -2,23 +2,18 @@
 
 Run from the project root. Nothing starts at login. Kun and other clients can use the same commands.
 
-`tools/lab` launches the standalone Rust crate in `tools/neuzot-lab` through offline, locked Cargo. The lab has its own lockfile. The launcher builds into `~/.cache/neuzot-test/<checkout>/runner` so a different checkout cannot replace the runner between sandbox stages. The runner, sandbox probe, recovery tests and quick Wayland/X11 client check use Rust. The full `gui` stage and the individual `gui-*` stages share the same Python desktop scenarios. Historical run IDs remain readable. A source fingerprint change requires a fresh run.
+`tools/lab` launches the standalone Rust crate in `tools/neuzot-lab` through offline, locked Cargo. The lab has its own lockfile. The launcher builds into `~/.cache/neuzot-test/<checkout>/runner` so a different checkout cannot replace the runner between sandbox stages. The runner, sandbox probe, recovery tests and graphical checks (`quick`, `drawer-stress`) use Rust. Historical run IDs remain readable. A source fingerprint change requires a fresh run.
 
-## Choosing a GUI check
+## Choosing a check
 
-During development, run `tools/lab suites` to see the available stages and their dependencies. Pick one or more matching the behavior you changed. Include the affected crates for their check, Clippy and unit tests. Omit crate names for a GUI-only rerun. Each selected stage starts a private desktop and builds just the programs it needs. Cargo reuses the checkout's build cache. A first build can take much longer than the test itself.
+During development, run `tools/lab suites` to see the available stages. Include the affected crates for their check, Clippy and unit tests. Cargo reuses the checkout's build cache. A first build can take much longer than the test itself.
 
 ```sh
 tools/lab suites
-tools/lab run gui-dashboard --goal "Check Git counts and language switching"
-tools/lab run neuzot-drawer gui-locus gui-terminal --goal "Check focus and terminal input"
-tools/lab run neuzot-file-system neuzot-drawer gui-files --goal "Check local navigation, trash, quick actions and Store recovery"
 tools/lab run neuzot-lab --goal "Check the lab runner and evidence rules"
 ```
 
-A selected stage is partial. Its checkpoint records its own name, duration, log and result. Each stage must produce its own completion marker, expected screenshots at the correct resolution, and an exit code of zero. The desktop test checks the integrity of every PNG before returning. A missing dependency fails an explicitly selected stage. For example, `gui-dashboard` and `gui-search` need `agent-desktop` on the launcher's `PATH`. When it is installed through a shell version manager, use a login shell. `gui-ocr` needs the cached models and `gui-extractor` needs the installed extractor pair. No packages are downloaded.
-
-For final integration, stage the changes and run `neuzot-scm verify <crate> ...` once from the feature checkout. It appends the full `gui` stage. For verification outside SCM use `tools/lab run <crate> ... gui --goal "Acceptance"`. The full stage retains the shared desktop sequence and checks each suite's evidence. It reports optional cases that could not run as `SKIP`. Resolve missing dependencies for the feature under review before claiming coverage. Partial checks cannot authorize integration.
+For final integration, stage the changes and run `neuzot-scm verify <crate> ...` from the feature checkout.
 
 ## Other commands
 
@@ -28,7 +23,7 @@ tools/lab status
 tools/lab run                         # namespace, Unix socket and private bus probe
 tools/lab run neuzot-comp quick --goal "Reproduce X11 focus"
 tools/lab run drawer-stress --goal "Measure drawer state latency and resources across restart"
-tools/lab run neuzot-comp neuzot-drawer services os gui --goal "Acceptance"
+tools/lab run neuzot-comp neuzot-drawer services os --goal "Acceptance"
 tools/lab status RUN_ID
 tools/lab resume RUN_ID
 ```
@@ -38,12 +33,9 @@ Use the run directory basename as RUN_ID. Omitting it selects the most recently 
 | Stage | Evidence and scope |
 |---|---|
 | doctor (always first) | Compares host and child namespaces, checks device and environment separation, exercises Unix bind/connect/data and a private session bus. |
-| One or more crate names | Calls `tools/verify.sh` with GUI deferred. Invariants, locked check, Clippy and tests. Use `neuzot-lab` for the runner's separate manifest. See `out/{invariants,check,clippy,test}.log`. |
-| `gui-*` | Individual feature checks listed by `tools/lab suites`. Each has its own `out/neuzot-gui-*/` directory with PNGs, `run.log`, `xvfb.log` and `exit-code`. |
-| `gui-files` | Uses agent-desktop, gio, wl-copy and wl-paste inside Xvfb. Checks a private home, trash and Store daemon. The opener and shell are probes that record the path and working directory. |
+| One or more crate names | Calls `tools/verify.sh`. Invariants, locked check, Clippy and tests. Use `neuzot-lab` for the runner's separate manifest. See `out/{invariants,check,clippy,test}.log`. |
 | quick | Rust and Zenity, real nested compositor, native and X11 client mapping, focus, capture, close and exit. Partial GUI coverage only. |
 | drawer-stress | Optional private Xvfb check. Simulates delayed, lost and busy replies, rejects duplicate actions and recovers a stale socket after terminating a test child. At 1280×800 and 5120×2160, checks 20 focus switches, 100 sequential reads (median, p95, max), 8 clients × 10 concurrent reads, and 12 full close/open cycles. Checks IPC while a mock microphone command waits, then verifies the real idle daemon creates a lock surface on the private 5K display without submitting credentials. Tracks RSS, FDs, threads and the exact clipboard watcher lifetime. More than two additional FDs or threads after warmup or a surviving watcher fails the check. RSS is reported for comparison because renderer allocations vary. Requires xdotool and grim. |
-| gui | Full `tools/verify-gui.sh` including PTY, input, rendering and shell. Inspect `out/neuzot-gui-*/{run.log,xvfb.log,exit-code}` and relevant PNGs. Check PASS markers for optional OCR and AT-SPI cases. With cached models, the popup runs cold and warm OCR against a synthetic wallpaper via real grim on the private display. |
 | services | Locked build and existing private-bus Store, Clipboard registration, Tray, Notifications and Portal checks. |
 | os | Static OS image recipe, unit and session checks. No boot, install, user manager changes or hardware tests. |
 
@@ -54,7 +46,7 @@ Use the run directory basename as RUN_ID. Omitting it selects the most recently 
 - One run per checkout, up to six Cargo jobs and six test threads here. Use `--timeout SECONDS` per stage (default 1200). A normal check failure still allows independent stages including GUI. Isolation failures, interruptions and timeouts stop the run. No silent host fallback or retries. Read the first failure in the log before resuming.
 - Atomic `state.json` in `~/.local/state/neuzot-lab/<checkout>/<run>/` records the goal, HEAD, input fingerprint, ordered stages, attempts and timings. Resume probes isolation again, retains passed stages on unchanged inputs and retries incomplete work, at most three failed attempts per stage per run. After edits or changes to system dependencies start a new run. A fingerprint detects changed source at completion, it is not an immutable snapshot. Keep edits out of an active run.
 - Inspect the last successful marker, stderr, Rust backtrace and screenshots. For native crashes use `coredumpctl --since ... --until ... list /usr/bin/Xwayland` in the exact test interval, then inspect only the matching test PID. Do not export live-session dumps. Logs can contain test content. Retain useful runs and remove only finished run directories and idle lab targets under `~/.cache/neuzot-test/<checkout>/target` when appropriate. Keep the sibling xvfb package.
-- If namespace creation or socket access is denied, preserve the doctor log and request an authorized execution context. No policy changes or privileged helper. Missing dependencies need a provisioned local registry matching Cargo.lock, rustup toolchain with Clippy, Bubblewrap, Bash, jq and project native libraries. Quick needs Zenity, Xvfb, Xwayland, wayland-info and grim. The full GUI suite and the individual `gui-*` stages require Python 3, PyGObject and Pillow. Other GUI prerequisites are listed in `tools/verify-desktop.sh`. This host supplies Xvfb, xvfb-run and xdotool from `~/.cache/neuzot-test/xvfb` and x86_64 Mesa ICDs. Optional agent-desktop, cached OCR models and the installed neuzot-extractord / neuzot-extract pair add coverage. Optional executable and model mounts are read-only and limited to stages that use them. The extractor uses a private socket and test text.
+- If namespace creation or socket access is denied, preserve the doctor log and request an authorized execution context. No policy changes or privileged helper. Missing dependencies need a provisioned local registry matching Cargo.lock, rustup toolchain with Clippy, Bubblewrap, Bash, jq and project native libraries. Quick needs Zenity, Xvfb, Xwayland, wayland-info and grim. This host supplies Xvfb, xvfb-run and xdotool from `~/.cache/neuzot-test/xvfb` and x86_64 Mesa ICDs.
 
 ## Kun workflow
 

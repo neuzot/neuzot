@@ -3,11 +3,11 @@ use super::*;
 fn state() -> State {
     serde_json::from_str(
         r#"{
-        "goal":"check recovery","stages":["doctor","os","gui"],"source":"v1",
+        "goal":"check recovery","stages":["doctor","os","quick"],"source":"v1",
         "jobs":6,"head":"abc","status":"running","attempts":[
           {"stage":"doctor","log":"a","status":"pass","exit":0,"seconds":0.1,"bytes":1},
           {"stage":"os","log":"b","status":"pass"},
-          {"stage":"gui","log":"c","status":"running"}
+          {"stage":"quick","log":"c","status":"running"}
         ]}"#,
     )
     .unwrap()
@@ -21,7 +21,7 @@ fn checkpoint_recovers_after_interruption() -> Result<()> {
     assert!(saved.prepare_resume("v2").is_err());
     saved.prepare_resume("v1")?;
     assert_eq!(saved.latest("os"), Some("pass"));
-    assert_eq!(saved.latest("gui"), Some("interrupted"));
+    assert_eq!(saved.latest("quick"), Some("interrupted"));
     Ok(())
 }
 
@@ -43,18 +43,20 @@ fn retry_budget_counts_only_failed_attempts() {
         );
         assert_eq!(run.exhausted("doctor"), i == 3);
     }
-    assert!(!run.exhausted("gui"));
+    assert!(!run.exhausted("quick"));
 }
 
 #[test]
 fn rejects_bad_paths_and_stages() {
     assert!(validate("../other").is_err());
     assert!(validate("neuzot-comp;false").is_err());
+    assert!(validate("gui").is_err());
+    assert!(validate("gui-dashboard").is_err());
     assert!(checkpoint(Path::new("/tmp"), Some("../other".into())).is_err());
 }
 
 #[test]
-fn partial_gui_cannot_pass_full_gate() -> Result<()> {
+fn graphical_evidence_checks_quick_and_drawer_stress() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().join("neuzot-gui-1");
     fs::create_dir(&dir)?;
@@ -77,14 +79,7 @@ fn partial_gui_cannot_pass_full_gate() -> Result<()> {
     assert!(!evidence("drawer-stress", tmp.path(), stress));
     fs::copy(dir.join("drawer-5120.png"), dir.join("idle-lock.png"))?;
     assert!(evidence("drawer-stress", tmp.path(), stress));
-    assert!(!evidence("gui", tmp.path(), log));
-    let lifecycle = "PASS drawer, Locus and embedded control lifecycle";
-    assert!(!evidence("gui", tmp.path(), lifecycle));
-    let complete = format!("PASS XWayland\n{lifecycle}");
-    // Legacy lifecycle lines alone no longer prove the full desktop ran.
-    assert!(!evidence("gui", tmp.path(), &complete));
     fs::write(dir.join("exit-code"), "1")?;
-    assert!(!evidence("gui", tmp.path(), &complete));
     assert!(!evidence("quick", tmp.path(), log));
     Ok(())
 }
@@ -106,62 +101,4 @@ fn drawer_stress_is_an_independent_stage() -> Result<()> {
         }
     ));
     Ok(())
-}
-
-#[test]
-fn selected_suites_resume_independently() -> Result<()> {
-    let Action::Run { stages, .. } = Cli::try_parse_from([
-        "lab",
-        "run",
-        "neuzot-drawer",
-        "gui-dashboard",
-        "gui-terminal",
-    ])?
-    .action
-    else {
-        panic!()
-    };
-    for stage in &stages {
-        validate(stage)?;
-    }
-    for bad in [
-        "gui-",
-        "gui-unknown",
-        "gui-dashboard/..",
-        "gui;echo",
-        "gui-terminal-extra",
-    ] {
-        assert!(validate(bad).is_err());
-    }
-    let mut run = state();
-    run.stages = vec![
-        "doctor".into(),
-        "gui-dashboard".into(),
-        "gui-terminal".into(),
-    ];
-    run.attempts[1].stage = "gui-dashboard".into();
-    run.attempts[2].stage = "gui-terminal".into();
-    run.prepare_resume("v1")?;
-    assert_eq!(run.latest("gui-dashboard"), Some("pass"));
-    assert_eq!(run.latest("gui-terminal"), Some("interrupted"));
-    assert_eq!(run.latest("gui"), None);
-    assert!(!run.finished());
-    Ok(())
-}
-
-#[test]
-fn python_crash_reporter_does_not_hide_the_gui_failure() {
-    let log = "AssertionError: focus\nCan't open '/etc/abrt/plugins/python3.conf': No such file or directory";
-    assert_eq!(classify("gui-locus", log), "verification");
-    assert_eq!(
-        classify("gui-search", "Missing agent-desktop"),
-        "dependency"
-    );
-    assert_eq!(
-        classify(
-            "gui-terminal",
-            "FileNotFoundError: No such file or directory"
-        ),
-        "dependency"
-    );
 }

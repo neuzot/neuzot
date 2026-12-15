@@ -154,35 +154,6 @@ pub fn command(stage: &str, target: &Path, out: &Path, jobs: usize) -> Result<Co
             .arg(home.join(".cache/neuzot-test/xvfb"))
             .arg("/home/agent/.cache/neuzot-test/xvfb");
     }
-    if matches!(stage, "gui" | "gui-extractor") {
-        // The text extractor ships separately. Mount only the executables.
-        for name in ["neuzot-extractord", "neuzot-extract"] {
-            cmd.arg("--ro-bind-try")
-                .arg(home.join(".local/bin").join(name))
-                .arg(format!("/opt/bin/{name}"));
-        }
-    }
-    if matches!(stage, "gui" | "gui-dashboard" | "gui-search" | "gui-memo" | "gui-files" | "gui-ai")
-        && let Some(path) = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-            .map(|p| p.join("agent-desktop"))
-            .find(|p| p.is_file())
-    {
-        cmd.arg("--ro-bind")
-            .arg(path.canonicalize()?)
-            .arg("/opt/bin/agent-desktop");
-    }
-    if matches!(stage, "gui" | "gui-ocr" | "gui-extractor") {
-        for name in [
-            "ppocrv5_mobile_det.rten",
-            "ppocrv5_rec_korean.rten",
-            "ppocrv5_dict_korean.txt",
-        ] {
-            let rel = format!(".local/share/rice-shell/rusto-models/{name}");
-            cmd.arg("--ro-bind-try")
-                .arg(home.join(&rel))
-                .arg(format!("/home/agent/{rel}"));
-        }
-    }
     let jobs = jobs.to_string();
     for (key, value) in [
         ("HOME", "/home/agent"),
@@ -194,9 +165,7 @@ pub fn command(stage: &str, target: &Path, out: &Path, jobs: usize) -> Result<Co
         ("RUST_TEST_THREADS", &jobs),
         ("XDG_CACHE_HOME", "/out"),
         ("RUST_BACKTRACE", "1"),
-        ("NEUZOT_DEFER_GUI", "1"),
         ("NEUZOT_LAB", "1"),
-        ("PYTHONDONTWRITEBYTECODE", "1"),
     ] {
         cmd.args(["--setenv", key, value]);
     }
@@ -206,11 +175,7 @@ pub fn command(stage: &str, target: &Path, out: &Path, jobs: usize) -> Result<Co
         "os"=>cmd.args(["bash","os/scripts/verify-os.sh"]),
         "quick"=>cmd.args(["tools/verify-gui.sh","--quick"]),
         "drawer-stress"=>cmd.args(["tools/verify-gui.sh","--drawer-stress"]),
-        "gui"=>cmd.arg("tools/verify-gui.sh"),
-        name => match gui::find(name) {
-            Some(suite) => cmd.args(["tools/verify-gui.sh", name]).args(suite.bins),
-            None => cmd.args(["tools/verify.sh", name]),
-        },
+        name => cmd.args(["tools/verify.sh", name]),
     };
     Ok(cmd)
 }

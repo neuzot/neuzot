@@ -272,12 +272,7 @@ impl State {
             row.exit = Some(code);
             row.bytes = Some(data.len() as u64);
             self.save(dir)?;
-            let scope = if gui::find(stage).is_some() {
-                " (partial)"
-            } else {
-                ""
-            };
-            println!("{stage} {status} {seconds:.3} s{scope}");
+            println!("{stage} {status} {seconds:.3} s");
             if gui::graphical(stage) {
                 for line in text
                     .lines()
@@ -376,15 +371,6 @@ fn evidence(stage: &str, out: &Path, log: &str) -> bool {
     let dir = entry.path();
     if !fs::read_to_string(dir.join("exit-code")).is_ok_and(|s| s.trim() == "0") {
         return false;
-    }
-    if stage == "gui" || gui::find(stage).is_some() {
-        return match gui::check(stage, &dir) {
-            Ok(()) => true,
-            Err(error) => {
-                eprintln!("{}: {error:#}", dir.display());
-                false
-            }
-        };
     }
     let marker = match stage {
         "quick" => "PASS quick Wayland",
