@@ -38,357 +38,15 @@ pub fn render_prompt_ui(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 10.0);
 
-            draw_header(ui, &state.title, form_kind(&state.form), palette, lang);
-
-            if let Some(target) = form_target(&state.form)
-                && target.has_details()
-            {
-                draw_target_summary(ui, target, palette, lang);
-            }
-
-            let mut next_focus: Option<FocusField> = None;
-            let mut changed = false;
-
-            match &mut state.form {
-                PromptForm::Password {
-                    secret,
-                    show_secret,
-                } => {
-                    let resp = draw_secret_field(
-                        ui,
-                        FocusField::PrimaryInput,
-                        lang.pick("암호", "Passphrase"),
-                        lang.pick("키링 잠금 해제 암호", "Keyring unlock passphrase"),
-                        secret,
-                        palette,
-                        lang,
-                        &mut changed,
-                    );
-                    if resp.lost_focus() && state.enter_pressed_fresh {
-                        action_submit = true;
-                    }
-                    draw_secret_visibility_toggle(
-                        ui,
-                        show_secret,
-                        secret.as_str(),
-                        lang.pick("암호 미리보기", "Passphrase preview"),
-                        palette,
-                        lang,
-                    );
-                }
-                PromptForm::Create {
-                    first,
-                    confirm,
-                    show_secret,
-                } => {
-                    ui.label(
-                        RichText::new(match lang {
-                            UiLanguage::Ko => format!(
-                                "새 복구 암호를 두 번 입력하세요 ({MIN_CREATE_BYTES}~{MAX_SECRET_BYTES}바이트)."
-                            ),
-                            UiLanguage::En => format!(
-                                "Enter the new recovery passphrase twice ({MIN_CREATE_BYTES}–{MAX_SECRET_BYTES} bytes)."
-                            ),
-                        })
-                        .size(12.0)
-                        .color(palette.text_muted()),
-                    );
-                    let r1 = draw_secret_field(
-                        ui,
-                        FocusField::PrimaryInput,
-                        lang.pick("새 암호", "New passphrase"),
-                        lang.pick("새 복구 암호 입력", "New recovery passphrase"),
-                        first,
-                        palette,
-                        lang,
-                        &mut changed,
-                    );
-                    if r1.lost_focus() && state.enter_pressed_fresh {
-                        next_focus = Some(FocusField::SecondaryInput);
-                    }
-                    let r2 = draw_secret_field(
-                        ui,
-                        FocusField::SecondaryInput,
-                        lang.pick("암호 확인", "Confirm passphrase"),
-                        lang.pick("복구 암호 다시 입력", "Repeat recovery passphrase"),
-                        confirm,
-                        palette,
-                        lang,
-                        &mut changed,
-                    );
-                    if r2.lost_focus() && state.enter_pressed_fresh {
-                        action_submit = true;
-                    }
-                    draw_create_visibility_toggle(
-                        ui,
-                        show_secret,
-                        first.as_str(),
-                        confirm.as_str(),
-                        palette,
-                        lang,
-                    );
-                }
-                PromptForm::Api {
-                    secret,
-                    show_secret,
-                } => {
-                    ui.label(
-                        RichText::new(lang.pick(
-                            "공백 없는 인쇄 가능한 ASCII 문자만 허용합니다 (최대 4096바이트).",
-                            "Printable ASCII characters without spaces only (up to 4096 bytes).",
-                        ))
-                        .size(12.0)
-                        .color(palette.text_muted()),
-                    );
-                    let resp = draw_secret_field(
-                        ui,
-                        FocusField::PrimaryInput,
-                        lang.pick("API 키", "API key"),
-                        lang.pick("제공자 API 키 입력", "Provider API key"),
-                        secret,
-                        palette,
-                        lang,
-                        &mut changed,
-                    );
-                    if resp.lost_focus() && state.enter_pressed_fresh {
-                        action_submit = true;
-                    }
-                    draw_secret_visibility_toggle(
-                        ui,
-                        show_secret,
-                        secret.as_str(),
-                        lang.pick("API 키 미리보기", "API key preview"),
-                        palette,
-                        lang,
-                    );
-                }
-                PromptForm::Add {
-                    kind,
-                    name,
-                    account,
-                    site,
-                    secret,
-                    show_secret,
-                    ..
-                } => {
-                    let r_name = draw_metadata_field(
-                        ui,
-                        FocusField::Name,
-                        lang.pick("이름 *", "Name *"),
-                        lang.pick("목록 표시 이름 (비밀값 제외)", "Display name (no secrets)"),
-                        name,
-                        MAX_NAME_CHARS,
-                        palette,
-                        lang,
-                        &mut changed,
-                    );
-                    if r_name.lost_focus() && state.enter_pressed_fresh {
-                        next_focus = Some(FocusField::Account);
-                    }
-
-                    let r_account = draw_metadata_field(
-                        ui,
-                        FocusField::Account,
-                        lang.pick("계정 (선택)", "Account (optional)"),
-                        lang.pick("사용자명 또는 이메일", "Username or email"),
-                        account,
-                        MAX_ACCOUNT_CHARS,
-                        palette,
-                        lang,
-                        &mut changed,
-                    );
-                    if r_account.lost_focus() && state.enter_pressed_fresh {
-                        next_focus = Some(FocusField::Site);
-                    }
-
-                    let r_site = draw_metadata_field(
-                        ui,
-                        FocusField::Site,
-                        lang.pick("사이트 (선택)", "Site (optional)"),
-                        lang.pick("서비스 주소 또는 도메인", "Service address or domain"),
-                        site,
-                        MAX_SITE_CHARS,
-                        palette,
-                        lang,
-                        &mut changed,
-                    );
-                    if r_site.lost_focus() && state.enter_pressed_fresh {
-                        next_focus = Some(FocusField::Secret);
-                    }
-
-                    let secret_label = match kind {
-                        Some(ItemKind::Token) => lang.pick("토큰 값 *", "Token value *"),
-                        Some(ItemKind::Password) => lang.pick("비밀번호 *", "Password *"),
-                        None => lang.pick("비밀값 *", "Secret value *"),
-                    };
-                    let r_secret = draw_secret_field(
-                        ui,
-                        FocusField::Secret,
-                        secret_label,
-                        secret_label,
-                        secret,
-                        palette,
-                        lang,
-                        &mut changed,
-                    );
-                    if r_secret.lost_focus() && state.enter_pressed_fresh {
-                        action_submit = true;
-                    }
-                    draw_secret_visibility_toggle(
-                        ui,
-                        show_secret,
-                        secret.as_str(),
-                        lang.pick("비밀값 미리보기", "Secret preview"),
-                        palette,
-                        lang,
-                    );
-                }
-                PromptForm::Edit {
-                    secret,
-                    show_secret,
-                    ..
-                } => {
-                    let resp = draw_secret_field(
-                        ui,
-                        FocusField::PrimaryInput,
-                        lang.pick("새 값", "New value"),
-                        lang.pick("변경할 비밀값 입력", "New secret value"),
-                        secret,
-                        palette,
-                        lang,
-                        &mut changed,
-                    );
-                    if resp.lost_focus() && state.enter_pressed_fresh {
-                        action_submit = true;
-                    }
-                    draw_secret_visibility_toggle(
-                        ui,
-                        show_secret,
-                        secret.as_str(),
-                        lang.pick("새 값 미리보기", "New value preview"),
-                        palette,
-                        lang,
-                    );
-                }
-                PromptForm::EditPassword {
-                    secret,
-                    keep_days_input,
-                    show_secret,
-                    ..
-                } => {
-                    ui.label(
-                        RichText::new(lang.pick(
-                            "사이트에서 비밀번호 변경이 완료된 뒤 로컬 저장값을 갱신합니다.",
-                            "Update the locally saved password after changing it on the site.",
-                        ))
-                        .size(12.0)
-                        .color(palette.text_muted()),
-                    );
-                    let resp = draw_secret_field(
-                        ui,
-                        FocusField::PrimaryInput,
-                        lang.pick("새 비밀번호", "New password"),
-                        lang.pick("변경된 새 비밀번호 입력", "New password value"),
-                        secret,
-                        palette,
-                        lang,
-                        &mut changed,
-                    );
-                    if resp.lost_focus() && state.enter_pressed_fresh {
-                        action_submit = true;
-                    }
-
-                    let keep_resp = draw_keep_days_field(
-                        ui,
-                        keep_days_input,
-                        palette,
-                        lang,
-                        &mut changed,
-                    );
-                    if keep_resp.lost_focus() && state.enter_pressed_fresh {
-                        action_submit = true;
-                    }
-
-                    draw_secret_visibility_toggle(
-                        ui,
-                        show_secret,
-                        secret.as_str(),
-                        lang.pick("새 비밀번호 미리보기", "New password preview"),
-                        palette,
-                        lang,
-                    );
-                }
-                PromptForm::Confirm { .. } => {
-                    ui.label(
-                        RichText::new(lang.pick(
-                            "이 항목을 삭제하면 되돌릴 수 없습니다. 삭제하려면 아래 삭제 버튼을 직접 선택하세요.",
-                            "This deletion cannot be undone. Explicitly choose Delete below to confirm.",
-                        ))
-                        .size(13.0)
-                        .color(palette.text_primary()),
-                    );
-                }
-                PromptForm::Reveal {
-                    value, revealed, ..
-                } => {
-                    ui.label(
-                        RichText::new(lang.pick(
-                            "창이 포커스를 잃으면 값이 자동으로 다시 가려집니다. 클립보드로 복사하지 않습니다.",
-                            "The value hides automatically when focus leaves this window. No clipboard copy.",
-                        ))
-                        .size(12.0)
-                        .color(palette.text_muted()),
-                    );
-
-                    draw_painted_secret_box(
-                        ui,
-                        *revealed,
-                        value.as_str(),
-                        lang.pick("비밀값 표시 영역", "Secret display area"),
-                        palette,
-                        lang,
-                    );
-
-                    let toggle_label = if *revealed {
-                        lang.pick("숨기기", "Hide")
-                    } else {
-                        lang.pick("값 표시", "Show value")
-                    };
-                    let toggle_btn = ui
-                        .add(
-                            egui::Button::new(toggle_label)
-                                .min_size(Vec2::new(104.0, 30.0)),
-                        )
-                        .accessible_name(toggle_label);
-                    if !state.initial_focus_done
-                        || state.requested_focus == Some(FocusField::RevealToggle)
-                    {
-                        toggle_btn.request_focus();
-                        state.initial_focus_done = true;
-                        if state.requested_focus == Some(FocusField::RevealToggle) {
-                            state.requested_focus = None;
-                        }
-                    }
-                    if toggle_btn.clicked() {
-                        *revealed = !*revealed;
-                    }
-                }
-            }
-
-            if changed {
-                state.clear_error();
-            }
-
-            if let Some(err) = state.error {
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new(err.message(lang))
-                        .size(12.5)
-                        .color(palette.danger()),
-                );
-            }
-
-            ui.add_space(6.0);
+            // Reserve the action row first. Long account names, errors and
+            // small tiled windows must never push Save or Cancel out of view.
+            let body_height = (ui.available_height() - 64.0).max(1.0);
+            let (next_focus, submitted) = egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .max_height(body_height)
+                .show(ui, |ui| draw_fields(ui, state, palette, lang))
+                .inner;
+            action_submit = submitted;
             ui.separator();
 
             draw_footer_actions(
@@ -438,6 +96,356 @@ pub fn render_prompt_ui(
             )
         });
     });
+}
+
+fn draw_fields(
+    ui: &mut egui::Ui,
+    state: &mut PromptState,
+    palette: &PromptPalette,
+    lang: UiLanguage,
+) -> (Option<FocusField>, bool) {
+    let mut action_submit = false;
+    draw_header(ui, &state.title, form_kind(&state.form), palette, lang);
+
+    if let Some(target) = form_target(&state.form)
+        && target.has_details()
+    {
+        draw_target_summary(ui, target, palette, lang);
+    }
+
+    let mut next_focus: Option<FocusField> = None;
+    let mut changed = false;
+
+    match &mut state.form {
+        PromptForm::Password {
+            secret,
+            show_secret,
+        } => {
+            let resp = draw_secret_field(
+                ui,
+                FocusField::PrimaryInput,
+                lang.pick("암호", "Passphrase"),
+                lang.pick("키링 잠금 해제 암호", "Keyring unlock passphrase"),
+                secret,
+                palette,
+                lang,
+                &mut changed,
+            );
+            if resp.lost_focus() && state.enter_pressed_fresh {
+                action_submit = true;
+            }
+            draw_secret_visibility_toggle(
+                ui,
+                show_secret,
+                secret.as_str(),
+                lang.pick("암호 미리보기", "Passphrase preview"),
+                palette,
+                lang,
+            );
+        }
+        PromptForm::Create {
+            first,
+            confirm,
+            show_secret,
+        } => {
+            ui.label(
+                RichText::new(match lang {
+                    UiLanguage::Ko => format!(
+                        "새 복구 암호를 두 번 입력하세요 ({MIN_CREATE_BYTES}~{MAX_SECRET_BYTES}바이트)."
+                    ),
+                    UiLanguage::En => format!(
+                        "Enter the new recovery passphrase twice ({MIN_CREATE_BYTES}–{MAX_SECRET_BYTES} bytes)."
+                    ),
+                })
+                .size(12.0)
+                .color(palette.text_muted()),
+            );
+            let r1 = draw_secret_field(
+                ui,
+                FocusField::PrimaryInput,
+                lang.pick("새 암호", "New passphrase"),
+                lang.pick("새 복구 암호 입력", "New recovery passphrase"),
+                first,
+                palette,
+                lang,
+                &mut changed,
+            );
+            if r1.lost_focus() && state.enter_pressed_fresh {
+                next_focus = Some(FocusField::SecondaryInput);
+            }
+            let r2 = draw_secret_field(
+                ui,
+                FocusField::SecondaryInput,
+                lang.pick("암호 확인", "Confirm passphrase"),
+                lang.pick("복구 암호 다시 입력", "Repeat recovery passphrase"),
+                confirm,
+                palette,
+                lang,
+                &mut changed,
+            );
+            if r2.lost_focus() && state.enter_pressed_fresh {
+                action_submit = true;
+            }
+            draw_create_visibility_toggle(
+                ui,
+                show_secret,
+                first.as_str(),
+                confirm.as_str(),
+                palette,
+                lang,
+            );
+        }
+        PromptForm::Api {
+            secret,
+            show_secret,
+        } => {
+            ui.label(
+                RichText::new(lang.pick(
+                    "공백 없는 인쇄 가능한 ASCII 문자만 허용합니다 (최대 4096바이트).",
+                    "Printable ASCII characters without spaces only (up to 4096 bytes).",
+                ))
+                .size(12.0)
+                .color(palette.text_muted()),
+            );
+            let resp = draw_secret_field(
+                ui,
+                FocusField::PrimaryInput,
+                lang.pick("API 키", "API key"),
+                lang.pick("제공자 API 키 입력", "Provider API key"),
+                secret,
+                palette,
+                lang,
+                &mut changed,
+            );
+            if resp.lost_focus() && state.enter_pressed_fresh {
+                action_submit = true;
+            }
+            draw_secret_visibility_toggle(
+                ui,
+                show_secret,
+                secret.as_str(),
+                lang.pick("API 키 미리보기", "API key preview"),
+                palette,
+                lang,
+            );
+        }
+        PromptForm::Add {
+            kind,
+            name,
+            account,
+            site,
+            secret,
+            show_secret,
+            ..
+        } => {
+            let r_name = draw_metadata_field(
+                ui,
+                FocusField::Name,
+                lang.pick("이름 *", "Name *"),
+                lang.pick("목록 표시 이름 (비밀값 제외)", "Display name (no secrets)"),
+                name,
+                MAX_NAME_CHARS,
+                palette,
+                lang,
+                &mut changed,
+            );
+            if r_name.lost_focus() && state.enter_pressed_fresh {
+                next_focus = Some(FocusField::Account);
+            }
+
+            let r_account = draw_metadata_field(
+                ui,
+                FocusField::Account,
+                lang.pick("계정 (선택)", "Account (optional)"),
+                lang.pick("사용자명 또는 이메일", "Username or email"),
+                account,
+                MAX_ACCOUNT_CHARS,
+                palette,
+                lang,
+                &mut changed,
+            );
+            if r_account.lost_focus() && state.enter_pressed_fresh {
+                next_focus = Some(FocusField::Site);
+            }
+
+            let r_site = draw_metadata_field(
+                ui,
+                FocusField::Site,
+                lang.pick("사이트 (선택)", "Site (optional)"),
+                lang.pick("서비스 주소 또는 도메인", "Service address or domain"),
+                site,
+                MAX_SITE_CHARS,
+                palette,
+                lang,
+                &mut changed,
+            );
+            if r_site.lost_focus() && state.enter_pressed_fresh {
+                next_focus = Some(FocusField::Secret);
+            }
+
+            let secret_label = match kind {
+                Some(ItemKind::Token) => lang.pick("토큰 값 *", "Token value *"),
+                Some(ItemKind::Password) => lang.pick("비밀번호 *", "Password *"),
+                None => lang.pick("비밀값 *", "Secret value *"),
+            };
+            let r_secret = draw_secret_field(
+                ui,
+                FocusField::Secret,
+                secret_label,
+                secret_label,
+                secret,
+                palette,
+                lang,
+                &mut changed,
+            );
+            if r_secret.lost_focus() && state.enter_pressed_fresh {
+                action_submit = true;
+            }
+            draw_secret_visibility_toggle(
+                ui,
+                show_secret,
+                secret.as_str(),
+                lang.pick("비밀값 미리보기", "Secret preview"),
+                palette,
+                lang,
+            );
+        }
+        PromptForm::Edit {
+            secret,
+            show_secret,
+            ..
+        } => {
+            let resp = draw_secret_field(
+                ui,
+                FocusField::PrimaryInput,
+                lang.pick("새 값", "New value"),
+                lang.pick("변경할 비밀값 입력", "New secret value"),
+                secret,
+                palette,
+                lang,
+                &mut changed,
+            );
+            if resp.lost_focus() && state.enter_pressed_fresh {
+                action_submit = true;
+            }
+            draw_secret_visibility_toggle(
+                ui,
+                show_secret,
+                secret.as_str(),
+                lang.pick("새 값 미리보기", "New value preview"),
+                palette,
+                lang,
+            );
+        }
+        PromptForm::EditPassword {
+            secret,
+            keep_days_input,
+            show_secret,
+            ..
+        } => {
+            ui.label(
+                RichText::new(lang.pick(
+                    "사이트에서 비밀번호 변경이 완료된 뒤 로컬 저장값을 갱신합니다.",
+                    "Update the locally saved password after changing it on the site.",
+                ))
+                .size(12.0)
+                .color(palette.text_muted()),
+            );
+            let resp = draw_secret_field(
+                ui,
+                FocusField::PrimaryInput,
+                lang.pick("새 비밀번호", "New password"),
+                lang.pick("변경된 새 비밀번호 입력", "New password value"),
+                secret,
+                palette,
+                lang,
+                &mut changed,
+            );
+            if resp.lost_focus() && state.enter_pressed_fresh {
+                action_submit = true;
+            }
+
+            let keep_resp = draw_keep_days_field(ui, keep_days_input, palette, lang, &mut changed);
+            if keep_resp.lost_focus() && state.enter_pressed_fresh {
+                action_submit = true;
+            }
+
+            draw_secret_visibility_toggle(
+                ui,
+                show_secret,
+                secret.as_str(),
+                lang.pick("새 비밀번호 미리보기", "New password preview"),
+                palette,
+                lang,
+            );
+        }
+        PromptForm::Confirm { .. } => {
+            ui.label(
+                RichText::new(lang.pick(
+                    "이 항목을 삭제하면 되돌릴 수 없습니다. 삭제하려면 아래 삭제 버튼을 직접 선택하세요.",
+                    "This deletion cannot be undone. Explicitly choose Delete below to confirm.",
+                ))
+                .size(13.0)
+                .color(palette.text_primary()),
+            );
+        }
+        PromptForm::Reveal {
+            value, revealed, ..
+        } => {
+            ui.label(
+                RichText::new(lang.pick(
+                    "창이 포커스를 잃으면 값이 자동으로 다시 가려집니다. 클립보드로 복사하지 않습니다.",
+                    "The value hides automatically when focus leaves this window. No clipboard copy.",
+                ))
+                .size(12.0)
+                .color(palette.text_muted()),
+            );
+
+            draw_painted_secret_box(
+                ui,
+                *revealed,
+                value.as_str(),
+                lang.pick("비밀값 표시 영역", "Secret display area"),
+                palette,
+                lang,
+            );
+
+            let toggle_label = if *revealed {
+                lang.pick("숨기기", "Hide")
+            } else {
+                lang.pick("값 표시", "Show value")
+            };
+            let toggle_btn = ui
+                .add(egui::Button::new(toggle_label).min_size(Vec2::new(104.0, 30.0)))
+                .accessible_name(toggle_label);
+            if !state.initial_focus_done || state.requested_focus == Some(FocusField::RevealToggle)
+            {
+                toggle_btn.request_focus();
+                state.initial_focus_done = true;
+                if state.requested_focus == Some(FocusField::RevealToggle) {
+                    state.requested_focus = None;
+                }
+            }
+            if toggle_btn.clicked() {
+                *revealed = !*revealed;
+            }
+        }
+    }
+
+    if changed {
+        state.clear_error();
+    }
+
+    if let Some(err) = state.error {
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(err.message(lang))
+                .size(12.5)
+                .color(palette.danger()),
+        );
+    }
+
+    (next_focus, action_submit)
 }
 
 fn draw_header(
@@ -874,8 +882,8 @@ fn draw_keep_days_field(
     changed: &mut bool,
 ) -> egui::Response {
     let label_text = lang.pick(
-        "이전 비밀번호 보관 일수 (1~365일 · 0 = 이전 비밀번호 즉시 삭제)",
-        "Keep previous password (1–365 days · 0 = remove previous passwords immediately)",
+        "이전 비밀번호 보관 기간 (1~365일, 0일은 모두 삭제)",
+        "Keep old passwords for 1–365 days. Set 0 to delete all.",
     );
     let label = ui.label(
         RichText::new(label_text)
@@ -903,7 +911,7 @@ fn draw_keep_days_field(
                 Ok(0) => (
                     Some(
                         lang.pick(
-                            "저장된 이전 비밀번호 즉시 삭제",
+                            "이 항목의 이전 비밀번호를 모두 즉시 삭제합니다",
                             "Removes saved previous passwords immediately",
                         )
                         .to_owned(),

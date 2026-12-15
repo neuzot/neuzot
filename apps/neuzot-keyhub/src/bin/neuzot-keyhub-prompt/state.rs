@@ -312,12 +312,12 @@ impl PromptForm {
     pub fn initial_window_size(&self) -> [f32; 2] {
         match self {
             Self::Password { .. } | Self::Api { .. } => [460.0, 260.0],
-            Self::Create { .. } => [460.0, 320.0],
-            Self::Edit { .. } => [460.0, 310.0],
-            Self::EditPassword { .. } => [480.0, 390.0],
-            Self::Add { .. } => [480.0, 450.0],
-            Self::Confirm { .. } => [460.0, 260.0],
-            Self::Reveal { .. } => [460.0, 300.0],
+            Self::Create { .. } => [460.0, 364.0],
+            Self::Edit { .. } => [460.0, 384.0],
+            Self::EditPassword { .. } => [480.0, 484.0],
+            Self::Add { .. } => [480.0, 504.0],
+            Self::Confirm { .. } => [460.0, 320.0],
+            Self::Reveal { .. } => [460.0, 416.0],
         }
     }
 }

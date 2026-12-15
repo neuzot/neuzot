@@ -806,6 +806,44 @@ fn korean_ime_tab_shift_tab_and_long_paste_without_truncation() {
 }
 
 #[test]
+fn password_edit_actions_fit_at_default_and_minimum_sizes() {
+    let request = serde_json::json!({
+        "op": "edit", "title": "Edit password", "kind": "password",
+        "name": "mail".repeat(30), "account": "user".repeat(45), "site": "example.org/".repeat(40)
+    })
+    .to_string();
+    for lang in [UiLanguage::Ko, UiLanguage::En] {
+        let mut prompt = Harness::new(&request, lang, false);
+        for [w, h] in [prompt.state.form.initial_window_size(), [380.0, 220.0]] {
+            let raw = RawInput {
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(w, h),
+                )),
+                ..Default::default()
+            };
+            let out = prompt.step_with_raw(raw);
+            let tree = out.platform_output.accesskit_update.unwrap();
+            for label in [lang.pick("저장", "Save"), lang.pick("취소", "Cancel")] {
+                let (_, button) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+                    })
+                    .unwrap();
+                let bounds = button.bounds().unwrap();
+                assert!(
+                    bounds.y0 >= 0. && bounds.y1 <= f64::from(h) && bounds.x1 <= f64::from(w),
+                    "{label}: {bounds:?} in {w}x{h}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn edit_password_retention_flow_and_token_exclusion() {
     // 1. edit + kind=password defaults to keep_days=7, supports Tab -> KeepDays,
     // custom values (30 and 0), and rejects invalid bounds without truncation.
