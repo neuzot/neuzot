@@ -85,7 +85,7 @@ fn clean_exec_legacy(raw: &str) -> String {
         .join(" ")
 }
 
-pub fn launch_app_with_fallback(exec_argv: Option<&[String]>, fallback_cmd: Option<&str>) {
+pub fn launch_app_with_fallback(exec_argv: Option<&[String]>, fallback_cmd: Option<&str>) -> bool {
     if let Some(argv) = exec_argv
         && !argv.is_empty()
     {
@@ -94,20 +94,20 @@ pub fn launch_app_with_fallback(exec_argv: Option<&[String]>, fallback_cmd: Opti
             cmd.args(&argv[1..]);
         }
         match launch_detached(&mut cmd) {
-            Ok(_) => return,
+            Ok(_) => return true,
             Err(e) => {
                 eprintln!("[apps] argv launch failed ({:?}): {e}", argv.first());
                 // Never reinterpret a parsed filename as shell code after a launch error.
-                return;
+                return false;
             }
         }
     }
 
     let Some(raw) = fallback_cmd.map(str::trim).filter(|s| !s.is_empty()) else {
-        return;
+        return false;
     };
-    let _ = launch_detached(Command::new("bash")
-        .args(["-c", &format!("nohup {raw} >/dev/null 2>&1 &")]));
+    launch_detached(Command::new("bash")
+        .args(["-c", &format!("nohup {raw} >/dev/null 2>&1 &")])).is_ok()
 }
 
 #[cfg(test)]

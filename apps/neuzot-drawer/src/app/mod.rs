@@ -146,6 +146,7 @@ pub enum SideEffect {
     MangoSwitchTag(usize),
     MoveWindow(u64, usize),
     FocusMapWindow(u64),
+    OpenNotification(crate::state::control_state::NotificationKey),
     MangoCycleLayout,
     RefreshKbdAndKeybinds,
     EnsureTermPty,

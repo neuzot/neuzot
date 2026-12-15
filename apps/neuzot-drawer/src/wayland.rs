@@ -1744,26 +1744,27 @@ impl PointerHandler for AppState {
                     }
                 }
                 PointerEventKind::Press { button: 272, time, .. } => {
+                    let (px, py) = (event.position.0 as f32, event.position.1 as f32);
+                    let has_hitbox = self.domain.drawer.hitboxes.iter().rev()
+                        .find(|hb| hb.contains(px, py))
+                        .map(|hb| hb.action);
+                    // Quick actions need no keyboard grant from the active client.
                     if self.domain.drawer.surface_mode == SurfaceMode::Drawer
                         && !self.domain.drawer.drawer_focused
                         && !self.domain.drawer.compact
+                        && !matches!(has_hitbox, Some(
+                            ClickAction::SidebarPage(_) | ClickAction::Calendar(_)
+                            | ClickAction::ToggleLightDark | ClickAction::SidebarNotification(_)
+                            | ClickAction::ControlNotification(_)
+                        ))
                     {
                         self.set_drawer_focus(true);
                     }
-                    let (px, py) = (event.position.0 as f32, event.position.1 as f32);
                     let s = self.domain.drawer.scale.max(1) as f32;
                     if self.domain.press_scrollbar(px, py) {
                         self.update_cursor_shape(Shape::Pointer, false);
                         continue;
                     }
-                    let has_hitbox = self
-                        .domain
-                        .drawer
-                        .hitboxes
-                        .iter()
-                        .rev()
-                        .find(|hb| hb.contains(px, py))
-                        .map(|hb| hb.action);
                     if self.domain.drawer.menu_open {
                         match has_hitbox {
                             Some(ClickAction::ModalCard) => {}

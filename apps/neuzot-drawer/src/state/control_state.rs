@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::services::control_backend::{AudioNode, ControlSnapshot};
+use crate::services::control_backend::{AudioNode, ControlSnapshot, NotificationItem};
 
 use super::{TabId, kbd_state::SystemSubTab};
 
@@ -62,9 +62,27 @@ impl ControlSection {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SidebarPage {
+    #[default]
+    Alerts,
+    Calendar,
+}
+
+/// Notification IDs can be reused across replacements and daemon restarts.
+/// Only dispatch clicks against the exact list that produced their hitboxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotificationKey {
+    pub index: usize,
+    revision: u64,
+}
+
 pub struct ControlState {
+    notification_revision: u64,
     pub return_to: Option<ReturnTo>,
     pub visible: bool,
+    pub sidebar_page: SidebarPage,
+    pub calendar: super::calendar::Calendar,
     pub sidebar_time: String,
     pub sidebar_date: String,
     pub sidebar_pending: bool,
@@ -85,8 +103,11 @@ impl Default for ControlState {
 impl ControlState {
     pub fn new() -> Self {
         Self {
+            notification_revision: 0,
             return_to: None,
             visible: false,
+            sidebar_page: SidebarPage::default(),
+            calendar: Default::default(),
             sidebar_time: String::new(),
             sidebar_date: String::new(),
             sidebar_pending: false,
@@ -97,6 +118,37 @@ impl ControlState {
             loading: false,
             status_flash: None,
         }
+    }
+
+    pub fn notification_key(&self, index: usize) -> NotificationKey {
+        NotificationKey { index, revision: self.notification_revision }
+    }
+
+    pub fn notification(&self, key: NotificationKey) -> Option<&NotificationItem> {
+        if key.revision != self.notification_revision { return None; }
+        self.snapshot.notifications.get(key.index)
+    }
+
+    pub fn update_notifications(&mut self, notes: Vec<NotificationItem>) {
+        self.track_notifications(&notes);
+        self.snapshot.notifications = notes;
+    }
+
+    pub fn update_snapshot(&mut self, snapshot: ControlSnapshot) {
+        self.track_notifications(&snapshot.notifications);
+        self.snapshot = snapshot;
+        self.loading = false;
+        self.clamp_selection();
+    }
+
+    fn track_notifications(&mut self, notes: &[NotificationItem]) {
+        if self.snapshot.notifications == notes { return; }
+        if self.visible && self.section == ControlSection::Notifications {
+            self.selected = self.snapshot.notifications.get(self.selected)
+                .and_then(|current| notes.iter().position(|item| item == current))
+                .unwrap_or(0);
+        }
+        self.notification_revision = self.notification_revision.wrapping_add(1);
     }
 
     pub fn set_section(&mut self, section: ControlSection) {
@@ -163,7 +215,7 @@ impl ControlState {
                 .first()
                 .map(|d| d.modes.len().min(8))
                 .unwrap_or(0),
-            ControlSection::Notifications => self.snapshot.notifications.len().min(12),
+            ControlSection::Notifications => self.snapshot.notifications.len(),
         }
     }
 

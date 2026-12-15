@@ -503,6 +503,7 @@ mod tests {
             drawer: DrawerWindowState::new(20.0, 440, 0),
             theme: ThemeState {
                 theme: Theme::from_mode(ThemeMode::Dark),
+                last_dark_mode: ThemeMode::Dark,
                 accent_override: None,
                 system_color_scheme_dark: true,
                 ui_config: UiConfig::default(),

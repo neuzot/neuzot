@@ -127,6 +127,8 @@ pub(crate) fn draw(
     if let Some(message) = control.active_flash() {
         p.line(message, false);
     }
+    let button_h = m.button + m.tight;
+    let notification_h = (m.label + m.caption) * 1.5 + m.tight * 3.;
     let empty = match control.section {
         Audio => {
             if let Some(node) = control
@@ -179,8 +181,16 @@ pub(crate) fn draw(
             lang.pick("표시 모드 없음", "No display modes")
         }
         Notifications => {
-            if let Some(media) = &snap.media {
-                p.line(&format!("{} · {}", media.title, media.artist), true);
+            // On short outputs keep the alert actions and one complete row
+            // reachable before spending space on playback details.
+            let minimum = if snap.notifications.is_empty() { m.caption * 1.5 } else { notification_h };
+            let media_room = p.bottom - p.y - button_h - minimum;
+            if let Some(media) = &snap.media
+                && media_room >= button_h
+            {
+                if media_room >= button_h + m.label * 1.5 + m.tight {
+                    p.line(&format!("{} · {}", media.title, media.artist), true);
+                }
                 let play = if media.status.eq_ignore_ascii_case("playing") {
                     lang.pick("일시 정지", "Pause")
                 } else {
@@ -208,11 +218,8 @@ pub(crate) fn draw(
         }
     };
     let count = control.item_count();
-    let row_h = if control.section == Notifications {
-        (m.label + m.caption) * 1.5 + m.tight * 3.
-    } else {
-        m.button + m.tight
-    };
+    let full_notification = control.section == Notifications && p.y + notification_h <= p.bottom;
+    let row_h = if full_notification { notification_h } else { button_h };
     let capacity = ((p.bottom - p.y - m.button - m.gap) / row_h)
         .floor()
         .max(1.) as usize;
@@ -245,9 +252,27 @@ pub(crate) fn draw(
             }
             Notifications => {
                 let note = &snap.notifications[i];
-                p.line(&format!("{} · {}", note.app_name, note.summary), true);
+                let action = Action::ControlNotification(control.notification_key(i));
+                let title = match (note.sender(), note.summary.trim()) {
+                    ("", title) => title.to_owned(),
+                    (name, "") => name.to_owned(),
+                    (name, title) => format!("{name} · {title}"),
+                };
+                if !full_notification {
+                    p.buttons(&[(&title, action, selected == i)]);
+                    continue;
+                }
+                let rect = [p.x, p.y, p.w, row_h - m.tight];
+                p.frame.menu_highlight(rect, action, i == selected, false, 1.);
+                p.frame.hitbox_px(p.x, p.y, p.w, rect[3], action);
+                p.x += m.gap;
+                p.w -= 2. * m.gap;
+                p.y += m.tight * 0.5;
+                p.line(&title, true);
                 p.line(&note.body, false);
-                p.y += m.tight;
+                p.y += m.tight * 0.5;
+                p.x -= m.gap;
+                p.w += 2. * m.gap;
                 continue;
             }
         };

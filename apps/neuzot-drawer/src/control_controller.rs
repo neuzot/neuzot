@@ -29,7 +29,10 @@ impl AppState {
             crate::config::UiLanguage::En => ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
         }[time.tm_wday as usize];
         let date = format!("{:02}.{:02} {day}", time.tm_mon + 1, time.tm_mday);
-        if self.domain.control.sidebar_time != clock || self.domain.control.sidebar_date != date {
+        let changed = self.domain.control.calendar.set_today(
+            time.tm_year + 1900, time.tm_mon + 1, time.tm_mday,
+        );
+        if changed || self.domain.control.sidebar_time != clock || self.domain.control.sidebar_date != date {
             self.domain.control.sidebar_date = date;
             self.domain.control.sidebar_time = clock;
             self.domain.drawer.dirty = true;
@@ -47,16 +50,14 @@ impl AppState {
                 let snap = &mut self.domain.control.snapshot;
                 if (self.domain.drawer.sidebar_open || self.domain.ai.dashboard_return.is_some()) && self.domain.drawer.surface_mode == SurfaceMode::Drawer
                     && (notes != snap.notifications || media != snap.media || self.domain.control.status != *status) {
-                    snap.notifications = notes;
                     snap.media = media;
+                    self.domain.control.update_notifications(notes);
                     self.domain.control.status = *status;
                     self.domain.drawer.dirty = true;
                 }
             }
             ControlEvent::Snapshot(snap) => {
-                self.domain.control.snapshot = *snap;
-                self.domain.control.loading = false;
-                self.domain.control.clamp_selection();
+                self.domain.control.update_snapshot(*snap);
                 if self.domain.control_active() || self.domain.drawer.sidebar_open {
                     self.domain.drawer.dirty = true;
                 }
@@ -190,10 +191,11 @@ impl AppState {
             }
             ControlSection::Network => {}
             ControlSection::Notifications => {
-                let dnd = self.domain.control.snapshot.dnd_enabled;
-                self.runtime
-                    .control_client
-                    .send(ControlRequest::ToggleDnd(!dnd));
+                let key = self.domain.control.notification_key(self.domain.control.selected);
+                let action = ClickAction::ControlNotification(key);
+                if self.domain.drawer.hitboxes.iter().any(|hit| hit.action == action) {
+                    self.dispatch(crate::app::AppCommand::Click(action));
+                }
             }
         }
     }

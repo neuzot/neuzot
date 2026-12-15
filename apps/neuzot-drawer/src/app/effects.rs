@@ -21,6 +21,11 @@ use crate::state::files::Notice as FileNotice;
 use crate::theme;
 use crate::ui::ClickAction;
 
+fn focus_window(id: u64) -> bool {
+    mango_ipc::send_comp_ipc(&format!("focus-id {id}")).as_deref() == Some("ok")
+        && mango_ipc::query_comp_json("focused").and_then(|v| v["id"].as_u64()) == Some(id)
+}
+
 impl AppState {
     pub(crate) fn is_term_cli_active(&self) -> bool {
         self.domain.drawer.surface_mode == crate::SurfaceMode::Drawer
@@ -465,10 +470,28 @@ impl AppState {
                     );
                 }
                 SideEffect::SaveAppFrecency => save_app_frecency(&self.domain.apps.frecency),
+                SideEffect::OpenNotification(key) => {
+                    use crate::state::notifications::Target;
+                    let Some(note) = self.domain.control.notification(key) else { continue };
+                    let apps = &self.domain.apps.all_apps;
+                    let opened = match note.target(apps, &self.domain.mango) {
+                        Some(Target::Window(id)) => focus_window(id),
+                        Some(Target::Launcher(i)) => {
+                            launch_app_with_fallback(Some(&apps[i].exec_argv), None)
+                        }
+                        None => false,
+                    };
+                    if opened {
+                        self.set_drawer_focus(false);
+                    } else {
+                        let lang = self.domain.theme.ui_config.language;
+                        self.dispatch(AppCommand::Toast(
+                            lang.pick("알림을 보낸 앱을 열 수 없습니다", "Could not open the app that sent this alert").into(),
+                        ));
+                    }
+                }
                 SideEffect::FocusMapWindow(id) => {
-                    if mango_ipc::send_comp_ipc(&format!("focus-id {id}")).as_deref() == Some("ok")
-                        && mango_ipc::query_comp_json("focused").and_then(|v| v["id"].as_u64()) == Some(id)
-                    {
+                    if focus_window(id) {
                         self.set_drawer_focus(false);
                     }
                 }

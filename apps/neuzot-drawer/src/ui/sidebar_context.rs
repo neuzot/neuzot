@@ -1,7 +1,9 @@
-//! Keep the alerts header stationary across playback changes.
+//! Keep page, media and dashboard controls stationary while content changes.
 use super::{ClickAction, ControlState, UiFrame, label};
-use super::{TextAlign, aligned_label};
+use super::{TextAlign, aligned_label, place_text};
 use crate::config::UiLanguage;
+use crate::state::calendar::{Calendar, Navigation};
+use crate::state::control_state::SidebarPage as Page;
 use ClickAction::{ControlMediaNext, ControlMediaPlayPause, ControlMediaPrev, SidebarAlerts};
 
 pub(super) fn draw(
@@ -13,19 +15,30 @@ pub(super) fn draw(
 ) {
     let snapshot = &control_state.snapshot;
     let th = f.theme;
+    // A six-week month, playback controls and the dashboard share this column.
+    let s = s.min((h / 246.).max(f.scale));
     let line = 19. * s;
     let control = 32. * s;
     let gap = 8. * s;
     if h < control || w < control {
         return;
     }
-    let h = if h >= 2. * control + 48. * s {
-        super::super::dashboard::thumbnail(f, &control_state.status, lang, [x, y + h - 40. * s, w, 40. * s], s);
+    let page_min = control + 28. * s + 7. * 14. * f.scale;
+    let h = if h >= page_min + control + gap + 48. * s {
+        super::super::dashboard::thumbnail(
+            f,
+            &control_state.status,
+            lang,
+            [x, y + h - 40. * s, w, 40. * s],
+            s,
+        );
         h - 48. * s
-    } else { h };
+    } else {
+        h
+    };
     let mut at = y;
     let bottom = y + h;
-    let media_room = (h - control - gap).min(2. * line + control);
+    let media_room = (h - page_min - gap).min(2. * line + control);
     if let Some(media) = &snapshot.media
         && media_room >= control
     {
@@ -101,26 +114,6 @@ pub(super) fn draw(
     } else {
         y
     };
-    let count = snapshot.notifications.len();
-    let wide = w >= 136. * s;
-    let row = line * 2. + gap;
-    // Leave room for the footer, and only show complete previews.
-    let visible = if wide {
-        count
-            .min(3)
-            .min(((bottom - at - 2. * control) / row) as usize)
-    } else {
-        0
-    };
-    let height = if visible > 0 {
-        visible as f32 * row + 2. * control
-    } else {
-        control
-    };
-    let mut tint = th.accent;
-    tint[3] = 0.06 * f.hover_factor(SidebarAlerts, false);
-    f.surface(x, at, w, height, 9. * s, 0., tint, [0.; 4], 0., 0.);
-    f.hitbox_px(x, at, w, height, SidebarAlerts);
     if at > y {
         f.surface(
             x,
@@ -135,71 +128,150 @@ pub(super) fn draw(
             0.,
         );
     }
-    let icon = 15. * s;
-    let left = if wide {
-        x + gap
-    } else if count == 0 {
-        x + (w - icon) * 0.5
-    } else {
-        x + (w - 47. * s) * 0.5
-    };
-    f.lucide_icon(
-        "bell",
-        th.text_secondary,
-        left,
-        at + (control - icon) * 0.5,
-        icon,
-    );
-    let mut tx = left + icon + gap;
-    if wide {
-        let cw = match lang {
-            UiLanguage::Ko => 28.,
-            UiLanguage::En => 48.,
-        } * s;
-        aligned_label(
-            f,
-            [tx, at, cw, control],
-            lang.pick("알림", "Alerts"),
-            12. * s,
-            true,
-            TextAlign::Left,
-        );
-        tx += cw;
-        label(
-            f,
-            [x + w - control, at, control, control],
-            "›",
-            16. * s,
-            false,
-        );
+    tabs(f, control_state, [x, at, w, control], s, lang);
+    let area = [x, at + control, w, bottom - at - control];
+    match control_state.sidebar_page {
+        Page::Alerts => alerts(f, control_state, area, s, lang),
+        Page::Calendar => calendar(f, &control_state.calendar, area, s, lang),
     }
-    if count == 0 {
-        return;
-    }
+}
+
+fn tabs(
+    f: &mut UiFrame<'_>,
+    state: &ControlState,
+    [x, y, w, h]: [f32; 4],
+    s: f32,
+    lang: UiLanguage,
+) {
+    let count = state.snapshot.notifications.len();
     let number = if count >= 20 {
         "20+".to_owned()
     } else {
         count.to_string()
     };
-    label(f, [tx, at, 24. * s, control], &number, 12. * s, true);
-    if visible == 0 {
+    let slot = w * 0.5;
+    let unit = s.min(
+        slot / match lang {
+            UiLanguage::Ko => 74.,
+            UiLanguage::En => 94.,
+        },
+    );
+    let show_labels = unit >= 0.92 * f.scale;
+    let u = unit.max(f.scale);
+    let th = f.theme;
+    for (i, (page, icon, title)) in [
+        (Page::Alerts, "bell", lang.pick("알림", "Alerts")),
+        (Page::Calendar, "calendar", lang.pick("달력", "Calendar")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let left = x + slot * i as f32;
+        let active = page == state.sidebar_page;
+        let action = ClickAction::SidebarPage(page);
+        f.menu_highlight([left, y, slot, h], action, active, false, 1.);
+        f.hitbox_px(left, y, slot, h, action);
+        let tint = if active {
+            th.text_accent
+        } else {
+            th.text_secondary
+        };
+        let badge = page == Page::Alerts && count != 0;
+        let icon_size = (14. * u).min(22. * f.scale);
+        let badge_w = if badge {
+            (2. + number.len() as f32 * 6.5) * u
+        } else {
+            0.
+        };
+        let title_w = if !show_labels {
+            0.
+        } else {
+            (match (lang, page) {
+                (UiLanguage::Ko, _) => 26.,
+                (UiLanguage::En, Page::Alerts) => 46.,
+                (UiLanguage::En, Page::Calendar) => 62.,
+            }) * u
+        };
+        let gap = if show_labels { 4. * u } else { 0. };
+        let width = icon_size + gap + title_w + badge_w;
+        let start = left + (slot - width) * 0.5;
+        f.lucide_icon(icon, tint, start, y + (h - icon_size) * 0.5, icon_size);
+        if show_labels {
+            label(
+                f,
+                [start + icon_size + gap, y, title_w, h],
+                title,
+                11. * u,
+                active,
+            );
+        }
+        if badge {
+            label(
+                f,
+                [start + width - badge_w, y, badge_w, h],
+                &number,
+                10. * u,
+                true,
+            );
+        }
+        if active {
+            let mark = (slot * 0.5).min(36. * u);
+            f.surface(
+                left + (slot - mark) * 0.5,
+                y + h - 2. * f.scale,
+                mark,
+                2. * f.scale,
+                f.scale,
+                0.,
+                th.accent,
+                [0.; 4],
+                0.,
+                0.,
+            );
+        }
+    }
+}
+
+fn alerts(
+    f: &mut UiFrame<'_>,
+    state: &ControlState,
+    [x, y, w, h]: [f32; 4],
+    s: f32,
+    lang: UiLanguage,
+) {
+    let footer = (32. * s).min(h);
+    if footer < 24. * f.scale {
         return;
     }
+    let line = 19. * s;
+    let gap = 8. * s;
+    let row = line * 2. + gap;
+    let notes = &state.snapshot.notifications;
+    let visible = notes.len().min(3).min(((h - footer) / row) as usize);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    for (i, note) in snapshot.notifications.iter().take(visible).enumerate() {
-        let top = at + control + i as f32 * row + gap * 0.5;
+    for (i, note) in notes.iter().take(visible).enumerate() {
+        let action = ClickAction::SidebarNotification(state.notification_key(i));
+        let top = y + i as f32 * row;
+        f.menu_highlight([x, top, w, row], action, false, false, 1.);
+        f.hitbox_px(x, top, w, row, action);
         let age = relative_time(now, note.timestamp_unix, lang);
-        let time_w = if age.is_empty() { 0. } else { 52. * s };
-        let app = if note.app_name.trim().is_empty() {
+        let time_w = if age.is_empty() || w < 130. * s {
+            0.
+        } else {
+            54. * s
+        };
+        let app = if note.sender().is_empty() {
             lang.pick("알림", "Alert")
         } else {
-            note.app_name.trim()
+            note.sender()
         };
-        let text_x = x + gap;
-        let text_w = w - gap * 2.;
+        let pad = gap.min(w * 0.06);
+        let text_x = x + pad;
+        let text_w = w - pad * 2.;
+        let top = top + gap * 0.5;
         aligned_label(
             f,
             [text_x, top, text_w - time_w, line],
@@ -226,13 +298,134 @@ pub(super) fn draw(
             TextAlign::Left,
         );
     }
-    label(
-        f,
-        [x, at + height - control, w, control],
-        lang.pick("모두 보기  ›", "View all  ›"),
-        12. * s,
-        false,
-    );
+    let top = y + visible as f32 * row;
+    let title = if w < 90. * s {
+        lang.pick("전체", "All")
+    } else {
+        lang.pick("모두 보기  ›", "View all  ›")
+    };
+    f.menu_highlight([x, top, w, footer], SidebarAlerts, false, false, 1.);
+    f.hitbox_px(x, top, w, footer, SidebarAlerts);
+    label(f, [x, top, w, footer], title, 12. * s, false);
+}
+
+fn calendar(
+    f: &mut UiFrame<'_>,
+    calendar: &Calendar,
+    [x, y, w, h]: [f32; 4],
+    s: f32,
+    lang: UiLanguage,
+) {
+    let Some(month) = calendar.view() else { return };
+    let nav_h = 28. * s;
+    // At 80px the usual side insets leave only 10.3px per day. Use the
+    // full rail (except its divider) to fit two 10px tabular digits.
+    let grid_w = (w + 2. * x - f.scale).min(w.max(7. * 14. * f.scale));
+    let grid_x = x + (w - grid_w) * 0.5;
+    let cell = grid_w / 7.;
+    let row = ((h - nav_h) / 7.).min(22. * s).min(cell.max(14. * f.scale));
+    if row < 9. * f.scale {
+        return;
+    }
+    let button = nav_h.min(w / 3.);
+    let metrics = neuzot_ui::shell::ShellMetrics::new(f.scale, s / f.scale, f.theme.is_light > 0.5);
+    for (left, icon, nav) in [
+        (x, "chevron-left", Navigation::Previous),
+        (x + w - button, "chevron-right", Navigation::Next),
+    ] {
+        f.ghost_icon_button(
+            &metrics,
+            [left, y, button, nav_h],
+            icon,
+            f.theme.text_secondary,
+            ClickAction::Calendar(nav),
+        );
+    }
+    let action = ClickAction::Calendar(Navigation::Today);
+    let mid = x + button;
+    let width = w - 2. * button;
+    f.menu_highlight([mid, y, width, nav_h], action, false, false, 1.);
+    f.hitbox_px(mid, y, width, nav_h, action);
+    if width >= 74. * s {
+        label(f, [mid, y, width, nav_h], &month.label(lang), 11. * s, true);
+    } else if width >= 52. * s {
+        label(
+            f,
+            [mid, y, width, nav_h],
+            &format!("{}.{:02}", month.year, month.number),
+            11. * s,
+            true,
+        );
+    } else {
+        let half = nav_h * 0.5;
+        place_text(
+            f,
+            [mid, y, width, half],
+            month.year.to_string(),
+            10. * s,
+            false,
+            TextAlign::Center,
+        );
+        label(
+            f,
+            [mid, y + half, width, half],
+            &format!("{:02}", month.number),
+            11. * s,
+            true,
+        );
+    }
+
+    let weekdays = match lang {
+        UiLanguage::Ko => ["일", "월", "화", "수", "목", "금", "토"],
+        UiLanguage::En => ["S", "M", "T", "W", "T", "F", "S"],
+    };
+    let grid_y = y + nav_h;
+    let size = (12. * s)
+        .min((cell * 0.74).max(10. * f.scale))
+        .min(row * 0.72);
+    for (i, day) in weekdays.iter().enumerate() {
+        label(
+            f,
+            [grid_x + i as f32 * cell, grid_y, cell, row],
+            day,
+            size.min(10. * s),
+            false,
+        );
+    }
+    let first = month.first_column();
+    for day in 1..=month.days() {
+        let pos = first + day - 1;
+        let left = grid_x + (pos % 7) as f32 * cell;
+        let top = grid_y + (1 + pos / 7) as f32 * row;
+        let today = calendar.today() == Some((month, day));
+        if today {
+            let d = row.min(cell);
+            let mut tint = f.theme.accent;
+            tint[3] = 0.26;
+            f.surface(
+                left + (cell - d) * 0.5,
+                top + (row - d) * 0.5,
+                d,
+                d,
+                d * 0.5,
+                0.,
+                tint,
+                [0.; 4],
+                0.,
+                0.,
+            );
+        }
+        // Noto Sans CJK KR digits advance 0.555em (0.590em in bold).
+        let text_w = cell.max(1.2 * size);
+        place_text(
+            f,
+            [left + (cell - text_w) * 0.5, top, text_w, row],
+            day.to_string(),
+            size,
+            today,
+            TextAlign::Center,
+        );
+    }
 }
 
 fn relative_time(now: u64, timestamp: u64, lang: UiLanguage) -> String {

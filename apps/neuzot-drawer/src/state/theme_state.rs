@@ -43,6 +43,8 @@ pub fn save_comp_settings(settings: &CompSettings) {
 
 pub struct ThemeState {
     pub theme: Theme,
+    // The sidebar switch remembers the last dark style for this session.
+    pub last_dark_mode: ThemeMode,
     pub accent_override: Option<String>,
     pub system_color_scheme_dark: bool,
     pub ui_config: UiConfig,
@@ -64,6 +66,7 @@ impl ThemeState {
     ) -> Self {
         let mut st = Self {
             theme,
+            last_dark_mode: ThemeMode::Dark,
             accent_override,
             system_color_scheme_dark,
             ui_config,
@@ -76,7 +79,21 @@ impl ThemeState {
         st
     }
 
+    pub fn opposite_mode(&self) -> ThemeMode {
+        if self.theme.is_light < 0.5 {
+            ThemeMode::Light
+        } else if self.theme.mode == ThemeMode::Default {
+            // The system-derived style can itself be light.
+            ThemeMode::Dark
+        } else {
+            self.last_dark_mode
+        }
+    }
+
     pub fn reload(&mut self, mode: ThemeMode) {
+        if self.theme.is_light < 0.5 {
+            self.last_dark_mode = self.theme.mode;
+        }
         self.theme = Theme::from_mode_with_accent(mode, self.accent_override.as_deref());
         self.apply_ui_colors_override();
     }

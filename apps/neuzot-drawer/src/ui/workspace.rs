@@ -33,8 +33,14 @@ pub(super) fn aligned_label(
         }
         line.push(c);
     }
+    place_text(f, [x, y, w, h], line, size, strong, align);
+}
+
+fn place_text(
+    f: &mut UiFrame<'_>, [x, y, w, h]: [f32; 4], text: String, size: f32, strong: bool, align: TextAlign,
+) {
     f.texts.push(TextItem {
-        text: line,
+        text,
         spans: vec![],
         left: x,
         top: y + (h - size * 1.25) * 0.5,
@@ -237,28 +243,35 @@ pub(super) fn draw(
         Some(MapFocus(_) | Workspace(_) | MoveHere(..) | BeginMove(_))
     ) || state.moving.is_some()
         || state.drag.is_some();
-    let head = (32. * s).min(h * 0.16);
-    let expand_w = if drawer.compact { (32. * s).min(w * 0.37) } else { 0. };
+    let stacked = drawer.compact && w < 98. * s;
+    let row = (32. * s).min(h * 0.16);
+    let head = if stacked { row * 2. } else { row };
+    let button_w = if stacked { w * 0.5 } else { 28. * s };
+    let buttons = if drawer.compact { 2. } else { 1. };
+    let space = if stacked { w } else { w - buttons * button_w };
     let clock = &control.sidebar_time;
     let date = &control.sidebar_date;
-    let space = w - expand_w;
-    let time_w = if space >= 112. * s && !date.is_empty() {
-        let width = 65. * s;
-        label(
-            f,
-            [x + width, y, space - width, head],
-            date,
-            9.25 * s,
-            false,
-        );
-        width
+    let (time_w, text_unit) = if space >= 99. * s && !date.is_empty() {
+        let u = s.min(space / 123.);
+        let width = 65. * u;
+        label(f, [x + width, y, space - width, row], date, 9.25 * u, false);
+        (width, u)
     } else {
-        space
+        (space, s)
     };
-    label(f, [x, y, time_w, head], clock, (w / 7.).min(19. * s), true);
+    label(f, [x, y, time_w, row], clock, (time_w / 3.4).min(19. * text_unit), true);
+    let by = y + head - row;
+    let icon = if th.is_light > 0.5 { "moon" } else { "sun" };
+    f.ghost_icon_button(
+        &metrics,
+        [x + w - buttons * button_w, by, button_w, row],
+        icon,
+        th.text_secondary,
+        ToggleLightDark,
+    );
     if drawer.compact {
         f.menu_button(
-            [x + space, y, expand_w, head],
+            [x + w - button_w, by, button_w, row],
             ToggleCompact,
             if matches!(drawer.side, crate::state::drawer::DrawerSide::Right) { "«" } else { "»" },
             17. * s,
@@ -272,12 +285,17 @@ pub(super) fn draw(
         .map(|win| (win.workspace, win.id))
         .collect();
     slots.sort_by_key(|&(tag, _)| tag);
+    // Keep room for both pages even on a short output with many windows.
+    let detail_h = if !state.windows.is_empty() || state.move_failed { 28. * s } else { 0. };
+    let available = h - head - 3. * gap - detail_h;
+    let context_h = (248. * f.scale).min(available * 0.7);
+    let max_grid = ((h - head - 2. * gap) * 0.55).min(available - context_h).max(s);
     let grid_for = |bands: &[(usize, usize)]| {
         MarkerGrid::new(
             x,
             top,
             w,
-            (h - head - 2. * gap).max(s) * 0.55,
+            max_grid,
             bands.iter().map(|(_, n)| n).sum(),
         )
     };
@@ -459,12 +477,7 @@ pub(super) fn draw(
     }
     // Reserve one compact line next to occupied workspaces so playback controls
     // never slide out from under the pointer when the minimap loses hover.
-    let next =
-        at + if !state.windows.is_empty() || state.move_failed {
-            line
-        } else {
-            0.
-        } + 2. * gap;
+    let next = at + detail_h + 2. * gap;
     sidebar_context::draw(f, control, [x, next, w, y + h - next], s, lang);
 }
 

@@ -52,6 +52,7 @@ fn selector_name(d: &DomainState, selector: AiSelector) -> String {
 fn label(d: &DomainState, a: ClickAction) -> Option<String> {
     use ClickAction::*;
     use crate::config::UiLanguage::{En, Ko};
+    use crate::state::{calendar::Navigation, control_state::SidebarPage as Page};
     let lang = d.theme.ui_config.language;
     let t = &d.translate;
     let ai = &d.ai;
@@ -70,6 +71,22 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             }
             ToggleDrawerSide => lang.pick("드로어 위치 전환", "Switch drawer side"),
             ToggleTheme => lang.pick("테마 변경", "Change theme"),
+            ToggleLightDark if d.theme.theme.is_light > 0.5 => lang.pick("다크 모드로 전환", "Switch to dark mode"),
+            ToggleLightDark => lang.pick("일반 모드로 전환", "Switch to light mode"),
+            SidebarPage(Page::Alerts) => lang.pick("알림", "Alerts"),
+            SidebarPage(Page::Calendar) => lang.pick("달력", "Calendar"),
+            Calendar(Navigation::Previous) => lang.pick("이전 달", "Previous month"),
+            Calendar(Navigation::Next) => lang.pick("다음 달", "Next month"),
+            Calendar(Navigation::Today) => {
+                let cal = &d.control.calendar;
+                let month = cal.view()?.label(lang);
+                let (today, day) = cal.today()?;
+                let current = today.label(lang);
+                return Some(match lang {
+                    Ko => format!("{month} · 오늘 {current} {day}일로 돌아가기"),
+                    En => format!("{month} · Return to today, {day} {current}"),
+                });
+            }
             CycleTag => lang.pick("다음 작업공간", "Next workspace"),
             CycleLayout => lang.pick("창 배치 변경", "Change window layout"),
             Workspace(n) => return Some(format!("{} {n}", lang.pick("작업공간", "Workspace"))),
@@ -77,6 +94,15 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             BeginMove(_) => lang.pick("창 이동", "Move window"),
             OpenDashboard => lang.pick("에이전트 대시보드 열기", "Open agent dashboard"),
             CloseDashboard => lang.pick("대시보드 닫기", "Close dashboard"),
+            SidebarNotification(key) | ControlNotification(key) => {
+                let note = d.control.notification(key)?;
+                let name = note.sender();
+                let name = if name.is_empty() { lang.pick("알림", "Alert") } else { name };
+                return Some(match lang {
+                    Ko => format!("알림 {} · {name} 열기", key.index + 1),
+                    En => format!("Notification {} · Open {name}", key.index + 1),
+                });
+            }
             SidebarAlerts => {
                 let count = d.control.snapshot.notifications.len();
                 return Some(match lang {
@@ -342,6 +368,8 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
         }
         SetLanguage(choice) => n.set_toggled((choice == d.theme.ui_config.language).into()),
         SetSystemSubTab(tab) => select(d.kbd.system_tab == tab),
+        SidebarPage(page) => select(d.control.sidebar_page == page),
+        ControlNotification(key) => n.set_selected(d.control.selected == key.index),
         ControlSelectSection(i) => select(d.control.section as usize == i),
         ControlToggleDnd => n.set_toggled(d.control.snapshot.dnd_enabled.into()),
         ControlToggleBtPower => n.set_toggled(d.control.snapshot.bluetooth.powered.into()),

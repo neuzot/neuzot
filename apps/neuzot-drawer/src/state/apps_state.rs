@@ -45,9 +45,12 @@ pub struct AppsState {
 /// Prefer the desktop ID. A shared executable or window class alone may
 /// describe several launchers, so only accept an unambiguous alias.
 pub(crate) fn window_app<'a>(apps: &'a [AppEntry], id: &str) -> Option<&'a AppEntry> {
-    let id = id.trim().strip_suffix(".desktop").unwrap_or(id.trim());
+    let raw = id.trim();
+    let id = raw.strip_suffix(".desktop").unwrap_or(raw);
     if id.is_empty() { return None; }
-    if let Some(app) = apps.iter().find(|app| app.id.eq_ignore_ascii_case(id)) {
+    // Some application IDs (e.g. org.telegram.desktop) include this suffix.
+    let by_id = |name: &str| apps.iter().find(|app| app.id.eq_ignore_ascii_case(name));
+    if let Some(app) = by_id(raw).or_else(|| raw.strip_suffix(".desktop").and_then(by_id)) {
         return Some(app);
     }
     let mut classes = apps.iter().filter(|app| app.startup_wm_class.eq_ignore_ascii_case(id));

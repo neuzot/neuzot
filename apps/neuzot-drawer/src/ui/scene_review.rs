@@ -322,6 +322,7 @@ fn accessible_tabs_and_private_auth_input() {
 fn sidebar_context_keeps_targets_stable_and_limits_notification_details() {
     use crate::services::control_backend::{MediaSnapshot, NotificationItem};
     use ClickAction::*;
+    use crate::state::control_state::SidebarPage as Page;
     let mut d = test_domain();
     d.drawer.sidebar_open = true;
     d.drawer.font_size = 32.;
@@ -355,7 +356,8 @@ fn sidebar_context_keeps_targets_stable_and_limits_notification_details() {
             d.drawer.scale = scale;
             assert_eq!(d.drawer.sidebar_width(), sidebar);
             let mut previous = None;
-            for hover in [None, Some(SidebarAlerts)] {
+            let preview = SidebarNotification(d.control.notification_key(0));
+            for hover in [None, Some(preview)] {
                 d.drawer.hovered_action = hover;
                 let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
                 let get = |a| scene.hitboxes.iter().find(|h| h.action == a).unwrap();
@@ -365,8 +367,13 @@ fn sidebar_context_keeps_targets_stable_and_limits_notification_details() {
                     assert_eq!(old, bounds);
                 }
                 previous = Some(bounds);
-                let alerts = get(SidebarAlerts);
-                assert!(alerts.y >= play.y + play.h);
+                let alerts = get(SidebarPage(Page::Alerts));
+                let calendar = get(SidebarPage(Page::Calendar));
+                assert!(alerts.y >= play.y + play.h - 0.01);
+                assert!(alerts.x + alerts.w <= calendar.x + 0.01);
+                let item = get(preview);
+                assert!(item.y >= alerts.y + alerts.h - 0.01);
+                assert!(item.y + item.h <= get(SidebarAlerts).y + 0.01);
                 let count = scene.texts.iter().find(|t| {
                     t.text == "1" && t.top >= alerts.y * scale as f32
                 }).unwrap();
@@ -380,10 +387,7 @@ fn sidebar_context_keeps_targets_stable_and_limits_notification_details() {
                     width >= 600
                 );
                 assert!(!scene.texts.iter().any(|t| t.text.contains("private")));
-                assert_eq!(
-                    scene.texts.iter().any(|t| t.text == "Hello"),
-                    sidebar >= 200 && alerts.h > play.h
-                );
+                assert!(scene.texts.iter().any(|t| t.text == "Hello"));
                 if width == 1400 {
                     assert!(play.h >= 60.);
                     assert!(
@@ -402,6 +406,7 @@ fn sidebar_context_keeps_targets_stable_and_limits_notification_details() {
 fn compact_alerts_keep_the_header_and_show_only_three_summaries() {
     use crate::config::UiLanguage;
     use crate::services::control_backend::{MediaSnapshot, NotificationItem};
+    let tab = ClickAction::SidebarPage(crate::state::control_state::SidebarPage::Alerts);
     let mut d = test_domain();
     d.drawer.enter_compact();
     d.drawer.width_preset = 2;
@@ -413,7 +418,7 @@ fn compact_alerts_keep_the_header_and_show_only_three_summaries() {
         d.control.snapshot.media = None;
         d.control.snapshot.notifications.clear();
         let empty = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
-        let header = empty.hitboxes.iter().find(|h| h.action == ClickAction::SidebarAlerts).unwrap();
+        let header = empty.hitboxes.iter().find(|h| h.action == tab).unwrap();
         assert!(empty.texts.iter().any(|t| t.text == lang.pick("알림", "Alerts")));
         d.control.snapshot.media = Some(MediaSnapshot {
             status: "Playing".into(), player: "Music".into(), title: "Track".into(), artist: "Artist".into(),
@@ -423,14 +428,165 @@ fn compact_alerts_keep_the_header_and_show_only_three_summaries() {
             summary: format!("Message {id}"), body: "private".into(),
         }).collect();
         let full = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
-        let alerts = full.hitboxes.iter().find(|h| h.action == ClickAction::SidebarAlerts).unwrap();
+        let alerts = full.hitboxes.iter().find(|h| h.action == tab).unwrap();
         assert_eq!(header.y, alerts.y);
+        let view_all = full.hitboxes.iter().find(|h| h.action == ClickAction::SidebarAlerts).unwrap();
+        let rows: Vec<_> = full.hitboxes.iter()
+            .filter(|h| matches!(h.action, ClickAction::SidebarNotification(_))).collect();
+        assert_eq!(rows.len(), 3);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row.action, ClickAction::SidebarNotification(d.control.notification_key(i)));
+            assert!(row.y + row.h <= rows.get(i + 1).copied().unwrap_or(view_all).y + 0.01);
+        }
         let has = |text: &str| full.texts.iter().any(|t| t.text == text);
         assert!(has("20+") && has(lang.pick("방금", "Now")));
         assert!(has("Message 0") && has("Message 1") && has("Message 2"));
         assert!(!has("Message 3") && !has("private"));
         let footer = full.texts.iter().find(|t| t.text == lang.pick("모두 보기  ›", "View all  ›")).unwrap();
-        assert!(footer.top + footer.height <= (alerts.y + alerts.h) * d.drawer.scale as f32);
+        assert!(footer.top + footer.height <= (view_all.y + view_all.h) * d.drawer.scale as f32);
+    }
+}
+
+#[test]
+fn sidebar_calendar_fits_six_weeks_and_does_not_cover_other_controls() {
+    use crate::config::UiLanguage;
+    use crate::state::{calendar::Navigation, control_state::SidebarPage as Page};
+    use neuzot_ui::accessibility::{Frame, Rect, Role};
+    use neuzot_ui::glass::IconSource;
+    use ClickAction::*;
+
+    let mut d = test_domain();
+    d.drawer.sidebar_open = true;
+    d.drawer.font_size = 32.;
+    d.control.sidebar_time = "23:58".into();
+    d.control.sidebar_date = "05.15 Fri".into();
+    d.control.calendar.set_today(2026, 5, 15);
+    d.control.sidebar_page = Page::Calendar;
+    d.control.snapshot.notifications = (0..20).map(|_| serde_json::from_str(
+        r#"{"app_name":"Mail","summary":"Hidden preview"}"#,
+    ).unwrap()).collect();
+    d.mango.windows = (1..=9).map(|workspace| crate::mango_ipc::OpenWindow {
+        id: workspace as u64, workspace, ..Default::default()
+    }).collect();
+    for lang in [UiLanguage::Ko, UiLanguage::En] {
+        d.theme.ui_config.language = lang;
+        for (mode, icon, theme_label) in [
+            (ThemeMode::Dark, "sun", lang.pick("일반 모드로 전환", "Switch to light mode")),
+            (ThemeMode::Light, "moon", lang.pick("다크 모드로 전환", "Switch to dark mode")),
+        ] {
+            d.theme.theme = Theme::from_mode(mode);
+            for compact in [false, true] {
+                d.drawer.compact = compact;
+                for width in [360, 440, 600, 900, 1400] {
+                    d.drawer.drawer_width = width;
+                    d.drawer.width = d.drawer.dock_width();
+                    for scale in [1, 2] {
+                        d.drawer.scale = scale;
+                        d.drawer.height = 560;
+                        let s = scale as f32;
+                        let sw = d.drawer.sidebar_width() as f32;
+                        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                        let hit = |action| scene.hitboxes.iter().find(|h| h.action == action)
+                            .unwrap_or_else(|| panic!("{action:?} {lang:?} {width} {scale} {compact}"));
+                        let mut frame = Frame::window("sidebar", Rect::ZERO);
+                        crate::accessibility::build(&d, &scene, &mut frame);
+                        let tab = frame.node(frame.id("SidebarPage(Calendar)").unwrap());
+                        assert_eq!(tab.label(), Some(lang.pick("달력", "Calendar")));
+                        assert_eq!(tab.role(), Role::Tab);
+                        assert_eq!(tab.is_selected(), Some(true));
+                        assert_eq!(frame.node(frame.id("ToggleLightDark").unwrap()).label(), Some(theme_label));
+                        assert!(scene.icons.iter().any(|i| matches!(i.source,
+                            IconSource::Lucide { name, .. } if name == icon)));
+                        assert!(!scene.hitboxes.iter().any(|h| matches!(
+                            h.action, SidebarAlerts | SidebarNotification(_)
+                        )));
+                        assert!(!scene.texts.iter().any(|t| t.text == "Hidden preview"));
+                        let theme = hit(ToggleLightDark);
+                        if compact {
+                            assert!(theme.x + theme.w <= hit(ToggleCompact).x + 0.01);
+                        }
+                        assert!(scene.texts.iter().any(|t| t.text == "23:58"));
+                        let controls = [ToggleLightDark, SidebarPage(Page::Alerts), SidebarPage(Page::Calendar),
+                            Calendar(Navigation::Previous), Calendar(Navigation::Today), Calendar(Navigation::Next)];
+                        for (i, action) in controls.iter().enumerate() {
+                            let a = hit(*action);
+                            assert!(a.x >= 0. && a.x + a.w <= sw + 0.01 && a.w >= 23.99 && a.h >= 23.99, "{a:?}");
+                            for other in &controls[..i] {
+                                let b = hit(*other);
+                                assert!(a.x + a.w <= b.x + 0.01 || b.x + b.w <= a.x + 0.01
+                                    || a.y + a.h <= b.y + 0.01 || b.y + b.h <= a.y + 0.01,
+                                    "{a:?} overlaps {b:?}");
+                            }
+                        }
+                        let nav = hit(Calendar(Navigation::Today));
+                        let bottom = scene.hitboxes.iter().find(|h| h.action == OpenDashboard)
+                            .map_or(d.drawer.height as f32, |h| h.y);
+                        let days: Vec<_> = scene.texts.iter().filter(|t| t.left < sw * s
+                            && t.top >= (nav.y + nav.h) * s - 0.01 && t.top < bottom * s
+                            && t.text.parse::<u32>().is_ok()).collect();
+                        assert_eq!(days.len(), 31, "{lang:?} {width} {scale} {compact}");
+                        for (i, t) in days.iter().enumerate() {
+                            assert_eq!(t.text, (i + 1).to_string());
+                            assert_eq!(t.bold, i == 14);
+                            assert!(t.font_size >= 10. * s && t.width >= 1.18 * t.font_size);
+                            assert!(t.left >= 0.);
+                            assert!(t.left + t.width <= sw * s && t.top + t.height <= bottom * s);
+                        }
+                        assert!(days[30].left < days[0].left && days[30].top > days[29].top);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn notification_history_exposes_distinct_actions_for_every_page() {
+    use crate::config::UiLanguage;
+    use crate::state::{control_state::ControlSection, kbd_state::SystemSubTab};
+    use neuzot_ui::accessibility::{Frame, Rect};
+
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::System;
+    d.drawer.anim_tab_pos = TabId::System.index() as f32;
+    d.drawer.sidebar_open = true;
+    d.drawer.font_size = 32.;
+    d.kbd.system_tab = SystemSubTab::Control;
+    d.control.visible = true;
+    d.control.set_section(ControlSection::Notifications);
+    d.control.update_notifications((0..20).map(|index| serde_json::from_value(serde_json::json!({
+        "id": 1, "app_name": format!("Mail{index}"), "summary": "Summary", "body": "Private"
+    })).unwrap()).collect());
+    for lang in [UiLanguage::Ko, UiLanguage::En] {
+        d.theme.ui_config.language = lang;
+        for index in 0..20 {
+            d.drawer.width = [320, 360, 440, 600, 900, 1400][index % 6];
+            d.drawer.height = if index < 12 { 560 } else { 800 };
+            d.control.snapshot.media = (index < 6).then(|| crate::services::control_backend::MediaSnapshot {
+                title: "Track".into(), artist: "Artist".into(), player: "Music".into(), status: "Playing".into(),
+            });
+            d.control.selected = index;
+            let key = d.control.notification_key(index);
+            let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+            let mut f = Frame::window("alerts", Rect::ZERO);
+            crate::accessibility::build(&d, &scene, &mut f);
+            let action = ClickAction::ControlNotification(key);
+            let id = f.id(&format!("{action:?}")).unwrap_or_else(|| panic!(
+                "No visible row for {lang:?} {}x{} index {index}", d.drawer.width, d.drawer.height,
+            ));
+            let node = f.node(id);
+            let label = node.label().unwrap();
+            assert!(label.contains(&format!("Mail{index}")) && !label.contains("Private"));
+            assert!(label.starts_with(lang.pick("알림", "Notification")));
+            assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::ControlToggleDnd));
+            for hit in scene.hitboxes.iter().filter(|h| matches!(h.action, ClickAction::ControlNotification(_))) {
+                let center = (hit.x + hit.w * 0.5, hit.y + hit.h * 0.5);
+                assert_eq!(scene.hitboxes.iter().filter(|h| h.contains(center.0, center.1)).count(), 1);
+            }
+            assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::SidebarNotification(
+                d.control.notification_key(0)
+            )));
+        }
     }
 }
 

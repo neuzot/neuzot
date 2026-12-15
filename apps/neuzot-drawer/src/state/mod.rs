@@ -1,5 +1,6 @@
 pub mod ai_state;
 pub mod apps_state;
+pub mod calendar;
 pub mod control_state;
 pub mod drawer;
 pub mod file_preview;
@@ -8,6 +9,7 @@ pub mod kbd_state;
 pub mod keyhub;
 pub mod locus_state;
 pub mod memo;
+pub mod notifications;
 pub mod scrollbar;
 pub mod theme_state;
 pub use neuzot_shell_common::translate_state;

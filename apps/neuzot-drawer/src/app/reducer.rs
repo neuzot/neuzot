@@ -627,8 +627,12 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         ClickAction::MemoOpen(index) => effects.push(SideEffect::Memo(MemoCommand::Open(index))),
         ClickAction::MemoList => effects.push(SideEffect::Memo(MemoCommand::List)),
         ClickAction::MemoRetry => effects.push(SideEffect::Memo(MemoCommand::Retry)),
-        ClickAction::ToggleTheme => {
-            let next = state.theme.theme.mode.toggle();
+        ClickAction::ToggleTheme | ClickAction::ToggleLightDark => {
+            let next = if action == ClickAction::ToggleLightDark {
+                state.theme.opposite_mode()
+            } else {
+                state.theme.theme.mode.toggle()
+            };
             effects.push(SideEffect::ReloadTheme(next));
             effects.push(SideEffect::SaveDrawerPersistence);
             effects.push(SideEffect::Redraw);
@@ -680,6 +684,23 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                     effects.push(SideEffect::SetDrawerFocus(false));
                 }
             }
+        }
+        ClickAction::SidebarNotification(key) | ClickAction::ControlNotification(key) => {
+            if state.control.notification(key).is_some() {
+                if matches!(action, ClickAction::ControlNotification(_)) {
+                    state.control.selected = key.index;
+                    effects.push(SideEffect::Redraw);
+                }
+                effects.push(SideEffect::OpenNotification(key));
+            }
+        }
+        ClickAction::SidebarPage(page) => {
+            state.control.sidebar_page = page;
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::Calendar(nav) => {
+            state.control.calendar.navigate(nav);
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::SidebarAlerts => open_control(state, Some(ControlSection::Notifications), effects),
         ClickAction::MenuLocus => {
@@ -1577,6 +1598,7 @@ mod tests {
             drawer: DrawerWindowState::new(20.0, 440, 0),
             theme: ThemeState {
                 theme: Theme::from_mode(ThemeMode::Dark),
+                last_dark_mode: ThemeMode::Dark,
                 accent_override: None,
                 system_color_scheme_dark: true,
                 ui_config: UiConfig::default(),
@@ -1669,6 +1691,80 @@ mod tests {
         assert!(state.drawer.compact && state.drawer.sidebar_open);
         assert_eq!(state.drawer.active_tab, TabId::Translate);
         assert_eq!(state.ai.input.text, "보존할 메시지");
+    }
+
+    #[test]
+    fn sidebar_pages_and_theme_keep_the_compact_drawer_and_draft() {
+        use crate::state::{calendar::Navigation, control_state::SidebarPage};
+        let mut state = mock_domain();
+        state.drawer.active_tab = TabId::Ai;
+        state.drawer.enter_compact();
+        state.ai.input.text = "draft".into();
+        state.control.calendar.set_today(2026, 12, 15);
+        assert_eq!(state.control.sidebar_page, SidebarPage::Alerts);
+        for action in [
+            ClickAction::SidebarPage(SidebarPage::Calendar),
+            ClickAction::Calendar(Navigation::Next),
+        ] {
+            assert_eq!(reduce(&mut state, AppCommand::Click(action)), vec![SideEffect::Redraw]);
+        }
+        assert_eq!(state.control.sidebar_page, SidebarPage::Calendar);
+        assert_eq!(state.control.calendar.view().unwrap().year, 2027);
+        let toggle = AppCommand::Click(ClickAction::ToggleLightDark);
+        for dark in [ThemeMode::Default, ThemeMode::Dark] {
+            state.theme.theme = Theme::from_mode(ThemeMode::Dark);
+            state.theme.theme.mode = dark;
+            let effects = reduce(&mut state, toggle.clone());
+            assert_eq!(effects, vec![
+                SideEffect::ReloadTheme(ThemeMode::Light),
+                SideEffect::SaveDrawerPersistence,
+                SideEffect::Redraw,
+            ]);
+            state.theme.reload(ThemeMode::Light);
+            let effects = reduce(&mut state, toggle.clone());
+            assert_eq!(effects[0], SideEffect::ReloadTheme(dark));
+        }
+        state.theme.theme.mode = ThemeMode::Default;
+        assert_eq!(state.theme.opposite_mode(), ThemeMode::Dark);
+        reduce(&mut state, AppCommand::Click(ClickAction::SidebarPage(SidebarPage::Alerts)));
+        assert_eq!(state.control.sidebar_page, SidebarPage::Alerts);
+        assert_eq!(state.ai.input.text, "draft");
+        assert_eq!(state.drawer.active_tab, TabId::Ai);
+        assert!(state.drawer.compact && !state.drawer.drawer_focused);
+    }
+
+    #[test]
+    fn each_alert_opens_its_own_app_and_replaced_rows_are_inert() {
+        let mut state = mock_domain();
+        state.control.visible = true;
+        state.control.set_section(ControlSection::Notifications);
+        let note = |name: &str| serde_json::from_value(serde_json::json!({
+            "id": 1, "app_name": name, "summary": "same ID"
+        })).unwrap();
+        state.control.update_notifications(vec![note("A"), note("B")]);
+        let first = state.control.notification_key(0);
+        let second = state.control.notification_key(1);
+        let click = |state: &mut DomainState, action| reduce(state, AppCommand::Click(action));
+        let fx = click(&mut state, ClickAction::SidebarNotification(first));
+        assert!(fx.contains(&SideEffect::OpenNotification(first)));
+        let fx = click(&mut state, ClickAction::ControlNotification(second));
+        assert!(fx.contains(&SideEffect::OpenNotification(second)));
+        assert_eq!(state.control.selected, 1);
+        assert!(!state.control.snapshot.dnd_enabled);
+        state.control.update_notifications(vec![note("A"), note("B")]);
+        assert_eq!(second, state.control.notification_key(1));
+        state.control.update_snapshot(crate::services::control_backend::ControlSnapshot {
+            notifications: vec![note("C"), note("A"), note("B")],
+            ..Default::default()
+        });
+        assert_eq!(state.control.selected, 2);
+        for action in [ClickAction::SidebarNotification(first), ClickAction::ControlNotification(second)] {
+            assert!(!click(&mut state, action).iter().any(|e| matches!(e, SideEffect::OpenNotification(_))));
+        }
+        assert_eq!(state.control.selected, 2);
+        state.control.update_notifications(Vec::new());
+        assert_eq!(state.control.selected, 0);
+        assert!(state.control.notification(first).is_none());
     }
 
     #[test]
