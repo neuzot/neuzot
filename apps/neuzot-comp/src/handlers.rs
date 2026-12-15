@@ -568,9 +568,36 @@ impl PrimarySelectionHandler for NeuzotCompState {
     }
 }
 
+pub(crate) const CLIPBOARD_RESTORE_HINT: &str = "application/x-kde-onlyReplaceEmpty";
+
 impl DataControlHandler for NeuzotCompState {
     fn data_control_state(&self) -> &DataControlState {
         &self.data_control_state
+    }
+
+    fn accept_clipboard_offer(mime_types: &mut Vec<String>, occupied: bool) -> bool {
+        // Explicit copies and history picks can replace any owner. A delayed
+        // automatic restore may only fill an empty seat. Never export the hint.
+        let count = mime_types.len();
+        mime_types.retain(|mime| mime != CLIPBOARD_RESTORE_HINT);
+        let automatic = count != mime_types.len();
+        !automatic || (!occupied && !mime_types.is_empty())
+    }
+}
+
+#[test]
+fn a_delayed_restore_never_replaces_a_newer_copy() {
+    for occupied in [false, true] {
+        let mut explicit = vec!["text/plain".to_string()];
+        assert!(NeuzotCompState::accept_clipboard_offer(&mut explicit, occupied));
+        let mut restore = vec![CLIPBOARD_RESTORE_HINT.to_string(), "text/plain".to_string()];
+        assert_eq!(
+            NeuzotCompState::accept_clipboard_offer(&mut restore, occupied),
+            !occupied
+        );
+        assert_eq!(restore, explicit);
+        let mut empty = vec![CLIPBOARD_RESTORE_HINT.to_string()];
+        assert!(!NeuzotCompState::accept_clipboard_offer(&mut empty, occupied));
     }
 }
 

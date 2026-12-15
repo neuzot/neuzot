@@ -5,7 +5,7 @@ use wayland_protocols_wlr::data_control::v1::server::zwlr_data_control_device_v1
     self, ZwlrDataControlDeviceV1,
 };
 use wayland_server::protocol::wl_seat::WlSeat;
-use wayland_server::{Client, Dispatch, DisplayHandle};
+use wayland_server::{Client, Dispatch, DisplayHandle, Resource};
 
 use crate::input::Seat;
 use crate::wayland::selection::device::SelectionDevice;
@@ -14,7 +14,7 @@ use crate::wayland::selection::seat_data::SeatData;
 use crate::wayland::selection::source::SelectionSourceProvider;
 use crate::wayland::selection::{SelectionSource, SelectionTarget};
 
-use super::{DataControlHandler, DataControlState};
+use super::{DataControlHandler, DataControlSourceUserData, DataControlState};
 
 #[allow(missing_debug_implementations)]
 #[doc(hidden)]
@@ -48,6 +48,20 @@ where
                 seat.user_data()
                     .insert_if_missing(|| RefCell::new(SeatData::<D::SelectionUserData>::new()));
 
+                let seat_data = seat
+                    .user_data()
+                    .get::<RefCell<SeatData<D::SelectionUserData>>>()
+                    .unwrap();
+                if let Some(source) = source.as_ref() {
+                    // Check and assign in the same dispatch. A manager-side
+                    // read cannot protect against another client copying in between.
+                    let data = source.data::<DataControlSourceUserData>().unwrap();
+                    let occupied = seat_data.borrow().get_clipboard_selection().is_some();
+                    if !D::accept_clipboard_offer(&mut data.inner.lock().unwrap().mime_types, occupied) {
+                        source.cancelled();
+                        return;
+                    }
+                }
                 let source = source.map(SelectionSourceProvider::WlrDataControl);
 
                 handler.new_selection(
@@ -56,9 +70,7 @@ where
                     seat.clone(),
                 );
 
-                seat.user_data()
-                    .get::<RefCell<SeatData<D::SelectionUserData>>>()
-                    .unwrap()
+                seat_data
                     .borrow_mut()
                     .set_clipboard_selection::<D>(dh, source.map(OfferReplySource::Client));
             }

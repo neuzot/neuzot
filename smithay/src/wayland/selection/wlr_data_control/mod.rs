@@ -66,6 +66,13 @@ use super::SelectionHandler;
 pub trait DataControlHandler: Sized + SelectionHandler {
     /// [`DataControlState`] getter.
     fn data_control_state(&self) -> &DataControlState;
+
+    /// Check a new regular clipboard source against the seat at set_selection.
+    /// Implementations may remove control hints before advertising the offer.
+    /// Returning false cancels just the incoming source.
+    fn accept_clipboard_offer(_mime_types: &mut Vec<String>, _occupied: bool) -> bool {
+        true
+    }
 }
 
 /// State of the data control.

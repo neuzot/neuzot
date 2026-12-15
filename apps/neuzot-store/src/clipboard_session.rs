@@ -70,6 +70,7 @@ pub fn run() -> Result<(), String> {
         .spawn(move || watch_session(event_tx))
         .map_err(|e| e.to_string())?;
 
+    let restore_hint = std::env::var("NEUZOT_CLIPBOARD_RESTORE_HINT").ok();
     let mut current = Snapshot::default();
     let mut receiving = true;
     loop {
@@ -101,16 +102,21 @@ pub fn run() -> Result<(), String> {
                 current.formats = formats;
             }
             Action::Restore => {
-                // A clear from the previous owner may have been queued just
-                // before a new copy. Recheck the seat after the D-Bus calls.
-                if matches!(
-                    paste::get_mime_types(paste::ClipboardType::Regular, WatchSeat::Unspecified),
-                    Err(paste::Error::ClipboardEmpty)
-                ) {
-                    publish(&current.formats)?;
+                // The compositor can reject stale restores atomically. When
+                // running standalone, at least check the seat before writing.
+                if restore_hint.is_some()
+                    || matches!(
+                        paste::get_mime_types(
+                            paste::ClipboardType::Regular,
+                            WatchSeat::Unspecified
+                        ),
+                        Err(paste::Error::ClipboardEmpty)
+                    )
+                {
+                    publish(&current.formats, restore_hint.as_deref())?;
                 }
             }
-            Action::Publish => publish(&current.formats)?,
+            Action::Publish => publish(&current.formats, None)?,
             Action::Keep => {}
         }
     }
@@ -356,19 +362,25 @@ impl Snapshot {
     }
 }
 
-fn publish(formats: &FormatData) -> Result<(), String> {
+fn publish(formats: &FormatData, restore_hint: Option<&str>) -> Result<(), String> {
     if formats.is_empty() {
         copy::clear(copy::ClipboardType::Regular, CopySeat::All).map_err(|e| e.to_string())?;
         return Ok(());
     }
     let expanded = expanded_formats(formats);
-    let sources = expanded
+    let mut sources: Vec<_> = expanded
         .into_iter()
         .map(|(mime, bytes)| MimeSource {
             source: Source::Bytes(bytes.into()),
             mime_type: MimeType::Specific(mime.into()),
         })
         .collect();
+    if let Some(hint) = restore_hint {
+        sources.push(MimeSource {
+            source: Source::Bytes(Box::default()),
+            mime_type: MimeType::Specific(hint.into()),
+        });
+    }
     let mut options = Options::new();
     options.omit_additional_text_mime_types(true);
     options.copy_multi(sources).map_err(|e| e.to_string())

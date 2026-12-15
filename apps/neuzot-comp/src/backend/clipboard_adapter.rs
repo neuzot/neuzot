@@ -1,4 +1,5 @@
 //! Own just the adapter started for this compositor's Wayland socket.
+use crate::handlers::CLIPBOARD_RESTORE_HINT;
 use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -22,6 +23,7 @@ impl ClipboardAdapter {
         match Command::new("neuzot-store")
             .arg("clipboard-session")
             .env("WAYLAND_DISPLAY", socket_name)
+            .env("NEUZOT_CLIPBOARD_RESTORE_HINT", CLIPBOARD_RESTORE_HINT)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
