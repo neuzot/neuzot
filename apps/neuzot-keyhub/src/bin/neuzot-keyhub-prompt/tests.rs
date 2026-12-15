@@ -282,15 +282,19 @@ fn validation_rules_cover_bounds_duplicates_and_keep_days_without_truncation() {
         Err(ValidationError::SecretControlChars)
     );
 
-    // Create passphrase: 12..=4096 UTF-8 bytes and exact match.
-    assert_eq!(
-        validate_create_passphrase("12345678901", "12345678901"),
-        Err(ValidationError::SecretTooShort {
-            min: 12,
-            actual: 11,
-        })
-    );
-    assert!(validate_create_passphrase("한글네자", "한글네자").is_ok()); // 4 * 3 = 12 UTF-8 bytes
+    assert!(validate_create_passphrase("x", "x").is_ok());
+    assert!(validate_create_passphrase("é!", "é!").is_ok());
+    assert!(validate_create_passphrase("", "").is_err());
+    for value in ["한글네자", "ㄱ", "한", " a", "a b", "a ", "a\tb", "a　b"] {
+        assert_eq!(
+            validate_create_passphrase(value, value),
+            Err(ValidationError::PassphraseCharacters)
+        );
+    }
+    let limit = "a".repeat(MAX_SECRET_BYTES);
+    assert!(validate_create_passphrase(&limit, &limit).is_ok());
+    let over = limit + "a";
+    assert!(validate_create_passphrase(&over, &over).is_err());
     assert_eq!(
         validate_create_passphrase("twelve-bytes", "twelve-byteX"),
         Err(ValidationError::SecretMismatch)
@@ -983,7 +987,7 @@ fn esc_window_close_and_stale_paste_handling() {
         ValidationError::SiteInvalidChars,
         ValidationError::DuplicateEntry,
         ValidationError::SecretEmpty,
-        ValidationError::SecretTooShort { min: 12, actual: 5 },
+        ValidationError::PassphraseCharacters,
         ValidationError::SecretTooLong {
             max: 4096,
             actual: 5000,

@@ -81,7 +81,17 @@ fn fail(message: &'static str) -> io::Error {
 }
 
 fn valid_password(bytes: &[u8]) -> bool {
-    (12..=MAX_KEY).contains(&bytes.len()) && !bytes.iter().any(|v| matches!(v, 0 | b'\n' | b'\r'))
+    (1..=MAX_KEY).contains(&bytes.len()) && !bytes.iter().any(|v| matches!(v, 0 | b'\n' | b'\r'))
+}
+
+fn check_new_password(bytes: &[u8]) -> io::Result<()> {
+    if std::str::from_utf8(bytes).is_ok_and(neuzot_keyhub::valid_new_passphrase) {
+        Ok(())
+    } else {
+        Err(fail(
+            "Enter a nonempty vault passphrase without Hangul or whitespace",
+        ))
+    }
 }
 
 fn read_password(stdin: bool, create: bool) -> io::Result<Bytes> {
@@ -110,7 +120,10 @@ fn read_password(stdin: bool, create: bool) -> io::Result<Bytes> {
         return Err(crypto::invalid());
     };
     if !valid_password(&password) {
-        return Err(fail("Invalid vault passphrase. Use at least 12 bytes"));
+        return Err(fail("Invalid vault passphrase"));
+    }
+    if create {
+        check_new_password(&password)?;
     }
     Ok(password)
 }
@@ -165,6 +178,7 @@ fn install(
 }
 
 pub(super) fn create(password: &[u8], legacy: Option<&Vault>) -> io::Result<()> {
+    check_new_password(password)?;
     install(
         password,
         |path| {
@@ -428,4 +442,21 @@ pub(super) fn command(args: &[String]) -> io::Result<()> {
         create(&password, None)?;
     }
     start(&password)
+}
+
+#[cfg(test)]
+mod passphrase_tests {
+    use super::*;
+
+    #[test]
+    fn creation_policy_does_not_lock_out_legacy_vaults() {
+        for old in ["old password", "한글네자", "old\tpassword"] {
+            assert!(valid_password(old.as_bytes()));
+            assert!(check_new_password(old.as_bytes()).is_err());
+        }
+        assert!(check_new_password(b"x").is_ok());
+        assert!(valid_password(b"x"));
+        assert!(check_new_password(b"").is_err());
+        assert!(check_new_password(b"\xff").is_err());
+    }
 }

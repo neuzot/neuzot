@@ -4,7 +4,7 @@ use neuzot_ui::UiLanguage;
 use super::{
     protocol::{
         ItemKind, MAX_ACCOUNT_CHARS, MAX_NAME_CHARS, MAX_SECRET_BYTES, MAX_SITE_CHARS,
-        MIN_CREATE_BYTES, TargetSummary, parse_keep_days,
+        TargetSummary, parse_keep_days,
     },
     state::{FocusField, PromptForm, PromptState, SecretBuf},
     theme::PromptPalette,
@@ -149,14 +149,10 @@ fn draw_fields(
             show_secret,
         } => {
             ui.label(
-                RichText::new(match lang {
-                    UiLanguage::Ko => format!(
-                        "새 복구 암호를 두 번 입력하세요 ({MIN_CREATE_BYTES}~{MAX_SECRET_BYTES}바이트)."
-                    ),
-                    UiLanguage::En => format!(
-                        "Enter the new recovery passphrase twice ({MIN_CREATE_BYTES}–{MAX_SECRET_BYTES} bytes)."
-                    ),
-                })
+                RichText::new(lang.pick(
+                    "한글과 공백 없이 새 암호를 두 번 입력하세요.",
+                    "Enter the new passphrase twice without Hangul or whitespace.",
+                ))
                 .size(12.0)
                 .color(palette.text_muted()),
             );

@@ -16,6 +16,7 @@ openssl = "0.10"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "sync", "time", "io-util", "net"] }
+unicode-script = "0.5"
 wl-clipboard-rs = "0.9"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 zvariant = { version = "5", features = ["gvariant"] }

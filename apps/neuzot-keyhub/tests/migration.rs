@@ -107,7 +107,7 @@ fn manager(args: &[&str], input: &[u8], success: bool) -> Vec<u8> {
     out.stdout
 }
 
-const PRIVATE_PASSWORD: &[u8] = b"isolated-personal-passphrase";
+const PRIVATE_PASSWORD: &[u8] = b"lab-fixture";
 const PERSONAL: &str = "data/neuzot/keyhub-personal/vault";
 
 fn private_migration() {
@@ -142,7 +142,10 @@ fn private_migration() {
     assert!(String::from_utf8(status).unwrap().contains("unconfigured"));
     assert!(!bus.name_has_owner(private_bus.try_into().unwrap()).unwrap());
     assert!(!Path::new(PERSONAL).exists());
-    manager(&["vault", "create", "--stdin"], b"short", false);
+    for invalid in ["", "한글암호", "bad password"] {
+        manager(&["vault", "create", "--stdin"], invalid.as_bytes(), false);
+        assert!(!Path::new(PERSONAL).exists());
+    }
     manager(&["vault", "create", "--stdin"], PRIVATE_PASSWORD, true);
     let private_pid = bus
         .get_connection_unix_process_id(private_bus.try_into().unwrap())
@@ -199,7 +202,7 @@ fn private_migration() {
         "fixture password",
         "new-private-fixture-password",
         "mock-codex-private",
-        "isolated-personal-passphrase",
+        "lab-fixture",
     ] {
         assert!(
             !before

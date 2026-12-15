@@ -6,7 +6,6 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub const MAX_REQUEST_BYTES: usize = 65_536;
 pub const MAX_SECRET_BYTES: usize = 4_096;
-pub const MIN_CREATE_BYTES: usize = 12;
 pub const MAX_PASTE_BYTES: usize = 65_536;
 pub const MAX_TITLE_CHARS: usize = 256;
 pub const MAX_NAME_CHARS: usize = 128;
@@ -241,7 +240,7 @@ pub enum ValidationError {
     SiteInvalidChars,
     DuplicateEntry,
     SecretEmpty,
-    SecretTooShort { min: usize, actual: usize },
+    PassphraseCharacters,
     SecretTooLong { max: usize, actual: usize },
     SecretControlChars,
     SecretMismatch,
@@ -316,14 +315,12 @@ impl ValidationError {
                 )
                 .into(),
             Self::SecretEmpty => lang.pick("값을 입력하세요.", "Enter a value.").into(),
-            Self::SecretTooShort { min, actual } => match lang {
-                UiLanguage::Ko => {
-                    format!("암호는 최소 {min}바이트 이상이어야 합니다 (현재 {actual}바이트).")
-                }
-                UiLanguage::En => {
-                    format!("Passphrase must be at least {min} bytes (currently {actual}).")
-                }
-            },
+            Self::PassphraseCharacters => lang
+                .pick(
+                    "암호에 한글이나 공백을 사용할 수 없습니다.",
+                    "Passphrases cannot contain Hangul or whitespace.",
+                )
+                .into(),
             Self::SecretTooLong { max, actual } => match lang {
                 UiLanguage::Ko => {
                     format!("값은 최대 {max}바이트까지 입력할 수 있습니다 (현재 {actual}바이트).")
@@ -416,23 +413,9 @@ pub fn validate_personal_secret(s: &str) -> Result<(), ValidationError> {
 }
 
 pub fn validate_create_passphrase(first: &str, second: &str) -> Result<(), ValidationError> {
-    if first.is_empty() {
-        return Err(ValidationError::SecretEmpty);
-    }
-    if has_forbidden_secret_bytes(first) || has_forbidden_secret_bytes(second) {
-        return Err(ValidationError::SecretControlChars);
-    }
-    if first.len() < MIN_CREATE_BYTES {
-        return Err(ValidationError::SecretTooShort {
-            min: MIN_CREATE_BYTES,
-            actual: first.len(),
-        });
-    }
-    if first.len() > MAX_SECRET_BYTES {
-        return Err(ValidationError::SecretTooLong {
-            max: MAX_SECRET_BYTES,
-            actual: first.len(),
-        });
+    validate_personal_secret(first)?;
+    if !neuzot_keyhub::valid_new_passphrase(first) {
+        return Err(ValidationError::PassphraseCharacters);
     }
     if first.len() != second.len() || !openssl::memcmp::eq(first.as_bytes(), second.as_bytes()) {
         return Err(ValidationError::SecretMismatch);
