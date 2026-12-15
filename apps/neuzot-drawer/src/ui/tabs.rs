@@ -446,34 +446,6 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                     );
                 }
             }
-            // Draw selection highlight behind text for this row
-            if let Some(((sr, sc), (er, ec))) = term_sel
-                && r_u16 >= sr
-                && r_u16 <= er
-            {
-                let c0 = if r_u16 == sr { sc } else { 0 };
-                let c1 = if r_u16 == er {
-                    ec
-                } else {
-                    snap.cols.saturating_sub(1)
-                };
-                if c1 >= c0 {
-                    let sx = inner_x + (c0 as f32) * cell_w;
-                    let sw = ((c1 - c0 + 1) as f32) * cell_w;
-                    ui_frame.surface(
-                        sx,
-                        ry,
-                        sw.min(inner_w - (sx - inner_x)).max(cell_w),
-                        line_h,
-                        2.0 * s,
-                        0.0,
-                        [0.224, 0.239, 0.208, 0.78],
-                        [0.0; 4],
-                        0.0,
-                        0.0,
-                    );
-                }
-            }
             if row.runs.is_empty() {
                 continue;
             }
@@ -495,6 +467,23 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                         0.0,
                     );
                 }
+            }
+            // Draw selection highlight behind text for this row
+            if let Some((c0, c1)) = term_sel.and_then(|range| row.selected_columns(r_u16, range)) {
+                let sx = inner_x + (c0 as f32) * cell_w;
+                let sw = ((c1 - c0 + 1) as f32) * cell_w;
+                ui_frame.surface(
+                    sx,
+                    ry,
+                    sw.min(inner_w - (sx - inner_x)).max(cell_w),
+                    line_h,
+                    2.0 * s,
+                    0.0,
+                    [0.224, 0.239, 0.208, 0.78],
+                    [0.0; 4],
+                    0.0,
+                    0.0,
+                );
             }
             // Render text runs: anchor wide-char rows per-run at exact `col * cell_w`
             // so CJK/Hangul glyphs never drift away from cursor, IME preedit, or highlights.

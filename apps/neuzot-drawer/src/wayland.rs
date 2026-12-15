@@ -838,7 +838,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         && key == 46
                         && let Some((a, b)) = state.domain.kbd.normalized_term_sel()
                     {
-                        let text = state.runtime.term_pty.extract_selection(a, b);
+                        let text = state.domain.kbd.term_snapshot.extract_selection(a, b);
                         if !text.is_empty() {
                             copy_to_clipboard(&text);
                             state.domain.kbd.clear_term_selection();
@@ -1833,7 +1833,7 @@ impl PointerHandler for AppState {
                             self.domain.kbd.term_app_drag = Some(cell);
                             self.runtime.term_pty.send_mouse_sgr(0, cell.1, cell.0, true);
                         } else if self.domain.kbd.begin_term_press(cell, time)
-                            && let Some(bounds) = self.runtime.term_pty.word_bounds(cell)
+                            && let Some(bounds) = self.domain.kbd.term_snapshot.word_bounds(cell)
                         {
                             self.domain.kbd.select_term_word(bounds);
                         } else if self.domain.kbd.term_snapshot.mouse_reporting
@@ -1842,8 +1842,7 @@ impl PointerHandler for AppState {
                             // Delay the app click until release. If the pointer moves,
                             // treat the gesture as terminal text selection instead.
                             self.domain.kbd.term_mouse_pending = Some((cell, (px, py)));
-                        } else {
-                            self.domain.kbd.term_mouse_pending = None;
+                        } else if self.domain.kbd.term_snapshot.selectable(cell) {
                             self.domain.kbd.term_sel = Some((cell, cell));
                             self.domain.kbd.term_selecting = true;
                         }
@@ -1967,7 +1966,7 @@ impl PointerHandler for AppState {
                                 self.set_drawer_focus(true);
                             }
                             if let Some((a, b)) = self.domain.kbd.normalized_term_sel() {
-                                let text = self.runtime.term_pty.extract_selection(a, b);
+                                let text = self.domain.kbd.term_snapshot.extract_selection(a, b);
                                 if !text.is_empty() {
                                     copy_to_clipboard(&text);
                                     self.domain.kbd.clear_term_selection();

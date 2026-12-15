@@ -5,6 +5,8 @@
 //! wakes the `calloop` event loop via `channel::Sender<TermEvent>` whenever
 //! screen contents change.
 
+mod selection;
+
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::{
@@ -37,6 +39,8 @@ pub struct TermCellRun {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TermRowSnapshot {
     pub runs: Vec<TermCellRun>,
+    text_span: Option<(u16, u16)>,
+    wrapped: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -401,75 +405,6 @@ impl TermPtyService {
         self.write_bytes(seq.as_bytes());
     }
 
-    pub fn word_bounds(&self, (row, col): (u16, u16)) -> Option<((u16, u16), (u16, u16))> {
-        let parser = self.current().parser.lock().ok()?;
-        let screen = parser.screen();
-        let class = |mut c| {
-            if screen.cell(row, c)?.is_wide_continuation() {
-                c = c.checked_sub(1)?;
-            }
-            let ch = screen.cell(row, c)?.contents().chars().next()?;
-            if ch.is_whitespace() {
-                return None;
-            }
-            Some(ch.is_alphanumeric() || ch == '_')
-        };
-        let kind = class(col)?;
-        let mut left = col;
-        let mut right = col;
-        while left > 0 && class(left - 1) == Some(kind) {
-            left -= 1;
-        }
-        while right + 1 < screen.size().1 && class(right + 1) == Some(kind) {
-            right += 1;
-        }
-        Some(((row, left), (row, right)))
-    }
-
-    pub fn extract_selection(&self, a: (u16, u16), b: (u16, u16)) -> String {
-        let Ok(p) = self.current().parser.lock() else {
-            return String::new();
-        };
-        let screen = p.screen();
-        let (rows, cols) = screen.size();
-        if rows == 0 || cols == 0 {
-            return String::new();
-        }
-        let (start, end) = if a <= b { (a, b) } else { (b, a) };
-        let r0 = start.0.min(rows - 1);
-        let r1 = end.0.min(rows - 1);
-        let mut out_lines = Vec::with_capacity((r1 - r0 + 1) as usize);
-
-        for r in r0..=r1 {
-            let c_start = if r == r0 { start.1.min(cols - 1) } else { 0 };
-            let c_end = if r == r1 {
-                end.1.min(cols - 1)
-            } else {
-                cols - 1
-            };
-            let mut line = String::new();
-            let mut c = c_start;
-            while c <= c_end {
-                if let Some(cell) = screen.cell(r, c) {
-                    if cell.is_wide_continuation() {
-                        c += 1;
-                        continue;
-                    }
-                    if cell.has_contents() {
-                        line.push_str(&cell.contents());
-                    } else {
-                        line.push(' ');
-                    }
-                    c += if cell.is_wide() { 2 } else { 1 };
-                } else {
-                    c += 1;
-                }
-            }
-            out_lines.push(line.trim_end_matches(' ').to_string());
-        }
-        out_lines.join("\n")
-    }
-
     pub fn scroll_lines(&mut self, delta_up: isize) {
         if let Ok(mut p) = self.current().parser.lock() {
             let cur = p.screen().scrollback() as isize;
@@ -549,6 +484,8 @@ impl TermPtyService {
 
         for r in 0..rows {
             let mut runs: Vec<TermCellRun> = Vec::new();
+            let mut text_span = None;
+            let mut can_extend = false;
             let mut c: u16 = 0;
             while c < cols {
                 let Some(cell) = screen.cell(r, c) else {
@@ -569,9 +506,15 @@ impl TermPtyService {
                     " ".to_string()
                 };
 
+                if !ch.trim().is_empty() {
+                    text_span.get_or_insert((c, c)).1 = c + cell_w - 1;
+                }
+                // Keep combining sequences intact in one run, so only runs
+                // with one scalar per cell need character indexing.
+                let simple = !is_wide && ch.chars().nth(1).is_none();
                 // Keep each wide char (CJK/Hangul) as its own 2-cell run so UI can anchor it
                 // at exact `col * cell_w` coordinates without cumulative font-advance drift.
-                if !is_wide
+                if simple && can_extend
                     && let Some(last) = runs.last_mut()
                     && !last.is_wide
                     && last.fg == fg
@@ -592,6 +535,7 @@ impl TermPtyService {
                         width_cols: cell_w,
                     });
                 }
+                can_extend = simple;
                 c += cell_w;
             }
             // Trim trailing plain spaces with no background to keep rendering fast
@@ -610,7 +554,7 @@ impl TermPtyService {
                 }
                 break;
             }
-            lines.push(TermRowSnapshot { runs });
+            lines.push(TermRowSnapshot { runs, text_span, wrapped: screen.row_wrapped(r) });
         }
 
         let sessions = self
@@ -1081,6 +1025,7 @@ mod tests {
         let (tx, _rx) = channel::channel();
         let svc = TermPtyService::new(tx);
         svc.current().parser.lock().unwrap().process("x 한글_2!".as_bytes());
+        let svc = svc.snapshot([255; 3], [0; 3]);
         assert_eq!(svc.word_bounds((0, 0)), Some(((0, 0), (0, 0))));
         assert_eq!(svc.word_bounds((0, 1)), None);
         let (a, b) = svc.word_bounds((0, 3)).unwrap();
@@ -1096,6 +1041,7 @@ mod tests {
             let mut p = svc.current().parser.lock().unwrap();
             p.process(b"alpha beta\r\ngamma delta");
         }
+        let svc = svc.snapshot([255; 3], [0; 3]);
         assert_eq!(svc.extract_selection((0, 6), (1, 4)), "beta\ngamma");
         // Reverse drag order produces identical output
         assert_eq!(svc.extract_selection((1, 4), (0, 6)), "beta\ngamma");

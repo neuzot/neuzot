@@ -37,7 +37,7 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
                 let id = layer.wl_surface().id().protocol_id();
                 serde_json::json!({
                     "window":id, "epoch":epoch, "serial":state.domain.kbd.term_revision,
-                    "text":read.then(||state.runtime.term_pty.extract_selection(a,b))
+                    "text":read.then(||state.domain.kbd.term_snapshot.extract_selection(a,b))
                 })
             } else {
                 serde_json::Value::Bool(false)

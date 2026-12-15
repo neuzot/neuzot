@@ -148,6 +148,9 @@ impl KbdState {
 
     pub fn drag_term_selection(&mut self, anchor: (u16, u16), cell: (u16, u16)) {
         self.clear_term_selection();
+        if !self.term_snapshot.selectable(anchor) {
+            return;
+        }
         self.term_sel = Some((anchor, cell));
         self.term_selecting = true;
     }
@@ -157,7 +160,7 @@ impl KbdState {
         if a == b && !self.term_word {
             return None;
         }
-        if a <= b { Some((a, b)) } else { Some((b, a)) }
+        self.term_snapshot.selection(a, b)
     }
 
     pub fn clear_term_selection(&mut self) {

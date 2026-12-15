@@ -1644,6 +1644,10 @@ mod tests {
     #[test]
     fn terminal_word_and_drag_replace_each_other() {
         let mut kbd = mock_domain().kbd;
+        kbd.term_snapshot = crate::services::term_pty::TermSnapshot::from_test_output("\r\nabcdef");
+        kbd.drag_term_selection((2, 0), (3, 5));
+        assert!(!kbd.term_selecting);
+        assert!(kbd.normalized_term_sel().is_none());
         let cell = (1, 2);
         assert!(!kbd.begin_term_press(cell, 10));
         assert!(kbd.begin_term_press(cell, 120));
