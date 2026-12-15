@@ -197,6 +197,7 @@ impl AppState {
                 | AppCommand::Click(ClickAction::SidebarAlerts)
                 | AppCommand::Click(ClickAction::OpenDashboard)
                 | AppCommand::OpenSystemKeyboard
+                | AppCommand::CheatsheetToggle
                 | AppCommand::Click(
                     ClickAction::SelectTab(_)
                         | ClickAction::Files(_)
@@ -205,7 +206,6 @@ impl AppState {
                         | ClickAction::MemoList
                         | ClickAction::MemoRetry
                         | ClickAction::SetSystemSubTab(_)
-                        | ClickAction::MenuSettings
                         | ClickAction::AiQuickPrompt(_)
                 )
         ) && self.domain.preserve_drawer_preedit(&self.runtime.wl.ime_preedit)
@@ -265,7 +265,6 @@ impl AppState {
                 SideEffect::SetDrawerFocus(focused) => self.set_drawer_focus(focused),
                 SideEffect::SyncDrawerSize => self.sync_drawer_size(),
                 SideEffect::SyncDrawerSide => self.sync_drawer_side(),
-                SideEffect::OpenCheatsheet => self.open_cheatsheet(),
                 SideEffect::OpenLocus => self.open_locus(),
                 SideEffect::CloseLocus => self.close_locus(),
                 SideEffect::LocusClick(act) => self.handle_locus_click(act),

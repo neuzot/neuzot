@@ -67,7 +67,6 @@ impl TermViewport {
 
 pub struct KbdState {
     pub cheatsheet_sections: Vec<KeybindSection>,
-    pub cheatsheet_scroll: usize,
     pub keymap: KbdKeymapData,
     pub layer: usize,
     pub kbd_menu_open: bool,
@@ -99,7 +98,6 @@ impl KbdState {
     pub fn new(keymap: KbdKeymapData) -> Self {
         Self {
             cheatsheet_sections: Vec::new(),
-            cheatsheet_scroll: 0,
             keymap,
             layer: 0,
             kbd_menu_open: false,

@@ -113,7 +113,6 @@ fn cmd_lucide_icon(id: LocusCommandId) -> &'static str {
         LocusCommandId::GarbageCollect => "trash",
         LocusCommandId::ToggleTheme => "sliders-horizontal",
         LocusCommandId::OpenDrawer => "panel-right",
-        LocusCommandId::OpenCheatsheet => "command",
         LocusCommandId::OpenClipboard => "copy",
     }
 }

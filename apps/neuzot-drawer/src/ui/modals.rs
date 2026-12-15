@@ -22,8 +22,6 @@ impl PopoverList for DrawerMenuPopover {
                 format!("Theme: {}", self.theme_label),
                 ClickAction::ToggleTheme,
             ),
-            PopoverItem::new("Keybinds", ClickAction::MenuKeybinds),
-            PopoverItem::new(self.lang.pick("모양 설정", "Appearance"), ClickAction::MenuSettings),
             PopoverItem::new(self.lang.pick("Omni-Locus 열기", "Open Omni-Locus"), ClickAction::MenuLocus),
             PopoverItem::new(self.lang.pick("창 전체 보기", "All windows"), ClickAction::OpenWindows),
             PopoverItem::new(self.lang.pick("사이드바 접기", "Hide sidebar"), ClickAction::ToggleSidebar),

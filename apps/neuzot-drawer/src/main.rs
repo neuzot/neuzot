@@ -53,9 +53,7 @@ use crate::services::{
     store_client::{StoreClientHandle, StoreEvent},
     translate_store::{load_glossary, load_translate_history, save_translate_history},
 };
-pub(crate) use crate::state::drawer::{
-    CHEATSHEET_HEIGHT, CHEATSHEET_WIDTH, OutputTextBox, SurfaceMode,
-};
+pub(crate) use crate::state::drawer::{OutputTextBox, SurfaceMode};
 use crate::state::{
     DomainState, TabId, ai_state::AiState, apps_state::AppsState, control_state::ControlState,
     drawer::DrawerWindowState, kbd_state::KbdState, locus_state::LocusState,
@@ -140,12 +138,6 @@ impl AppState {
             self.refresh_term_snapshot();
         }
 
-        if matches!(
-            self.domain.drawer.surface_mode,
-            SurfaceMode::Cheatsheet
-        ) {
-            self.close_drawer();
-        }
         if self.domain.drawer.surface_mode == SurfaceMode::Drawer {
             self.domain.drawer.dirty = true;
             return;
@@ -343,37 +335,6 @@ impl AppState {
         self.domain.drawer.dirty = true;
     }
 
-    pub(crate) fn open_cheatsheet(&mut self) {
-        if self.domain.drawer.surface_mode != SurfaceMode::None {
-            self.close_drawer();
-        }
-        self.domain.kbd.cheatsheet_sections = load_mango_keybinds(self.domain.theme.ui_config.language);
-        self.domain.kbd.cheatsheet_scroll = 0;
-
-        let surface = self
-            .runtime
-            .wl
-            .compositor_state
-            .create_surface(&self.runtime.wl.qh);
-        let layer_surface = self.runtime.wl.layer_shell.create_layer_surface(
-            &self.runtime.wl.qh,
-            surface,
-            Layer::Overlay,
-            Some("rice-shell-cheatsheet"),
-            None,
-        );
-        layer_surface.set_anchor(Anchor::empty());
-        layer_surface.set_size(CHEATSHEET_WIDTH, CHEATSHEET_HEIGHT);
-        layer_surface.set_exclusive_zone(-1);
-        layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-        layer_surface.commit();
-
-        self.runtime.wl.layer_surface = Some(layer_surface);
-        self.domain.drawer.configured = false;
-        self.domain.drawer.surface_mode = SurfaceMode::Cheatsheet;
-        self.domain.drawer.dirty = true;
-    }
-
     pub(crate) fn close_drawer(&mut self) {
         self.domain.files.leave();
         self.domain.ai.dashboard_return = None;
@@ -539,25 +500,6 @@ impl AppState {
             || !self.domain.drawer.configured
             || self.runtime.renderer.is_none()
         {
-            return;
-        }
-        if self.domain.drawer.surface_mode == SurfaceMode::Cheatsheet {
-            let frame = ui::cheatsheet::build_cheatsheet_frame(&self.domain);
-            let capsules = frame.capsules;
-            let texts = frame.texts;
-            if let Some(ref mut renderer) = self.runtime.renderer {
-                match renderer.render(&self.domain.theme.theme, &capsules, &[], &texts) {
-                    Ok(true) => {
-                        self.domain.drawer.hitboxes = frame.hitboxes;
-                        self.domain.drawer.dirty = false;
-                    }
-                    Ok(false) => {}
-                    Err(e) => {
-                        eprintln!("Render error: {e}");
-                        self.domain.drawer.dirty = false;
-                    }
-                }
-            }
             return;
         }
         // A configure can still refer to the previous column width. Reflowing the

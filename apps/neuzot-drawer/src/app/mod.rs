@@ -90,7 +90,6 @@ pub enum SideEffect {
     SetDrawerFocus(bool),
     SyncDrawerSize,
     SyncDrawerSide,
-    OpenCheatsheet,
     OpenLocus,
     CloseLocus,
     LocusClick(ClickAction),

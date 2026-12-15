@@ -49,7 +49,6 @@ pub enum LocusCommandId {
     GarbageCollect,
     ToggleTheme,
     OpenDrawer,
-    OpenCheatsheet,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +71,7 @@ impl LocusCommandDef {
     }
 }
 
-pub const LOCUS_COMMANDS: [LocusCommandDef; 8] = [
+pub const LOCUS_COMMANDS: [LocusCommandDef; 7] = [
     LocusCommandDef {
         id: LocusCommandId::CreateSpace,
         ko_title: "새 공간 만들기…",
@@ -103,7 +102,7 @@ pub const LOCUS_COMMANDS: [LocusCommandDef; 8] = [
         ko_subtitle: "현재 키보드 단축키 검색",
         title: "Shortcuts Guide (?)",
         subtitle: "Live shortcuts from ~/.config/neuzot/keybinds.json (?)",
-        keywords: "shortcuts keys hotkeys guide mango vim 빔 단축키 가이드",
+        keywords: "shortcuts keys keybinds cheatsheet hotkeys guide help mango vim 빔 단축키 가이드",
     },
     LocusCommandDef {
         id: LocusCommandId::GarbageCollect,
@@ -128,14 +127,6 @@ pub const LOCUS_COMMANDS: [LocusCommandDef; 8] = [
         title: "Open Side Drawer",
         subtitle: "Switch to AI · Translate · Apps · Term drawer",
         keywords: "drawer sidebar ai translate terminal",
-    },
-    LocusCommandDef {
-        id: LocusCommandId::OpenCheatsheet,
-        ko_title: "단축키 목록 열기",
-        ko_subtitle: "키보드 단축키 모아 보기",
-        title: "Show Keybinds Cheatsheet",
-        subtitle: "Display MangoWC & Neuzot keyboard shortcuts",
-        keywords: "keys shortcuts cheatsheet help",
     },
 ];
 

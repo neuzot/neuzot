@@ -34,7 +34,7 @@ use crate::services::process::copy_to_clipboard;
 use crate::state::TabId;
 use crate::state::translate_state::TranslateMode;
 use crate::ui::ClickAction;
-use crate::{AppState, CHEATSHEET_HEIGHT, CHEATSHEET_WIDTH, SurfaceMode};
+use crate::{AppState, SurfaceMode};
 
 pub(crate) struct WaylandHandles {
     pub(crate) registry_state: RegistryState,
@@ -228,21 +228,13 @@ impl LayerShellHandler for AppState {
             return;
         }
         self.domain.drawer.scale = layer_scale(Some(layer));
-        let default_w = match self.domain.drawer.surface_mode {
-            SurfaceMode::Cheatsheet => CHEATSHEET_WIDTH,
-            _ => self.domain.drawer.dock_width(),
-        };
-        let default_h = match self.domain.drawer.surface_mode {
-            SurfaceMode::Cheatsheet => CHEATSHEET_HEIGHT,
-            _ => 1080,
-        };
         let w = if configure.new_size.0 == 0 {
-            default_w
+            self.domain.drawer.dock_width()
         } else {
             configure.new_size.0
         };
         let h = if configure.new_size.1 == 0 {
-            default_h
+            1080
         } else {
             configure.new_size.1
         };
@@ -524,17 +516,6 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                 if state.domain.drawer.surface_mode == SurfaceMode::None {
                     return;
                 }
-                if state.domain.drawer.surface_mode == SurfaceMode::Cheatsheet {
-                    match key {
-                        1 => state.close_drawer(),
-                        103 | 108 => state.dispatch(AppCommand::ScrollWheel {
-                            delta: if key == 103 { -1 } else { 1 },
-                        }),
-                        _ => {}
-                    }
-                    return;
-                }
-
                 if state.domain.drawer.info_modal_open || state.domain.drawer.menu_open {
                     if key == 1 {
                         if state.domain.drawer.info_modal_open {
@@ -1672,10 +1653,6 @@ impl PointerHandler for AppState {
                         0
                     };
                     if delta != 0 {
-                        if self.domain.drawer.surface_mode == SurfaceMode::Cheatsheet {
-                            self.dispatch(AppCommand::ScrollWheel { delta });
-                            continue;
-                        }
                         let (x, y) = (event.position.0 as f32, event.position.1 as f32);
                         let s = self.domain.drawer.scale.max(1) as f32;
                         if self.domain.drawer.in_sidebar(x) {

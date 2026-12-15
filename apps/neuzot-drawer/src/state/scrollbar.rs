@@ -4,7 +4,6 @@ use crate::ui::ClickAction;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollTarget {
-    Shortcuts,
     System(SystemSubTab),
     Apps(usize),
     Files,
@@ -79,9 +78,6 @@ impl ScrollDrag {
 
 impl DomainState {
     fn scroll_target_active(&self, target: ScrollTarget) -> bool {
-        if self.drawer.surface_mode == SurfaceMode::Cheatsheet {
-            return target == ScrollTarget::Shortcuts;
-        }
         if self.drawer.surface_mode != SurfaceMode::Drawer
             || self.drawer.compact
             || self.drawer.menu_open
@@ -184,7 +180,6 @@ impl DomainState {
         };
         let offset = drag.offset(bar, height, y - top);
         match bar.target {
-            ScrollTarget::Shortcuts => self.kbd.cheatsheet_scroll = offset,
             ScrollTarget::System(_) => {
                 self.kbd.term_scroll = offset as f32 / bar.max as f32 * self.kbd.term_max_scroll;
             }
@@ -245,7 +240,7 @@ mod tests {
     #[test]
     fn track_click_centers_and_gripping_an_edge_does_not_jump() {
         for h in [16., 64., 360., 1800.] {
-            let bar = ScrollBar::new(ScrollTarget::Shortcuts, 100, 25, 30);
+            let bar = ScrollBar::new(ScrollTarget::System(SystemSubTab::Keyboard), 100, 25, 30);
             let (top, length) = bar.thumb(h);
             for edge in [0.05, 0.5, 0.98] {
                 let y = top + edge * length;

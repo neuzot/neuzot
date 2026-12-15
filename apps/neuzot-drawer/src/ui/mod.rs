@@ -1,7 +1,6 @@
 pub mod ai_tab;
 pub mod apps_tab;
 pub mod files_tab;
-pub mod cheatsheet;
 pub mod control_center;
 pub mod layout;
 pub mod locus;
@@ -70,10 +69,7 @@ pub enum ClickAction {
     OpenDashboard,
     CloseDashboard,
     CycleLayout,
-    CloseDrawer,
     ToggleMenu,
-    MenuKeybinds,
-    MenuSettings,
     MenuInfo,
     MenuQuit,
     CloseInfoModal,

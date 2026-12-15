@@ -372,7 +372,7 @@ fn sidebar_context_keeps_targets_stable_and_limits_notification_details() {
                 }).unwrap();
                 assert!(count.bold);
                 assert!(count.left + count.width <= (alerts.x + alerts.w) * scale as f32);
-                assert!(!scene.hitboxes.iter().any(|h| matches!(h.action, MenuSettings | ToggleSidebar)));
+                assert!(!scene.hitboxes.iter().any(|h| h.action == ToggleSidebar));
                 assert!(get(ToggleMenu).x < sidebar as f32);
                 assert_eq!(
                     scene.texts.iter().any(|t| t.text == "12.13 일"),
@@ -611,8 +611,14 @@ fn shell_surfaces_switch_language_without_changing_locus_results() {
             assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::ControlRefresh));
             assert!(scene.texts.iter().any(|t| t.text == section.label(lang)));
         }
-        let shortcuts = crate::ui::cheatsheet::build_cheatsheet_frame(&d);
-        assert!(shortcuts.texts[0].text.starts_with(lang.pick("키보드 단축키", "Keyboard shortcuts")));
+        for query in [">keybinds", ">cheatsheet", ">단축키"] {
+            d.locus.input.text = query.into();
+            d.locus.input.cursor = query.len();
+            let rows = d.locus.build_rows(lang, "", &[], &Default::default());
+            let items = LocusState::selectable_items(&rows);
+            assert_eq!(items.len(), 1);
+            assert!(matches!(items[0].1, LocusItem::Command(LocusCommandId::OpenShortcuts)));
+        }
         for query in [">제어 센터", ">control center"] {
             d.locus.input.text = query.into();
             d.locus.input.cursor = query.len();

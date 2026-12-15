@@ -579,9 +579,6 @@ impl AppState {
                 LocusCommandId::OpenDrawer => {
                     self.open_drawer(None);
                 }
-                LocusCommandId::OpenCheatsheet => {
-                    self.open_cheatsheet();
-                }
             },
             LocusItem::GuideHotkey(hk) => {
                 copy_to_clipboard(&hk.keys);

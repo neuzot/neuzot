@@ -4,14 +4,11 @@ use crate::state::TabId;
 use crate::ui::{ClickAction, HitBox};
 
 pub const DRAWER_WIDTH: u32 = 440;
-pub const CHEATSHEET_WIDTH: u32 = 1360;
-pub const CHEATSHEET_HEIGHT: u32 = 780;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceMode {
     None,
     Drawer,
-    Cheatsheet,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

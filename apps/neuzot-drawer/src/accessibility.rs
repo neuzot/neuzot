@@ -126,10 +126,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             }
             MenuLocus => lang.pick("Omni-Locus 열기", "Open Omni-Locus"),
             OpenWindows => lang.pick("창 전체 보기", "Show all windows"),
-            CloseDrawer => lang.pick("드로어 닫기", "Close drawer"),
             ToggleMenu => lang.pick("메뉴", "Menu"),
-            MenuKeybinds => lang.pick("단축키", "Keyboard shortcuts"),
-            MenuSettings => lang.pick("모양 설정", "Appearance settings"),
             MenuInfo => lang.pick("정보", "About"),
             MenuQuit => lang.pick("종료", "Quit"),
             CloseInfoModal => lang.pick("정보 닫기", "Close About"),
@@ -657,11 +654,9 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
                     | AiSkillsPage(_)
                     | AiQuickPrompt(_)
                     | SelectKeyboard(_)
-                    | MenuKeybinds
                     | ToggleSidebar
                     | OpenWindows
                     | MenuLocus
-                    | MenuSettings
                     | MenuInfo
                     | MenuQuit
                     | ToggleTheme

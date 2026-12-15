@@ -445,7 +445,6 @@ mod tests {
     };
     use crate::theme::{Theme, ThemeMode};
     use crate::tr_popup::PopupTranslateConfig;
-    use crate::ui::cheatsheet;
 
     struct StubTextMeasurer;
     include!("scene_review.rs");
@@ -999,6 +998,33 @@ mod tests {
     }
 
     #[test]
+    fn date_menu_has_six_contiguous_actions_in_both_languages() {
+        use crate::config::UiLanguage::{En, Ko};
+        use ClickAction::*;
+        let mut d = test_domain();
+        d.drawer.sidebar_open = true;
+        d.drawer.menu_open = true;
+        d.drawer.height = 800;
+        for lang in [Ko, En] {
+            d.theme.ui_config.language = lang;
+            for (width, scale) in [(360, 1), (1400, 2)] {
+                d.drawer.width = width;
+                d.drawer.scale = scale;
+                let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                let card = scene.hitboxes.iter().rposition(|h| h.action == ModalCard).unwrap();
+                let rows = &scene.hitboxes[card + 1..];
+                assert_eq!(
+                    rows.iter().map(|h| h.action).collect::<Vec<_>>(),
+                    [ToggleTheme, MenuLocus, OpenWindows, ToggleSidebar, MenuInfo, MenuQuit]
+                );
+                for pair in rows.windows(2) {
+                    assert!((pair[0].y + pair[0].h - pair[1].y).abs() < 0.01);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn drawer_scene_builds_all_tabs_and_modals_headlessly() {
         let mut domain = test_domain();
         let mut measurer = StubTextMeasurer;
@@ -1054,15 +1080,6 @@ mod tests {
                 .hitboxes
                 .iter()
                 .any(|h| h.action == ClickAction::AiSelectModel(0))
-        );
-
-        // Cheatsheet overlay builds without GPU
-        let cs_frame = cheatsheet::build_cheatsheet_frame(&domain);
-        assert!(
-            cs_frame
-                .hitboxes
-                .iter()
-                .any(|h| h.action == ClickAction::CloseDrawer)
         );
     }
 }

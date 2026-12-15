@@ -733,34 +733,6 @@ desc = "포인터가 가리키는 단어 번역"
             shot("left-max")
             ui("drawer close")
             area(width)
-            # The overlay is centered and clamped to the nested output.
-            # Compare card content only, excluding the scrollbar hover effect.
-            ui("cheatsheet toggle")
-            right, top = (width + min(width, 1360)) // 2, (height - 780) // 2
-            scroll_x, end_y = str(right - 9), str(top + 737)
-            cards = (width - right + 28, top + 97, right - 34, top + 740)
-            wait(lambda: not ipc("status")["client_keyboard_focus"], "shortcut layer focus")
-            # Focus can precede the first GPU buffer, especially with software rendering.
-            def shortcut_visible():
-                assert app.poll() is None, "drawer exited before displaying shortcuts"
-                lo, hi = shot("keys-first").crop(cards).convert("L").getextrema()
-                return hi - lo > 60
-            wait(shortcut_visible, "shortcut cards visible", 10)
-            with Image.open(screenshots / f"{profile}-keys-first.png") as image:
-                first_page = image.convert("RGB")
-            gesture("mousemove", scroll_x, end_y, "sleep", "0.1", "click", "1")
-            last_page = shot("keys-last")
-            assert changed(first_page, last_page, cards) > 1000, "shortcut track click"
-            gesture("click", "--repeat", "5", "--delay", "50", "5", "key", "Up")
-            assert changed(last_page, shot("keys-back"), cards) > 1000, "reverse overscroll with one arrow"
-            gesture("key", "Down")
-            assert changed(last_page, shot("keys-end"), cards) < 200, "end of shortcuts"
-            gesture("mousedown", "1", "sleep", "0.12", "mousemove", scroll_x, str(top + 78),
-                    "sleep", "0.2", "mouseup", "1", "mousemove", scroll_x, end_y)
-            assert changed(first_page, shot("keys-drag"), cards) < 200, "thumb drag and release"
-            print(f"PASS {profile} shortcut track, thumb drag, release and scroll bounds", flush=True)
-            ui("cheatsheet toggle")
-            time.sleep(0.25)
             ui("quit")
             app.wait(timeout=6)
             for client in (second, first):
@@ -1185,12 +1157,6 @@ Gtk.main()
                     with Image.open(path) as frame:
                         diff = ImageChops.difference(background, frame.convert("RGB"))
                         return sum(diff.crop(osd_rect).convert("L").histogram()[45:]) > 250
-                if name == "shortcuts":
-                    # Focus can precede the first buffer. Check the left-hand
-                    # shortcut cards away from both the title and the drawer.
-                    with Image.open(path) as frame:
-                        cards = frame.crop((24, 140, 620, 520)).convert("L").histogram()
-                        return sum(cards[:125]) > 10000 and sum(cards[180:]) > 500
                 if modal is None:
                     return True
                 assert modal.poll() is None, f"{name} exited before first frame"
@@ -1207,9 +1173,6 @@ Gtk.main()
                     if background is not None:
                         diff = diff.crop(osd_rect)
                     assert sum(diff.histogram()[55:]) > 100, f"unchanged {name} labels"
-                    if name == "shortcuts":
-                        # The title alone must not pass if the XDG bindings are missing.
-                        assert sum(diff.crop((20, 120, 1260, 700)).histogram()[55:]) > 500
 
         if wants("gui-dialogs", "gui-mouse"):
             config_home = home / "language-config"
@@ -1409,7 +1372,7 @@ Gtk.main()
                     menu = snapshot("sidebar-menu")
                     assert "Omni-Locus 열기" not in opened and "Omni-Locus 열기" in menu
                     assert "창 전체 보기" not in initial and "창 전체 보기" not in opened
-                    assert "창 전체 보기" in menu and "모양 설정" in menu
+                    assert "창 전체 보기" in menu and "모양 설정" not in menu and "단축키" not in menu
                     desktop("click", menu["사이드바 접기"]["ref_id"])
                     time.sleep(0.4)
                     assert "사이드바 열기" in snapshot("closed")
@@ -2569,8 +2532,7 @@ Gtk.main()
                                 wait(lambda: ui("drawer state") == "closed" and ipc("status")["client_keyboard_focus"],
                                      "control closed before shortcuts")
                             ui(show)
-                            if name != "shortcuts":
-                                time.sleep(0.75)
+                            time.sleep(0.75)
                             localized_frame(name, language)
                             ui(hide)
                             time.sleep(0.22)

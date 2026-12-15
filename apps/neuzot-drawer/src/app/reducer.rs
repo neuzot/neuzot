@@ -90,7 +90,16 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
             }
         }
         AppCommand::OpenTab(tab) => open_tab(state, tab, &mut effects),
-        AppCommand::OpenSystemKeyboard => {
+        // Legacy shortcut bindings now toggle the existing keyboard tab.
+        AppCommand::CheatsheetToggle
+            if state.drawer.surface_mode == SurfaceMode::Drawer
+                && !state.drawer.compact
+                && state.drawer.active_tab == TabId::System
+                && state.kbd.system_tab == SystemSubTab::Keyboard =>
+        {
+            effects.push(SideEffect::CloseDrawer);
+        }
+        AppCommand::OpenSystemKeyboard | AppCommand::CheatsheetToggle => {
             use crate::state::kbd_state::SystemSubTab::Keyboard;
             if state.kbd.system_tab != Keyboard {
                 reduce_click(state, ClickAction::SetSystemSubTab(Keyboard), &mut effects);
@@ -104,13 +113,6 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                 state.drawer.active_tab.next()
             };
             reduce_click(state, ClickAction::SelectTab(tab.index()), &mut effects);
-        }
-        AppCommand::CheatsheetToggle => {
-            if state.drawer.surface_mode == SurfaceMode::Cheatsheet {
-                effects.push(SideEffect::CloseDrawer);
-            } else {
-                effects.push(SideEffect::OpenCheatsheet);
-            }
         }
         AppCommand::LocusToggle => {
             if state.locus.is_open {
@@ -182,87 +184,77 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
             prepare_drawer_translate(state, override_mode, &mut effects);
         }
         AppCommand::ScrollWheel { delta } => {
-            if delta != 0 {
-                if state.drawer.surface_mode == SurfaceMode::Cheatsheet {
-                    let last = crate::ui::cheatsheet::scroll_limit(state);
-                    let current = state.kbd.cheatsheet_scroll.min(last);
-                    let next = current.saturating_add_signed(delta.signum() as isize).min(last);
-                    if state.kbd.cheatsheet_scroll != next {
-                        state.kbd.cheatsheet_scroll = next;
+            if delta != 0 && state.drawer.surface_mode == SurfaceMode::Drawer {
+                match state.drawer.active_tab {
+                    TabId::Ai => {
+                        if state.ai.dashboard_return.is_some() { return effects; }
+                        if state.ai.history_open {
+                            state.ai.move_history(delta.signum() as isize);
+                        } else if delta < 0 {
+                            state.ai.scroll = state.ai.scroll.saturating_add(2);
+                        } else {
+                            state.ai.scroll = state.ai.scroll.saturating_sub(2);
+                        }
                         effects.push(SideEffect::Redraw);
                     }
-                } else if state.drawer.surface_mode == SurfaceMode::Drawer {
-                    match state.drawer.active_tab {
-                        TabId::Ai => {
-                            if state.ai.dashboard_return.is_some() { return effects; }
-                            if state.ai.history_open {
-                                state.ai.move_history(delta.signum() as isize);
-                            } else if delta < 0 {
-                                state.ai.scroll = state.ai.scroll.saturating_add(2);
-                            } else {
-                                state.ai.scroll = state.ai.scroll.saturating_sub(2);
-                            }
+                    TabId::Translate => {
+                        if state.translate.glossary_open {
+                            state.translate.glossary_offset = state.translate.glossary_offset
+                                .saturating_add_signed(delta as isize);
+                        } else if state.translate.settings_open {
+                            return effects;
+                        } else if state.translate.history_open {
+                            let page = state.translate.history_page.saturating_add_signed(delta.signum() as isize);
+                            state.translate.set_history_page(page);
+                        } else if delta < 0 {
+                            state.translate.scroll = state.translate.scroll.saturating_sub(2);
+                        } else {
+                            state.translate.scroll = state.translate.scroll.saturating_add(2);
+                        }
+                        effects.push(SideEffect::Redraw);
+                    }
+                    TabId::Apps => {
+                        let step = if state.apps.view_mode == crate::state::apps_state::AppsViewMode::Grid {
+                            state.apps.last_grid_cols.max(1)
+                        } else {
+                            2
+                        };
+                        state.apps.follow_selected = false;
+                        if delta < 0 {
+                            state.apps.scroll = state.apps.scroll.saturating_sub(step);
+                        } else {
+                            state.apps.scroll = state.apps.scroll.saturating_add(step);
+                        }
+                        effects.push(SideEffect::Redraw);
+                    }
+                    TabId::Memo => {
+                        if state.memo.view == crate::state::memo::MemoView::List {
+                            let max = state.memo.matches().len().saturating_sub(state.memo.list_capacity.max(1));
+                            state.memo.scroll_list_to(state.memo.list_offset.saturating_add_signed(delta as isize).min(max));
                             effects.push(SideEffect::Redraw);
                         }
-                        TabId::Translate => {
-                            if state.translate.glossary_open {
-                                state.translate.glossary_offset = state.translate.glossary_offset
-                                    .saturating_add_signed(delta as isize);
-                            } else if state.translate.settings_open {
-                                return effects;
-                            } else if state.translate.history_open {
-                                let page = state.translate.history_page.saturating_add_signed(delta.signum() as isize);
-                                state.translate.set_history_page(page);
-                            } else if delta < 0 {
-                                state.translate.scroll = state.translate.scroll.saturating_sub(2);
-                            } else {
-                                state.translate.scroll = state.translate.scroll.saturating_add(2);
-                            }
+                    }
+                    TabId::Files => {
+                        if state.files.editing.is_none() {
+                            let page = &mut state.files.page;
+                            page.scroll_to(page.scroll.saturating_add_signed(delta.signum() as isize * 3));
                             effects.push(SideEffect::Redraw);
                         }
-                        TabId::Apps => {
-                            let step = if state.apps.view_mode == crate::state::apps_state::AppsViewMode::Grid {
-                                state.apps.last_grid_cols.max(1)
-                            } else {
-                                2
-                            };
-                            state.apps.follow_selected = false;
-                            if delta < 0 {
-                                state.apps.scroll = state.apps.scroll.saturating_sub(step);
-                            } else {
-                                state.apps.scroll = state.apps.scroll.saturating_add(step);
-                            }
-                            effects.push(SideEffect::Redraw);
+                    }
+                    TabId::Term => {}
+                    TabId::System if state.control_active() => {
+                        state.control.move_selection(delta.signum() as isize);
+                        effects.push(SideEffect::Redraw);
+                    }
+                    TabId::System => {
+                        let step = 48.0 * (state.drawer.scale.max(1) as f32);
+                        if delta < 0 {
+                            state.kbd.term_scroll = (state.kbd.term_scroll - step).max(0.0);
+                        } else {
+                            state.kbd.term_scroll =
+                                (state.kbd.term_scroll + step).min(state.kbd.term_max_scroll);
                         }
-                        TabId::Memo => {
-                            if state.memo.view == crate::state::memo::MemoView::List {
-                                let max = state.memo.matches().len().saturating_sub(state.memo.list_capacity.max(1));
-                                state.memo.scroll_list_to(state.memo.list_offset.saturating_add_signed(delta as isize).min(max));
-                                effects.push(SideEffect::Redraw);
-                            }
-                        }
-                        TabId::Files => {
-                            if state.files.editing.is_none() {
-                                let page = &mut state.files.page;
-                                page.scroll_to(page.scroll.saturating_add_signed(delta.signum() as isize * 3));
-                                effects.push(SideEffect::Redraw);
-                            }
-                        }
-                        TabId::Term => {}
-                        TabId::System if state.control_active() => {
-                            state.control.move_selection(delta.signum() as isize);
-                            effects.push(SideEffect::Redraw);
-                        }
-                        TabId::System => {
-                            let step = 48.0 * (state.drawer.scale.max(1) as f32);
-                            if delta < 0 {
-                                state.kbd.term_scroll = (state.kbd.term_scroll - step).max(0.0);
-                            } else {
-                                state.kbd.term_scroll =
-                                    (state.kbd.term_scroll + step).min(state.kbd.term_max_scroll);
-                            }
-                            effects.push(SideEffect::Redraw);
-                        }
+                        effects.push(SideEffect::Redraw);
                     }
                 }
             }
@@ -676,7 +668,6 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::MangoSwitchTag(next_tag));
         }
         ClickAction::CycleLayout => effects.push(SideEffect::MangoCycleLayout),
-        ClickAction::CloseDrawer => effects.push(SideEffect::CloseDrawer),
         ClickAction::LaunchApp(orig_idx) => {
             if let Some((app_id, exec_argv, exec)) = state.apps.all_apps.get(orig_idx).map(|app| {
                 (
@@ -1275,18 +1266,6 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         ClickAction::ToggleMenu => {
             state.drawer.menu_open = !state.drawer.menu_open;
             effects.push(SideEffect::Redraw);
-        }
-        ClickAction::MenuKeybinds => {
-            state.drawer.menu_open = false;
-            effects.push(SideEffect::OpenCheatsheet);
-        }
-        ClickAction::MenuSettings => {
-            state.drawer.menu_open = false;
-            state.drawer.info_modal_open = false;
-            state.kbd.system_tab = crate::state::kbd_state::SystemSubTab::Appearance;
-            state.kbd.term_scroll = 0.0;
-            effects.push(SideEffect::RefreshSystemColorScheme);
-            reduce_click(state, ClickAction::SelectTab(TabId::System.index()), effects);
         }
         ClickAction::MenuInfo => {
             state.drawer.menu_open = false;
@@ -2059,58 +2038,6 @@ mod tests {
     }
 
     #[test]
-    fn every_shortcut_is_reachable_and_overscroll_reverses_immediately() {
-        use crate::ui::cheatsheet::{build_cheatsheet_frame, scroll_limit};
-        let mut st = mock_domain();
-        st.drawer.surface_mode = SurfaceMode::Cheatsheet;
-        let mut group = crate::cheatsheet::drawer_shortcuts(st.theme.ui_config.language);
-        group.items = (0..53).map(|i| {
-            let mut item = group.items[0].clone();
-            item.combo = "Super + Ctrl + Shift + Right".into();
-            item.desc = format!("Action {i}");
-            item
-        }).collect();
-        st.kbd.cheatsheet_sections = vec![group];
-        for (w, h) in [(440, 400), (1280, 780), (1360, 780)] {
-            st.drawer.width = w;
-            st.drawer.height = h;
-            st.kbd.cheatsheet_scroll = 0;
-            let last = scroll_limit(&st);
-            assert!(last >= 2);
-            let mut seen = std::collections::HashSet::new();
-            for _ in 0..last + 8 {
-                let frame = build_cheatsheet_frame(&st);
-                if w >= 1280 {
-                    assert!(frame.texts.iter().any(|t| t.text.ends_with(" / 53")));
-                }
-                for text in frame.texts {
-                    if text.text.starts_with("Action ") {
-                        seen.insert(text.text);
-                    } else if text.text.starts_with("Super") {
-                        assert_eq!(text.text.replace(' ', ""), "Super+Ctrl+Shift+Right");
-                        assert!(text.left + text.width <= w as f32);
-                    }
-                }
-                reduce(&mut st, AppCommand::ScrollWheel { delta: 1 });
-            }
-            assert_eq!(seen.len(), 53);
-            assert_eq!(st.kbd.cheatsheet_scroll, last);
-            reduce(&mut st, AppCommand::ScrollWheel { delta: -1 });
-            assert_eq!(st.kbd.cheatsheet_scroll, last - 1);
-            let frame = build_cheatsheet_frame(&st);
-            st.drawer.hitboxes = frame.hitboxes;
-            let hit = st.drawer.hitboxes.iter()
-                .find(|h| matches!(h.action, ClickAction::ScrollBar(_))).unwrap();
-            let (x, bottom) = (hit.x + hit.w * 0.5, hit.y + hit.h);
-            assert!(st.press_scrollbar(x, bottom));
-            assert_eq!(st.kbd.cheatsheet_scroll, last);
-            assert!(st.drag_scrollbar(-100.));
-            assert_eq!(st.kbd.cheatsheet_scroll, 0);
-            st.drawer.scroll_drag = None;
-        }
-    }
-
-    #[test]
     fn delayed_clipboard_paste_belongs_to_its_original_memo() {
         use crate::app::{clipboard::Destination, ClipboardRequestKind::PasteIntoActiveInput};
         let mut state = mock_domain();
@@ -2626,17 +2553,22 @@ mod tests {
     }
 
     #[test]
-    fn menu_settings_opens_appearance_and_keeps_ai_draft() {
-        use crate::state::kbd_state::SystemSubTab;
+    fn legacy_shortcuts_toggle_uses_the_keyboard_tab_and_keeps_the_draft() {
         let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        st.drawer.active_tab = TabId::Ai;
         st.drawer.menu_open = true;
-        st.kbd.system_tab = SystemSubTab::Keyboard;
         st.ai.input.text = "초안".into();
-        reduce(&mut st, AppCommand::Click(ClickAction::MenuSettings));
+        let effects = reduce(&mut st, AppCommand::CheatsheetToggle);
+        assert!(!effects.contains(&SideEffect::CloseDrawer));
         assert!(!st.drawer.menu_open);
         assert_eq!(st.drawer.active_tab, TabId::System);
-        assert_eq!(st.kbd.system_tab, SystemSubTab::Appearance);
+        assert_eq!(st.kbd.system_tab, SystemSubTab::Keyboard);
         assert_eq!(st.ai.input.text, "초안");
+        assert_eq!(reduce(&mut st, AppCommand::CheatsheetToggle), [SideEffect::CloseDrawer]);
+        st.drawer.surface_mode = SurfaceMode::None;
+        let effects = reduce(&mut st, AppCommand::CheatsheetToggle);
+        assert!(effects.contains(&SideEffect::OpenDrawer(Some(TabId::System))));
     }
 
     #[test]

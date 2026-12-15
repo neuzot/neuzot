@@ -6,6 +6,29 @@ use crate::theme::Theme;
 use crate::ui::popover::PopoverAnchor;
 use crate::ui::{ClickAction, UiFrame};
 
+// Prefer the original chord. On narrow rows remove separator padding
+// before adjusting its size. Never truncate the key that distinguishes it.
+fn keycap(combo: &str, available: f32, font: f32, scale: f32) -> (String, f32, f32) {
+    let units = |label: &str| {
+        label
+            .chars()
+            .map(|ch| if ch.is_ascii() { 0.62 } else { 1.0 })
+            .sum::<f32>()
+            .max(1.0)
+    };
+    let pad = 14.0 * scale;
+    let label = if units(combo) * font + pad <= available {
+        combo.to_owned()
+    } else {
+        combo.replace(" + ", "+")
+    };
+    let size = font.min((available - pad).max(1.0) / units(&label));
+    let width = (units(&label) * size + pad)
+        .max(38.0 * scale)
+        .min(available);
+    (label, size, width)
+}
+
 struct ClipCtx {
     top: f32,
     bottom: f32,
@@ -1033,7 +1056,7 @@ pub(crate) fn draw_term_tab(
                         0.0
                     };
                     let (combo_txt, combo_fs, badge_w) =
-                        super::cheatsheet::keycap(&item.combo, inner_w - reserve, combo_fs, s);
+                        keycap(&item.combo, inner_w - reserve, combo_fs, s);
 
                     if let Some((rcy, rch)) = clip.clamp_rect(badge_y, badge_h) {
                         ui_frame.surface(
