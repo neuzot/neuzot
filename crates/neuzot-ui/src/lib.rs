@@ -2,6 +2,7 @@
 
 #[cfg(any(feature = "accessibility", test))]
 pub mod accessibility;
+pub mod charts;
 pub mod layout;
 mod language;
 pub use language::UiLanguage;

@@ -19,6 +19,7 @@ glass-renderer = [
 ]
 
 [dependencies]
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 accesskit = { version = "0.25.2", optional = true }
 accesskit_unix = { version = "0.24.2", optional = true }
 taffy = "0.7"
