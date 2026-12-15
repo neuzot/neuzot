@@ -90,7 +90,7 @@ use crate::{
         touch::GrabStartData as TouchGrabStartData,
         Seat, SeatHandler,
     },
-    utils::Serial,
+    utils::{IsAlive, Serial},
     wayland::seat::WaylandFocus,
 };
 
@@ -357,6 +357,26 @@ where
         _ => None,
     })
     .ok()
+}
+
+/// Notify clipboard listeners when the selected client source was destroyed.
+///
+/// Call after dispatching client requests, outside resource destruction.
+/// Returns true only when the dead source was still the current selection.
+pub fn cleanup_data_device_selection<D>(dh: &DisplayHandle, seat: &Seat<D>) -> bool
+where
+    D: SeatHandler + DataDeviceHandler + 'static,
+{
+    let Some(data) = seat.user_data().get::<RefCell<SeatData<D::SelectionUserData>>>() else {
+        return false;
+    };
+    let mut data = data.borrow_mut();
+    if matches!(data.get_clipboard_selection(), Some(OfferReplySource::Client(source)) if !source.alive()) {
+        // send_selection drops a dead source and updates every data-control device.
+        data.send_selection::<D>(dh, SelectionTarget::Clipboard, None, true);
+        return true;
+    }
+    false
 }
 
 /// Clear the current selection for this seat

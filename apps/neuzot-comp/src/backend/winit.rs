@@ -303,7 +303,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         let size = backend.window_size();
         if size.w <= 0 || size.h <= 0 {
             display.dispatch_clients(&mut state)?;
-            state.finish_destroyed_windows();
+            state.finish_client_dispatch();
             display.flush_clients()?;
             std::thread::sleep(Duration::from_millis(16));
             continue;
@@ -409,7 +409,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         display.dispatch_clients(&mut state)?;
-        state.finish_destroyed_windows();
+        state.finish_client_dispatch();
         display.flush_clients()?;
         if submit_damage.is_none() {
             std::thread::sleep(Duration::from_millis(4));

@@ -43,8 +43,9 @@ use smithay::{
         relative_pointer::RelativePointerManagerState,
         seat::WaylandFocus,
         selection::{
-            data_device::DataDeviceState, primary_selection::PrimarySelectionState,
-            wlr_data_control::DataControlState,
+            data_device::{cleanup_data_device_selection, DataDeviceState},
+            primary_selection::PrimarySelectionState, wlr_data_control::DataControlState,
+            SelectionHandler, SelectionTarget,
         },
         session_lock::{LockSurface, SessionLockManagerState},
         shell::{
@@ -924,8 +925,16 @@ impl NeuzotCompState {
         );
     }
 
-    // Run after dispatch_clients, before input can observe the old focus.
-    pub(crate) fn finish_destroyed_windows(&mut self) {
+    // A clipboard owner can exit without destroying a window or changing focus.
+    // Wake the session adapter before the next paste has to discover the loss.
+    pub(crate) fn finish_client_dispatch(&mut self) {
+        if cleanup_data_device_selection(&self.display_handle, &self.seat) {
+            self.new_selection(SelectionTarget::Clipboard, None, self.seat.clone());
+        }
+        self.finish_destroyed_windows();
+    }
+
+    fn finish_destroyed_windows(&mut self) {
         if !std::mem::take(&mut self.layout_pending) {
             return;
         }
@@ -1795,6 +1804,78 @@ mod tests {
         assert!(!remove(&[2], &mut grab));
         assert_eq!(windows, [vec![3], vec![]]);
         assert_eq!(focus, [Some(0), None]);
+    }
+
+    #[test]
+    fn clipboard_owner_exit_is_observed_without_a_focus_change_or_paste() {
+        use smithay::{
+            reexports::{
+                calloop::EventLoop,
+                wayland_server::{Display, ListeningSocket},
+            },
+            wayland::selection::data_device::{
+                current_data_device_selection_userdata, request_data_device_client_selection,
+                set_data_device_selection, SelectionRequestError,
+            },
+        };
+        use std::sync::Arc;
+
+        let mut display = Display::<NeuzotCompState>::new().unwrap();
+        let event_loop = EventLoop::try_new().unwrap();
+        let mut state = NeuzotCompState::new(
+            display.handle(),
+            event_loop.handle(),
+            "clipboard-test".into(),
+            (800, 600).into(),
+            None,
+        );
+        // The child can only connect to the test display, even outside the lab.
+        let socket_path = std::env::temp_dir()
+            .join(format!("neuzot-clipboard-test-{}.sock", std::process::id()));
+        let socket = ListeningSocket::bind_absolute(socket_path.clone()).unwrap();
+        let mut owner = Command::new("wl-copy")
+            .env_clear()
+            .env("WAYLAND_DISPLAY", socket_path)
+            .stdin(Stdio::null())
+            .args(["--foreground", "--type", "text/plain", "example"])
+            .spawn()
+            .unwrap();
+        let seat = state.seat.clone();
+        let probe = || {
+            request_data_device_client_selection(
+                &seat,
+                "application/x-missing".into(),
+                fs::File::open("/dev/null").unwrap().into(),
+            )
+        };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(stream) = socket.accept().unwrap() {
+                display
+                    .handle()
+                    .insert_client(stream, Arc::new(ClientState::default()))
+                    .unwrap();
+            }
+            display.dispatch_clients(&mut state).unwrap();
+            state.finish_client_dispatch();
+            display.flush_clients().unwrap();
+            if matches!(probe(), Err(SelectionRequestError::InvalidMimetype)) {
+                break;
+            }
+            assert!(owner.try_wait().unwrap().is_none());
+            assert!(Instant::now() < deadline, "no live clipboard source");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        owner.kill().unwrap();
+        owner.wait().unwrap();
+        display.dispatch_clients(&mut state).unwrap();
+        state.finish_client_dispatch();
+        assert!(matches!(probe(), Err(SelectionRequestError::NoSelection)));
+
+        // A replacement from XWayland is compositor-owned and must survive.
+        set_data_device_selection(&display.handle(), &seat, vec!["text/plain".into()], ());
+        state.finish_client_dispatch();
+        assert!(current_data_device_selection_userdata(&seat).is_some());
     }
 
     #[test]

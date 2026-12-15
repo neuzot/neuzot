@@ -958,7 +958,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             rt.render_and_present();
 
             let _ = rt.display.dispatch_clients(&mut rt.state);
-            rt.state.finish_destroyed_windows();
+            rt.state.finish_client_dispatch();
             let _ = rt.display.flush_clients();
 
             TimeoutAction::ToDuration(Duration::from_millis(8))
