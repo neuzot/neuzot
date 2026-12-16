@@ -18,6 +18,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Work {
     Read(Location, u32),
+    RecentDownloads,
     Apply(Directory, Change),
     Attach(PathBuf, u64, Option<String>),
     Open(PathBuf),
@@ -32,6 +33,7 @@ pub struct Request {
 
 pub enum ResultData {
     Listing(Option<Directory>, Vec<Row>),
+    RecentDownloads(Result<Vec<PathBuf>, neuzot_file_system::Error>),
     Changed(Option<PathBuf>),
     Attachment(AiAttachment, u64, Option<String>),
     Feedback(PathBuf, Notice),
@@ -82,6 +84,23 @@ fn store(location: &Location, limit: u32) -> Option<Vec<Row>> {
     }
 }
 
+fn recent_downloads() -> Result<Vec<PathBuf>, neuzot_file_system::Error> {
+    use std::env::var_os;
+    use std::io::ErrorKind;
+    use neuzot_file_system::{Error, recent_user_download_files};
+
+    let home = var_os("HOME").map(PathBuf::from)
+        .filter(|p| p.is_absolute()).ok_or(Error::Io(ErrorKind::NotFound))?;
+    let config = var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+        .filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"));
+    let raw = match std::fs::read_to_string(config.join("user-dirs.dirs")) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err.into()),
+    };
+    recent_user_download_files(&home, &raw, 5)
+}
+
 fn execute(req: Request, tx: &channel::Sender<Reply>) -> Result<Option<ResultData>, Notice> {
     let Request { serial, work } = req;
     let feedback = move |path: PathBuf, notice| Reply {
@@ -99,6 +118,7 @@ fn execute(req: Request, tx: &channel::Sender<Reply>) -> Result<Option<ResultDat
         Work::Read(location, limit) => {
             ResultData::Listing(None, store(&location, limit).ok_or(Notice::Offline)?)
         }
+        Work::RecentDownloads => ResultData::RecentDownloads(recent_downloads()),
         Work::Apply(directory, change) => {
             ResultData::Changed(directory.apply(&change).map_err(Notice::Local)?)
         }
@@ -150,12 +170,19 @@ pub fn spawn(tx: channel::Sender<Reply>) -> mpsc::Sender<Request> {
     std::thread::Builder::new()
         .name("drawer-files".into())
         .spawn(move || {
-            while let Ok(mut request) = receiver.recv() {
+            let mut pending = None;
+            while let Ok(mut request) = pending.take().map_or_else(|| receiver.recv(), Ok) {
                 // Coalesce superseded reads while Store is offline. Confirmed
                 // changes and explicit quick actions must always run.
                 while matches!(request.work, Work::Read(..))
                     && let Ok(newer) = receiver.try_recv()
                 {
+                    // An Omni-Locus request does not replace a Files-tab
+                    // directory read; the two views own separate serials.
+                    if matches!(newer.work, Work::RecentDownloads) {
+                        pending = Some(newer);
+                        break;
+                    }
                     request = newer;
                 }
                 let serial = request.serial;

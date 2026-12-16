@@ -984,8 +984,16 @@ fn run_daemon() {
     loop_handle
         .insert_source(files_rx, |event, _, state| {
             if let channel::Event::Msg(reply) = event {
-                let effects = state.domain.finish_files(reply);
-                state.execute_effects(effects);
+                use services::files::ResultData;
+                match reply.result {
+                    Ok(ResultData::RecentDownloads(result)) => {
+                        state.finish_recent_downloads(reply.serial, result);
+                    }
+                    _ => {
+                        let effects = state.domain.finish_files(reply);
+                        state.execute_effects(effects);
+                    }
+                }
             }
         })
         .expect("Failed to insert files_rx");

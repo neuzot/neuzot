@@ -10,7 +10,7 @@ use crate::renderer::{CapsuleInstance, IconItem, TextAlign, TextItem};
 use crate::state::DomainState;
 use crate::state::locus_state::{
     ActionPanelMode, LocusCommandId, LocusItem, LocusRow, LocusScope, LocusState, QueryPrefix,
-    command_def,
+    command_def, downloads_title,
 };
 use crate::theme;
 use crate::ui::layout::DrawerScene;
@@ -235,9 +235,10 @@ pub(crate) fn build_locus_scene(
     let mark_sz = 15.0 * s;
     let mark_x = pad_x + 10.0 * s;
     let mark_y = (header_h - mark_sz) * 0.5;
+    let downloads = domain.locus.recent_downloads.is_some();
     let scope_active = !matches!(domain.locus.scope, LocusScope::All);
     icons.push(IconItem::lucide(
-        "search",
+        if downloads { "folder" } else { "search" },
         if scope_active { text_acc } else { text_sec },
         mark_x,
         mark_y,
@@ -267,7 +268,7 @@ pub(crate) fn build_locus_scene(
     let close_hover = hovered_action == Some(ClickAction::LocusClose);
     push_text(
         &mut texts,
-        lang.pick("닫기", "Close"),
+        if downloads { lang.pick("뒤로", "Back") } else { lang.pick("닫기", "Close") },
         [close_x, (header_h - 16.0 * s) * 0.5, close_w, 20.0 * s],
         (13.0 * s, if close_hover { text_acc } else { text_pri }),
         true,
@@ -282,38 +283,40 @@ pub(crate) fn build_locus_scene(
         action: ClickAction::LocusClose,
     });
     let scope_end = close_x - 8.0 * s;
-    let tab_kx = draw_keycap(
-        &mut capsules,
-        &mut texts,
-        "Tab",
-        [scope_end, header_h * 0.5, s],
-        is_light,
-        text_sec,
-        accent,
-    );
-    let hint_w = (scope_hint.chars()
-        .map(|c| if c.is_ascii() { 6.6 } else { 12.0 })
-        .sum::<f32>() + 8.0).clamp(36.0, 120.0) * s;
-    let hint_x = tab_kx - hint_w - 6.0 * s;
-    push_text(
-        &mut texts,
-        scope_hint,
-        [hint_x, (header_h - 12.0 * s * 1.25) * 0.5, hint_w, 20.0 * s],
-        (12.0 * s, if scope_active { text_acc } else { text_sec }),
-        false,
-        TextAlign::Center,
-        None,
-    );
-    hitboxes.push(HitBox {
-        x: hint_x,
-        y: 10.0 * s,
-        w: scope_end - hint_x,
-        h: header_h - 20.0 * s,
-        action: ClickAction::LocusToggleScope,
-    });
+    let search_right = if downloads { scope_end } else {
+        let tab_kx = draw_keycap(
+            &mut capsules,
+            &mut texts,
+            "Tab",
+            [scope_end, header_h * 0.5, s],
+            is_light,
+            text_sec,
+            accent,
+        );
+        let hint_w = (scope_hint.chars()
+            .map(|c| if c.is_ascii() { 6.6 } else { 12.0 })
+            .sum::<f32>() + 8.0).clamp(36.0, 120.0) * s;
+        let hint_x = tab_kx - hint_w - 6.0 * s;
+        push_text(
+            &mut texts,
+            scope_hint,
+            [hint_x, (header_h - 12.0 * s * 1.25) * 0.5, hint_w, 20.0 * s],
+            (12.0 * s, if scope_active { text_acc } else { text_sec }),
+            false,
+            TextAlign::Center,
+            None,
+        );
+        hitboxes.push(HitBox {
+            x: hint_x,
+            y: 10.0 * s,
+            w: scope_end - hint_x,
+            h: header_h - 20.0 * s,
+            action: ClickAction::LocusToggleScope,
+        });
 
-    let search_right = hint_x - 6.0 * s;
-    let search_active = matches!(domain.locus.action_panel, ActionPanelMode::Closed);
+        hint_x - 6.0 * s
+    };
+    let search_active = !downloads && matches!(domain.locus.action_panel, ActionPanelMode::Closed);
     push_rect(
         &mut capsules,
         [pad_x, 9.0*s, search_right - pad_x, 36.0*s],
@@ -343,7 +346,13 @@ pub(crate) fn build_locus_scene(
         domain.locus.input.text.clone()
     };
 
-    if display_input.is_empty() || display_input == "=" {
+    if downloads {
+        push_text(
+            &mut texts, downloads_title(lang),
+            [input_x, input_y, input_w, input_fs * 1.4],
+            (input_fs, text_pri), true, TextAlign::Left, None,
+        );
+    } else if display_input.is_empty() || display_input == "=" {
         let hint = if display_input == "=" && input_w < 220.0*s {
             lang.pick("=  창 검색", "=  Find windows")
         } else if display_input == "=" {
@@ -398,7 +407,7 @@ pub(crate) fn build_locus_scene(
         );
     }
 
-    if !is_create_form && matches!(domain.locus.action_panel, ActionPanelMode::Closed) {
+    if !is_create_form && search_active {
         let cur_byte =
             rice_input::clamp_cursor(&domain.locus.input.text, domain.locus.input.cursor)
                 + ime_preedit.len();
@@ -1329,6 +1338,23 @@ pub(crate) fn build_locus_scene(
                                     );
                                 }
                             }
+                            LocusItem::RecentDownloads | LocusItem::DownloadFile(_) => {
+                                let (icon, label) = match item {
+                                    LocusItem::DownloadFile(path) => (
+                                        "file",
+                                        path.file_name().unwrap_or_default().to_string_lossy(),
+                                    ),
+                                    _ => ("folder", downloads_title(lang).into()),
+                                };
+                                icons.push(IconItem::lucide(
+                                    icon, text_acc, tile_x + 3.0 * s, tile_y + 3.0 * s, 18.0 * s,
+                                ));
+                                push_text(
+                                    &mut texts, label,
+                                    [title_x, y + (rh - title_fs * 1.28) * 0.5, right_pad - title_x, rh],
+                                    (title_fs, text_pri), is_selected, TextAlign::Left, clip,
+                                );
+                            }
                             LocusItem::Command(cmd_id) => {
                                 let def = command_def(*cmd_id);
                                 icons.push(IconItem::lucide(
@@ -1760,6 +1786,17 @@ pub(crate) fn build_locus_scene(
                             None,
                         );
                     }
+                    LocusItem::RecentDownloads | LocusItem::DownloadFile(_) => {
+                        let label = match item {
+                            LocusItem::DownloadFile(path) => path.to_string_lossy(),
+                            _ => downloads_title(lang).into(),
+                        };
+                        push_text(
+                            &mut texts, label,
+                            [content_x, cy, content_w, 60.0 * s],
+                            (13.0 * s, text_pri), true, TextAlign::Left, None,
+                        );
+                    }
                     LocusItem::Command(id) => {
                         let def = command_def(*id);
                         push_text(
@@ -1835,6 +1872,8 @@ pub(crate) fn build_locus_scene(
     // Left status or flash
     let left_status = if let Some(flash) = domain.locus.active_flash() {
         (format!("✓ {flash}"), text_acc)
+    } else if downloads {
+        (format!("{} · {}", lang.pick("파일", "Files"), selectables.len()), text_sec)
     } else if prefix == QueryPrefix::Windows {
         (format!("{} · {}", lang.pick("열린 창", "Windows"), selectables.len()), text_sec)
     } else if !domain.locus.store_online {

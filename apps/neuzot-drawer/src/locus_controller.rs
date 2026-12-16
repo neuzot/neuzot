@@ -4,7 +4,7 @@
 //! Inspector (`Ctrl+I`), and inline Space creation.
 
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
@@ -20,6 +20,7 @@ use crate::AppState;
 use crate::app::{AppCommand, ClipboardRequestKind};
 use crate::apps::{load_app_frecency, load_desktop_apps};
 use crate::renderer::GlassRenderer;
+use crate::services::files::{Request as FileRequest, Work as FileWork};
 use crate::services::process::{copy_to_clipboard, launch_detached};
 use crate::services::store_client::{StoreEvent, StoreRequest};
 use crate::state::locus_state::{
@@ -159,6 +160,7 @@ impl AppState {
     }
 
     pub(crate) fn close_locus(&mut self) {
+        self.domain.locus.leave_downloads();
         self.domain.locus.is_open = false;
         self.runtime.locus_surface.pending_close = false;
         self.runtime.locus_surface.configured = false;
@@ -362,6 +364,26 @@ impl AppState {
         }
     }
 
+    fn back_or_close_locus(&mut self) {
+        if self.domain.locus.leave_downloads() {
+            self.runtime.locus_surface.hitboxes.clear();
+            self.runtime.locus_surface.dirty = true;
+        } else {
+            self.close_locus();
+        }
+    }
+
+    pub(crate) fn finish_recent_downloads(
+        &mut self,
+        id: u64,
+        result: Result<Vec<PathBuf>, neuzot_file_system::Error>,
+    ) {
+        if self.domain.locus.finish_downloads(id, result) {
+            self.runtime.locus_surface.hitboxes.clear();
+            self.runtime.locus_surface.dirty = true;
+        }
+    }
+
     pub(crate) fn handle_locus_click(&mut self, act: ClickAction) {
         match act {
             ClickAction::OpenWindows => {
@@ -377,7 +399,7 @@ impl AppState {
                 self.domain.locus.selected = idx;
                 self.execute_locus_primary();
             }
-            ClickAction::LocusClose => self.close_locus(),
+            ClickAction::LocusClose => self.back_or_close_locus(),
             ClickAction::LocusToggleScope => {
                 self.domain.locus.toggle_scope();
                 self.sync_locus_query();
@@ -536,6 +558,21 @@ impl AppState {
                     .send(StoreRequest::TouchObject(obj.id));
                 let _ = launch_detached(Command::new("xdg-open")
                     .arg(&obj.backing_path));
+                self.close_locus();
+            }
+            LocusItem::RecentDownloads => {
+                let id = self.domain.locus.request_downloads();
+                self.runtime.locus_surface.hitboxes.clear();
+                if self.runtime.files_tx.send(FileRequest {
+                    serial: id,
+                    work: FileWork::RecentDownloads,
+                }).is_err() {
+                    self.finish_recent_downloads(id, Err(neuzot_file_system::Error::Changed));
+                }
+                self.runtime.locus_surface.dirty = true;
+            }
+            LocusItem::DownloadFile(path) => {
+                let _ = launch_detached(Command::new("xdg-open").arg(path));
                 self.close_locus();
             }
             LocusItem::App { app_idx, .. } => {
@@ -699,7 +736,8 @@ impl AppState {
         let ctrl = self.runtime.wl.ctrl_down;
         let shift = self.runtime.wl.shift_down;
 
-        let query = matches!(self.domain.locus.action_panel, ActionPanelMode::Closed);
+        let downloads = self.domain.locus.recent_downloads.is_some();
+        let query = !downloads && matches!(self.domain.locus.action_panel, ActionPanelMode::Closed);
         let form = matches!(self.domain.locus.action_panel, ActionPanelMode::CreateSpace { .. });
         let select_all = ctrl && !shift && key == 30 && query;
         if select_all || (ctrl && key == 47 && (query || form)) {
@@ -850,7 +888,14 @@ impl AppState {
 
         // 4. Root Omni-Locus input & navigation mode
         let item_count = self.current_locus_items().len();
+        if downloads
+            && !(matches!(key, 1 | 14 | 28 | 96 | 103 | 108)
+                || ctrl && matches!(key, 23 | 25 | 37 | 49))
+        {
+            return;
+        }
         match key {
+            1 | 14 if downloads => self.back_or_close_locus(),
             1 => {
                 // The bare window prefix is the initial state of the drawer picker.
                 if self.domain.locus.input.text == "=" {
