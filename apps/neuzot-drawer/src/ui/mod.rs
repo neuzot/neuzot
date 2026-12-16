@@ -169,6 +169,7 @@ pub enum ClickAction {
     SettingsUiColorCommit,
     SettingsUiColorCancel,
     TermRestart,
+    TermJumpToLatest,
     TermNewSession,
     TermSelectSession(usize),
     TermCloseSession(usize),

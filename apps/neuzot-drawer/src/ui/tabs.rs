@@ -188,17 +188,40 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             } else {
                 lang.pick("입력 중", "Typing")
             };
-            let status_w = (find_x - body_x - 8.0 * s).max(0.0);
+            let mut status_w = (find_x - body_x - 8.0 * s).max(0.0);
             let status_fs = ctx.metrics.caption;
             let scrollback = domain.kbd.term_snapshot.scrollback;
             let suffix = if scrollback > 0 {
-                format!("   ↑{scrollback}")
+                // Keep the command stable as the offset grows to the 2,000-line limit.
+                let full_w = 62.0 * s * ui.max(1.0);
+                let (jump_w, jump_label) = if status_w >= full_w + 4.0 * s + 5.0 * status_fs {
+                    (full_w, lang.pick("↓ 최신", "↓ Latest"))
+                } else {
+                    (28.0 * s, "↓")
+                };
+                status_w = (status_w - jump_w - 4.0 * s).max(0.0);
+                ui_frame.button_styled(
+                    ButtonStyle::Secondary,
+                    [find_x - 4.0 * s - jump_w, actions_y, jump_w, sess_bar_h, 6.0 * s],
+                    jump_label,
+                    (11.0 * s * ui.max(1.0), domain.theme.theme.text_accent),
+                    crate::ui::ButtonFlags {
+                        active: false,
+                        force_hover: false,
+                        bold: true,
+                    },
+                    ClickAction::TermJumpToLatest,
+                );
+                format!(" ↑{scrollback}")
             } else {
                 String::new()
             };
             let mut label = format!("{title} · {status}{suffix}");
             if label.chars().count() as f32 * status_fs > status_w {
-                label = format!("#{} · {status}", active_sess + 1);
+                label = format!("#{} · {status}{suffix}", active_sess + 1);
+                if scrollback > 0 && label.chars().count() as f32 * status_fs > status_w {
+                    label = format!("↑{scrollback}");
+                }
             }
             ui_frame.texts.push(TextItem {
                 spans: Vec::new(),

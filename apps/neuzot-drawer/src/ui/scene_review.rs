@@ -1,5 +1,40 @@
 // Included only in layout tests. Export layout primitives, never user content.
 #[test]
+fn narrow_terminal_keeps_scrollback_and_jump_next_to_fixed_commands() {
+    use crate::config::UiLanguage;
+    use ClickAction::{TermJumpToLatest, TermRestart, TermToggleSearch};
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Term;
+    d.drawer.anim_tab_pos = TabId::Term.index() as f32;
+    d.drawer.scale = 1;
+    d.drawer.sidebar_open = false;
+    d.drawer.width = 320;
+    d.drawer.height = 560;
+    d.drawer.font_size = 21.0;
+    d.kbd.term_snapshot.sessions = vec![("long terminal title ".repeat(5), true)];
+    for (lang, pad) in [(UiLanguage::Ko, 14.), (UiLanguage::En, 14.), (UiLanguage::En, 48.)] {
+        d.theme.ui_config.inner_pad = pad;
+        d.theme.ui_config.language = lang;
+        d.kbd.term_snapshot.scrollback = 0;
+        let live = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        assert!(!live.hitboxes.iter().any(|h| h.action == TermJumpToLatest));
+        d.kbd.term_snapshot.scrollback = 2000;
+        let past = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        let jump = past.hitboxes.iter().find(|h| h.action == TermJumpToLatest).unwrap();
+        let label = if pad == 48. { "↓" } else { lang.pick("↓ 최신", "↓ Latest") };
+        assert!(past.texts.iter().any(|t| t.text == label));
+        assert!(past.texts.iter().any(|t| t.text.contains("↑2000")
+            && t.width >= 4.0 * t.font_size && t.left + t.width <= jump.x));
+        for action in [TermToggleSearch, TermRestart] {
+            let before = live.hitboxes.iter().find(|h| h.action == action).unwrap();
+            let after = past.hitboxes.iter().find(|h| h.action == action).unwrap();
+            assert_eq!((before.x, before.y), (after.x, after.y));
+            assert!(jump.x + jump.w <= after.x && jump.y == after.y);
+        }
+    }
+}
+
+#[test]
 fn drawer_scene_review() {
     let export = std::env::var_os("NEUZOT_SCENE_DIR").map(std::path::PathBuf::from);
     for (width, height) in [(320, 560), (360, 720), (480, 900)] {

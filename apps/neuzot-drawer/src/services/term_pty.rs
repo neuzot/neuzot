@@ -364,12 +364,8 @@ impl TermPtyService {
             let idx = self.active_idx;
             self.spawn_shell_in(idx, self.cols, self.rows);
         }
+        self.jump_to_latest();
         let sess = self.current_mut();
-        if let Ok(mut p) = sess.parser.lock()
-            && p.screen().scrollback() > 0
-        {
-            p.set_scrollback(0);
-        }
         if let Some(active) = sess.active.as_mut()
             && let Ok(mut w) = active.writer.lock()
         {
@@ -403,6 +399,14 @@ impl TermPtyService {
         let suffix = if pressed { 'M' } else { 'm' };
         let seq = format!("\x1b[<{};{};{}{}", button, col + 1, row + 1, suffix);
         self.write_bytes(seq.as_bytes());
+    }
+
+    pub fn jump_to_latest(&mut self) {
+        if let Ok(mut p) = self.current().parser.lock()
+            && p.screen().scrollback() > 0
+        {
+            p.set_scrollback(0);
+        }
     }
 
     pub fn scroll_lines(&mut self, delta_up: isize) {

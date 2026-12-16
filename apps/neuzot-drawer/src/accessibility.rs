@@ -324,6 +324,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
                 crate::ui::system_tab::pointer_action_label(action, d.theme.ui_config.language)
             },
             TermRestart => lang.pick("터미널 다시 시작", "Restart terminal"),
+            TermJumpToLatest => lang.pick("최신 출력으로 이동", "Jump to latest output"),
             TermNewSession => lang.pick("터미널 새 세션", "New terminal session"),
             TermSelectSession(i) => {
                 return Some(format!(
