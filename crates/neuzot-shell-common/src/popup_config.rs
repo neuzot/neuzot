@@ -11,6 +11,7 @@ pub struct PopupTranslateConfig {
     pub tone: String,   // "default" | "formal" | "tech" | "casual"
     pub alt_mode: bool,
     pub font_size: f32,
+    pub large_chrome: bool,
     pub width: u32,
     pub height: u32,
     pub use_glossary: bool,
@@ -24,6 +25,7 @@ impl Default for PopupTranslateConfig {
             tone: "default".to_string(),
             alt_mode: false,
             font_size: 26.0,
+            large_chrome: false,
             width: POPUP_WIDTH,
             height: POPUP_HEIGHT,
             use_glossary: true,
@@ -57,5 +59,22 @@ impl PopupTranslateConfig {
 
     pub fn save(&self) {
         crate::paths::atomic_write_json(&Self::path(), self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_chrome_is_opt_in_and_retains_existing_font_sizes() {
+        let mut cfg: PopupTranslateConfig = serde_json::from_str(r#"{"font_size": 32}"#).unwrap();
+        assert_eq!(cfg.font_size, 32.0);
+        assert!(!cfg.large_chrome);
+        cfg.large_chrome = true;
+        let cfg: PopupTranslateConfig =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(cfg.large_chrome);
+        assert_eq!(cfg.font_size, 32.0);
     }
 }

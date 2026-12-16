@@ -142,6 +142,7 @@ pub enum ClickAction {
     PopupCycleTone,
     PopupToggleAlt,
     PopupToggleGlossary,
+    PopupToggleLargeChrome,
     PopupFontDec,
     PopupFontInc,
     PopupSizeCycle,

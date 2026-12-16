@@ -1114,6 +1114,11 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::SavePopupConfig);
             effects.push(SideEffect::Redraw);
         }
+        ClickAction::PopupToggleLargeChrome => {
+            state.translate.popup_cfg.large_chrome = !state.translate.popup_cfg.large_chrome;
+            effects.push(SideEffect::SavePopupConfig);
+            effects.push(SideEffect::Redraw);
+        }
         ClickAction::PopupFontDec => {
             state.translate.popup_cfg.font_size =
                 (state.translate.popup_cfg.font_size - 2.0).clamp(14.0, 44.0);

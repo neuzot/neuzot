@@ -261,10 +261,10 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
         };
         let cfg_pad = gap;
         let cfg_row_gap = 4.0 * s;
-        // Six control rows and two section headings, scaled down together on short screens.
+        // Seven control rows and two section headings, scaled down together on short screens.
         let cfg_row_h =
-            (26.0 * s * ui).min(((body_h - ctrl_h - 4.0 * gap - 6.0 * cfg_row_gap) / 8.0).max(1.0));
-        let cfg_h = cfg_pad * 2.0 + cfg_row_h * 8.0 + cfg_row_gap * 6.0;
+            (26.0 * s * ui).min(((body_h - ctrl_h - 4.0 * gap - 7.0 * cfg_row_gap) / 9.0).max(1.0));
+        let cfg_h = cfg_pad * 2.0 + cfg_row_h * 9.0 + cfg_row_gap * 7.0;
         let panel_h = if settings { cfg_h } else { hist_h };
         let toolbar_w = (72.0 * s * ui).min(avail_w * 0.26);
         let src_fs = ctx.metrics.body;
@@ -1167,6 +1167,21 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                     bold: true,
                 },
                 ClickAction::PopupFontInc,
+            );
+
+            let chrome_y = f_ry + step;
+            cfg_ui.button_styled(
+                ButtonStyle::Secondary,
+                [body_x + cfg_pad, chrome_y, avail_w - 2.0 * cfg_pad, cfg_row_h, ui_frame.radius_sm],
+                &format!("{}: {}", lang.pick("팝업 메뉴 크게", "Larger popup controls"),
+                    if pcfg.large_chrome { lang.pick("켬", "On") } else { lang.pick("끔", "Off") }),
+                (10.5 * s * ui, domain.theme.theme.text_primary),
+                crate::ui::ButtonFlags {
+                    active: pcfg.large_chrome,
+                    force_hover: false,
+                    bold: pcfg.large_chrome,
+                },
+                ClickAction::PopupToggleLargeChrome,
             );
 
             capsules.extend(cfg_ui.capsules);

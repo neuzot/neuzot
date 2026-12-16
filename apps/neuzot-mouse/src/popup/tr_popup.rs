@@ -19,6 +19,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+#[derive(Clone, Copy)]
+struct ChromeMetrics {
+    zoom: f32,
+    extra_height: u32,
+}
+
+impl ChromeMetrics {
+    fn for_popup(large: bool, width: f32) -> Self {
+        // At narrow widths favor fitting the existing actions over scaling them.
+        let zoom = if large { (width / 580.0).clamp(1.0, 1.45) } else { 1.0 };
+        Self { zoom, extra_height: (148.0 * (zoom - 1.0)).ceil() as u32 }
+    }
+}
+
 pub const WIKI_PRESET_TAGS: [&str; 6] = ["OS/Linux", "Rust", "Wayland", "AI/ML", "Net/Sec", "경제"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,6 +226,7 @@ pub struct TranslatePopup {
     pub tone: String,
     pub alt_mode: bool,
     pub font_size: f32,
+    large_chrome: bool,
     pub watch_active: Arc<AtomicBool>,
     // LLM Wiki interactive state (selection, context tags/input, MyDic highlight)
     pub res_box: [f32; 4],
@@ -257,6 +272,7 @@ impl TranslatePopup {
             tone: "default".to_string(),
             alt_mode: false,
             font_size: 26.0,
+            large_chrome: false,
             watch_active: Arc::new(AtomicBool::new(false)),
             res_box: [0.0; 4],
             hitboxes: Vec::new(),
@@ -529,7 +545,8 @@ impl TranslatePopup {
         let src_preview: String = self.source.replace('\n', " ").chars().take(64).collect();
         let src_w = Self::estimate_line_width(&src_preview, 15.0) + pad * 2.0 + 16.0;
         let res_w = res_max_line_w + pad * 2.0 + 24.0;
-        let footer_min_w = 420.0_f32.min(max_w as f32);
+        // Let short translations use the saved width budget for readable controls.
+        let footer_min_w = (if self.large_chrome { 800 } else { 420 }).min(max_w) as f32;
         let pop_w = (res_w.max(src_w).max(footer_min_w).ceil() as u32).clamp(min_w, max_w);
 
         let inner_w = (pop_w as f32 - pad * 2.0).max(120.0);
@@ -557,7 +574,8 @@ impl TranslatePopup {
         } else {
             0_u32
         };
-        let chrome_h = 156_u32 + wiki_bar_h;
+        let fitted_w = self.anchor.map_or(pop_w, |a| pop_w.min((a.monitor.2 - 24).max(1) as u32));
+        let chrome_h = 156_u32 + wiki_bar_h + ChromeMetrics::for_popup(self.large_chrome, fitted_w as f32).extra_height;
         // 최대 높이 제한 없이 번역 결과 전체가 짤리지 않도록 확장 (모니터 안전 상한만 1800px)
         let pop_h = (chrome_h + wrapped_lines * line_h + alt_extra).clamp(168 + wiki_bar_h, 1800);
         if let Some(anchor) = self.anchor {
@@ -623,6 +641,7 @@ impl TranslatePopup {
         self.tone = cfg.tone.clone();
         self.alt_mode = cfg.alt_mode;
         self.font_size = cfg.font_size.clamp(12.0, 48.0);
+        self.large_chrome = cfg.large_chrome;
         self.min_width = cfg.width.clamp(360, 1200);
         self.min_height = cfg.height.clamp(160, 800);
         self.scroll = 0.0;
@@ -801,6 +820,8 @@ impl TranslatePopup {
         };
 
         let s = scale.max(1) as f32;
+        let chrome = ChromeMetrics::for_popup(self.large_chrome, self.width as f32);
+        let c = s * chrome.zoom;
         let w = (self.width as f32) * s;
         let h = (self.height as f32) * s;
         let pad = 18.0 * s;
@@ -817,12 +838,14 @@ impl TranslatePopup {
         } else {
             pal.border_outer
         };
-        let footer_fs = (self.font_size * 0.48).clamp(12.0, 15.0) * s;
-        let footer_h = (footer_fs * 1.65).max(26.0 * s);
+        let chrome_fg = if self.large_chrome { theme.text_primary } else { theme.text_secondary };
+        let footer_fs = (self.font_size * 0.48).clamp(12.0, 15.0) * c;
+        let footer_h = (footer_fs * 1.65).max(26.0 * c);
         let has_links_row = is_wiki && !self.highlights.is_empty();
-        let links_row_h = if has_links_row { 30.0 * s } else { 0.0 };
-        let wiki_bar_h = if is_wiki { 72.0 * s + links_row_h } else { 0.0 };
-        let div1_y = pad + 56.0 * s;
+        let links_row_h = if has_links_row { 30.0 * c } else { 0.0 };
+        let wiki_bar_h = if is_wiki { 72.0 * c + links_row_h } else { 0.0 };
+        let header_extra = 18.0 * (c - s);
+        let div1_y = pad + 56.0 * s + header_extra;
         let footer_y = h - pad * 0.65 - footer_h;
         let wiki_bar_y = footer_y - 6.0 * s - wiki_bar_h;
 
@@ -984,13 +1007,13 @@ impl TranslatePopup {
                 width: w
                     - pad * 2.0
                     - if self.saved_in_mydic && is_wiki {
-                        96.0 * s
+                        96.0 * c
                     } else {
                         0.0
                     },
-                height: 22.0 * s,
-                font_size: 13.0 * s,
-                color: theme.text_accent,
+                height: 22.0 * c,
+                font_size: 13.0 * c,
+                color: if self.large_chrome { theme.text_primary } else { theme.text_accent },
                 bold: true,
                 align: TextAlign::Left,
                 clip_y: None,
@@ -999,14 +1022,14 @@ impl TranslatePopup {
                 spans: Vec::new(),
                 text: src_disp,
                 left: pad,
-                top: pad + 26.0 * s,
+                top: pad + 26.0 * s + header_extra,
                 width: w - pad * 2.0,
                 height: 24.0 * s,
                 font_size: 15.0 * s,
                 color: theme.text_secondary,
                 bold: false,
                 align: TextAlign::Left,
-                clip_y: Some([pad + 26.0 * s, div1_y - 2.0 * s]),
+                clip_y: Some([pad + 26.0 * s + header_extra, div1_y - 2.0 * s]),
             },
             TextItem {
                 spans: Vec::new(),
@@ -1025,8 +1048,8 @@ impl TranslatePopup {
 
         // 3. MyDic 저장 배지 (우상단 골드 하이라이트)
         if is_wiki && self.saved_in_mydic {
-            let bw = 82.0 * s;
-            let bh = 22.0 * s;
+            let bw = 82.0 * c;
+            let bh = 22.0 * c;
             let bx = w - pad - bw;
             let by = pad - 1.0 * s;
             capsules.push(CapsuleInstance {
@@ -1040,10 +1063,10 @@ impl TranslatePopup {
                 spans: Vec::new(),
                 text: "★ MyDic".to_string(),
                 left: bx,
-                top: by + (bh - 11.0 * s * 1.25) * 0.5,
+                top: by + (bh - 11.0 * c * 1.25) * 0.5,
                 width: bw,
                 height: bh,
-                font_size: 11.0 * s,
+                font_size: 11.0 * c,
                 color: glyphon::Color::rgb(0xFB, 0xD3, 0x6B),
                 bold: true,
                 align: TextAlign::Center,
@@ -1054,16 +1077,16 @@ impl TranslatePopup {
         // 4. LLM Wiki 보강 태그 칩 + MyDic 저장 버튼 + 제텔카스텐 [[링크]] 칩 + 문맥 키워드 입력바
         if is_wiki {
             let mut row1_y = wiki_bar_y;
-            let chip_h = 26.0 * s;
-            let chip_fs = 11.2 * s;
+            let chip_h = 26.0 * c;
+            let chip_fs = 11.2 * c;
             let gap = 6.0 * s;
 
             // 4-0. 제텔카스텐 하이라이트 [[링크]] 칩 행 (클릭 시 연결 노트로 즉시 점프)
             if has_links_row {
                 let mut lx = pad;
                 let max_x = w - pad;
-                let lk_h = 24.0 * s;
-                let lk_fs = 11.0 * s;
+                let lk_h = 24.0 * c;
+                let lk_fs = 11.0 * c;
                 for (lidx, hl) in self.highlights.iter().enumerate() {
                     let exists = mydic_entry_path(hl).exists();
                     let prefix = if exists { "★" } else { "↗" };
@@ -1121,7 +1144,7 @@ impl TranslatePopup {
             } else {
                 lang.pick("☆ MyDic 저장", "☆ Save to MyDic")
             };
-            let save_w = if has_sel { 126.0 * s } else { 108.0 * s };
+            let save_w = if has_sel { 126.0 * c } else { 112.0 * c };
             let save_x = w - pad - save_w;
             let save_bg = if self.saved_in_mydic || has_sel {
                 [0.96, 0.77, 0.33, 0.22]
@@ -1202,9 +1225,9 @@ impl TranslatePopup {
                     color: if active {
                         theme.text_accent
                     } else {
-                        theme.text_secondary
+                        chrome_fg
                     },
-                    bold: active,
+                    bold: active || self.large_chrome,
                     align: TextAlign::Center,
                     clip_y: None,
                 });
@@ -1220,7 +1243,7 @@ impl TranslatePopup {
 
             // 2행: 커스텀 문맥/키워드 입력바
             let row2_y = row1_y + chip_h + 8.0 * s;
-            let inp_h = 30.0 * s;
+            let inp_h = 30.0 * c;
             let inp_w = w - pad * 2.0;
             capsules.push(CapsuleInstance {
                 rect: [pad, row2_y, inp_w, inp_h],
@@ -1245,7 +1268,7 @@ impl TranslatePopup {
                     } else {
                         lang.pick("+ 문맥·분야 키워드 추가 (/ 또는 클릭) 후 Enter로 재질문", "+ Add context (click or /), then press Enter").to_string()
                     },
-                    theme.text_secondary,
+                    chrome_fg,
                 )
             } else {
                 let mut disp = self.context_input.clone();
@@ -1255,7 +1278,7 @@ impl TranslatePopup {
                 }
                 (disp, theme.text_primary)
             };
-            let inp_fs = 12.2 * s;
+            let inp_fs = 12.2 * c;
             texts.push(TextItem {
                 spans: Vec::new(),
                 text: inp_text,
@@ -1300,10 +1323,10 @@ impl TranslatePopup {
             width: w - pad * 2.0,
             height: footer_h,
             font_size: footer_fs,
-            color: theme.text_secondary,
-            bold: false,
+            color: chrome_fg,
+            bold: self.large_chrome,
             align: TextAlign::Left,
-            clip_y: None,
+            clip_y: Some([footer_y, footer_y + footer_h]),
         });
 
         match renderer.render(theme, &capsules, &[], &texts) {
@@ -1321,6 +1344,31 @@ impl TranslatePopup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_chrome_reserves_room_without_affecting_result_size() {
+        let small = ChromeMetrics::for_popup(true, 480.0);
+        let wide = ChromeMetrics::for_popup(true, 800.0);
+        assert_eq!(small.zoom, 1.0);
+        assert!((1.35..1.45).contains(&wide.zoom));
+        // At most three wiki rows, a footer, and extra heading clearance.
+        assert!(wide.extra_height as f32 >= (30.0 + 72.0 + 26.0 + 18.0) * (wide.zoom - 1.0));
+        let mut popup = TranslatePopup::new();
+        let old_result = popup.font_size;
+        popup.min_width = 800;
+        popup.result = "Test".into();
+        assert_eq!(popup.compute_content_size().0, 420);
+        popup.large_chrome = true;
+        assert_eq!(popup.font_size, old_result);
+        assert_eq!(popup.compute_content_size().0, 800);
+        popup.anchor = Some(PopupAnchor {
+            monitor: (100, 200, 480, 360),
+            cursor: (324, 350),
+        });
+        let (w, h) = popup.compute_content_size();
+        assert!(w <= 456 && h <= 336);
+        assert_eq!(ChromeMetrics::for_popup(true, w as f32).zoom, 1.0);
+    }
 
     #[test]
     fn popup_flips_and_stays_inside_small_offset_monitors() {
