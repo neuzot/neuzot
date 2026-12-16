@@ -8,6 +8,16 @@ New accounts use the compositor's built-in shortcuts. Super+Enter opens Foot, Su
 
 The image starts at the greetd login prompt on VT 1. After authentication, `neuzot-autostart` imports the new display environment, then asks the compositor to restore once. A standalone or nested compositor leaves the saved session alone by default.
 
+For GTK apps on XWayland, the compositor publishes the configured
+`GTK_IM_MODULE` as the X11-only `Gtk/IMModule` setting before its X11 display
+is advertised. This works independently of the app's launch parent, including
+Drawer launches and restored windows. An X11 GTK app's own `GTK_IM_MODULE`
+still takes precedence. Leave both variables unset to keep GTK defaults; set
+`NEUZOT_X11_GTK_IM_MODULE` before compositor startup to choose an X11-only
+policy, or set it empty to disable publication. No native Wayland GTK
+environment, Fcitx service, or active IME is changed by this setting.
+
+
 The compositor samples managed windows every 500 ms and flushes on a clean exit. A crash can lose changes since the last successful write. The private file `${XDG_STATE_HOME:-$HOME/.local/state}/neuzot/session/last.json` contains app IDs, the active workspace, layout, window order, focus, floating rectangles, snap, maximization, fullscreen, tile ratios and scroller state. Titles, commands, arguments, environment variables and window contents stay out of the file. A malformed checkpoint is kept as `rejected-*.json`. A second session cannot write to the same profile while the first owns it.
 
 GIO launches installed desktop entries matching a saved ID or a unique startup class. Hidden, terminal-mode, missing and ambiguous entries are skipped. Up to 128 placements and 32 launches are considered. Existing windows are reused. Each app receives one launch, except Foot and Kitty, which open fresh shells for individual windows. Additional windows, documents, unsaved changes and tabs depend on the application's own recovery support. During the first 15 seconds, windows with the same ID claim placements in saved order. If every launch fails and no eligible window appears, the previous checkpoint survives an empty logout.

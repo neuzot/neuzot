@@ -2,6 +2,7 @@ use crate::output;
 mod drawer_stress;
 mod frame;
 pub(crate) mod keyhub_gui;
+pub(crate) mod native_ime;
 pub(crate) mod session_recovery;
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
@@ -98,6 +99,8 @@ pub enum Check {
     DrawerStress,
     #[command(long_flag = "keyhub-gui")]
     KeyhubGui,
+    #[command(long_flag = "native-ime")]
+    NativeIme,
     #[command(long_flag = "session-recovery")]
     SessionRecovery,
 }
@@ -110,7 +113,16 @@ pub fn clients(check: Check) -> Result<()> {
         "client checks require the lab sandbox"
     );
     let sock = env::var("NEUZOT_COMP_SOCK")?;
-    let mut server = Process(Command::new(COMP).args(["--backend", "winit"]).spawn()?);
+    let mut command = Command::new(COMP);
+    command.args(["--backend", "winit"]);
+    if matches!(check, Check::Quick) {
+        // Configure only the compositor. Neither GTK probe nor test editor
+        // inherits this environment; X11 must get it over XSETTINGS.
+        command
+            .env_remove("NEUZOT_X11_GTK_IM_MODULE")
+            .env("GTK_IM_MODULE", "fcitx:xim");
+    }
+    let mut server = Process(command.spawn()?);
     wait("compositor socket", || {
         ensure!(server.0.try_wait()?.is_none(), "compositor exited");
         Ok(Path::new(&sock)
@@ -125,6 +137,10 @@ pub fn clients(check: Check) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("missing Wayland socket"))?;
     ensure!(ipc(&["focused"])?.is_null(), "unexpected initial focus");
     let marker = match check {
+        Check::NativeIme => {
+            native_ime::run(socket)?;
+            native_ime::PASS
+        }
         Check::SessionRecovery => {
             session_recovery::run(&mut server, socket)?;
             session_recovery::PASS
@@ -151,6 +167,37 @@ pub fn clients(check: Check) -> Result<()> {
     Ok(())
 }
 
+// Read GtkSettings on a fresh GTK3 process, not a preexisting test window.
+// No IM context or live Fcitx is started, and nothing is typed.
+fn gtk_im_setting(socket: &str, display: Option<&str>) -> Result<Option<String>> {
+    let probe = r#"
+import ctypes as c
+import json
+gtk = c.CDLL("libgtk-3.so.0")
+gobj = c.CDLL("libgobject-2.0.so.0")
+gobj.g_object_get.argtypes = [c.c_void_p, c.c_char_p]
+gtk.gtk_init_check.argtypes = [c.c_void_p, c.c_void_p]
+assert gtk.gtk_init_check(None, None), "failed to open the isolated GTK display"
+gtk.gtk_settings_get_default.restype = c.c_void_p
+settings = gtk.gtk_settings_get_default()
+assert settings, "missing GtkSettings on the isolated display"
+value = c.c_char_p()
+gobj.g_object_get(settings, b"gtk-im-module", c.byref(value), c.c_void_p())
+print(json.dumps(value.value.decode() if value.value is not None else None))
+"#;
+    let mut cmd = Command::new("timeout");
+    cmd.args(["5", "python3", "-c", probe])
+        .env_remove("GTK_IM_MODULE")
+        .env_remove("NEUZOT_X11_GTK_IM_MODULE")
+        .env("WAYLAND_DISPLAY", socket);
+    if let Some(display) = display {
+        cmd.env("GDK_BACKEND", "x11").env("DISPLAY", display);
+    } else {
+        cmd.env("GDK_BACKEND", "wayland").env_remove("DISPLAY");
+    }
+    Ok(serde_json::from_str(&output(&mut cmd)?)?)
+}
+
 fn quick(socket: &str) -> Result<()> {
     let info = output(
         Command::new("timeout")
@@ -166,6 +213,15 @@ fn quick(socket: &str) -> Result<()> {
         display != env::var("DISPLAY")?,
         "XWayland matches outer display"
     );
+    ensure!(
+        gtk_im_setting(socket, Some(&display))?.as_deref() == Some("fcitx:xim"),
+        "first X11 GTK probe did not receive the compositor's IM policy"
+    );
+    ensure!(
+        gtk_im_setting(socket, None)?.as_deref() != Some("fcitx:xim"),
+        "X11 GTK IM policy leaked into a native Wayland GTK client"
+    );
+    println!("PASS shared GTK IM policy delivered over X11 only");
     let (_legacy, id) = window("legacy", socket, Some(&display))?;
     ensure!(id != native_id, "expected two separate clients");
     ipc(&["focus-id", &id.to_string()])?;

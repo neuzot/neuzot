@@ -378,6 +378,9 @@ fn evidence(stage: &str, out: &Path, log: &str) -> bool {
     if stage == "session-recovery" {
         return quick::session_recovery::evidence(&dir, log);
     }
+    if stage == "native-ime" {
+        return quick::native_ime::evidence(&dir, log);
+    }
     let marker = match stage {
         "quick" => "PASS quick Wayland",
         "drawer-stress" => "PASS drawer IPC stress",
