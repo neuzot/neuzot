@@ -2,15 +2,19 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use zbus::{fdo, interface};
 
-use crate::db::StoreDb;
+use crate::db::{MissingDestination, StoreDb};
 
 pub struct NeuzotStoreService {
     db: Arc<Mutex<StoreDb>>,
+    save_queue: Mutex<()>,
 }
 
 impl NeuzotStoreService {
     pub fn new(db: Arc<Mutex<StoreDb>>) -> Self {
-        Self { db }
+        Self {
+            db,
+            save_queue: Mutex::new(()),
+        }
     }
 }
 
@@ -49,6 +53,41 @@ impl NeuzotStoreService {
             Ok(list) => serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string()),
             Err(_) => "[]".to_string(),
         }
+    }
+
+    async fn queue_portal_save(&self, backing_path: &str) -> fdo::Result<()> {
+        // Serialize only queue requests, never Store reads. A timed-out
+        // blocking probe can finish later but cannot enqueue or hold the DB.
+        static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+        tokio::time::timeout(std::time::Duration::from_millis(150), async {
+            let _queue = self.save_queue.lock().await;
+            let space = self
+                .db
+                .lock()
+                .await
+                .get_active_space()
+                .map_err(fdo::Error::Failed)?;
+            let Ok(permit) = PROBES.try_acquire() else {
+                return Ok(());
+            };
+            let path = backing_path.to_owned();
+            let dest = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                MissingDestination::probe(path)
+            })
+            .await
+            .map_err(|e| fdo::Error::Failed(e.to_string()))?;
+            if let Some(dest) = dest {
+                self.db
+                    .lock()
+                    .await
+                    .queue_portal_save(dest, &space)
+                    .map_err(fdo::Error::Failed)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap_or(Ok(()))
     }
 
     async fn register_object(
@@ -126,5 +165,54 @@ impl NeuzotStoreService {
     async fn delete_flow(&self, flow_id: i64) -> fdo::Result<bool> {
         let db = self.db.lock().await;
         db.delete_flow(flow_id).map_err(fdo::Error::Failed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn blocked_probe_releases_db_and_cannot_enqueue_after_timeout() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let db = Arc::new(Mutex::new(StoreDb::open_in_memory().unwrap()));
+        let service = NeuzotStoreService::new(Arc::clone(&db));
+        let path = std::env::temp_dir().join(format!("store-timeout-{}", std::process::id()));
+        runtime.block_on(async {
+            // Occupy the only blocking worker instead of using a real slow mount.
+            let (release, held) = std::sync::mpsc::channel();
+            let worker =
+                tokio::task::spawn_blocking(move || held.recv_timeout(Duration::from_secs(3)));
+            let request = service.queue_portal_save(path.to_str().unwrap());
+            tokio::pin!(request);
+            tokio::select! {
+                biased;
+                _ = &mut request => panic!("probe should be pending"),
+                _ = std::future::ready(()) => {}
+            }
+            assert!(db.try_lock().is_ok(), "probe retained the DB lock");
+            tokio::time::timeout(Duration::from_secs(2), request)
+                .await
+                .unwrap()
+                .unwrap();
+            release.send(()).unwrap();
+            worker.await.unwrap().unwrap();
+        });
+        // Wait for any detached probe to return before checking for side effects.
+        drop(runtime);
+        std::fs::write(&path, "not associated with this request").unwrap();
+        StoreDb::observe_portal_saves(|| db.blocking_lock()).unwrap();
+        assert!(
+            db.blocking_lock()
+                .list_objects(None, 10)
+                .unwrap()
+                .is_empty()
+        );
+        std::fs::remove_file(path).unwrap();
     }
 }

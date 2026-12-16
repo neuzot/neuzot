@@ -80,28 +80,16 @@ impl StoreClient {
     }
 }
 
-/// Async helper called by `FileChooserPortal::save_file` to auto-index saved files into `neuzot-store`.
-pub async fn register_saved_path_async(conn: &zbus::Connection, path: &std::path::Path) {
+/// Remember a SaveFile destination without creating an asset. Older or
+/// unavailable Store daemons must not change the response to the requesting app.
+pub async fn queue_portal_save(conn: &zbus::Connection, path: &std::path::Path) {
+    let Some(backing) = path.to_str() else {
+        return;
+    };
     let Ok(proxy) = zbus::Proxy::new(conn, STORE_BUS, STORE_PATH, STORE_IFACE).await else {
         return;
     };
-    let title = path
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_string_lossy().into_owned());
-    let backing = path.to_string_lossy().into_owned();
-    let tags: Vec<String> = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| vec![s.to_ascii_lowercase()])
-        .unwrap_or_default();
-    let _ = proxy
-        .call::<_, _, String>(
-            "RegisterObject",
-            // Empty space string auto-assigns to the currently active Space in neuzot-store.
-            &(title.as_str(), backing.as_str(), "application/octet-stream", tags, ""),
-        )
-        .await;
+    let _ = proxy.call::<_, _, ()>("QueuePortalSave", &(backing,)).await;
 }
 
 /// Best-effort async helper mirroring the local `portal-edgecases.jsonl` file into `neuzot-store`

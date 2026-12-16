@@ -1,6 +1,6 @@
+use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
-use serde_json::json;
 use tokio::sync::Notify;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 use zbus::{Connection, interface};
@@ -59,22 +59,22 @@ impl FileChooserPortal {
         let result = self.backend.pick(req, cancel).await;
 
         if registered {
-            let _ = conn.object_server().remove::<PortalRequest, _>(handle).await;
+            let _ = conn
+                .object_server()
+                .remove::<PortalRequest, _>(handle)
+                .await;
         }
 
         match result {
             Ok(PickerOutcome::Selected(paths)) => {
-                if mode == PickerMode::Save {
-                    for p in &paths {
-                        crate::store_client::register_saved_path_async(conn, p).await;
+                selected_response(&paths, async {
+                    if mode == PickerMode::Save {
+                        for p in &paths {
+                            crate::store_client::queue_portal_save(conn, p).await;
+                        }
                     }
-                }
-                let uris: Vec<String> = paths.iter().map(|p| path_to_file_uri(p)).collect();
-                let mut results: HashMap<String, OwnedValue> = HashMap::new();
-                if let Ok(val) = OwnedValue::try_from(Value::from(uris)) {
-                    results.insert("uris".to_string(), val);
-                }
-                (RESPONSE_OK, results)
+                })
+                .await
             }
             Ok(PickerOutcome::Cancelled) => (RESPONSE_CANCELLED, HashMap::new()),
             Err(err) => {
@@ -93,6 +93,21 @@ impl FileChooserPortal {
             }
         }
     }
+}
+
+async fn selected_response(
+    paths: &[std::path::PathBuf],
+    queue: impl std::future::Future<Output = ()>,
+) -> (u32, HashMap<String, OwnedValue>) {
+    // One budget for all optional Store work, including proxy creation. A
+    // timeout stops waiting; an already sent request can still reach Store.
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(200), queue).await;
+    let uris: Vec<String> = paths.iter().map(|p| path_to_file_uri(p)).collect();
+    let mut results = HashMap::new();
+    if let Ok(val) = OwnedValue::try_from(Value::from(uris)) {
+        results.insert("uris".to_string(), val);
+    }
+    (RESPONSE_OK, results)
 }
 
 fn opt_bool(
@@ -271,5 +286,24 @@ impl FileChooserPortal {
         };
         self.run_picker(conn, handle, app_id, "SaveFiles", parent_window, req)
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unresponsive_store_does_not_hold_or_change_selected_uris() {
+        let paths = ["/tmp/a b.txt".into(), "/tmp/c.txt".into()];
+        let (code, mut results) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            selected_response(&paths, std::future::pending()),
+        )
+        .await
+        .expect("optional Store work held the portal response");
+        assert_eq!(code, RESPONSE_OK);
+        let uris = Vec::<String>::try_from(results.remove("uris").unwrap()).unwrap();
+        assert_eq!(uris, ["file:///tmp/a%20b.txt", "file:///tmp/c.txt"]);
     }
 }
