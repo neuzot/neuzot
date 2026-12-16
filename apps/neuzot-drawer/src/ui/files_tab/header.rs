@@ -1,85 +1,86 @@
-//! Common search field and compact view selector for apps and file sources.
+//! Keep the content source distinct from the grid/list layout of the app launcher.
 use super::text;
 use crate::{
+    config::UiLanguage,
     renderer::{TextAlign, TextItem},
     state::{DomainState, apps_state::AppsViewMode, drawer::DrawerWindowState, files::Action},
-    ui::{ClickAction, UiFrame, selection_range_for_display, tabs::TabDrawCtx},
+    ui::{ButtonFlags, ButtonStyle, ClickAction, UiFrame, selection_range_for_display, tabs::TabDrawCtx},
 };
 use neuzot_ui::shell::ShellMetrics;
 
-pub(crate) fn height(m: ShellMetrics, show_search: bool) -> f32 {
-    if show_search { m.field } else { m.button }
+// Reserve both layout buttons even in Files so the field and source targets stay put.
+fn controls_width(m: ShellMetrics) -> f32 {
+    8.4 * m.label + m.gap + 2. * m.button
 }
 
-/// Return the left edge so the search field and settings label share the same gutter.
+pub(crate) fn height(m: ShellMetrics, width: f32, show_search: bool) -> f32 {
+    if !show_search {
+        m.button
+    } else if width >= controls_width(m) + m.gap + 12. * m.body {
+        m.field
+    } else {
+        m.button + m.gap + m.field
+    }
+}
+
 pub(crate) fn view_switch(
     frame: &mut UiFrame<'_>,
     m: ShellMetrics,
-    [right, center]: [f32; 2],
+    [x, y, w, h]: [f32; 4],
+    lang: UiLanguage,
     mode: AppsViewMode,
     position: f32,
-) -> f32 {
-    let s = frame.scale;
-    let side = (m.button / s).round().clamp(24., ShellMetrics::BUTTON) * s;
-    let w = side * AppsViewMode::ALL.len() as f32;
-    let x = right - w;
-    let y = (center - side * 0.5).round();
+) {
     let th = frame.theme;
+    let side = h.min(m.button);
+    let segment = (4.2 * m.label).min((w - 2. * side - m.gap) * 0.5);
+    let files = mode == AppsViewMode::Files;
+    let radius = frame.radius_sm;
     frame.surface(
-        x,
-        y,
-        w,
-        side,
-        frame.radius_sm,
-        frame.border_w,
-        th.bg_elevated,
-        th.hairline_border,
-        0.,
-        0.,
+        x, y, 2. * segment, h, radius, frame.border_w,
+        th.bg_elevated, th.hairline_border, 0., 0.,
     );
-    let inset = 2. * s;
-    let size = side - 2. * inset;
-    let selected = [
-        x + side * position.clamp(0., 2.) + inset,
-        y + inset,
-        size,
-        size,
-    ];
+    for (left, label, action, active) in [
+        (x, lang.pick("앱", "Apps"), ClickAction::ShowApps, !files),
+        (x + segment, lang.pick("파일", "Files"), ClickAction::AppsSetViewMode(AppsViewMode::Files), files),
+    ] {
+        frame.menu_highlight([left, y, segment, h], action, active, false, 1.);
+        frame.button_styled(
+            ButtonStyle::Ghost,
+            [left, y, segment, h, radius],
+            label,
+            (m.label.min(segment / 3.), if active { th.text_accent } else { th.text_secondary }),
+            ButtonFlags { active, bold: active, force_hover: false },
+            action,
+        );
+    }
+    if files {
+        return;
+    }
+
+    let layout_x = x + w - 2. * side;
+    frame.surface(
+        layout_x, y, 2. * side, h, radius, frame.border_w,
+        th.bg_elevated, th.hairline_border, 0., 0.,
+    );
     frame.menu_highlight(
-        selected,
-        ClickAction::AppsSetViewMode(mode),
-        true,
-        false,
-        1.,
+        [layout_x + side * position.clamp(0., 1.), y, side, h],
+        ClickAction::AppsSetViewMode(mode), true, false, 1.,
     );
-    for (i, target) in AppsViewMode::ALL.into_iter().enumerate() {
-        let left = x + side * i as f32;
+    for (i, target) in [AppsViewMode::Grid, AppsViewMode::List].into_iter().enumerate() {
+        let left = layout_x + side * i as f32;
         let action = ClickAction::AppsSetViewMode(target);
+        let rect = [left, y, side, h];
         let color = if target == mode {
             th.text_accent
         } else {
-            frame.menu_highlight(
-                [left + inset, y + inset, size, size],
-                action,
-                false,
-                false,
-                1.,
-            );
-            if frame.is_hovered(action) {
-                th.text_primary
-            } else {
-                th.text_secondary
-            }
+            frame.menu_highlight(rect, action, false, false, 1.);
+            if frame.is_hovered(action) { th.text_primary } else { th.text_secondary }
         };
-        let glyphs = ShellMetrics {
-            icon: m.icon.min(16. * s),
-            ..m
-        };
-        let [ix, iy, icon] = glyphs.icon_bounds([left, y, side, side]);
+        let [ix, iy, icon] = m.icon_bounds(rect);
         frame.lucide_icon(target.icon(), color, ix, iy, icon);
-        frame.hitbox_px(left, y, side, side, action);
+        frame.hitbox_px(left, y, side, h, action);
     }
-    x
 }
 
 pub(crate) fn draw(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>, app_count: Option<usize>) {
@@ -90,17 +91,21 @@ pub(crate) fn draw(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>, app_count
     let m = ctx.metrics;
     let mut frame =
         UiFrame::new(ctx.s, th, drawer.hovered_action).with_hover_t(drawer.anim_hover_t);
-    let (x, y) = (ctx.body_x, ctx.body_y);
-    let h = height(m, files.show_search);
-    let left = view_switch(
+    let (x, y, w) = (ctx.body_x, ctx.body_y, ctx.avail_w);
+    let h = height(m, w, files.show_search);
+    let inline = files.show_search && h == m.field;
+    let controls_w = if inline { controls_width(m) } else { w };
+    let top = if inline { y + (m.field - m.button) * 0.5 } else { y };
+    view_switch(
         &mut frame,
         m,
-        [x + ctx.avail_w, y + h / 2.],
+        [x, top, controls_w, m.button],
+        lang,
         domain.apps.view_mode,
         drawer.anim_apps_view_t,
     );
-    let w = left - x - m.gap;
     if files.show_search {
+        let offset = if inline { controls_w + m.gap } else { 0. };
         let (input, label, action) = if app_count.is_some() {
             (
                 &domain.apps.input,
@@ -114,17 +119,11 @@ pub(crate) fn draw(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>, app_count
                 ClickAction::Files(Action::Clear),
             )
         };
-        // Leave room for the leading clear target and a multi-digit result count.
-        let label = if w < m.body * 14. {
-            lang.pick(label, "Search")
-        } else {
-            label
-        };
         files.input_scroll = field(
             &mut frame,
             drawer,
             ctx,
-            [y, w],
+            [x + offset, y + h - m.field, w - offset],
             Field {
                 input,
                 label,
@@ -136,19 +135,19 @@ pub(crate) fn draw(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>, app_count
     } else {
         drawer.active_input_box = None;
         files.input_scroll = 0.;
-        let title = if let Some(total) = app_count {
-            format!("{}  {total}", lang.pick("앱", "Apps"))
-        } else {
-            lang.pick("파일", "Files").to_owned()
-        };
-        text(
-            &mut frame,
-            [x, y, w, h],
-            &title,
-            m.label,
-            th.text_primary,
-            true,
-        );
+        if let Some(total) = app_count {
+            let room = w - controls_width(m) - m.gap;
+            if room >= m.caption * 3. {
+                text(
+                    &mut frame,
+                    [x + 8.4 * m.label + m.gap, y, room, h],
+                    &total.to_string(),
+                    m.caption,
+                    th.text_secondary,
+                    false,
+                );
+            }
+        }
     }
     ctx.capsules.append(&mut frame.capsules);
     ctx.icons.append(&mut frame.icons);
@@ -168,7 +167,7 @@ pub(super) fn field(
     frame: &mut UiFrame<'_>,
     drawer: &mut DrawerWindowState,
     ctx: &mut TabDrawCtx<'_>,
-    [y, w]: [f32; 2],
+    [x, y, w]: [f32; 3],
     Field {
         input,
         label,
@@ -178,7 +177,7 @@ pub(super) fn field(
     }: Field<'_>,
 ) -> f32 {
     let m = ctx.metrics;
-    let (x, h) = (ctx.body_x, m.field);
+    let h = m.field;
     let th = frame.theme;
     let (value, cursor) = rice_input::format_input_text(&input.text, input.cursor, ctx.ime_preedit);
     let empty = value.is_empty();

@@ -131,6 +131,27 @@ impl ThemeState {
         st
     }
 
+    pub fn scheme_label(&self) -> &'static str {
+        let lang = self.ui_config.language;
+        if self.theme.is_light > 0.5 {
+            lang.pick("밝게", "Light")
+        } else {
+            lang.pick("어둡게", "Dark")
+        }
+    }
+
+    pub fn menu_theme_label(&self) -> String {
+        let lang = self.ui_config.language;
+        // The system-derived theme may be light or dark. Keep it distinct from
+        // the two fixed themes when cycling through the menu.
+        let suffix = if self.theme.mode == ThemeMode::Default {
+            lang.pick(" (자동)", " (Auto)")
+        } else {
+            ""
+        };
+        format!("{}: {}{suffix}", lang.pick("테마", "Theme"), self.scheme_label())
+    }
+
     pub fn opposite_mode(&self) -> ThemeMode {
         if self.theme.is_light < 0.5 {
             ThemeMode::Light

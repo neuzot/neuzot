@@ -102,6 +102,7 @@ pub enum ClickAction {
     SettingsCompToggleBlur,
     LaunchApp(usize),
     AppsClearSearch,
+    ShowApps,
     MemoNew,
     MemoOpen(usize),
     MemoList,

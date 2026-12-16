@@ -507,8 +507,8 @@ fn sidebar_calendar_fits_six_weeks_and_does_not_cover_other_controls() {
     for lang in [UiLanguage::Ko, UiLanguage::En] {
         d.theme.ui_config.language = lang;
         for (mode, icon, theme_label) in [
-            (ThemeMode::Dark, "sun", lang.pick("일반 모드로 전환", "Switch to light mode")),
-            (ThemeMode::Light, "moon", lang.pick("다크 모드로 전환", "Switch to dark mode")),
+            (ThemeMode::Dark, "sun", lang.pick("밝게 전환", "Switch to light mode")),
+            (ThemeMode::Light, "moon", lang.pick("어둡게 전환", "Switch to dark mode")),
         ] {
             d.theme.theme = Theme::from_mode(mode);
             for compact in [false, true] {
@@ -540,6 +540,7 @@ fn sidebar_calendar_fits_six_weeks_and_does_not_cover_other_controls() {
                         let theme = hit(ToggleLightDark);
                         if compact {
                             assert!(theme.x + theme.w <= hit(ToggleCompact).x + 0.01);
+                            assert!(scene.texts.iter().any(|t| t.text.contains(lang.pick("열기", "Open"))));
                         }
                         assert!(scene.texts.iter().any(|t| t.text == "23:58"));
                         let controls = [ToggleLightDark, SidebarPage(Page::Alerts), SidebarPage(Page::Calendar),
@@ -963,25 +964,38 @@ fn files_switch_is_compact_and_stable_across_sources_and_settings() {
                 TabId::System
             };
             d.drawer.anim_tab_pos = d.drawer.active_tab.index() as f32;
-            d.drawer.anim_apps_view_t = d.apps.view_mode.position();
+            d.drawer.anim_apps_view_t = d.apps.last_app_view.position();
             let scene = build_drawer_scene(d, "", &mut StubTextMeasurer);
             let mut frame = Frame::window("Files", Rect::ZERO);
             crate::accessibility::build(d, &scene, &mut frame);
             let controls: Vec<_> = scene.hitboxes.iter()
-                .filter(|h| matches!(h.action, ClickAction::AppsSetViewMode(_))).collect();
-            assert_eq!(controls.len(), 3);
+                .filter(|h| matches!(h.action, ClickAction::ShowApps | ClickAction::AppsSetViewMode(_))).collect();
+            let files = d.apps.view_mode == AppsViewMode::Files;
+            assert_eq!(controls.len(), if files { 2 } else { 4 });
+            assert_eq!(controls[0].action, ClickAction::ShowApps);
+            assert_eq!(controls[1].action, ClickAction::AppsSetViewMode(AppsViewMode::Files));
+            for (i, title) in [lang.pick("앱", "Apps"), lang.pick("파일", "Files")].into_iter().enumerate() {
+                let hit = controls[i];
+                let node = frame.node(frame.id(&format!("{:?}", hit.action)).unwrap());
+                assert_eq!(node.role(), Role::Tab);
+                assert_eq!(node.is_selected(), Some((i == 1) == files));
+                assert!(scene.texts.iter().any(|t| t.text == title && (t.left - hit.x * s).abs() < 0.01));
+            }
             let mut right = d.drawer.sidebar_width() as f32;
-            for (hit, target) in controls.iter().zip(AppsViewMode::ALL) {
-                assert_eq!(hit.action, ClickAction::AppsSetViewMode(target));
-                assert!((24.0..=28.0).contains(&hit.w) && hit.w == hit.h);
+            for hit in &controls {
+                assert!(hit.w >= 24. && hit.h >= 24.);
                 assert!(hit.x + 0.01 >= right && hit.y + hit.h <= 560.1, "{width} {hit:?}");
                 right = hit.x + hit.w;
                 assert!(right <= width as f32 + 0.01);
+            }
+            for (hit, target) in controls[2..].iter().zip([AppsViewMode::Grid, AppsViewMode::List]) {
+                assert_eq!(hit.action, ClickAction::AppsSetViewMode(target));
+                assert!(hit.x > controls[1].x + controls[1].w);
                 assert!(scene.icons.iter().any(|i| {
                     matches!(i.source, IconSource::Lucide { name, .. } if name == target.icon())
                         && (i.left + i.size / 2. - (hit.x + hit.w / 2.) * s).abs() < 0.01
                         && (i.top + i.size / 2. - (hit.y + hit.h / 2.) * s).abs() < 0.01
-                        && i.size <= 16. * s
+                        && i.size <= 22. * s
                 }));
                 let node = frame.node(frame.id(&format!("{:?}", hit.action)).unwrap());
                 assert_eq!(node.role(), Role::RadioButton);
@@ -996,8 +1010,9 @@ fn files_switch_is_compact_and_stable_across_sources_and_settings() {
                 previous = Some(position);
                 assert_eq!(d.drawer.active_input_box.is_some(), show);
                 assert_eq!(scene.desired_ime_rect.is_some(), show);
-                if let Some((x, _, w, _, _)) = d.drawer.active_input_box {
-                    assert!(w > 0. && x + w < controls[0].x * s);
+                if let Some((x, y, w, _, _)) = d.drawer.active_input_box {
+                    assert!(w > 0. && x + w <= width as f32 * s);
+                    assert!(x >= right * s || y >= (controls[0].y + controls[0].h) * s);
                 }
                 if mode == AppsViewMode::Files {
                     for action in [Action::Local, Action::Store] {
@@ -1077,8 +1092,9 @@ fn files_switch_stays_in_bounds_while_sliding_in_from_either_side() {
                 let hit = scene.hitboxes.iter().find(|h|
                     h.action == ClickAction::AppsSetViewMode(AppsViewMode::Files)).unwrap();
                 assert!(hit.x + hit.w <= d.drawer.width as f32 + 0.01);
-                let (left, _, width, _, _) = d.drawer.active_input_box.unwrap();
-                assert!(left >= d.drawer.sidebar_width() as f32 && left + width <= hit.x);
+                let (left, top, width, _, _) = d.drawer.active_input_box.unwrap();
+                assert!(top >= hit.y + hit.h);
+                assert!(left >= d.drawer.sidebar_width() as f32 && left + width <= d.drawer.width as f32);
             }
         }
     }
@@ -1098,7 +1114,7 @@ fn hiding_search_never_hides_the_file_name_editor() {
         let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
         assert!(d.drawer.active_input_box.is_some() && scene.desired_ime_rect.is_some());
         assert!(!scene.texts.iter().any(|t| t.text.contains("private query")));
-        assert!(!scene.hitboxes.iter().any(|h| matches!(h.action, ClickAction::AppsSetViewMode(_))));
+        assert!(!scene.hitboxes.iter().any(|h| matches!(h.action, ClickAction::ShowApps | ClickAction::AppsSetViewMode(_))));
         assert!(d.active_input_mut().is_some());
     }
 }

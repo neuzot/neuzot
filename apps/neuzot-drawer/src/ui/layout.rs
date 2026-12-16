@@ -224,7 +224,7 @@ pub(crate) fn build_drawer_scene(
 
     // 3. 상단 탭 바
     let tabs_y = header_y + header_h + (domain.theme.ui_config.tabs_gap.clamp(4.0, 32.0) * s);
-    let tabs_h = domain.theme.ui_config.tabs_h.clamp(28.0, 44.0) * s * ui;
+    let tabs_h = (domain.theme.ui_config.tabs_h.clamp(28.0, 44.0) * s * ui).max(30. * s);
     let tab_x = shell.content.x;
     let tab_w = avail_w / TabId::ALL.len() as f32;
     ui_frame.surface(
@@ -279,9 +279,15 @@ pub(crate) fn build_drawer_scene(
                 hover_f,
             );
         }
+        let split_files = tab == TabId::Files && lang == crate::config::UiLanguage::En
+            && tab_w < tab_fs * 5.4;
+        let label_fs = if split_files { (tabs_h / 2.65).min(tab_fs) } else { tab_fs };
+        let lines = if split_files { 2. } else { 1. };
         texts.push(TextItem {
             spans: Vec::new(),
-            text: if lang == crate::config::UiLanguage::En && tab_w < tab_fs * 4.95 {
+            text: if split_files {
+                "Apps\nFiles"
+            } else if lang == crate::config::UiLanguage::En && tab_w < tab_fs * 4.95 {
                 match tab {
                     TabId::Translate => "Trans.",
                     TabId::Term => "Term",
@@ -292,10 +298,10 @@ pub(crate) fn build_drawer_scene(
                 tab.label(lang)
             }.to_string(),
             left: tx,
-            top: tabs_y + (tabs_h - tab_fs * 1.25) * 0.5,
+            top: tabs_y + (tabs_h - label_fs * 1.25 * lines) * 0.5,
             width: tab_w,
             height: tabs_h,
-            font_size: tab_fs,
+            font_size: label_fs,
             color: if is_active {
                 th.text_accent
             } else if hover_f > 0.1 {
@@ -320,7 +326,7 @@ pub(crate) fn build_drawer_scene(
         .clamp(-1.0, 1.0)
         * 18.0
         * s;
-    // Keep the entire three-way view switch reachable throughout the tab transition.
+    // Keep the source and layout controls reachable throughout the tab transition.
     let slide = if sidebar_w > 0.0 || domain.drawer.active_tab == TabId::Files {
         tab_slide_px.clamp(-inner_pad, inner_pad)
     } else {

@@ -31,7 +31,7 @@ impl SystemSubTab {
             Self::Graphic => lang.pick("그래픽", "Graphics"),
             Self::Control => lang.pick("제어 센터", "Control Center"),
             Self::KeyHub => lang.pick("키허브", "KeyHub"),
-            Self::Files => lang.pick("파일", "Files"),
+            Self::Files => lang.pick("파일 설정", "File settings"),
             Self::Pointer => lang.pick("포인터", "Pointer"),
         }
     }

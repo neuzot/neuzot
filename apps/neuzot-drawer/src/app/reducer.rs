@@ -862,6 +862,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
         }
+        ClickAction::ShowApps => set_files_view(state, state.apps.last_app_view, None, effects),
         ClickAction::AppsSetViewMode(mode) => set_files_view(state, mode, None, effects),
         ClickAction::SettingsFiles(pref) => {
             state.files.toggle_preference(pref);
@@ -2423,6 +2424,9 @@ mod tests {
         assert!(app.is_some());
         switch(&mut st, AppsViewMode::Grid);
         assert!(app == capture(&st));
+        switch(&mut st, AppsViewMode::Files);
+        reduce(&mut st, AppCommand::Click(ClickAction::ShowApps));
+        assert_eq!(st.apps.view_mode, AppsViewMode::Grid);
         cycle(&mut st, false);
         assert!(st.files_active() && st.files.page.local());
         assert!(app != capture(&st));

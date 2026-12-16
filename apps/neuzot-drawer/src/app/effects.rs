@@ -208,6 +208,7 @@ impl AppState {
                 | AppCommand::CheatsheetToggle
                 | AppCommand::Click(
                     ClickAction::SelectTab(_)
+                        | ClickAction::ShowApps
                         | ClickAction::AppsSetViewMode(_)
                         | ClickAction::Files(_)
                         | ClickAction::MemoNew

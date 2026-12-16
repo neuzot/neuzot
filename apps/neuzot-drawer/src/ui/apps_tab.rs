@@ -40,7 +40,7 @@ pub(crate) fn draw_apps_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) 
     let is_grid = domain.apps.view_mode == AppsViewMode::Grid;
     let is_light = domain.theme.theme.is_light > 0.5;
     let palette = neuzot_ui::GlassPalette::for_mode(is_light);
-    let list_y = body_y + header::height(ctx.metrics, domain.files.show_search) + ctx.metrics.gap;
+    let list_y = body_y + header::height(ctx.metrics, avail_w, domain.files.show_search) + ctx.metrics.gap;
     let list_h = (body_y + body_h - list_y).max(60.0 * s);
     let name_fs = ctx.metrics.body;
     let comment_fs = (12.0 * s * ui.sqrt()).clamp(11.0 * s, 16.0 * s);

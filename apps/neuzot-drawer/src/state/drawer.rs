@@ -478,7 +478,7 @@ impl DrawerWindowState {
             self.anim_copy_t = target_copy;
         }
 
-        // Follow the Grid / List / Files segment even during a rapid reversal.
+        // Keep the grid/list indicator at the last app layout while browsing files.
         let target_view = apps_view.position();
         let view_diff = target_view - self.anim_apps_view_t;
         if view_diff.abs() > 0.003 {

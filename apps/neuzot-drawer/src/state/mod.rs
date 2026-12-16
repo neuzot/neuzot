@@ -57,7 +57,7 @@ impl TabId {
         match self {
             Self::Ai => "AI",
             Self::Translate => lang.pick("번역", "Translate"),
-            Self::Files => lang.pick("파일", "Files"),
+            Self::Files => lang.pick("앱·파일", "Apps/Files"),
             Self::Term => lang.pick("터미널", "Terminal"),
             Self::System => lang.pick("시스템", "System"),
             Self::Memo => lang.pick("메모", "Memo"),

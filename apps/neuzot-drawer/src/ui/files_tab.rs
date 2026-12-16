@@ -630,7 +630,7 @@ fn edit(
             false,
         );
     } else {
-        f.input_scroll = header::field(frame, drawer, ctx, [top, w], header::Field {
+        f.input_scroll = header::field(frame, drawer, ctx, [x, top, w], header::Field {
             input: &f.name,
             label: f.input_label(lang),
             clear: None,
@@ -709,7 +709,7 @@ pub(crate) fn draw_files_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>)
     if let Some(action) = f.editing {
         edit(&mut frame, drawer, f, ctx, lang, action);
     } else {
-        let y = ctx.body_y + header::height(m, f.show_search) + m.gap;
+        let y = ctx.body_y + header::height(m, ctx.avail_w, f.show_search) + m.gap;
         toolbar(&mut frame, f, ctx, y, lang);
         let top = y + 2. * (m.button + m.gap);
         let bottom = ctx.body_y + ctx.body_h - 2. * m.button - m.tight;

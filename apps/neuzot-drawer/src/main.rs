@@ -494,7 +494,7 @@ impl AppState {
                 ai_hero_loop: self.domain.theme.ui_config.ai_hero_loop_refresh,
                 translate_running: self.domain.translate.running,
                 menu_trigger,
-                apps_view: self.domain.apps.view_mode,
+                apps_view: self.domain.apps.last_app_view,
             })
     }
 
