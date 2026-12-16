@@ -340,3 +340,155 @@ mod tests {
         );
     }
 }
+
+/// Resolve the configured XDG Downloads directory without evaluating shell
+/// expressions. A home-directory value is the XDG "disabled" sentinel.
+pub fn download_directory(home: &Path, user_dirs: &str) -> Option<PathBuf> {
+    let configured = user_dirs.lines().rev().find_map(|line| {
+        let raw = line.trim().strip_prefix("XDG_DOWNLOAD_DIR=")?.trim();
+        let raw = raw.strip_prefix('"')?.strip_suffix('"')?;
+        let (base, suffix) = match raw {
+            "$HOME" => (home, ""),
+            _ => match raw.strip_prefix("$HOME/") {
+                Some(rest) => (home, rest),
+                None => (Path::new("/"), raw.strip_prefix('/')?),
+            },
+        };
+        let mut literal = String::new();
+        let mut chars = suffix.chars();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => match chars.next() {
+                    Some(escaped @ ('\\' | '"' | '$' | '`')) => literal.push(escaped),
+                    _ => return None,
+                },
+                '"' | '$' | '`' => return None,
+                _ => literal.push(ch),
+            }
+        }
+        // Trim redundant leading separators before join (which otherwise
+        // discards its base when given an absolute suffix).
+        Some(base.join(literal.trim_start_matches('/')))
+    });
+    let path = configured.unwrap_or_else(|| home.join("Downloads"));
+    (!path.components().eq(home.components())).then_some(path)
+}
+
+/// Scan a configured Downloads directory, never HOME or an ancestor of HOME.
+pub fn recent_user_download_files(
+    home: &Path,
+    user_dirs: &str,
+    limit: usize,
+) -> Result<Vec<PathBuf>, Error> {
+    let configured = download_directory(home, user_dirs)
+        .ok_or(Error::Io(io::ErrorKind::NotFound))?;
+    let actual_root = fs::canonicalize(configured)?;
+    let actual_home = fs::canonicalize(home)?;
+    if actual_home.starts_with(&actual_root) {
+        return Err(Error::Io(io::ErrorKind::NotFound));
+    }
+    recent_download_files(&actual_root, limit)
+}
+
+/// List regular files at the top level of Downloads in descending modification
+/// order. The bounded heap retains no more than `limit` native paths.
+pub fn recent_download_files(path: &Path, limit: usize) -> Result<Vec<PathBuf>, Error> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let mut top = BinaryHeap::new();
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        if name.starts_with('.')
+            || name.ends_with('~')
+            || [".part", ".crdownload", ".download", ".tmp", ".swp"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+        {
+            continue;
+        }
+        let metadata = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let rank = (metadata.modified()?, Reverse(entry.path()));
+        top.push(Reverse(rank));
+        if top.len() > limit {
+            top.pop();
+        }
+    }
+    // Newest first; equal mtimes use native filename order.
+    Ok(top.into_sorted_vec().into_iter().map(|Reverse((_, Reverse(path)))| path).collect())
+}
+
+#[cfg(test)]
+mod recent_download_tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn resolves_downloads_without_executing_user_dirs() {
+        let home = Path::new("/home/example");
+        assert_eq!(download_directory(home, ""), Some(home.join("Downloads")));
+        assert_eq!(download_directory(home, "XDG_DOWNLOAD_DIR=\"$HOME/받은 파일\""), Some(home.join("받은 파일")));
+        assert_eq!(download_directory(home, "XDG_DOWNLOAD_DIR=\"/mnt/Shared papers\""), Some("/mnt/Shared papers".into()));
+        assert_eq!(download_directory(home, "XDG_DOWNLOAD_DIR=\"$HOME/\""), None);
+        assert_eq!(download_directory(home, "XDG_DOWNLOAD_DIR=\"$(touch bad)\""), Some(home.join("Downloads")));
+    }
+
+    #[test]
+    fn rejects_home_aliases_and_ancestors_without_rejecting_other_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let downloads = home.join("Downloads");
+        let external = temp.path().join("external");
+        fs::create_dir_all(&downloads).unwrap();
+        fs::create_dir(&external).unwrap();
+        let default_file = downloads.join("download.txt");
+        let external_file = external.join("external.txt");
+        File::create(&default_file).unwrap();
+        File::create(&external_file).unwrap();
+
+        for value in ["$HOME", "$HOME/Downloads/..", "$HOME/..", "/"] {
+            let config = format!(r#"XDG_DOWNLOAD_DIR="{value}""#);
+            assert!(matches!(
+                recent_user_download_files(&home, &config, 5),
+                Err(Error::Io(io::ErrorKind::NotFound))
+            ));
+        }
+        assert_eq!(recent_user_download_files(&home, "", 5).unwrap(), [default_file]);
+        let ext = format!(r#"XDG_DOWNLOAD_DIR="{}""#, external.display());
+        assert_eq!(recent_user_download_files(&home, &ext, 5).unwrap(), [external_file]);
+        assert!(matches!(
+            recent_user_download_files(&home, r#"XDG_DOWNLOAD_DIR="$HOME/missing""#, 5),
+            Err(Error::Io(io::ErrorKind::NotFound))
+        ));
+    }
+
+    #[test]
+    fn returns_only_recent_regular_files_with_stable_ties() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        for (name, time) in [
+            ("older.txt", 1), ("b.txt", 2), ("a.txt", 2), ("now.txt", 3),
+            ("ongoing.PART", 4), ("chrome.crdownload", 4), (".hidden", 4),
+        ] {
+            File::create(dir.join(name)).unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(time)).unwrap();
+        }
+        fs::create_dir(dir.join("nested")).unwrap();
+        std::os::unix::fs::symlink(dir.join("now.txt"), dir.join("link.txt")).unwrap();
+        assert_eq!(recent_download_files(dir, 3).unwrap(), ["now.txt", "a.txt", "b.txt"].map(|p| dir.join(p)));
+        assert!(recent_download_files(&dir.join("nested"), 5).unwrap().is_empty());
+        assert!(matches!(recent_download_files(&dir.join("missing"), 5), Err(Error::Io(io::ErrorKind::NotFound))));
+    }
+}

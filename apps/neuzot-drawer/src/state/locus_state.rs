@@ -2,6 +2,7 @@
 //! Omni-Locus & Spaces floating palette (`SurfaceMode::Locus`).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::apps::{AppEntry, AppId, FrecencyEntry};
@@ -358,6 +359,16 @@ pub fn load_mango_guide_hotkeys(lang: crate::config::UiLanguage) -> Vec<GuideHot
         .unwrap_or_default()
 }
 
+pub fn downloads_title(lang: crate::config::UiLanguage) -> &'static str {
+    lang.pick("다운로드 폴더 · 최근 수정", "Downloads · Recently modified")
+}
+
+pub enum RecentDownloads {
+    Loading(u64),
+    Ready(Vec<PathBuf>),
+    Unavailable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocusItem {
     Window(crate::mango_ipc::OpenWindow),
@@ -366,6 +377,8 @@ pub enum LocusItem {
     ClipEntry(ClipEntry),
     Snippet(SnippetEntry),
     Object(LocusObject),
+    RecentDownloads,
+    DownloadFile(PathBuf),
     App {
         app_idx: usize,
         name: String,
@@ -383,7 +396,8 @@ impl LocusItem {
             Self::Flow(_) => lang.pick("흐름 실행", "Activate Flow"),
             Self::ClipEntry(_) => lang.pick("복사", "Copy"),
             Self::Snippet(_) => lang.pick("스니펫 복사", "Copy Snippet"),
-            Self::Object(_) => lang.pick("열기", "Open"),
+            Self::Object(_) | Self::DownloadFile(_) => lang.pick("열기", "Open"),
+            Self::RecentDownloads => lang.pick("목록 보기", "Show files"),
             Self::App { .. } => lang.pick("실행", "Launch"),
             Self::Command(_) => lang.pick("실행", "Run"),
             Self::GuideHotkey(_) => lang.pick("단축키 복사", "Copy Key"),
@@ -444,6 +458,8 @@ pub struct LocusState {
     pub clips: Vec<ClipEntry>,
     pub snippets: Vec<SnippetEntry>,
     pub objects: Vec<LocusObject>,
+    pub recent_downloads: Option<RecentDownloads>,
+    next_downloads_id: u64,
     pub guide_hotkeys: Vec<GuideHotkey>,
     pub selected: usize,
     pub scroll: usize,
@@ -473,6 +489,8 @@ impl LocusState {
             clips: Vec::new(),
             snippets: Vec::new(),
             objects: Vec::new(),
+            recent_downloads: None,
+            next_downloads_id: 0,
             guide_hotkeys: Vec::new(),
             selected: 0,
             scroll: 0,
@@ -484,6 +502,7 @@ impl LocusState {
     }
 
     pub fn reset_on_open(&mut self) {
+        self.recent_downloads = None;
         self.input.text.clear();
         self.input.cursor = 0;
         self.input.sel_anchor = None;
@@ -491,6 +510,40 @@ impl LocusState {
         self.scroll = 0;
         self.action_panel = ActionPanelMode::Closed;
         self.last_filter = None;
+    }
+
+    pub fn request_downloads(&mut self) -> u64 {
+        self.next_downloads_id = self.next_downloads_id.wrapping_add(1);
+        self.selected = 0;
+        self.scroll = 0;
+        self.action_panel = ActionPanelMode::Closed;
+        self.recent_downloads = Some(RecentDownloads::Loading(self.next_downloads_id));
+        self.next_downloads_id
+    }
+
+    pub fn finish_downloads(
+        &mut self,
+        id: u64,
+        result: Result<Vec<PathBuf>, neuzot_file_system::Error>,
+    ) -> bool {
+        if !matches!(self.recent_downloads, Some(RecentDownloads::Loading(now)) if now == id) {
+            return false;
+        }
+        self.recent_downloads = Some(match result {
+            Ok(paths) => RecentDownloads::Ready(paths),
+            Err(_) => RecentDownloads::Unavailable,
+        });
+        true
+    }
+
+    pub fn leave_downloads(&mut self) -> bool {
+        if self.recent_downloads.take().is_none() {
+            return false;
+        }
+        self.selected = 0;
+        self.scroll = 0;
+        self.action_panel = ActionPanelMode::Closed;
+        true
     }
 
     pub fn set_flash(&mut self, msg: impl Into<String>) {
@@ -562,6 +615,16 @@ impl LocusState {
         all_apps: &[AppEntry],
         frecency: &HashMap<AppId, FrecencyEntry>,
     ) -> Vec<LocusRow> {
+        if let Some(downloads) = &self.recent_downloads {
+            let message = match downloads {
+                RecentDownloads::Loading(_) => lang.pick("다운로드 폴더 읽는 중…", "Reading Downloads…"),
+                RecentDownloads::Unavailable => lang.pick("다운로드 폴더를 읽을 수 없습니다", "Downloads folder unavailable"),
+                RecentDownloads::Ready(paths) if paths.is_empty() => lang.pick("표시할 파일이 없습니다", "No files to show"),
+                RecentDownloads::Ready(paths) => return paths.iter().cloned()
+                    .map(|path| LocusRow::Item(LocusItem::DownloadFile(path))).collect(),
+            };
+            return vec![LocusRow::Section(message.into())];
+        }
         let full_query = if ime_preedit.is_empty() {
             self.input.text.clone()
         } else {
@@ -616,6 +679,11 @@ impl LocusState {
                     rows.push(LocusRow::Item(LocusItem::Space(sp.clone())));
                 }
             }
+        }
+
+        if prefix == QueryPrefix::None && term_lower.is_empty() {
+            rows.push(LocusRow::Section(lang.pick("빠른 접근", "Quick access").into()));
+            rows.push(LocusRow::Item(LocusItem::RecentDownloads));
         }
 
         // 1.5. FLOWS section (Mercury OS reusable workflow contexts)
@@ -957,6 +1025,11 @@ impl LocusState {
                     shortcut: "^⇧C",
                 },
             ],
+            LocusItem::RecentDownloads | LocusItem::DownloadFile(_) => vec![LocusActionEntry {
+                id: LocusActionId::Primary,
+                label: item.primary_action_label(lang),
+                shortcut: "↵",
+            }],
             LocusItem::Command(_) => vec![LocusActionEntry {
                 id: LocusActionId::Primary,
                 label: lang.pick("명령 실행", "Run Command"),
@@ -1021,6 +1094,30 @@ pub fn command_def(id: LocusCommandId) -> &'static LocusCommandDef {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recent_downloads_only_appear_at_root_and_keep_space_unchanged() {
+        use crate::config::UiLanguage;
+        let mut state = sample_state();
+        let active_space = state.active_space.clone();
+        let rows = |st: &LocusState| st.build_rows(UiLanguage::Ko, "", &[], &HashMap::new());
+        let entry = LocusRow::Item(LocusItem::RecentDownloads);
+        assert!(rows(&state).contains(&entry));
+        assert!(!state.build_rows(UiLanguage::Ko, "한", &[], &HashMap::new()).contains(&entry));
+        state.input.text = "ordinary".into();
+        assert!(!rows(&state).contains(&entry));
+        state.reset_on_open();
+        let old = state.request_downloads();
+        assert!(state.leave_downloads());
+        let current = state.request_downloads();
+        let files = vec![PathBuf::from("/fixture/verify.txt")];
+        assert!(!state.finish_downloads(old, Ok(files.clone())));
+        assert!(state.finish_downloads(current, Ok(files.clone())));
+        assert_eq!(rows(&state), [LocusRow::Item(LocusItem::DownloadFile(files[0].clone()))]);
+        assert_eq!(state.active_space, active_space);
+        assert!(state.leave_downloads());
+        assert!(rows(&state).contains(&entry));
+    }
+
     #[test]
     fn copy_shortcut_never_activates_flows() {
         let flow = LocusItem::Flow(serde_json::from_str(
