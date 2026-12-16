@@ -113,7 +113,11 @@ Omni-Locus의 빈 검색에서 **다운로드 폴더 · 최근 수정**을 열�
 
 - `neuzot-ctl session status`로 현재 복원 결과를 확인한다. `neuzot-ctl session disable`로 다음 로그인부터 기록과 복원을 끄고, `neuzot-ctl session enable`로 다시 켠다. 꺼 둔 동안에는 마지막 기록을 보존한다.
 - 로그아웃 뒤에도 빌드를 계속하려면 계정에서 한 번 `neuzot-ctl job enable`을 실행한 뒤 프로젝트 폴더에서 `neuzot-ctl job start build -- cargo build --release`로 빌드를 시작한다. 이 설정은 로그아웃 후에도 계정의 사용자 서비스 관리자를 유지한다.
-- `neuzot-ctl job list`로 실행 중인 작업을 찾고 `neuzot-ctl job status build`와 `neuzot-ctl job logs build`로 상태와 출력을 확인한다. 중단하려면 `neuzot-ctl job stop build`를 실행한다. 이미 터미널에서 시작한 작업은 자동으로 옮겨지지 않으며 재부팅하면 작업이 종료된다.
+- `neuzot-ctl job list`로 실행 중인 작업을 찾는다. 종료 후에는 `neuzot-ctl job runs build`에서 실행 ID를 찾아 `neuzot-ctl job inspect RUN_ID`와 `neuzot-ctl job logs RUN_ID`로 상태와 출력을 다시 본다. 시작할 때 `--artifact PATH`를 지정하면 결과 파일을 복사하지 않고 그 위치만 기록한다. 중단하려면 `neuzot-ctl job stop build`를 실행한다. 터미널에서 이미 시작한 작업은 자동으로 옮기지 않는다. 재부팅 후에는 기록만 다시 볼 수 있고 작업은 자동으로 재실행되지 않는다.
+
+작업 로그는 실행당 처음 2 MiB까지 저장하고, 넘어간 출력은 버렸다는 표시를 남긴다. 기존 기록을 자동 삭제하지 않으므로 기록이 64개면 새 실행을 시작하지 않는다.
+
+Omni-Locus의 전체 검색을 열면 **작업 실행 기록**에 최근 기록 3개를 표시한다. 이름이나 실행 ID를 입력하면 최근 40개 기록에서 찾을 수 있다. 상태는 검색창을 열 때 확인한다. Enter로 선택한 실행의 로그를 기본 앱에서 연다. 현재 공간은 유지하고, 로그 본문이나 산출물은 검색 색인에 넣지 않는다.
 
 ## 마우스와 터치패드
 

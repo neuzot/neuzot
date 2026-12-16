@@ -703,6 +703,8 @@ fn run_daemon() {
         let _ = state::keyhub::watch_changes(|| vault_tx.send(()).is_ok());
     });
     let (pointer_status_tx, pointer_status_rx) = channel::channel();
+    let (job_runs_tx, job_runs_rx) = channel::channel();
+    let job_runs_tx = services::job_runs::spawn(job_runs_tx);
     let (files_tx, files_rx) = channel::channel();
     let files_tx = services::files::spawn(files_tx);
     let (preview_tx, preview_rx) = channel::sync_channel(3);
@@ -821,6 +823,7 @@ fn run_daemon() {
             drawer_watch_active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             hub_tx,
             pointer_status_tx,
+            job_runs_tx,
             files_tx,
             preview_tx,
             ai_tx,
@@ -980,6 +983,14 @@ fn run_daemon() {
             }
         })
         .expect("Failed to insert pointer capability events");
+
+    loop_handle
+        .insert_source(job_runs_rx, |event, _, state| {
+            if let channel::Event::Msg(reply) = event {
+                state.handle_job_run_reply(reply);
+            }
+        })
+        .expect("Failed to insert job_runs_rx");
 
     loop_handle
         .insert_source(files_rx, |event, _, state| {

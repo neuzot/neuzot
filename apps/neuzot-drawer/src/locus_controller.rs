@@ -21,6 +21,7 @@ use crate::app::{AppCommand, ClipboardRequestKind};
 use crate::apps::{load_app_frecency, load_desktop_apps};
 use crate::renderer::GlassRenderer;
 use crate::services::files::{Request as FileRequest, Work as FileWork};
+use crate::services::job_runs::{Reply as JobReply, Request as JobRequest};
 use crate::services::process::{copy_to_clipboard, launch_detached};
 use crate::services::store_client::{StoreEvent, StoreRequest};
 use crate::state::locus_state::{
@@ -43,6 +44,8 @@ pub(crate) struct LocusSurface {
     pub(crate) hovered_action: Option<ClickAction>,
     pub(crate) cursor_visible: bool,
     pub(crate) cursor_blink_epoch: Instant,
+    job_generation: u64,
+    job_open_pending: bool,
 }
 
 impl LocusSurface {
@@ -59,6 +62,8 @@ impl LocusSurface {
             hovered_action: None,
             cursor_visible: true,
             cursor_blink_epoch: Instant::now(),
+            job_generation: 0,
+            job_open_pending: false,
         }
     }
 
@@ -109,6 +114,10 @@ impl AppState {
         }
 
         self.domain.locus.reset_on_open();
+        let locus = &mut self.runtime.locus_surface;
+        locus.job_generation = locus.job_generation.wrapping_add(1);
+        locus.job_open_pending = false;
+        let _ = self.runtime.job_runs_tx.send(JobRequest::List(locus.job_generation));
         // Keep selection stable while background window updates arrive.
         self.domain.locus.windows.clone_from(&self.domain.mango.windows);
         self.domain.locus.is_open = true;
@@ -268,6 +277,42 @@ impl AppState {
             }
         }
         self.runtime.locus_surface.renderer = Some(renderer);
+    }
+
+    pub(crate) fn handle_job_run_reply(&mut self, reply: JobReply) {
+        if !self.domain.locus.is_open {
+            return;
+        }
+        let current = self.runtime.locus_surface.job_generation;
+        match reply {
+            JobReply::Listed(serial, jobs) if serial == current && !jobs.is_empty() => {
+                let selected = self.current_locus_items().get(self.domain.locus.selected).cloned();
+                self.domain.locus.job_runs = jobs;
+                self.domain.locus.selected = selected.and_then(|item|
+                    self.current_locus_items().iter().position(|row| *row == item)
+                ).unwrap_or(0);
+                self.runtime.locus_surface.hitboxes.clear();
+                self.runtime.locus_surface.dirty = true;
+            }
+            JobReply::LogOpened(serial, opened) if serial == current => {
+                self.runtime.locus_surface.job_open_pending = false;
+                if opened {
+                    self.close_locus();
+                } else {
+                    self.job_log_error();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn job_log_error(&mut self) {
+        let lang = self.domain.theme.ui_config.language;
+        self.runtime.osd.trigger_toast(
+            lang.pick("작업 로그를 열 수 없습니다", "Could not open the job log"),
+            &self.runtime.wl.compositor_state, &self.runtime.wl.layer_shell,
+            &self.runtime.wl.qh, &self.runtime.wl.conn,
+        );
     }
 
     pub(crate) fn handle_store_event(&mut self, ev: StoreEvent) {
@@ -574,6 +619,16 @@ impl AppState {
             LocusItem::DownloadFile(path) => {
                 let _ = launch_detached(Command::new("xdg-open").arg(path));
                 self.close_locus();
+            }
+            LocusItem::JobRun(job) => {
+                let locus = &mut self.runtime.locus_surface;
+                if !locus.job_open_pending {
+                    locus.job_open_pending = self.runtime.job_runs_tx
+                        .send(JobRequest::OpenLog(locus.job_generation, job.id)).is_ok();
+                    if !locus.job_open_pending {
+                        self.job_log_error();
+                    }
+                }
             }
             LocusItem::App { app_idx, .. } => {
                 self.close_locus();

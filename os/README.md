@@ -31,14 +31,18 @@ Run noninteractive work in a named systemd user service from the start. The firs
 
 ```bash
 neuzot-ctl job enable
-neuzot-ctl job start build -- cargo build --release
+neuzot-ctl job start build --artifact target/release/example -- cargo build --release
 neuzot-ctl job list
 neuzot-ctl job status build
-neuzot-ctl job logs build
+neuzot-ctl job runs build
+neuzot-ctl job inspect RUN_ID       # use the ID printed by start or runs
+neuzot-ctl job logs RUN_ID
 neuzot-ctl job stop build
 ```
 
-Each job starts in the current directory with the caller's PATH, no terminal input and output in the journal. The service uses the user manager's environment with display and compositor variables removed. A duplicate running name is rejected. Finished services are collected and their logs remain available subject to journal retention. Existing terminal processes are unaffected. Jobs end on reboot. If no other service needs lingering, `loginctl disable-linger "$UID"` reverses the account setting.
+Each job starts in the current directory with the caller's PATH and no terminal input. The service removes display and compositor variables. A duplicate running name is rejected. Each explicit invocation gets a different run ID. Its private output and small state record remain under `$XDG_STATE_HOME/neuzot/jobs` (default `~/.local/state/neuzot/jobs`) even when systemd unloads the unit. `logs build` selects the newest recorded run of that name; an exact run ID is unambiguous.
+
+`--artifact` records a path only: Neuzot does not read, copy, validate or import that file. The record does not save the command, environment or terminal contents. Output may still contain anything printed by the command. Each run retains up to 2 MiB of combined stdout and stderr, followed by a truncation notice if more output is discarded. Inspection reports truncation or an incomplete capture. Neuzot admits at most 64 saved run records and never deletes older records automatically. When the record limit is reached, no new managed service is started until existing records are reviewed and space is freed. Existing larger logs are not rewritten. Jobs end on reboot: the last run may display as interrupted, never as automatically restarted. Existing terminal processes are unaffected. If no other service needs lingering, `loginctl disable-linger "$UID"` reverses the account setting.
 
 ## Quickstart
 

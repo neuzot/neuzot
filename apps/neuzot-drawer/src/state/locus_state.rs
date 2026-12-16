@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::apps::{AppEntry, AppId, FrecencyEntry};
 use crate::services::clipboard_store::{ClipEntry, SnippetEntry};
+use crate::services::job_runs::JobRun;
 use crate::services::store_client::{LocusFlow, LocusObject, LocusSpace};
 
 pub const LOCUS_WIDTH: u32 = 780;
@@ -379,6 +380,7 @@ pub enum LocusItem {
     Object(LocusObject),
     RecentDownloads,
     DownloadFile(PathBuf),
+    JobRun(JobRun),
     App {
         app_idx: usize,
         name: String,
@@ -398,6 +400,7 @@ impl LocusItem {
             Self::Snippet(_) => lang.pick("스니펫 복사", "Copy Snippet"),
             Self::Object(_) | Self::DownloadFile(_) => lang.pick("열기", "Open"),
             Self::RecentDownloads => lang.pick("목록 보기", "Show files"),
+            Self::JobRun(_) => lang.pick("로그 열기", "Open log"),
             Self::App { .. } => lang.pick("실행", "Launch"),
             Self::Command(_) => lang.pick("실행", "Run"),
             Self::GuideHotkey(_) => lang.pick("단축키 복사", "Copy Key"),
@@ -460,6 +463,7 @@ pub struct LocusState {
     pub objects: Vec<LocusObject>,
     pub recent_downloads: Option<RecentDownloads>,
     next_downloads_id: u64,
+    pub job_runs: Vec<JobRun>,
     pub guide_hotkeys: Vec<GuideHotkey>,
     pub selected: usize,
     pub scroll: usize,
@@ -491,6 +495,7 @@ impl LocusState {
             objects: Vec::new(),
             recent_downloads: None,
             next_downloads_id: 0,
+            job_runs: Vec::new(),
             guide_hotkeys: Vec::new(),
             selected: 0,
             scroll: 0,
@@ -503,6 +508,7 @@ impl LocusState {
 
     pub fn reset_on_open(&mut self) {
         self.recent_downloads = None;
+        self.job_runs.clear();
         self.input.text.clear();
         self.input.cursor = 0;
         self.input.sel_anchor = None;
@@ -684,6 +690,18 @@ impl LocusState {
         if prefix == QueryPrefix::None && term_lower.is_empty() {
             rows.push(LocusRow::Section(lang.pick("빠른 접근", "Quick access").into()));
             rows.push(LocusRow::Item(LocusItem::RecentDownloads));
+        }
+
+        // Opt-in local jobs aren't Store objects and are never mirrored.
+        if prefix == QueryPrefix::None && matches!(self.scope, LocusScope::All) {
+            let mut jobs = self.job_runs.iter().filter(|job| {
+                job.name.to_ascii_lowercase().contains(&term_lower)
+                    || job.id.to_ascii_lowercase().contains(&term_lower)
+            }).take(if term_lower.is_empty() { 3 } else { 8 }).peekable();
+            if jobs.peek().is_some() {
+                rows.push(LocusRow::Section(lang.pick("작업 실행 기록", "Job Runs").into()));
+                rows.extend(jobs.cloned().map(|job| LocusRow::Item(LocusItem::JobRun(job))));
+            }
         }
 
         // 1.5. FLOWS section (Mercury OS reusable workflow contexts)
@@ -1025,7 +1043,7 @@ impl LocusState {
                     shortcut: "^⇧C",
                 },
             ],
-            LocusItem::RecentDownloads | LocusItem::DownloadFile(_) => vec![LocusActionEntry {
+            LocusItem::RecentDownloads | LocusItem::DownloadFile(_) | LocusItem::JobRun(_) => vec![LocusActionEntry {
                 id: LocusActionId::Primary,
                 label: item.primary_action_label(lang),
                 shortcut: "↵",
@@ -1116,6 +1134,31 @@ mod tests {
         assert_eq!(state.active_space, active_space);
         assert!(state.leave_downloads());
         assert!(rows(&state).contains(&entry));
+    }
+
+    #[test]
+    fn managed_job_rows_filter_on_name_or_id_without_store_objects() {
+        use crate::{config::UiLanguage, services::job_runs::RunState};
+        let mut state = LocusState::new();
+        let run = JobRun {
+            id: "run-20261216T030405123456789-aB1cdE345678".into(),
+            name: "render-fixture".into(),
+            state: RunState::Finished,
+        };
+        state.job_runs = vec![run.clone()];
+        let item = LocusRow::Item(LocusItem::JobRun(run));
+        let rows = |st: &LocusState| st.build_rows(UiLanguage::Ko, "", &[], &HashMap::new());
+        assert!(rows(&state).contains(&LocusRow::Section("작업 실행 기록".into())));
+        assert!(rows(&state).contains(&item));
+        for term in ["render", "aB1cdE"] {
+            state.input.text = term.into();
+            assert!(rows(&state).contains(&item));
+        }
+        state.input.text = "text only present in the log".into();
+        assert!(!rows(&state).contains(&item));
+        state.input.text.clear();
+        state.scope = LocusScope::ActiveSpace;
+        assert!(!rows(&state).contains(&item));
     }
 
     #[test]
