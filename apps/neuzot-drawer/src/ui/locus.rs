@@ -1355,6 +1355,39 @@ pub(crate) fn build_locus_scene(
                                     (title_fs, text_pri), is_selected, TextAlign::Left, clip,
                                 );
                             }
+                            LocusItem::JobRun(job) => {
+                                icons.push(IconItem::lucide(
+                                    "file", text_acc, tile_x + 3.0 * s, tile_y + 3.0 * s, 18.0 * s,
+                                ));
+                                let status = job.state.label(lang);
+                                let status_w = measurer.measure_cursor_offset(
+                                    status, status.len(), 120.0 * s, rh, sub_fs,
+                                ).0 + 7.0 * s;
+                                let available = (right_pad - title_x - status_w - 10.0 * s).max(1.0);
+                                let title = truncate_chars(&job.name, (available / (8.0 * s)) as usize);
+                                let title_w = measurer.measure_cursor_offset(
+                                    &title, title.len(), available, rh, title_fs,
+                                ).0;
+                                push_text(
+                                    &mut texts, title,
+                                    [title_x, y + (rh - title_fs * 1.28) * 0.5, available, rh],
+                                    (title_fs, text_pri), is_selected, TextAlign::Left, clip,
+                                );
+                                let id_x = title_x + title_w + 10.0 * s;
+                                let id_w = right_pad - status_w - id_x - 10.0 * s;
+                                if id_w > 64.0 * s {
+                                    push_text(
+                                        &mut texts, truncate_chars(&job.id, (id_w / (7.0 * s)) as usize),
+                                        [id_x, y + (rh - sub_fs * 1.28) * 0.5, id_w, rh],
+                                        (sub_fs, text_sec), false, TextAlign::Left, clip,
+                                    );
+                                }
+                                push_text(
+                                    &mut texts, status,
+                                    [right_pad - status_w, y + (rh - sub_fs * 1.28) * 0.5, status_w, rh],
+                                    (sub_fs, text_sec), true, TextAlign::Left, clip,
+                                );
+                            }
                             LocusItem::Command(cmd_id) => {
                                 let def = command_def(*cmd_id);
                                 icons.push(IconItem::lucide(
@@ -1797,6 +1830,25 @@ pub(crate) fn build_locus_scene(
                             (13.0 * s, text_pri), true, TextAlign::Left, None,
                         );
                     }
+                    LocusItem::JobRun(job) => {
+                        push_text(
+                            &mut texts, &job.name,
+                            [content_x, cy, content_w, 24.0 * s],
+                            (15.0 * s, text_pri), true, TextAlign::Left, None,
+                        );
+                        cy += 28.0 * s;
+                        push_text(
+                            &mut texts, job.state.label(lang),
+                            [content_x, cy, content_w, 22.0 * s],
+                            (12.5 * s, text_sec), true, TextAlign::Left, None,
+                        );
+                        cy += 24.0 * s;
+                        push_text(
+                            &mut texts, &job.id,
+                            [content_x, cy, content_w, 48.0 * s],
+                            (12.5 * s, text_sec), false, TextAlign::Left, None,
+                        );
+                    }
                     LocusItem::Command(id) => {
                         let def = command_def(*id);
                         push_text(
@@ -1876,6 +1928,13 @@ pub(crate) fn build_locus_scene(
         (format!("{} · {}", lang.pick("파일", "Files"), selectables.len()), text_sec)
     } else if prefix == QueryPrefix::Windows {
         (format!("{} · {}", lang.pick("열린 창", "Windows"), selectables.len()), text_sec)
+    } else if matches!(selected_item, Some(LocusItem::JobRun(_))) {
+        let count = selectables.iter()
+            .filter(|(_, item)| matches!(item, LocusItem::JobRun(_))).count();
+        (
+            format!("{} · {}", lang.pick("작업 실행 기록", "Job Runs"), count),
+            text_sec,
+        )
     } else if !domain.locus.store_online {
         (
             lang.pick("○ 저장소 오프라인 · 앱과 명령 사용 가능", "○ Store offline · Apps & Commands ready").to_string(),

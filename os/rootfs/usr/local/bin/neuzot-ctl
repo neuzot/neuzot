@@ -4,6 +4,9 @@ set -euo pipefail
 # neuzot-ctl — Unified control CLI for Neuzot 0S desktop & No-FS object store.
 
 SHELL_BIN="neuzot-drawer"
+# No automatic deletion. Keep this watchdog small enough to bound a fresh
+# managed-job directory even if many services write continuously.
+readonly JOB_LOG_BYTES=$((2 * 1024 * 1024)) JOB_MAX_RECORDS=64
 NEUZOT_COMP_SOCK="${NEUZOT_COMP_SOCK:-${XDG_RUNTIME_DIR:-/tmp}/neuzot-comp.sock}"
 
 SERVICES=(
@@ -25,10 +28,13 @@ Commands:
   session [status|enable|disable]
                                Show recovery progress or change the next login
   job enable                   Allow user services to survive the last logout (linger)
-  job start NAME -- PROGRAM [ARG...]
-                               Start an independent background service in this directory
+  job start NAME [--artifact PATH] -- PROGRAM [ARG...]
+                               Start a background service here and print a run ID
   job list                     List current background services
-  job status|logs|stop NAME     Inspect, read the journal, or stop a job
+  job runs [--limit N] [NAME]   List recorded runs, including finished ones
+  job inspect RUN_ID            Show status, log and optional artifact for one run
+  job logs NAME|RUN_ID          Read the latest named run or one exact run
+  job status|stop NAME          Inspect or stop a live service
   comp <ipc-args...>           Forward IPC command to neuzot-comp (status, ws, layout, ...)
   locus [toggle|open|close]    Control Omni-Locus palette (default: toggle)
   control [audio|network|bluetooth|display|close]
@@ -60,48 +66,315 @@ cmd_session() {
     esac
 }
 
+job_name_valid() {
+    [[ $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]]
+}
+
+job_id_valid() {
+    [[ $1 =~ ^run-[0-9]{8}T[0-9]{15}-[a-zA-Z0-9]{12}$ ]]
+}
+
+job_root() {
+    local state=${XDG_STATE_HOME:-}
+    [[ $state == /* ]] || state="$HOME/.local/state"
+    printf '%s\n' "$state/neuzot/jobs"
+}
+
+job_write_state() {
+    local dir=$1 phase=$2 detail=${3:-} tmp
+    ( umask 077
+      tmp=$(mktemp -- "$dir/.state.XXXXXXXXXXXX") || exit 1
+      if ! printf '%s\t%s\n' "$phase" "$detail" >"$tmp" || ! mv -fT -- "$tmp" "$dir/state"; then
+          rm -f -- "$tmp"
+          exit 1
+      fi
+    )
+}
+
+job_stop_capture() {
+    local reader=$1
+    if [[ -n $reader ]]; then
+        # The collector owns its process group, including head/cat. Never
+        # target the program's group or another run.
+        kill -TERM -- "-$reader" 2>/dev/null || kill -TERM "$reader" 2>/dev/null || true
+        wait "$reader" 2>/dev/null || true
+    fi
+}
+
+job_interrupt() {
+    local dir=$1 pid=$2 reader=$3 pipe=$4
+    trap '' TERM INT
+    [[ -z $pid ]] || kill -TERM "$pid" 2>/dev/null || true
+    job_stop_capture "$reader"
+    rm -f -- "$pipe" "$dir/.overflow"
+    : >"$dir/log-incomplete" || true
+    job_write_state "$dir" interrupted signal
+    exit 143
+}
+
+# dd keeps short chunks visible while the job runs and preserves raw
+# bytes, including NULs. Check one extra byte to distinguish an exact fit.
+# Always drain the pipe; reaching the cap must not give the program SIGPIPE.
+cmd_job_capture() {
+    local dir=${1:-} extra rc=0
+    if ! job_id_valid "${dir##*/}" || [[ ! -f $dir/state ]]; then return 2; fi
+    extra="$dir/.overflow"
+    if ! dd bs=8192 iflag=count_bytes count="$JOB_LOG_BYTES" status=none >>"$dir/output.log" ||
+       ! dd bs=1 count=1 status=none >"$extra"; then
+        : >"$dir/log-incomplete" || true
+        rc=1
+    elif [[ -s $extra ]]; then
+        : >"$dir/log-truncated" || true
+        printf '\n[Neuzot: log truncated after %s bytes; further output discarded.]\n' \
+            "$JOB_LOG_BYTES" >>"$dir/output.log" || : >"$dir/log-incomplete" || true
+    fi
+    rm -f -- "$extra"
+    cat >/dev/null || true
+    return "$rc"
+}
+
+# Invoked only by the service. No command, environment or terminal state is
+# written to disk by Neuzot; the explicitly started program's output is logged.
+cmd_job_exec() {
+    local dir=${1:-} pid='' reader='' code invocation=${INVOCATION_ID:-} pipe entry n
+    if (( $# < 2 )) || ! job_id_valid "${dir##*/}" || [[ ! -f $dir/state ]]; then
+        return 2
+    fi
+    shift
+    entry=$(realpath -- "${BASH_SOURCE[0]}") || return 1
+    pipe="$dir/.output"
+    if ! mkfifo -m 600 -- "$pipe"; then
+        job_write_state "$dir" failed log-setup
+        return 1
+    fi
+    trap 'job_interrupt "$dir" "$pid" "$reader" "$pipe"' TERM INT
+    job_write_state "$dir" running "$invocation"
+    setsid -- "$entry" _job-capture "$dir" <"$pipe" &
+    reader=$!
+    ( exec -- "$@" ) >"$pipe" 2>&1 &
+    pid=$!
+    if wait "$pid"; then code=0; else code=$?; fi
+    # Usually the collector exits at once. A descendant may inherit stdout;
+    # do not wait forever for it after the command already exited.
+    for (( n=0; n<40; n++ )); do
+        kill -0 "$reader" 2>/dev/null || break
+        sleep .05
+    done
+    if kill -0 "$reader" 2>/dev/null; then
+        : >"$dir/log-incomplete" || true
+        job_stop_capture "$reader"
+    else
+        wait "$reader" 2>/dev/null || : >"$dir/log-incomplete" || true
+    fi
+    rm -f -- "$pipe" "$dir/.overflow"
+    if (( code == 0 )); then
+        job_write_state "$dir" finished "$code"
+    else
+        job_write_state "$dir" failed "$code"
+    fi
+    return "$code"
+}
+
+# A record does not claim the old process is live merely because it exists.
+# Do not confuse a later invocation of the same named service with this run.
+job_observe() {
+    local dir=$1 name=$2 phase detail properties live_state='' live_id='' load_state='' line
+    IFS=$'\t' read -r phase detail <"$dir/state" || { printf 'unverified\tmissing-state\n'; return; }
+    case "$phase" in
+        pending|running)
+            if [[ ! -r $dir/boot ]]; then
+                printf 'unverified\tmissing-boot-id\n'
+                return
+            fi
+            if [[ $(<"$dir/boot") != "$(< /proc/sys/kernel/random/boot_id)" ]]; then
+                printf 'interrupted\treboot\n'
+                return
+            fi
+            ;;
+    esac
+    if [[ $phase == pending && -f $dir/start-refused ]]; then
+        printf 'failed\tstart-refused\n'
+        return
+    fi
+    if [[ $phase == running ]]; then
+        properties=$(systemctl --user show --property=LoadState,ActiveState,InvocationID -- "neuzot-job-$name.service" 2>/dev/null) || {
+            if [[ $properties != *'LoadState=not-found'* ]]; then
+                printf 'unverified\tmanager-unavailable\n'
+                return
+            fi
+        }
+        while IFS= read -r line; do
+            case "$line" in
+                LoadState=*) load_state=${line#*=} ;;
+                ActiveState=*) live_state=${line#*=} ;;
+                InvocationID=*) live_id=${line#*=} ;;
+            esac
+        done <<<"$properties"
+        if [[ $load_state == not-found || $live_state == inactive || $live_state == failed ||
+              ( -n $detail && -n $live_id && $live_id != "$detail" ) ]]; then
+            # The worker may have written its exit receipt during the query.
+            IFS=$'\t' read -r phase detail <"$dir/state" || true
+            if [[ $phase == running ]]; then
+                printf 'interrupted\tservice-ended-without-receipt\n'
+                return
+            fi
+        elif [[ -z $detail || $live_id != "$detail" || -z $live_state ]]; then
+            printf 'unverified\tinvocation-unavailable\n'
+            return
+        fi
+    fi
+    [[ $phase != running ]] || detail=''
+    printf '%s\t%s\n' "$phase" "$detail"
+}
+
+job_dirs() {
+    local root=$1 filter=${2:-} dir
+    local LC_ALL=C
+    local -a dirs=("$root"/run-*)
+    local i
+    for (( i=${#dirs[@]}-1; i>=0; i-- )); do
+        dir=${dirs[i]}
+        if job_id_valid "${dir##*/}" && [[ -f $dir/name && -f $dir/state ]] &&
+           [[ -z $filter || $(<"$dir/name") == "$filter" ]]; then
+            printf '%s\0' "$dir"
+        fi
+    done
+}
+
+job_start() {
+    local root=$1 name=$2 artifact='' dir entry cmd_status path fd candidate count
+    shift 2
+    if [[ ${1:-} == --artifact ]]; then
+        if [[ -z ${2:-} || $2 == *$'\n'* || $2 == *$'\r'* ]]; then
+            echo 'Provide a nonempty artifact path on one line.' >&2
+            return 2
+        fi
+        artifact=$(realpath -ms -- "$2")
+        shift 2
+    fi
+    if [[ ${1:-} != -- || -z ${2:-} ]]; then
+        echo "Usage: neuzot-ctl job start NAME [--artifact PATH] -- PROGRAM [ARG...]" >&2
+        return 2
+    fi
+    shift
+    if [[ $(loginctl show-user "$UID" --property=Linger --value) != yes ]]; then
+        echo "Logout survival requires linger. Run 'neuzot-ctl job enable' once for this account." >&2
+        return 1
+    fi
+    entry=$(realpath -- "${BASH_SOURCE[0]}") || return 1
+    dir=$(
+        umask 077
+        mkdir -p -- "$root" || exit 1
+        # Count reservations under a lock: simultaneous starts may not race
+        # past the cap. Keep older records intact when admitting a new run fails.
+        exec {fd}>"$root/.admission.lock" || exit 1
+        flock -x "$fd" || exit 1
+        count=0
+        for candidate in "$root"/run-*; do
+            if job_id_valid "${candidate##*/}" && [[ -d $candidate ]]; then
+                count=$((count + 1))
+            fi
+        done
+        if (( count >= JOB_MAX_RECORDS )); then
+            printf 'Job record limit reached (%s); no records were removed. Review saved runs before starting another.\n' "$JOB_MAX_RECORDS" >&2
+            exit 1
+        fi
+        path=$(mktemp -d -- "$root/run-$(date -u +%Y%m%dT%H%M%S%N)-XXXXXXXXXXXX") || exit 1
+        printf '%s\n' "$name" >"$path/name" || exit 1
+        cat /proc/sys/kernel/random/boot_id >"$path/boot" || exit 1
+        if [[ -n $artifact ]]; then printf '%s\n' "$artifact" >"$path/artifact" || exit 1; fi
+        : >"$path/output.log" || exit 1
+        job_write_state "$path" pending || exit 1
+        printf '%s\n' "$path"
+    ) || return 1
+    printf 'Run ID: %s\n' "${dir##*/}"
+    # The new private log remains available after --collect unloads this unit.
+    if systemd-run --user --unit="neuzot-job-$name.service" --description="Neuzot job $name" \
+        --slice=background.slice --service-type=exec --collect --same-dir \
+        --expand-environment=no --setenv="PATH=$PATH" \
+        --property=StandardInput=null --property=StandardOutput=journal --property=StandardError=journal \
+        --property="UnsetEnvironment=WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID NEUZOT_COMP_SOCK XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID MOZ_ENABLE_WAYLAND GTK_USE_PORTAL QT_QPA_PLATFORM" \
+        -- "$entry" _job-exec "$dir" "$@"; then
+        return 0
+    else
+        cmd_status=$?
+        # Refusal is separate so even a worker racing with a failed client
+        # response can write the authoritative running/exit receipt.
+        ( umask 077; : >"$dir/start-refused" )
+        return "$cmd_status"
+    fi
+}
+
 cmd_job() {
-    local verb="${1:-list}" name="${2:-}" unit
+    local verb=${1:-list} name=${2:-} root dir phase detail limit=0 shown=0
+    root=$(job_root)
     case "$verb" in
         enable|list)
             if (( $# > 1 )); then usage >&2; return 2; fi
-            if [[ $verb == enable ]]; then
-                exec loginctl enable-linger "$UID"
-            fi
+            if [[ $verb == enable ]]; then exec loginctl enable-linger "$UID"; fi
             exec systemctl --user list-units --all --no-pager 'neuzot-job-*.service'
             ;;
-        start|status|logs|stop) ;;
+        runs)
+            shift
+            if [[ ${1:-} == --limit ]]; then
+                if [[ ! ${2:-} =~ ^[1-9][0-9]{0,2}$ ]]; then return 2; fi
+                limit=$2
+                shift 2
+            fi
+            name=${1:-}
+            if (( $# > 1 )) || { [[ -n $name ]] && ! job_name_valid "$name"; }; then return 2; fi
+            printf 'RUN ID\tNAME\tSTATE\n'
+            while IFS= read -r -d '' dir; do
+                name=$(<"$dir/name")
+                IFS=$'\t' read -r phase detail < <(job_observe "$dir" "$name")
+                printf '%s\t%s\t%s\n' "${dir##*/}" "$name" "$phase"
+                shown=$((shown + 1))
+                if (( limit > 0 && shown >= limit )); then break; fi
+            done < <(job_dirs "$root" "$name")
+            return
+            ;;
+        inspect|logs)
+            if (( $# != 2 )); then usage >&2; return 2; fi
+            if job_id_valid "$name"; then
+                dir="$root/$name"
+                if [[ ! -f $dir/state || ! -f $dir/name ]]; then
+                    echo "Unknown run ID: $name" >&2
+                    return 1
+                fi
+            elif [[ $verb == logs ]] && job_name_valid "$name"; then
+                if ! IFS= read -r -d '' dir < <(job_dirs "$root" "$name"); then
+                    exec journalctl --user --no-pager --unit="neuzot-job-$name.service"
+                fi
+            else
+                echo "Use a run ID from 'neuzot-ctl job runs'." >&2
+                return 2
+            fi
+            if [[ $verb == logs ]]; then exec cat -- "$dir/output.log"; fi
+            name=$(<"$dir/name")
+            IFS=$'\t' read -r phase detail < <(job_observe "$dir" "$name")
+            printf 'run_id=%s\nname=%s\nstate=%s\nlog=%s\n' "${dir##*/}" "$name" "$phase" "$dir/output.log"
+            [[ -z $detail ]] || printf 'detail=%s\n' "$detail"
+            [[ ! -f $dir/log-truncated ]] || printf 'log_truncated=yes\n'
+            [[ ! -f $dir/log-incomplete ]] || printf 'log_capture_incomplete=yes\n'
+            [[ ! -f $dir/artifact ]] || printf 'artifact=%s\n' "$(<"$dir/artifact")"
+            return
+            ;;
+        start|status|stop) ;;
         *) usage >&2; return 2 ;;
     esac
-    if [[ ! $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]]; then
+    if ! job_name_valid "$name"; then
         echo "Use a job name of 1-64 letters, digits, underscores or hyphens, starting with a letter or digit." >&2
         return 2
     fi
-    unit="neuzot-job-$name.service"
     if [[ $verb == start ]]; then
-        if [[ ${3:-} != -- || -z ${4:-} ]]; then
-            echo "Usage: neuzot-ctl job start NAME -- PROGRAM [ARG...]" >&2
-            return 2
-        fi
-        shift 3
-        if [[ $(loginctl show-user "$UID" --property=Linger --value) != yes ]]; then
-            echo "Logout survival requires linger. Run 'neuzot-ctl job enable' once for this account." >&2
-            return 1
-        fi
-        # Use a service, with its own cgroup and stdio. Neither a terminal
-        # hangup nor stopping graphical-session.target should end the work.
-        exec systemd-run --user --unit="$unit" --description="Neuzot job $name" \
-            --slice=background.slice --service-type=exec --collect --same-dir \
-            --expand-environment=no --setenv="PATH=$PATH" \
-            --property=StandardInput=null --property=StandardOutput=journal --property=StandardError=journal \
-            --property="UnsetEnvironment=WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID NEUZOT_COMP_SOCK XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE XDG_SESSION_ID MOZ_ENABLE_WAYLAND GTK_USE_PORTAL QT_QPA_PLATFORM" \
-            -- "$@"
+        shift 2
+        job_start "$root" "$name" "$@"
+        return
     fi
     if (( $# != 2 )); then usage >&2; return 2; fi
     case "$verb" in
-        status) exec systemctl --user --no-pager status "$unit" ;;
-        logs)   exec journalctl --user --no-pager --unit="$unit" ;;
-        stop)   exec systemctl --user stop "$unit" ;;
+        status) exec systemctl --user --no-pager status "neuzot-job-$name.service" ;;
+        stop) exec systemctl --user stop "neuzot-job-$name.service" ;;
     esac
 }
 
@@ -166,6 +439,8 @@ main() {
         status)  cmd_status ;;
         session) cmd_session "$@" ;;
         job)     cmd_job "$@" ;;
+        _job-exec) cmd_job_exec "$@" ;;
+        _job-capture) cmd_job_capture "$@" ;;
         comp)    exec neuzot-comp ipc "$@" ;;
         locus)   exec "$SHELL_BIN" ipc locus "${1:-toggle}" ;;
         control) exec "$SHELL_BIN" ipc control "${1:-audio}" ;;
