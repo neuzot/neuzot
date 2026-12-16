@@ -10,16 +10,18 @@ pub enum SystemSubTab {
     KeyHub,
     Control,
     Files,
+    Pointer,
 }
 
 impl SystemSubTab {
-    pub const ALL: [SystemSubTab; 6] = [
+    pub const ALL: [SystemSubTab; 7] = [
         SystemSubTab::Appearance,
         SystemSubTab::Keyboard,
         SystemSubTab::Graphic,
         SystemSubTab::KeyHub,
         SystemSubTab::Control,
         SystemSubTab::Files,
+        SystemSubTab::Pointer,
     ];
 
     pub fn label(self, lang: crate::config::UiLanguage) -> &'static str {
@@ -30,6 +32,7 @@ impl SystemSubTab {
             Self::Control => lang.pick("제어 센터", "Control Center"),
             Self::KeyHub => lang.pick("키허브", "KeyHub"),
             Self::Files => lang.pick("파일", "Files"),
+            Self::Pointer => lang.pick("포인터", "Pointer"),
         }
     }
 }
@@ -77,6 +80,8 @@ pub struct KbdState {
     pub term_scroll: f32,
     pub term_max_scroll: f32,
     pub system_tab: SystemSubTab,
+    pub pointer_caps: neuzot_proto::PointerCapabilities,
+    pub pointer_refreshing: bool,
     pub appearance_collapsed_mask: u16,
     pub color_edit_field: Option<crate::config::UiColorField>,
     pub color_edit_buf: String,
@@ -108,6 +113,8 @@ impl KbdState {
             term_scroll: 0.0,
             term_max_scroll: 0.0,
             system_tab: SystemSubTab::Appearance,
+            pointer_caps: neuzot_proto::PointerCapabilities::default(),
+            pointer_refreshing: false,
             appearance_collapsed_mask: 0,
             color_edit_field: None,
             color_edit_buf: String::new(),

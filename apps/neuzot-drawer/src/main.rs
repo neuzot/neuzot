@@ -702,6 +702,7 @@ fn run_daemon() {
     std::thread::spawn(move || {
         let _ = state::keyhub::watch_changes(|| vault_tx.send(()).is_ok());
     });
+    let (pointer_status_tx, pointer_status_rx) = channel::channel();
     let (files_tx, files_rx) = channel::channel();
     let files_tx = services::files::spawn(files_tx);
     let (preview_tx, preview_rx) = channel::sync_channel(3);
@@ -819,6 +820,7 @@ fn run_daemon() {
             }),
             drawer_watch_active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             hub_tx,
+            pointer_status_tx,
             files_tx,
             preview_tx,
             ai_tx,
@@ -970,6 +972,16 @@ fn run_daemon() {
             }
         })
         .expect("Failed to insert hub_rx");
+
+    loop_handle
+        .insert_source(pointer_status_rx, |event, _, state| {
+            if let channel::Event::Msg(caps) = event {
+                state.domain.kbd.pointer_caps = caps;
+                state.domain.kbd.pointer_refreshing = false;
+                state.domain.drawer.dirty = true;
+            }
+        })
+        .expect("Failed to insert pointer capability events");
 
     loop_handle
         .insert_source(files_rx, |event, _, state| {

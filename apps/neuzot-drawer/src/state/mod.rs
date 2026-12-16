@@ -6,6 +6,7 @@ pub mod drawer;
 pub mod file_preview;
 pub mod files;
 pub mod kbd_state;
+pub mod pointer;
 pub mod keyhub;
 pub mod locus_state;
 pub mod memo;

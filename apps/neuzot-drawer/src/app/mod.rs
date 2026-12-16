@@ -106,6 +106,7 @@ pub enum SideEffect {
     SaveAiSessions,
     SaveUiConfig,
     SaveCompSettings,
+    RefreshPointerCapabilities,
     SaveAppConfig,
     KeyHub(crate::state::keyhub::Action, String),
     LoadAgyModels,

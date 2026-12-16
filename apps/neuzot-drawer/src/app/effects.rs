@@ -317,6 +317,15 @@ impl AppState {
                     self.domain.theme.ui_config_mtime =
                         crate::config::save_ui_config(&self.domain.theme.ui_config);
                 }
+                SideEffect::RefreshPointerCapabilities => {
+                    let tx = self.runtime.pointer_status_tx.clone();
+                    std::thread::spawn(move || {
+                        let caps = crate::mango_ipc::query_comp_json("status")
+                            .and_then(|json| serde_json::from_value(json["pointer_capabilities"].clone()).ok())
+                            .unwrap_or_default();
+                        let _ = tx.send(caps);
+                    });
+                }
                 SideEffect::SaveCompSettings => {
                     crate::state::theme_state::save_comp_settings(&self.domain.theme.comp_settings);
                 }

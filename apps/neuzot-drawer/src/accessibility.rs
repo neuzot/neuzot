@@ -318,6 +318,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
                 });
             }
             SetSystemSubTab(tab) => tab.label(d.theme.ui_config.language),
+            SettingsPointer(action) => action.label(d.theme.ui_config.language),
             TermRestart => lang.pick("터미널 다시 시작", "Restart terminal"),
             TermNewSession => lang.pick("터미널 새 세션", "New terminal session"),
             TermSelectSession(i) => {
