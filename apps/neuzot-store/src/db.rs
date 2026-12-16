@@ -30,6 +30,25 @@ pub struct StoreDb {
     conn: Connection,
 }
 
+const PORTAL_RETENTION_SECS: i64 = 60 * 60;
+
+/// Probe before acquiring the shared DB. Existing files (including symlinks)
+/// and errors other than ENOENT do not qualify as new save destinations.
+pub struct MissingDestination(String);
+
+impl MissingDestination {
+    pub fn probe(backing: String) -> Option<Self> {
+        let path = Path::new(&backing);
+        if !path.is_absolute() || path.file_name().is_none() {
+            return None;
+        }
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Self(backing)),
+            _ => None,
+        }
+    }
+}
+
 fn parent_identity(path: &Path) -> Option<(i64, i64)> {
     use std::os::unix::fs::MetadataExt;
     let parent = path.parent()?.metadata().ok()?;
@@ -123,6 +142,11 @@ impl StoreDb {
                      created_at INTEGER NOT NULL,
                      updated_at INTEGER NOT NULL,
                      last_used_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS pending_portal_saves (
+                     backing_path TEXT PRIMARY KEY,
+                     space_name TEXT NOT NULL REFERENCES spaces(name) ON DELETE CASCADE,
+                     queued_at INTEGER NOT NULL
                  );
                  CREATE TABLE IF NOT EXISTS space_objects (
                      space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
@@ -330,6 +354,114 @@ impl StoreDb {
             .map_err(|e| e.to_string())
     }
 
+    /// A SaveFile reply chooses a destination, not a completed write. Only
+    /// remember a missing absolute path; do not link an overwrite target whose
+    /// contents cannot be attributed to this request. Ordinary registrations
+    /// still use upsert_object directly.
+    pub fn queue_portal_save(&self, dest: MissingDestination, space: &str) -> Result<(), String> {
+        // Refresh rowid even on same-second requeues to invalidate older probes.
+        self.conn
+            .execute(
+                "INSERT INTO pending_portal_saves (backing_path, space_name, queued_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(backing_path) DO UPDATE SET
+                     rowid=excluded.rowid, space_name=excluded.space_name, queued_at=excluded.queued_at",
+                params![dest.0, space, now_unix()],
+            )
+            .map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "DELETE FROM pending_portal_saves WHERE backing_path IN (
+                     SELECT backing_path FROM pending_portal_saves
+                     ORDER BY queued_at DESC, rowid DESC LIMIT -1 OFFSET 128
+                 )",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn pending_portal_saves(&self) -> Result<Vec<(i64, String, String)>, String> {
+        self.conn
+            .execute(
+                "DELETE FROM pending_portal_saves WHERE queued_at < ?1",
+                params![now_unix().saturating_sub(PORTAL_RETENTION_SECS)],
+            )
+            .map_err(|e| e.to_string())?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT rowid, backing_path, space_name FROM pending_portal_saves")
+            .map_err(|e| e.to_string())?;
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Snapshot pending rows, then release the DB before probing any mount.
+    /// A regular file is not proof of a completed write or of its author.
+    pub fn observe_portal_saves<D: std::ops::Deref<Target = Self>>(
+        acquire: impl Fn() -> D,
+    ) -> Result<(), String> {
+        let rows = acquire().pending_portal_saves()?;
+        for (generation, backing, space) in rows {
+            let path = Path::new(&backing);
+            let Some(title) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            let tags = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| vec![ext.to_ascii_lowercase()])
+                .unwrap_or_default();
+            let parent = parent_identity(path);
+            let db = acquire();
+            let tx = db.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            // Requeue, eviction or expiry during the probe invalidates this
+            // observation. A later write failure rolls the claim back too.
+            let claimed = tx
+                .execute(
+                    "DELETE FROM pending_portal_saves
+                 WHERE rowid = ?1 AND backing_path = ?2 AND space_name = ?3 AND queued_at >= ?4",
+                    params![
+                        generation,
+                        backing,
+                        space,
+                        now_unix().saturating_sub(PORTAL_RETENTION_SECS)
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            if claimed == 0 {
+                continue;
+            }
+            let known_id: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM objects WHERE backing_path = ?1",
+                    params![backing],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(id) = known_id {
+                db.mirror_object(id, &space)?;
+            } else {
+                db.upsert_with_parent(
+                    title,
+                    &backing,
+                    "application/octet-stream",
+                    &tags,
+                    &space,
+                    parent,
+                )?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     pub fn upsert_object(
         &self,
         title: &str,
@@ -337,6 +469,25 @@ impl StoreDb {
         mime_type: &str,
         tags: &[String],
         space_name: &str,
+    ) -> Result<StoreObject, String> {
+        self.upsert_with_parent(
+            title,
+            backing_path,
+            mime_type,
+            tags,
+            space_name,
+            parent_identity(Path::new(backing_path)),
+        )
+    }
+
+    fn upsert_with_parent(
+        &self,
+        title: &str,
+        backing_path: &str,
+        mime_type: &str,
+        tags: &[String],
+        space_name: &str,
+        parent: Option<(i64, i64)>,
     ) -> Result<StoreObject, String> {
         let now = now_unix();
         let active;
@@ -396,7 +547,7 @@ impl StoreDb {
             }
         }
 
-        if let Some((dev, ino)) = parent_identity(Path::new(backing_path)) {
+        if let Some((dev, ino)) = parent {
             self.conn
                 .execute(
                     "INSERT OR REPLACE INTO object_parents VALUES (?1,?2,?3)",
@@ -1128,6 +1279,97 @@ impl StoreDb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portal_save_stays_out_of_objects_until_a_regular_file_is_observed() {
+        let db = StoreDb::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("neuzot-portal-saves-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let delayed = dir.join("delayed-clip.txt");
+        let unwritten = dir.join("cancelled-clip.txt");
+        let overwrite = dir.join("existing-clip.txt");
+        let expired = dir.join("expired-clip.txt");
+        let symlink = dir.join("untrusted-clip.txt");
+        fs::write(&overwrite, "old bytes").unwrap();
+
+        db.set_active_space("Creation Space").unwrap();
+        for path in [&delayed, &unwritten, &overwrite, &expired, &symlink] {
+            if let Some(dest) = MissingDestination::probe(path.to_str().unwrap().to_owned()) {
+                db.queue_portal_save(dest, &db.get_active_space().unwrap())
+                    .unwrap();
+            }
+        }
+        db.conn
+            .execute(
+                "UPDATE pending_portal_saves SET queued_at = 0 WHERE backing_path = ?1",
+                params![expired.to_str().unwrap()],
+            )
+            .unwrap();
+        StoreDb::observe_portal_saves(|| &db).unwrap();
+        assert!(db.list_objects(None, 20).unwrap().is_empty());
+        assert!(db.search("clip", 20).unwrap().is_empty());
+
+        db.set_active_space("Different Space").unwrap();
+        fs::write(&delayed, "saved by synthetic app").unwrap();
+        fs::write(&expired, "older intent expired before this appeared").unwrap();
+        std::os::unix::fs::symlink(&overwrite, &symlink).unwrap();
+        StoreDb::observe_portal_saves(|| &db).unwrap();
+        StoreDb::observe_portal_saves(|| &db).unwrap();
+
+        let found = db.list_objects(Some("Creation Space"), 20).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].backing_path, delayed.to_str().unwrap());
+        assert_eq!(db.search("clip", 20).unwrap(), found);
+        assert!(
+            db.list_objects(Some("Different Space"), 20)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            fs::read_to_string(&delayed).unwrap(),
+            "saved by synthetic app"
+        );
+        assert_eq!(fs::read_to_string(&overwrite).unwrap(), "old bytes");
+        assert!(!unwritten.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn same_space_requeue_during_a_probe_keeps_the_new_intent() {
+        let db = tokio::sync::Mutex::new(StoreDb::open_in_memory().unwrap());
+        let path = std::env::temp_dir().join(format!("portal-requeue-{}", std::process::id()));
+        let backing = path.to_str().unwrap().to_owned();
+        let enqueue = |db: &StoreDb| {
+            let dest = MissingDestination::probe(backing.clone()).unwrap();
+            db.queue_portal_save(dest, &db.get_active_space().unwrap())
+                .unwrap();
+        };
+        enqueue(&db.blocking_lock());
+        fs::write(&path, "first").unwrap();
+        let snapshot_taken = std::cell::Cell::new(false);
+        StoreDb::observe_portal_saves(|| {
+            let guard = db.try_lock().expect("a prior DB guard was retained");
+            if snapshot_taken.replace(true) {
+                // Interleave a new save after stat, just before claiming the row.
+                fs::remove_file(&path).unwrap();
+                enqueue(&guard);
+            }
+            guard
+        })
+        .unwrap();
+        assert!(snapshot_taken.get());
+        assert!(
+            db.blocking_lock()
+                .list_objects(None, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(db.blocking_lock().pending_portal_saves().unwrap().len(), 1);
+        fs::write(&path, "second").unwrap();
+        StoreDb::observe_portal_saves(|| db.blocking_lock()).unwrap();
+        assert_eq!(db.blocking_lock().list_objects(None, 10).unwrap().len(), 1);
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn mirroring_projects_single_object_into_multiple_spaces() {

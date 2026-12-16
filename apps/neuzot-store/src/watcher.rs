@@ -227,6 +227,9 @@ pub fn spawn_background_indexer(
         let mut indexer = AutoIndexer::new(WatchRule::default_user_rules());
         while !stop.load(Ordering::Relaxed) {
             {
+                if let Err(e) = StoreDb::observe_portal_saves(|| db.blocking_lock()) {
+                    eprintln!("[neuzot-store] could not observe portal saves: {e}");
+                }
                 let count = indexer.scan_with(&|| db.blocking_lock());
                 if count > 0 {
                     eprintln!("[neuzot-store] auto-indexed {count} object(s)");
