@@ -1,4 +1,3 @@
-use crate::config::UiLanguage;
 use neuzot_proto::{PointerCapabilities, PointerSettings, PointerSpeed};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,23 +11,6 @@ pub enum Action {
 }
 
 impl Action {
-    pub fn label(self, lang: UiLanguage) -> &'static str {
-        match self {
-            Self::MouseSpeed(false) => lang.pick("마우스 속도 줄이기", "Decrease mouse speed"),
-            Self::MouseSpeed(true) => lang.pick("마우스 속도 높이기", "Increase mouse speed"),
-            Self::TouchpadSpeed(false) => {
-                lang.pick("터치패드 속도 줄이기", "Decrease touchpad speed")
-            }
-            Self::TouchpadSpeed(true) => {
-                lang.pick("터치패드 속도 높이기", "Increase touchpad speed")
-            }
-            Self::Tap => lang.pick("탭하여 클릭 전환", "Toggle tap to click"),
-            Self::Natural => lang.pick("자연 스크롤 전환", "Toggle natural scrolling"),
-            Self::Reset => lang.pick("포인터 기본값 복원", "Restore pointer defaults"),
-            Self::Refresh => lang.pick("장치 새로고침", "Refresh devices"),
-        }
-    }
-
     pub fn available(self, caps: PointerCapabilities) -> bool {
         if self == Self::Refresh {
             return true;
