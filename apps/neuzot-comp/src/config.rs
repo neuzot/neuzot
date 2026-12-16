@@ -347,3 +347,24 @@ mod tests {
         assert!(parse_keybinds_json("{}").is_err());
     }
 }
+
+#[cfg(test)]
+mod pointer_config_tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_keep_device_defaults_and_invalid_speed_is_rejected() {
+        let old: CompSettings = serde_json::from_str(r#"{"gap_inner":7}"#).unwrap();
+        assert_eq!(old.gap_inner, 7);
+        assert_eq!(old.pointer, neuzot_proto::PointerSettings::default());
+        let current: CompSettings = serde_json::from_str(
+            r#"{"pointer":{"mouse_speed":-100,"touchpad_speed":100,"touchpad_tap":false}}"#,
+        ).unwrap();
+        assert_eq!(current.pointer.mouse_speed.unwrap().normalized(), -1.0);
+        assert_eq!(current.pointer.touchpad_speed.unwrap().normalized(), 1.0);
+        assert_eq!(current.pointer.touchpad_tap, Some(false));
+        assert!(serde_json::from_str::<CompSettings>(r#"{"pointer":{"mouse_speed":101}}"#).is_err());
+        assert!(serde_json::from_str::<CompSettings>(r#"{"pointer":{"touchpad_speed":-101}}"#).is_err());
+        assert_eq!(serde_json::from_value::<CompSettings>(serde_json::to_value(&current).unwrap()).unwrap(), current);
+    }
+}

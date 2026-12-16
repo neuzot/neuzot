@@ -1261,6 +1261,10 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 });
             }
             state.kbd.system_tab = sub;
+            if sub == SystemSubTab::Pointer && !state.kbd.pointer_refreshing {
+                state.kbd.pointer_refreshing = true;
+                effects.push(SideEffect::RefreshPointerCapabilities);
+            }
             state.kbd.term_scroll = 0.0;
             state.kbd.color_edit_field = None;
             state.kbd.color_edit_buf.clear();
@@ -1268,6 +1272,20 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.drawer.settings_word_editing = None;
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
+        }
+        ClickAction::SettingsPointer(action) => {
+            if state.kbd.system_tab == SystemSubTab::Pointer {
+                if action == crate::state::pointer::Action::Refresh {
+                    if !state.kbd.pointer_refreshing {
+                        state.kbd.pointer_refreshing = true;
+                        effects.push(SideEffect::RefreshPointerCapabilities);
+                        effects.push(SideEffect::Redraw);
+                    }
+                } else if action.apply(&mut state.theme.comp_settings.pointer, state.kbd.pointer_caps) {
+                    effects.push(SideEffect::SaveCompSettings);
+                    effects.push(SideEffect::Redraw);
+                }
+            }
         }
         ClickAction::SettingsToggleSection(idx) => {
             if idx < 16 {

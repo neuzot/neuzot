@@ -1241,3 +1241,37 @@ fn file_preview_keeps_list_focus_and_exposes_only_the_current_document() {
     assert_eq!(d.files.page.current().unwrap().name(), "Cargo.toml");
     assert_eq!(d.files.page.input.text, "Cargo.toml");
 }
+
+#[test]
+fn pointer_controls_fit_and_only_expose_supported_actions() {
+    use crate::{config::UiLanguage, state::{kbd_state::SystemSubTab, pointer::Action}};
+    let mut domain = test_domain();
+    domain.drawer.width = 360;
+    domain.drawer.height = 720;
+    domain.drawer.active_tab = TabId::System;
+    domain.drawer.anim_tab_pos = TabId::System.index() as f32;
+    domain.kbd.system_tab = SystemSubTab::Pointer;
+
+    let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
+    let actions = |scene: &DrawerScene| scene.hitboxes.iter().filter_map(|hit| {
+        if let ClickAction::SettingsPointer(action) = hit.action { Some(action) } else { None }
+    }).collect::<Vec<_>>();
+    assert_eq!(actions(&scene), [Action::Refresh]);
+    for lang in [UiLanguage::Ko, UiLanguage::En] {
+        domain.theme.ui_config.language = lang;
+        domain.kbd.pointer_caps = neuzot_proto::PointerCapabilities {
+            native: true, mouse_speed: true, touchpad_tap: true, ..Default::default()
+        };
+        domain.theme.comp_settings.pointer.touchpad_tap = Some(true);
+        let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
+        let actions = actions(&scene);
+        for action in [Action::Refresh, Action::MouseSpeed(false), Action::MouseSpeed(true), Action::Tap, Action::Reset] {
+            assert!(actions.contains(&action));
+        }
+        assert!(!actions.contains(&Action::TouchpadSpeed(true)));
+        assert!(!actions.contains(&Action::Natural));
+        assert!(scene.texts.iter().any(|item| item.text == lang.pick("탭하여 클릭", "Tap to click")));
+        assert!(scene.hitboxes.iter().filter(|hit| matches!(hit.action, ClickAction::SettingsPointer(_)))
+            .all(|hit| hit.x >= 0. && hit.x + hit.w <= 360.1 && hit.y + hit.h <= 720.1));
+    }
+}
