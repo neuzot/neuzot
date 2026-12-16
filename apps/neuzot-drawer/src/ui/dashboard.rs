@@ -363,6 +363,34 @@ mod tests {
     }
 
     #[test]
+    fn details_use_shell_chrome_without_recoloring_metric_series() {
+        use crate::theme::{Theme, ThemeMode, srgb_hex_to_linear};
+        let mut control = ControlState::new();
+        control.dashboard_page = Page::Chart(Metric::Tokens);
+        control.report = Some(Box::new(crate::services::agent_metrics::sample_report()));
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let mut theme = Theme::from_mode(mode);
+            for custom in [false, true] {
+                if custom {
+                    theme.accent = srgb_hex_to_linear(0xE0, 0x4B, 0x20, 0.72);
+                    theme.bg_elevated = srgb_hex_to_linear(0x57, 0x46, 0x4B, 0.85);
+                    theme.bg_surface_high = srgb_hex_to_linear(0x6D, 0x57, 0x63, 0.92);
+                }
+                let mut f = UiFrame::new(1., &theme, None);
+                let series = [panel::tint(&f, ASTRA, 0.96), panel::tint(&f, NEON, 0.96)];
+                draw(&mut f, &control, UiLanguage::Ko, [0., 0., 800., 730.], 1.);
+                let has_fill = |color| f.capsules.iter().any(|c| c.bg_color == color);
+                assert!(has_fill(theme.bg_elevated));
+                assert!(has_fill(theme.bg_surface_high));
+                assert!(has_fill(theme.accent));
+                assert!(series.into_iter().all(has_fill));
+                assert!(f.hitboxes.iter().any(|hit| hit.action
+                    == ClickAction::DashboardPage(Page::Chart(Metric::Tokens))));
+            }
+        }
+    }
+
+    #[test]
     fn narrow_dashboard_keeps_actions_and_localized_metrics() {
         use crate::theme::{Theme, ThemeMode};
         let theme = Theme::from_mode(ThemeMode::Dark);

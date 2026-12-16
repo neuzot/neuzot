@@ -18,6 +18,13 @@ pub(super) fn ink(f: &UiFrame<'_>, i: usize) -> glyphon::Color {
     glyphon::Color::rgb(r, g, b)
 }
 
+// Chrome inherits shell overrides; keep tint()/ink() for metric series and status.
+fn chrome_accent(f: &UiFrame<'_>, weight: f32) -> [f32; 4] {
+    let mut accent = f.theme.accent;
+    accent[3] *= weight;
+    accent
+}
+
 pub(super) fn block(f: &mut UiFrame<'_>, [x, y, w, h]: [f32; 4], color: [f32; 4]) {
     if w > 0. && h > 0. {
         f.surface(x, y, w, h, 0., 0., color, [0.; 4], 0., 0.)
@@ -47,18 +54,18 @@ pub(super) fn icon_button(
     let side = (18. * u).min(0.6 * w.min(h));
     let hover = f.hover_factor(action, false);
     let border = if active {
-        tint(f, 0, 0.85)
+        chrome_accent(f, 0.85)
     } else {
         f.theme.hairline_border
     };
     let fill = if active || hover > 0. {
-        tint(f, 0, 0.12)
+        f.theme.bg_surface_high
     } else {
         [0.; 4]
     };
     f.surface(x, y, w, h, f.radius_sm, f.border_w, fill, border, 0., hover);
     let col = if active || hover > 0. {
-        ink(f, 0)
+        f.theme.text_primary
     } else {
         f.theme.text_secondary
     };
@@ -67,7 +74,7 @@ pub(super) fn icon_button(
         block(
             f,
             [x + w * 0.36, y + h - 3. * u, w * 0.28, 2. * u],
-            tint(f, 0, 1.),
+            chrome_accent(f, 1.),
         );
     }
     f.hitbox_px(x, y, w, h, action);
@@ -240,7 +247,11 @@ impl Panel<'_> {
                             gap / 6.,
                             f.scale,
                         ],
-                        tint(f, 0, if active { 0.85 } else { 0.4 }),
+                        if active {
+                            chrome_accent(f, 0.85)
+                        } else {
+                            f.theme.hairline_border
+                        },
                     );
                 }
                 [x, cy - side / 2., side, side]
@@ -329,7 +340,7 @@ pub(crate) fn draw(
     let height = (h - header - nav - foot - gap * 2.).clamp(0., 960. * u);
     let hero = (height * 0.21).min(168. * u).min(width * 0.38);
     view.heading(f, [x, y, w, header]);
-    let border = tint(f, 0, 0.38);
+    let border = f.theme.hairline_border;
     f.surface(
         left,
         top,
@@ -337,7 +348,7 @@ pub(crate) fn draw(
         height,
         f.radius_md,
         f.border_w,
-        tint(f, 0, 0.008),
+        f.theme.bg_elevated,
         border,
         0.,
         0.,
