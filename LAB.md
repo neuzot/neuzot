@@ -23,6 +23,7 @@ tools/lab status
 tools/lab run                         # namespace, Unix socket and private bus probe
 tools/lab run neuzot-comp quick --goal "Reproduce X11 focus"
 tools/lab run neuzot-comp session-recovery os --goal "Recover the desktop after clean exit and compositor loss"
+tools/lab run native-ime --goal "Verify real native Wayland Fcitx, preedit and key forwarding on synthetic text"
 tools/lab run drawer-stress --goal "Measure drawer state latency and resources across restart"
 tools/lab run keyhub-gui --goal "Switch away from the native vault prompt and cancel in Korean and English"
 tools/lab run neuzot-comp neuzot-drawer services os --goal "Acceptance"
@@ -36,7 +37,8 @@ Use the run directory basename as RUN_ID. Omitting it selects the most recently 
 |---|---|
 | doctor (always first) | Compares host and child namespaces, checks device and environment separation, exercises Unix bind/connect/data and a private session bus. |
 | One or more crate names | Calls `tools/verify.sh`. Invariants, locked check, Clippy and tests. Use `neuzot-lab` for the runner's separate manifest. See `out/{invariants,check,clippy,test}.log`. |
-| quick | Rust and Zenity, real nested compositor, native and X11 client mapping, focus, capture, close and exit. Partial GUI coverage only. |
+| quick | Rust and Zenity, real nested compositor, native and X11 client mapping, focus, capture, close and exit. A GTK3 helper (Python 3 and libgtk-3) checks the compositor IM policy reaches X11 but not native Wayland. Does not test IME composition. |
+| native-ime | Real Fcitx with Hangul addon and GTK3 editor (PyGObject), isolated Wayland seat/private D-Bus. Two synthetic text fields, protocol traces, exact punctuation/English and shortcut delivery. Does not check XWayland or Electron. |
 | session-recovery | Private Wayland and X11 clients, GIO desktop entries, clean logout, early and late client identification, SIGKILL of a nested compositor and deliberate window closure. Checks the checkpoint, placement, focus, launch count and distinct decoded frames against both logs. Inspect `out/neuzot-gui-*/logout.png` and `crash.png`. Requires Xvfb, xdotool, Zenity, GIO and grim. |
 | keyhub-gui | Runs `neuzot-keyhub vault create` in fresh Korean and English profiles on private Wayland. Checks the sibling prompt process, keyboard focus after clicking another window and back, a localized title, and Esc cancellation. Requires both KeyHub binaries, Xvfb, xdotool, grim and the existing Zenity reference client. |
 | drawer-stress | Optional private Xvfb check. Simulates delayed, lost and busy replies, rejects duplicate actions and recovers a stale socket after terminating a test child. At 1280×800 and 5120×2160, checks 20 focus switches, 100 sequential reads (median, p95, max), 8 clients × 10 concurrent reads, and 12 full close/open cycles. Checks IPC while a mock microphone command waits, then verifies the real idle daemon creates a lock surface on the private 5K display without submitting credentials. Tracks RSS, FDs, threads and the exact clipboard watcher lifetime. More than two additional FDs or threads after warmup or a surviving watcher fails the check. RSS is reported for comparison because renderer allocations vary. Requires xdotool and grim. |
