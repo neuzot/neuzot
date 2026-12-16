@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset NEUZOT_TEST_CHILD
-if [[ $# != 1 || ( $1 != --quick && $1 != --drawer-stress && $1 != --keyhub-gui && $1 != --session-recovery ) ]]; then
-    echo "usage: $0 [--quick|--drawer-stress|--keyhub-gui|--session-recovery]. See tools/lab suites" >&2
+if [[ $# != 1 || ( $1 != --quick && $1 != --drawer-stress && $1 != --keyhub-gui && $1 != --native-ime && $1 != --session-recovery ) ]]; then
+    echo "usage: $0 [--quick|--drawer-stress|--keyhub-gui|--native-ime|--session-recovery]. See tools/lab suites" >&2
     exit 2
 fi
 if [[ ${NEUZOT_LAB:-} != 1 ]]; then
@@ -17,7 +17,9 @@ trap 'echo "$?" > "$NEUZOT_SMOKE_DIR/exit-code"' EXIT
 packages=(-p neuzot-comp)
 args=(clients)
 screen=1280x800x24
-if [[ $1 == --session-recovery ]]; then
+if [[ $1 == --native-ime ]]; then
+    args+=(--native-ime)
+elif [[ $1 == --session-recovery ]]; then
     args+=(--session-recovery)
 elif [[ $1 == --drawer-stress ]]; then
     packages+=(-p neuzot-drawer -p neuzot-lock)

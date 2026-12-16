@@ -1,4 +1,4 @@
-use std::{os::unix::io::OwnedFd, process::Stdio};
+use std::{env, os::unix::io::OwnedFd, process::Stdio};
 
 use smithay::{
     delegate_xwayland_shell,
@@ -30,6 +30,31 @@ use crate::{
     state::{NeuzotCompState, ResizeEdges},
 };
 
+const GTK_IM_MODULE_SETTING: &str = "Gtk/IMModule";
+
+/// GTK accepts a colon-separated list. Never publish native Wayland or
+/// other display-specific choices into an X11 settings channel.
+fn x11_gtk_im_module(value: &str) -> Option<String> {
+    if value.is_empty()
+        || value.len() > 128
+        || value.split(':').any(|id| {
+            id.is_empty()
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        })
+    {
+        return None;
+    }
+
+    let list = value
+        .split(':')
+        .filter(|id| !matches!(*id, "wayland" | "waylandgtk" | "broadway" | "ime"))
+        .collect::<Vec<_>>()
+        .join(":");
+    (!list.is_empty()).then_some(list)
+}
+
 /// Spawns `Xwayland` and attaches its readiness/lifecycle events to `loop_handle`.
 pub fn spawn_xwayland(
     loop_handle: LoopHandle<'static, NeuzotCompState>,
@@ -46,6 +71,12 @@ pub fn spawn_xwayland(
     )?;
 
     let wm_handle = loop_handle.clone();
+    // Resolve policy once per compositor start. An explicit empty value opts
+    // out; if neither variable is configured, leave GTK's normal fallback.
+    let gtk_im_module = env::var_os("NEUZOT_X11_GTK_IM_MODULE")
+        .or_else(|| env::var_os("GTK_IM_MODULE"))
+        .and_then(|value| value.into_string().ok())
+        .and_then(|value| x11_gtk_im_module(&value));
     loop_handle.insert_source(xwayland, move |event, _, state| match event {
         XWaylandEvent::Ready {
             x11_socket,
@@ -55,6 +86,14 @@ pub fn spawn_xwayland(
 
             match X11Wm::start_wm(wm_handle.clone(), x11_socket, client.clone()) {
                 Ok(mut wm) => {
+                    if let Some(module) = gtk_im_module.as_ref() {
+                        if let Err(err) = wm.set_xsettings(std::iter::once((
+                            GTK_IM_MODULE_SETTING.to_owned(),
+                            module.clone().into(),
+                        ))) {
+                            warn!(%err, "Could not publish X11 GTK input-method policy");
+                        }
+                    }
                     let _ = wm.set_cursor(
                         &[0, 0, 0, 0],
                         smithay::utils::Size::from((1, 1)),
@@ -319,5 +358,41 @@ impl NeuzotCompState {
                 self.space.unmap_elem(&win);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod gtk_im_tests {
+    use super::x11_gtk_im_module;
+
+    #[test]
+    fn preserves_user_choice_and_order_without_forcing_fcitx() {
+        for input in [
+            "fcitx",
+            "fcitx5",
+            "ibus",
+            "xim",
+            "fcitx:ibus:xim",
+            "gtk-im-context-none",
+        ] {
+            assert_eq!(x11_gtk_im_module(input).as_deref(), Some(input));
+        }
+    }
+
+    #[test]
+    fn native_display_module_is_not_written_to_xsettings() {
+        assert_eq!(x11_gtk_im_module("wayland:waylandgtk"), None);
+        assert_eq!(
+            x11_gtk_im_module("wayland:fcitx:ime:broadway").as_deref(),
+            Some("fcitx")
+        );
+    }
+
+    #[test]
+    fn invalid_or_explicitly_empty_values_leave_xsettings_alone() {
+        for input in ["", "fcitx:", "fcitx: ibus", "한글", "fcitx\nxim"] {
+            assert_eq!(x11_gtk_im_module(input), None);
+        }
+        assert_eq!(x11_gtk_im_module(&"a".repeat(129)), None);
     }
 }

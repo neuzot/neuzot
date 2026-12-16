@@ -1325,6 +1325,9 @@ impl X11Wm {
         }
 
         self.xsettings.update(&self.conn)?;
+        // Roundtrip on this connection: launchers can start X11 clients as
+        // soon as the compositor advertises DISPLAY, independently of the WM.
+        self.conn.get_input_focus()?.reply_unchecked()?;
 
         Ok(())
     }
