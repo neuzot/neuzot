@@ -270,6 +270,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             PopupCycleTarget => lang.pick("팝업 번역 언어", "Popup target language"),
             PopupCycleTone => lang.pick("팝업 말투", "Popup tone"),
             PopupToggleAlt => lang.pick("팝업 대안 번역", "Popup alternative translations"),
+            PopupToggleLargeChrome => lang.pick("팝업 메뉴 크기 전환", "Toggle larger popup controls"),
             PopupToggleGlossary => lang.pick("팝업 용어집", "Popup glossary"),
             PopupFontDec => lang.pick("팝업 글자 줄이기", "Decrease popup font size"),
             PopupFontInc => lang.pick("팝업 글자 키우기", "Increase popup font size"),
