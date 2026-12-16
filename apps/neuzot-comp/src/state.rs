@@ -1440,6 +1440,18 @@ impl NeuzotCompState {
             .or_else(|| self.drawer_focus.as_ref().filter(|s| s.is_alive()).cloned())
     }
 
+    fn sync_x11_activation(&self, focused: Option<&WlSurface>) {
+        for entry in &self.workspaces[self.active_ws] {
+            if let Some(x11) = entry.window.x11_surface() {
+                let active = focused
+                    .is_some_and(|s| entry.window.wl_surface().as_deref() == Some(s));
+                if x11.is_activated() != active {
+                    let _ = x11.set_activated(active);
+                }
+            }
+        }
+    }
+
     pub fn sync_keyboard_focus(&mut self, serial: Serial) {
         let target: Option<WlSurface> = if self.locked {
             self.lock_surface.as_ref().map(|l| l.wl_surface().clone())
@@ -1453,12 +1465,10 @@ impl NeuzotCompState {
             })
         };
 
+        let focused = target.filter(|s| s.is_alive() && s.client().is_some());
+        self.sync_x11_activation(focused.as_ref());
         if let Some(keyboard) = self.seat.get_keyboard() {
-            keyboard.set_focus(
-                self,
-                target.filter(|s| s.is_alive() && s.client().is_some()),
-                serial,
-            );
+            keyboard.set_focus(self, focused, serial);
         }
     }
 
@@ -1634,6 +1644,7 @@ impl NeuzotCompState {
             if let (Some(surf), Some(keyboard)) =
                 (exclusive.or(hit.keyboard), self.seat.get_keyboard())
             {
+                self.sync_x11_activation(Some(&surf));
                 keyboard.set_focus(self, Some(surf), serial);
             } else if released {
                 self.sync_keyboard_focus(serial);
