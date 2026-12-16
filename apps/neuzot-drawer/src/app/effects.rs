@@ -326,6 +326,24 @@ impl AppState {
                         let _ = tx.send(caps);
                     });
                 }
+                SideEffect::SavePointerPreferences(next) => {
+                    if let Err(error) = super::pointer::persist(
+                        &mut self.domain.theme.comp_settings,
+                        next,
+                        crate::state::theme_state::try_save_pointer_settings,
+                    ) {
+                        eprintln!("Could not save pointer preferences: {error}");
+                        let lang = self.domain.theme.ui_config.language;
+                        self.dispatch(AppCommand::Toast(
+                            lang.pick(
+                                "포인터 설정을 저장하지 못했습니다",
+                                "Could not save pointer settings",
+                            )
+                            .into(),
+                        ));
+                    }
+                    self.domain.drawer.dirty = true;
+                }
                 SideEffect::SaveCompSettings => {
                     crate::state::theme_state::save_comp_settings(&self.domain.theme.comp_settings);
                 }

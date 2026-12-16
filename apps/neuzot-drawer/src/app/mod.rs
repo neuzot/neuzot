@@ -2,6 +2,7 @@ pub(crate) mod clipboard;
 pub mod effects;
 mod files;
 pub mod ipc_dispatch;
+mod pointer;
 pub mod reducer;
 
 use crate::osd::VolumeAction;
@@ -36,6 +37,7 @@ pub enum SystemThemeOp {
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppCommand {
     Click(ClickAction),
+    PointerCapabilities(neuzot_proto::PointerCapabilities),
     SidebarMenuAt([f32; 2]),
     AppsToggleViewMode,
     DrawerToggle,
@@ -107,6 +109,7 @@ pub enum SideEffect {
     SaveUiConfig,
     SaveCompSettings,
     RefreshPointerCapabilities,
+    SavePointerPreferences(neuzot_proto::PointerSettings),
     SaveAppConfig,
     KeyHub(crate::state::keyhub::Action, String),
     LoadAgyModels,

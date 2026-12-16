@@ -56,6 +56,9 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
     let mut effects = Vec::new();
     match cmd {
         AppCommand::Click(action) => reduce_click(state, action, &mut effects),
+        AppCommand::PointerCapabilities(caps) => {
+            super::pointer::reduce(state, super::pointer::Input::Capabilities(caps), &mut effects);
+        },
         AppCommand::SidebarMenuAt([x, y]) => {
             let drawer = &state.drawer;
             if !drawer.in_sidebar(x) || !(0.0..drawer.height as f32).contains(&y) {
@@ -1261,9 +1264,10 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 });
             }
             state.kbd.system_tab = sub;
-            if sub == SystemSubTab::Pointer && !state.kbd.pointer_refreshing {
-                state.kbd.pointer_refreshing = true;
-                effects.push(SideEffect::RefreshPointerCapabilities);
+            if sub == SystemSubTab::Pointer {
+                super::pointer::reduce(
+                    state, super::pointer::Input::Refresh, effects,
+                );
             }
             state.kbd.term_scroll = 0.0;
             state.kbd.color_edit_field = None;
@@ -1275,16 +1279,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         }
         ClickAction::SettingsPointer(action) => {
             if state.kbd.system_tab == SystemSubTab::Pointer {
-                if action == crate::state::pointer::Action::Refresh {
-                    if !state.kbd.pointer_refreshing {
-                        state.kbd.pointer_refreshing = true;
-                        effects.push(SideEffect::RefreshPointerCapabilities);
-                        effects.push(SideEffect::Redraw);
-                    }
-                } else if action.apply(&mut state.theme.comp_settings.pointer, state.kbd.pointer_caps) {
-                    effects.push(SideEffect::SaveCompSettings);
-                    effects.push(SideEffect::Redraw);
-                }
+                super::pointer::reduce(state, super::pointer::Input::Control(action), effects);
             }
         }
         ClickAction::SettingsToggleSection(idx) => {
@@ -1614,6 +1609,32 @@ mod tests {
     use crate::theme::{Theme, ThemeMode};
     use crate::tr_popup::PopupTranslateConfig;
     use crate::config::UiConfig;
+
+    #[test]
+    fn pointer_policy_requests_no_write_when_unavailable_and_not_while_refreshing() {
+        let mut state = mock_domain();
+        state.kbd.system_tab = SystemSubTab::Pointer;
+        let click = AppCommand::Click(ClickAction::SettingsPointer(crate::state::pointer::Action::Tap));
+        assert!(reduce(&mut state, click.clone()).is_empty());
+        assert_eq!(
+            reduce(&mut state, AppCommand::Click(ClickAction::SettingsPointer(crate::state::pointer::Action::Refresh))),
+            vec![SideEffect::RefreshPointerCapabilities, SideEffect::Redraw],
+        );
+        assert!(reduce(&mut state, click.clone()).is_empty());
+        let caps = neuzot_proto::PointerCapabilities {
+            native: true,
+            touchpad_tap: true,
+            ..neuzot_proto::PointerCapabilities::default()
+        };
+        reduce(&mut state, AppCommand::PointerCapabilities(caps));
+        let old = state.theme.comp_settings.pointer;
+        let effects = reduce(&mut state, click);
+        assert_eq!(state.theme.comp_settings.pointer, old);
+        let [SideEffect::SavePointerPreferences(proposed)] = effects.as_slice() else {
+            panic!("expected exactly one pointer write: {effects:?}");
+        };
+        assert_eq!(proposed.touchpad_tap, Some(true));
+    }
 
     #[test]
     fn sidebar_context_menu_ignores_other_areas_and_preserves_the_draft() {

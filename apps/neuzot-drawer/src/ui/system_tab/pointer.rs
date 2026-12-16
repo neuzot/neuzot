@@ -6,6 +6,21 @@ use crate::{
 use neuzot_proto::PointerSpeed;
 use neuzot_ui::shell::ShellMetrics;
 
+pub(crate) fn action_label(action: Action, lang: crate::config::UiLanguage) -> &'static str {
+    match action {
+        Action::MouseSpeed(false) => lang.pick("마우스 속도 줄이기", "Decrease mouse speed"),
+        Action::MouseSpeed(true) => lang.pick("마우스 속도 높이기", "Increase mouse speed"),
+        Action::TouchpadSpeed(false) => {
+            lang.pick("터치패드 속도 줄이기", "Decrease touchpad speed")
+        }
+        Action::TouchpadSpeed(true) => lang.pick("터치패드 속도 높이기", "Increase touchpad speed"),
+        Action::Tap => lang.pick("탭하여 클릭 전환", "Toggle tap to click"),
+        Action::Natural => lang.pick("자연 스크롤 전환", "Toggle natural scrolling"),
+        Action::Reset => lang.pick("포인터 기본값 복원", "Restore pointer defaults"),
+        Action::Refresh => lang.pick("장치 새로고침", "Refresh devices"),
+    }
+}
+
 pub(super) fn draw(
     frame: &mut UiFrame<'_>,
     domain: &DomainState,
@@ -90,7 +105,7 @@ pub(super) fn draw(
     }
     button(
         frame,
-        Action::Refresh.label(lang),
+        action_label(Action::Refresh, lang),
         right - refresh_w,
         refresh_w,
         header_y,

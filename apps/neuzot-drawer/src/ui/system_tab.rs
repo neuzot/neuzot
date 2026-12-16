@@ -2,6 +2,7 @@ use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 mod files;
 mod keyhub;
 mod pointer;
+pub(crate) use pointer::action_label as pointer_action_label;
 use crate::config::{UiColorField, UiLanguage, UiNumField};
 use crate::renderer::{TextAlign, TextItem};
 use crate::services::qmk_service::KbdOption;

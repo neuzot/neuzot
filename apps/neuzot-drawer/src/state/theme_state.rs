@@ -41,6 +41,58 @@ pub fn save_comp_settings(settings: &CompSettings) {
     }
 }
 
+/// Persist an explicit Pointer edit or leave both the old file and UI state untouched.
+pub fn try_save_pointer_settings(settings: &CompSettings) -> std::io::Result<()> {
+    let path = comp_settings_path().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "compositor config directory unavailable")
+    })?;
+    write_pointer_settings(&path, settings)
+}
+
+fn write_pointer_settings(path: &std::path::Path, settings: &CompSettings) -> std::io::Result<()> {
+    use std::io::{self, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    // Follow a linked config instead of replacing the user's link with a regular file.
+    let resolved;
+    let path = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            resolved = fs::canonicalize(path)?;
+            resolved.as_path()
+        }
+        Ok(_) => path,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => path,
+        Err(error) => return Err(error),
+    };
+    let parent = path.parent().ok_or_else(|| io::Error::other("missing config parent"))?;
+    let content = serde_json::to_vec_pretty(settings).map_err(io::Error::other)?;
+    fs::create_dir_all(parent)?;
+    let staged = parent.join(format!(
+        ".neuzot-pointer-{}-{}.tmp",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed),
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staged)?;
+    let result = (|| {
+        file.write_all(&content)?;
+        if let Ok(existing) = fs::metadata(path) {
+            file.set_permissions(existing.permissions())?;
+        }
+        file.sync_all()?;
+        fs::rename(&staged, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(staged);
+    }
+    result
+}
+
 pub struct ThemeState {
     pub theme: Theme,
     // The sidebar switch remembers the last dark style for this session.

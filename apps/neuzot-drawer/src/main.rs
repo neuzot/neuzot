@@ -976,9 +976,7 @@ fn run_daemon() {
     loop_handle
         .insert_source(pointer_status_rx, |event, _, state| {
             if let channel::Event::Msg(caps) = event {
-                state.domain.kbd.pointer_caps = caps;
-                state.domain.kbd.pointer_refreshing = false;
-                state.domain.drawer.dirty = true;
+                state.dispatch(app::AppCommand::PointerCapabilities(caps));
             }
         })
         .expect("Failed to insert pointer capability events");
