@@ -1,6 +1,7 @@
 use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 mod files;
 mod keyhub;
+mod pointer;
 use crate::config::{UiColorField, UiLanguage, UiNumField};
 use crate::renderer::{TextAlign, TextItem};
 use crate::services::qmk_service::KbdOption;
@@ -65,7 +66,7 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
     let sys_cfg = &domain.theme.ui_config.system;
     let bar_h = (sys_cfg.sub_bar_h.clamp(20.0, 48.0) * s * ui).max(24.0 * s);
     let count = SystemSubTab::ALL.len();
-    let cols = if avail_w < 284. * s { 3 } else { count };
+    let cols = if avail_w < 284. * s { 3 } else if avail_w < 450. * s { 4 } else { count };
     let bar_step = bar_h + 3. * s;
     let top_div_y = body_y + count.div_ceil(cols) as f32 * bar_step;
     let btn_w = (avail_w - 4. * s * (cols - 1) as f32) / cols as f32;
@@ -186,6 +187,11 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
     let mut kbd_menu_anchor: Option<PopoverAnchor> = None;
 
     match domain.kbd.system_tab {
+        SystemSubTab::Pointer => {
+            domain.kbd.term_scroll = 0.;
+            domain.kbd.term_max_scroll = 0.;
+            pointer::draw(&mut ui_frame, domain, m, [sub_x, sub_y, sub_w, sub_h]);
+        }
         SystemSubTab::Files => {
             domain.kbd.term_scroll = 0.;
             domain.kbd.term_max_scroll = 0.;

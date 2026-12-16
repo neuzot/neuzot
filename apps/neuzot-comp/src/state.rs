@@ -284,6 +284,7 @@ pub struct NeuzotCompState {
     pub output_size: Size<i32, Logical>,
 
     pub settings: CompSettings,
+    pub pointer_capabilities: neuzot_proto::PointerCapabilities,
     pub wallpaper: crate::wallpaper::Wallpaper,
     pub settings_mtime: Option<SystemTime>,
     pub keybinds: Vec<KeyBinding>,
@@ -531,6 +532,7 @@ impl NeuzotCompState {
             output_global,
             output_size: initial_size,
             settings,
+            pointer_capabilities: neuzot_proto::PointerCapabilities::default(),
             wallpaper: crate::wallpaper::Wallpaper::new(),
             settings_mtime,
             keybinds,

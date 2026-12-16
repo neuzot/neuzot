@@ -159,6 +159,7 @@ pub enum ClickAction {
     SetLanguage(crate::config::UiLanguage),
     KeyHub(crate::state::keyhub::Action),
     SetSystemSubTab(crate::state::kbd_state::SystemSubTab),
+    SettingsPointer(crate::state::pointer::Action),
     SettingsToggleSection(u8),
     SettingsUiNumStep(crate::config::UiNumField, i8),
     SettingsToggleCustomColors,

@@ -1,3 +1,5 @@
+mod pointer_settings;
+
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -89,6 +91,7 @@ struct DrmRuntime {
     xwayland_loop: EventLoop<'static, NeuzotCompState>,
     session: LibSeatSession,
     libinput: Libinput,
+    pointer_devices: pointer_settings::PointerDevices,
     drm_device: DrmDevice,
     gbm: GbmDevice<DrmDeviceFd>,
     renderer: GlesRenderer,
@@ -641,6 +644,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         xwayland_loop,
         session,
         libinput,
+        pointer_devices: pointer_settings::PointerDevices::default(),
         drm_device,
         gbm,
         fx,
@@ -649,6 +653,9 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         total_bounds: Size::from((1280, 800)),
         paused: false,
     };
+
+    runtime.pointer_devices.set(runtime.state.settings.pointer);
+    runtime.state.pointer_capabilities = runtime.pointer_devices.capabilities();
 
     // Initial multi-monitor KMS scan.
     runtime.scan_connectors();
@@ -922,7 +929,15 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             rt.state.notify_activity();
             handle_pointer_axis(&ptr_handle, &mut rt.state, &event);
         }
-        InputEvent::DeviceRemoved { .. } => taps.cancel(),
+        InputEvent::DeviceAdded { device } => {
+            rt.pointer_devices.add(device);
+            rt.state.pointer_capabilities = rt.pointer_devices.capabilities();
+        }
+        InputEvent::DeviceRemoved { device } => {
+            taps.cancel();
+            rt.pointer_devices.remove(&device);
+            rt.state.pointer_capabilities = rt.pointer_devices.capabilities();
+        },
         _ => {}
     })?;
 
@@ -937,6 +952,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             }
 
             rt.state.poll_settings_reload();
+            rt.pointer_devices.set(rt.state.settings.pointer);
             rt.ipc_server.poll(&mut rt.state);
             let _ = rt
                 .xwayland_loop

@@ -116,7 +116,62 @@ pub enum CompLayoutMode {
     Scroller,
 }
 
-/// Shared compositor appearance & layout settings (`System > Appearance`).
+/// Signed UI steps corresponding to libinput's normalized -1.0..=1.0.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "i8", into = "i8")]
+pub struct PointerSpeed(i8);
+
+impl TryFrom<i8> for PointerSpeed {
+    type Error = &'static str;
+
+    fn try_from(value: i8) -> Result<Self, Self::Error> {
+        if (-100..=100).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err("pointer speed must be between -100 and 100")
+        }
+    }
+}
+
+impl From<PointerSpeed> for i8 {
+    fn from(speed: PointerSpeed) -> Self {
+        speed.0
+    }
+}
+
+impl PointerSpeed {
+    pub fn step(current: Option<Self>, increase: bool) -> Self {
+        let value = current.map_or(0, |speed| speed.0);
+        Self((value + if increase { 10 } else { -10 }).clamp(-100, 100))
+    }
+
+    pub fn normalized(self) -> f64 {
+        f64::from(self.0) / 100.0
+    }
+}
+
+/// None keeps the device's own libinput default, not a guessed generic value.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct PointerSettings {
+    pub mouse_speed: Option<PointerSpeed>,
+    pub touchpad_speed: Option<PointerSpeed>,
+    pub touchpad_tap: Option<bool>,
+    pub touchpad_natural_scroll: Option<bool>,
+}
+
+/// Read-only capability summary. Do not expose device identity or input data.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct PointerCapabilities {
+    pub native: bool,
+    pub mouse_speed: bool,
+    pub touchpad_speed: bool,
+    pub touchpad_tap: bool,
+    pub touchpad_natural_scroll: bool,
+}
+
+/// Shared compositor appearance, layout and pointing device preferences.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CompSettings {
@@ -131,6 +186,7 @@ pub struct CompSettings {
     pub corner_radius: u32,
     pub shadows_enabled: bool,
     pub unfocused_opacity: f32,
+    pub pointer: PointerSettings,
 }
 
 impl Default for CompSettings {
@@ -147,6 +203,25 @@ impl Default for CompSettings {
             corner_radius: 12,
             shadows_enabled: true,
             unfocused_opacity: 0.86,
+            pointer: PointerSettings::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+
+    #[test]
+    fn pointer_speed_is_checked_and_steps_clamp_at_the_edge() {
+        let low = PointerSpeed::try_from(-100).unwrap();
+        let high = PointerSpeed::try_from(100).unwrap();
+        assert_eq!(low.normalized(), -1.0);
+        assert_eq!(high.normalized(), 1.0);
+        assert!(PointerSpeed::try_from(101).is_err());
+        assert!(PointerSpeed::try_from(-101).is_err());
+        assert_eq!(PointerSpeed::step(Some(low), false), low);
+        assert_eq!(PointerSpeed::step(Some(high), true), high);
+        assert_eq!(PointerSettings::default().mouse_speed, None);
     }
 }

@@ -113,6 +113,10 @@
 - 로그아웃 뒤에도 빌드를 계속하려면 계정에서 한 번 `neuzot-ctl job enable`을 실행한 뒤 프로젝트 폴더에서 `neuzot-ctl job start build -- cargo build --release`로 빌드를 시작한다. 이 설정은 로그아웃 후에도 계정의 사용자 서비스 관리자를 유지한다.
 - `neuzot-ctl job list`로 실행 중인 작업을 찾고 `neuzot-ctl job status build`와 `neuzot-ctl job logs build`로 상태와 출력을 확인한다. 중단하려면 `neuzot-ctl job stop build`를 실행한다. 이미 터미널에서 시작한 작업은 자동으로 옮겨지지 않으며 재부팅하면 작업이 종료된다.
 
+## 마우스와 터치패드
+
+시스템 → 포인터에서 마우스와 터치패드의 포인터 속도를 따로 조정한다. 터치패드는 지원할 때만 탭하여 클릭과 자연 스크롤을 바꿀 수 있다. 기본값은 장치가 제공하는 libinput 값을 사용한다. 장치를 바꿨다면 장치 새로고침으로 목록을 다시 확인한다. 탭 클릭은 가볍게 터치해서 클릭하는 동작이며 물리 클릭 햅틱 강도를 바꾸지 않는다. 중첩 창에서는 호스트 장치 설정을 바꾸지 않는다.
+
 ## 셸 표시 언어
 
 시스템 탭에서 **한국어**와 **English**를 선택할 수 있다. 두 이름은 전환 후에도 그대로 보여 사용자가 원래 언어로 돌아갈 수 있게 한다. 선택은 `$XDG_CONFIG_HOME/rice-shell/ui.json`의 `language`에 `ko` 또는 `en`으로 저장한다. 기본 경로는 `~/.config/rice-shell/ui.json`이다. 기존 설정에 언어가 없으면 한국어를 사용한다.
