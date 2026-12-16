@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Neuzot Image Viewer
+Name[ko]=느좃 이미지 뷰어
+Comment=View a local PNG or JPEG image
+Comment[ko]=로컬 PNG·JPEG 이미지 보기
+Exec=neuzot-image-viewer -- %f
+TryExec=neuzot-image-viewer
+Icon=image-x-generic
+Terminal=false
+Categories=Graphics;Viewer;
+MimeType=image/png;image/jpeg;

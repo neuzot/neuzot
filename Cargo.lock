@@ -2500,6 +2500,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-image-viewer"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "image",
+ "neuzot-ui",
+ "rustix 1.1.6",
+ "tempfile",
+]
+
+[[package]]
 name = "neuzot-input"
 version = "0.1.0"
 

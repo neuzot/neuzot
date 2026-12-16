@@ -1,0 +1,13 @@
+[package]
+name = "neuzot-image-viewer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "default_fonts", "system_fonts"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+neuzot-ui = { path = "../../crates/neuzot-ui" }
+rustix = { version = "1", features = ["fs"] }
+
+[dev-dependencies]
+tempfile = "3"
