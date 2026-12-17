@@ -13,6 +13,22 @@ use crate::ui::popover::{PopoverAnchor, PopoverItem, PopoverList, PopoverRenderC
 use crate::ui::tabs::TabDrawCtx;
 use crate::ui::{self, ButtonStyle, ClickAction, UiFrame};
 
+pub(crate) fn settings_section(lang: UiLanguage, index: u8) -> &'static str {
+    match index {
+        0 => lang.pick("테마와 색상", "Theme and colors"),
+        1 => lang.pick("불투명도", "Opacity"),
+        2 => lang.pick("글꼴과 아이콘", "Fonts and icons"),
+        3 => lang.pick("드로어와 헤더", "Drawer and header"),
+        4 => lang.pick("대화와 입력", "Chat and input"),
+        5 => lang.pick("대화 시작 문구", "Chat greetings"),
+        6 => lang.pick("사용자 색상", "Custom colors"),
+        7 => lang.pick("키보드 배치", "Keyboard layout"),
+        8 => lang.pick("시스템 탭 배치", "System tab layout"),
+        9 => lang.pick("창과 화면 효과", "Windows and effects"),
+        _ => lang.pick("설정 섹션", "Settings section"),
+    }
+}
+
 struct KbdSelectPopover<'a> {
     anchor: PopoverAnchor,
     keyboards: &'a [KbdOption],
@@ -353,7 +369,7 @@ fn draw_appearance_panel(
     };
 
     let draw_section_header =
-        |ui_frame: &mut UiFrame<'_>, cur_y: &mut f32, sec_idx: u8, title: &str| -> bool {
+        |ui_frame: &mut UiFrame<'_>, cur_y: &mut f32, sec_idx: u8| -> bool {
             let collapsed = (collapsed_mask & (1u16 << sec_idx)) != 0;
             let sy = body_y + *cur_y - scroll;
             if row_visible(sy, sec_hdr_h) {
@@ -376,7 +392,7 @@ fn draw_appearance_panel(
                 }
                 ui_frame.texts.push(TextItem {
                     spans: Vec::new(),
-                    text: title.into(),
+                    text: settings_section(lang, sec_idx).into(),
                     left: left_x + metrics.tight,
                     top: sy + (sec_hdr_h - sec_fs * 1.25) * 0.5,
                     width: inner_w - metrics.inset - metrics.gap,
@@ -618,7 +634,7 @@ fn draw_appearance_panel(
     };
 
     // ── 1. Theme & Color ──
-    if draw_section_header(ui_frame, &mut cur_y, 0, lang.pick("테마와 색상", "Theme and colors")) {
+    if draw_section_header(ui_frame, &mut cur_y, 0) {
         // Row: Color Scheme + Matugen Sync
         let sy = body_y + cur_y - scroll;
         if row_visible(sy, btn_h) {
@@ -744,7 +760,7 @@ fn draw_appearance_panel(
     draw_divider(ui_frame, &mut cur_y);
 
     // ── 2. Opacity ──
-    if draw_section_header(ui_frame, &mut cur_y, 1, lang.pick("불투명도", "Opacity")) {
+    if draw_section_header(ui_frame, &mut cur_y, 1) {
         for &field in UiNumField::OPACITY_FIELDS {
             draw_num_row(ui_frame, &mut cur_y, field);
         }
@@ -753,7 +769,7 @@ fn draw_appearance_panel(
     draw_divider(ui_frame, &mut cur_y);
 
     // ── 3. Typography & Icons ──
-    if draw_section_header(ui_frame, &mut cur_y, 2, lang.pick("글꼴과 아이콘", "Fonts and icons")) {
+    if draw_section_header(ui_frame, &mut cur_y, 2) {
         // UI Font Size
         let sy = body_y + cur_y - scroll;
         if row_visible(sy, btn_h) {
@@ -981,7 +997,7 @@ fn draw_appearance_panel(
     draw_divider(ui_frame, &mut cur_y);
 
     // ── 4. Drawer & Header ──
-    if draw_section_header(ui_frame, &mut cur_y, 3, lang.pick("드로어와 헤더", "Drawer and header")) {
+    if draw_section_header(ui_frame, &mut cur_y, 3) {
         for &field in UiNumField::DRAWER_FIELDS {
             draw_num_row(ui_frame, &mut cur_y, field);
         }
@@ -990,7 +1006,7 @@ fn draw_appearance_panel(
     draw_divider(ui_frame, &mut cur_y);
 
     // ── 5. Chat & Input ──
-    if draw_section_header(ui_frame, &mut cur_y, 4, lang.pick("대화와 입력", "Chat and input")) {
+    if draw_section_header(ui_frame, &mut cur_y, 4) {
         for &field in UiNumField::CHAT_FIELDS {
             draw_num_row(ui_frame, &mut cur_y, field);
         }
@@ -999,7 +1015,7 @@ fn draw_appearance_panel(
     draw_divider(ui_frame, &mut cur_y);
 
     // ── 6. AI Hero ──
-    if draw_section_header(ui_frame, &mut cur_y, 5, lang.pick("대화 시작 문구", "Chat greetings")) {
+    if draw_section_header(ui_frame, &mut cur_y, 5) {
         // Loop refresh toggle
         let sy = body_y + cur_y - scroll;
         if row_visible(sy, btn_h) {
@@ -1178,7 +1194,7 @@ fn draw_appearance_panel(
     draw_divider(ui_frame, &mut cur_y);
 
     // ── 7. Custom Colors ──
-    if draw_section_header(ui_frame, &mut cur_y, 6, lang.pick("사용자 색상", "Custom colors")) {
+    if draw_section_header(ui_frame, &mut cur_y, 6) {
         for &field in UiColorField::THEME_FIELDS {
             draw_color_row(ui_frame, &mut cur_y, field);
         }
@@ -1187,7 +1203,7 @@ fn draw_appearance_panel(
     draw_divider(ui_frame, &mut cur_y);
 
     // ── 8. Keymap ──
-    if draw_section_header(ui_frame, &mut cur_y, 7, lang.pick("키보드 배치", "Keyboard layout")) {
+    if draw_section_header(ui_frame, &mut cur_y, 7) {
         for &field in UiNumField::KEYMAP_FIELDS {
             draw_num_row(ui_frame, &mut cur_y, field);
         }
@@ -1199,7 +1215,7 @@ fn draw_appearance_panel(
     draw_divider(ui_frame, &mut cur_y);
 
     // ── 9. System Layout ──
-    if draw_section_header(ui_frame, &mut cur_y, 8, lang.pick("시스템 탭 배치", "System tab layout")) {
+    if draw_section_header(ui_frame, &mut cur_y, 8) {
         for &field in UiNumField::SYSTEM_FIELDS {
             draw_num_row(ui_frame, &mut cur_y, field);
         }
@@ -1208,7 +1224,7 @@ fn draw_appearance_panel(
     draw_divider(ui_frame, &mut cur_y);
 
     // ── 10. Window & Compositor (neuzot-comp via ~/.config/neuzot/comp.json) ──
-    if draw_section_header(ui_frame, &mut cur_y, 9, lang.pick("창과 화면 효과", "Windows and effects")) {
+    if draw_section_header(ui_frame, &mut cur_y, 9) {
         let comp = &theme_state.comp_settings;
 
         // Row: Window Decoration (SSD Borderless / CSD Titlebar / Auto)

@@ -90,6 +90,17 @@ pub struct DomainState {
 }
 
 impl DomainState {
+    pub fn pointer_busy(&self) -> bool {
+        self.mango.drag.is_some()
+            || self.files.preview.is_dragging()
+            || self.drawer.scroll_drag.is_some()
+            || self.drawer.mouse_selecting
+            || self.drawer.output_selecting
+            || self.kbd.term_selecting
+            || self.kbd.term_app_drag.is_some()
+            || self.kbd.term_mouse_pending.is_some()
+    }
+
     pub fn apps_active(&self) -> bool {
         self.drawer.active_tab == TabId::Files && self.apps.view_mode != apps_state::AppsViewMode::Files
     }

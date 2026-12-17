@@ -94,6 +94,32 @@ pub(crate) fn window_app<'a>(apps: &'a [AppEntry], id: &str) -> Option<&'a AppEn
     aliases.next().is_none().then_some(app)
 }
 
+pub(crate) fn window_icon(
+    cache: &mut HashMap<String, Option<PathBuf>>,
+    app: Option<&AppEntry>,
+    app_id: &str,
+    theme: &str,
+) -> Option<PathBuf> {
+    if let Some(path) = app.and_then(|app| cached_icon(cache, &app.icon, theme)) {
+        return Some(path);
+    }
+
+    // A client can choose its window ID. Only desktop entries may supply a path.
+    let mut by_name = |name: &str| {
+        let name = name.trim();
+        if matches!(name, "" | "." | "..")
+            || name.len() > 255
+            || name.contains(['/', '\\'])
+            || name.chars().any(char::is_control)
+        {
+            return None;
+        }
+        cached_icon(cache, name, theme)
+    };
+    let id = app_id.trim();
+    by_name(id).or_else(|| by_name(id.strip_suffix(".desktop")?))
+}
+
 pub(crate) fn cached_icon(
     cache: &mut HashMap<String, Option<PathBuf>>,
     icon: &str,
@@ -601,6 +627,37 @@ fn now_unix_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_icon_prefers_the_launcher_then_the_literal_id_then_the_short_id() {
+        let app = AppEntry {
+            icon: "launcher".into(),
+            ..Default::default()
+        };
+        let mut cache = HashMap::from([
+            ("launcher".into(), Some("app.png".into())),
+            ("org.example.desktop".into(), Some("full.png".into())),
+            ("org.example".into(), Some("short.png".into())),
+        ]);
+        let id = "org.example.desktop";
+        let icon = |cache: &mut _| window_icon(cache, Some(&app), id, "test");
+        assert_eq!(icon(&mut cache), Some("app.png".into()));
+        cache.insert("launcher".into(), None);
+        assert_eq!(icon(&mut cache), Some("full.png".into()));
+        cache.insert(id.into(), None);
+        assert_eq!(icon(&mut cache), Some("short.png".into()));
+        cache.insert("org.example".into(), None);
+        assert_eq!(icon(&mut cache), None);
+    }
+
+    #[test]
+    fn window_ids_cannot_supply_icon_paths() {
+        let mut cache = HashMap::new();
+        for id in ["", ".", "..", "/tmp/icon.png", "../other", "a/b", "a\\b", "bad\0id", &"x".repeat(256)] {
+            assert_eq!(window_icon(&mut cache, None, id, "test"), None);
+        }
+        assert!(cache.is_empty());
+    }
 
     fn mk_app(
         name: &str,

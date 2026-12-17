@@ -1,5 +1,5 @@
 pub use neuzot_shell_common::services::ai_backend::*;
-use crate::state::ai_state::AiAttachment;
+use crate::state::ai_state::{AiAttachment, AttachmentKind};
 use std::{fs::File,io::Read,os::unix::fs::OpenOptionsExt,path::Path};
 
 /// Reads a selected file for AI prompt attachment:
@@ -46,16 +46,19 @@ pub fn load_file_attachment(path: &Path) -> Result<AiAttachment, String> {
         }
     };
 
-    let content = match utf8_text {
-        Some(text) if !truncated => text.to_string(),
-        Some(excerpt) => format!(
-            "{excerpt}\n\n... [Truncated at 64KB — full file path: {}]",
-            path.display()
+    let (kind, content) = match utf8_text {
+        Some(text) if !truncated => (AttachmentKind::FullText, text.to_string()),
+        Some(excerpt) => (
+            AttachmentKind::Excerpt,
+            format!("{excerpt}\n\n... [Truncated at 64KB — full file path: {}]", path.display()),
         ),
-        None => format!("[Attached file path: {}]", path.display()),
+        None => (
+            AttachmentKind::PathOnly,
+            format!("[Attached file path: {}]", path.display()),
+        ),
     };
 
-    Ok(AiAttachment { label, content })
+    Ok(AiAttachment { kind, label, content })
 }
 
 #[cfg(test)]
@@ -73,6 +76,7 @@ mod tests {
         let small_path = dir.join("hello.rs");
         std::fs::write(&small_path, "fn main() {\n    println!(\"안녕\");\n}\n").unwrap();
         let small = load_file_attachment(&small_path).unwrap();
+        assert_eq!(small.kind, AttachmentKind::FullText);
         assert_eq!(small.label, "hello.rs");
         assert!(small.content.contains("println!(\"안녕\")"));
         assert!(!small.content.contains("Truncated"));
@@ -83,6 +87,7 @@ mod tests {
         assert!(large_text.len() > MAX_TEXT_ATTACHMENT_BYTES);
         std::fs::write(&large_path, &large_text).unwrap();
         let large = load_file_attachment(&large_path).unwrap();
+        assert_eq!(large.kind, AttachmentKind::Excerpt);
         assert_eq!(large.label, "large_korean.txt");
         assert!(large.content.starts_with("가나다라마바사"));
         assert!(large.content.contains("Truncated at 64KB"));
@@ -93,6 +98,7 @@ mod tests {
         std::fs::write(&bin_path, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0xFF])
             .unwrap();
         let bin = load_file_attachment(&bin_path).unwrap();
+        assert_eq!(bin.kind, AttachmentKind::PathOnly);
         assert_eq!(bin.label, "shot.png");
         assert_eq!(
             bin.content,

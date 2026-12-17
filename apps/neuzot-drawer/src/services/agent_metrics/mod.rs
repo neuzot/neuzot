@@ -1,5 +1,6 @@
 //! On-demand snapshots of local agent usage. Reading logs, opening SQLite and
 //! drawing textures are confined to the dashboard worker.
+pub mod activity;
 mod agy;
 mod codex;
 mod plots;
@@ -117,10 +118,7 @@ pub struct Monitor {
 
 impl Monitor {
     pub fn sample(&mut self, home: &Path, query: Query) -> Report {
-        let codex = std::env::var_os("CODEX_HOME")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".codex"));
+        let codex = super::sidebar_status::codex_sessions(home);
         let t3 = std::env::var_os("T3CODE_HOME")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
@@ -130,8 +128,8 @@ impl Monitor {
             .unwrap_or_default()
             .as_secs();
         self.collect(
-            &codex.join("sessions"),
-            &home.join(".gemini/antigravity-cli/conversations"),
+            &codex,
+            &home.join(super::sidebar_status::AGY_DIR),
             &t3.join("userdata/usage-model-rates.json"),
             query,
             now,

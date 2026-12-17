@@ -163,6 +163,7 @@ pub struct DrawerWindowState {
     /// Logical coordinates, retained during the closing animation.
     pub menu_anchor: [f32; 2],
     pub menu_from_compact: bool,
+    pub inspect_once: bool,
     pub info_modal_open: bool,
     pub settings_word_input: String,
     pub settings_word_editing: Option<usize>,
@@ -235,6 +236,7 @@ impl DrawerWindowState {
             menu_open: false,
             menu_anchor: [8., 36.],
             menu_from_compact: false,
+            inspect_once: false,
             info_modal_open: false,
             settings_word_input: String::new(),
             settings_word_editing: None,
@@ -274,6 +276,7 @@ impl DrawerWindowState {
 
     pub fn enter_compact(&mut self) {
         self.close_menu();
+        self.inspect_once = false;
         self.compact = true;
         self.sidebar_open = true;
         self.drawer_focused = false;

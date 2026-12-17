@@ -2,7 +2,13 @@
 
 Run from the project root. Nothing starts at login. Kun and other clients can use the same commands.
 
-`tools/lab` launches the standalone Rust crate in `tools/neuzot-lab` through offline, locked Cargo. The lab has its own lockfile. The launcher builds into `~/.cache/neuzot-test/<checkout>/runner` so a different checkout cannot replace the runner between sandbox stages. The runner, sandbox probe, recovery tests and graphical checks (`quick`, `session-recovery`, `drawer-stress`, `keyhub-gui`) use Rust. Historical run IDs remain readable. A source fingerprint change requires a fresh run.
+`tools/lab` launches the standalone Rust crate in `tools/neuzot-lab` through offline, locked Cargo. The lab has its own lockfile. The launcher builds into `~/.cache/neuzot-test/managed-v1/<checkout>/runner` so a different checkout cannot replace the runner between sandbox stages. The runner, sandbox probe, recovery tests and graphical checks (`quick`, `session-recovery`, `drawer-stress`, `keyhub-gui`) use Rust. Historical run IDs remain readable. A source fingerprint change requires a fresh run.
+
+## Build cache
+
+Each launch takes a shared lock on its checkout directory before starting Cargo. It keeps the current checkout and up to two other idle checkouts, newest first, with a combined 12 GiB budget for those two measured by `du -skx`. This estimate can exceed physical usage on compressed or reflinked filesystems. Active checkouts are exempt until a later launch. Only `runner` and `target` in the managed directory are evicted. Empty checkout directories remain as lock anchors. Legacy caches, Xvfb and run evidence are untouched. Older checkouts need the updated launcher and lab code to participate.
+
+The lab disables incremental compilation and uses line tables for debug locations. Ordinary Cargo builds outside the lab keep their own settings. Run `bash tools/test-lab-cache.sh` for a disposable retention and locking test.
 
 ## Choosing a check
 
@@ -59,7 +65,7 @@ Inspect `out/neuzot-gui-*/keyhub-ko.png` and `keyhub-en.png` in the stage direct
 - The sandbox is for trusted local development. It shares the kernel, installed /usr, selected configuration files, Rust toolchain and registry, and reuses build outputs. Do not use for hostile code. Use a disposable VM for kernel, real session startup, DRM or privileged integration work. Never send test input to the live session.
 - One run per checkout, up to six Cargo jobs and six test threads here. Use `--timeout SECONDS` per stage (default 1200). A normal check failure still allows independent stages including GUI. Isolation failures, interruptions and timeouts stop the run. No silent host fallback or retries. Read the first failure in the log before resuming.
 - Atomic `state.json` in `~/.local/state/neuzot-lab/<checkout>/<run>/` records the goal, HEAD, input fingerprint, ordered stages, attempts and timings. Resume probes isolation again, retains passed stages on unchanged inputs and retries incomplete work, at most three failed attempts per stage per run. After edits or changes to system dependencies start a new run. A fingerprint detects changed source at completion, it is not an immutable snapshot. Keep edits out of an active run.
-- Inspect the last successful marker, stderr, Rust backtrace and screenshots. For native crashes use `coredumpctl --since ... --until ... list /usr/bin/Xwayland` in the exact test interval, then inspect only the matching test PID. Do not export live-session dumps. Logs can contain test content. Retain useful runs and remove only finished run directories and idle lab targets under `~/.cache/neuzot-test/<checkout>/target` when appropriate. Keep the sibling xvfb package.
+- Inspect the last successful marker, stderr, Rust backtrace and screenshots. For native crashes use `coredumpctl --since ... --until ... list /usr/bin/Xwayland` in the exact test interval, then inspect only the matching test PID. Do not export live-session dumps. Logs can contain test content. Retain useful runs and remove only finished run directories and idle lab targets under `~/.cache/neuzot-test/managed-v1/<checkout>/target` when appropriate. Keep the sibling xvfb package.
 - If namespace creation or socket access is denied, preserve the doctor log and request an authorized execution context. No policy changes or privileged helper. Missing dependencies need a provisioned local registry matching Cargo.lock, rustup toolchain with Clippy, Bubblewrap, Bash, jq and project native libraries. Quick needs Zenity, Xvfb, Xwayland, wayland-info and grim. This host supplies Xvfb, xvfb-run and xdotool from `~/.cache/neuzot-test/xvfb` and x86_64 Mesa ICDs.
 
 ## Kun workflow

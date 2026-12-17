@@ -10,7 +10,7 @@ use std::{
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
-    pub git: Option<Git>,
+    pub git: Vec<Repository>,
     pub codex: Codex,
     pub activity: Vec<(&'static str, u64)>,
 }
@@ -22,54 +22,115 @@ pub struct Codex {
     pub limits: Vec<(u64, u8, u64)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Git {
-    pub all: u64,
-    pub home: Option<Branch>,
-    pub neuzot: Option<Branch>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repository {
+    pub name: Option<String>,
+    pub changes: Option<usize>,
+    pub tracking: Tracking,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Branch {
-    pub total: u64,
-    pub ahead: Option<u64>,
+pub enum Tracking {
+    Tracked { ahead: u64, behind: u64 },
+    Unset,
+    Unknown,
 }
 
 #[derive(Default)]
 pub struct Monitor {
-    git: Option<(String, Git)>,
     session: Option<(PathBuf, SystemTime, Codex)>,
 }
 
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("/usr/bin/timeout")
+fn parse_git(data: &[u8]) -> (usize, Tracking) {
+    let mut changes = 0;
+    let mut tracking = Tracking::Unset;
+    let mut records = data.split(|&b| b == 0);
+    while let Some(record) = records.next() {
+        if record.starts_with(b"# branch.upstream ") && tracking == Tracking::Unset {
+            tracking = Tracking::Unknown;
+        } else if let Some(counts) = record.strip_prefix(b"# branch.ab +")
+            && let Ok(counts) = std::str::from_utf8(counts)
+            && let Some((ahead, behind)) = counts.split_once(" -")
+            && let (Ok(ahead), Ok(behind)) = (ahead.parse(), behind.parse())
+        {
+            tracking = Tracking::Tracked { ahead, behind };
+        } else if record.starts_with(b"2 ") {
+            changes += 1;
+            records.next();
+        } else if matches!(record, [b'1' | b'u' | b'?', b' ', ..]) {
+            changes += 1;
+        }
+    }
+    (changes, tracking)
+}
+
+fn repository(root: &Path, git_dir: &str, name: Option<String>) -> Repository {
+    let sample = Command::new("/usr/bin/timeout")
+        .current_dir(root)
         .args([
             "-k",
             "0.1",
             "0.4",
             "/usr/bin/git",
             "--no-lazy-fetch",
+            "-c",
+            "core.fsmonitor=false",
             "--git-dir",
+            git_dir,
+            "--work-tree=.",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--ahead-behind",
+            "--renames",
+            "-z",
+            if name.is_none() { "-uno" } else { "-uall" },
         ])
-        .arg(dir)
-        .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_ALLOW_PROTOCOL", "")
         .stdin(Stdio::null())
+        .stderr(Stdio::null())
         .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| parse_git(&out.stdout));
+    Repository {
+        name,
+        changes: sample.map(|(changes, _)| changes),
+        tracking: sample.map_or(Tracking::Unknown, |(_, tracking)| tracking),
+    }
 }
 
-fn counts(dir: &Path, local: &str, remote: &str) -> Option<Branch> {
-    let total = git(dir, &["rev-list", "--count", local])?.parse().ok()?;
-    let ahead =
-        git(dir, &["rev-list", "--count", local, "--not", remote]).and_then(|x| x.parse().ok());
-    Some(Branch { total, ahead })
+fn has_repository(root: &Path) -> bool {
+    let marker = root.join(".git");
+    let mut prefix = [0; 8];
+    marker.join("HEAD").is_file()
+        || (marker.is_file()
+            && File::open(marker)
+                .and_then(|mut file| file.read_exact(&mut prefix))
+                .is_ok()
+            && &prefix == b"gitdir: ")
 }
 
-fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+fn repositories(home: &Path) -> Vec<Repository> {
+    let mut repos = Vec::new();
+    if home.join("git/HEAD").is_file() {
+        repos.push(repository(home, "git", None));
+    } else if has_repository(home) {
+        repos.push(repository(home, ".git", None));
+    }
+    let mut projects: Vec<_> = entries(&home.join("Projects"))
+        .filter(|dir| has_repository(dir))
+        .collect();
+    projects.sort_unstable();
+    for dir in projects {
+        let name = dir.file_name().map(|s| s.to_string_lossy().into_owned());
+        repos.push(repository(&dir, ".git", name));
+    }
+    repos
+}
+
+pub(super) fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
     fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -87,6 +148,21 @@ fn latest(paths: impl Iterator<Item = PathBuf>) -> Option<(PathBuf, SystemTime)>
         .filter_map(|p| Some((p.clone(), modified(&p)?)))
         .max_by_key(|x| x.1)
 }
+
+pub(super) fn codex_sessions(home: &Path) -> PathBuf {
+    std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"))
+        .join("sessions")
+}
+
+pub(super) const AGY_DIR: &str = ".gemini/antigravity-cli/conversations";
+pub(super) const PICKLE_LOG: &str = ".local/share/big-pickle/runs.jsonl";
+pub(super) const EVENT_DIRS: [(&str, &str); 2] = [
+    ("Kun", ".kun/data/threads"),
+    ("Copilot", ".copilot/session-state"),
+];
 
 pub(super) fn codex_logs(root: &Path) -> impl Iterator<Item = PathBuf> {
     // A conversation started on a previous day may still be in use.
@@ -185,43 +261,16 @@ impl Status {
 }
 
 impl Monitor {
-    fn git(&mut self, dir: &Path) -> Option<Git> {
-        if !dir.join("HEAD").is_file() {
-            return None;
-        }
-        let refs = git(dir, &["for-each-ref", "--format=%(objectname) %(refname)"])?;
-        if let Some((key, value)) = &self.git
-            && key == &refs
-        {
-            return Some(*value);
-        }
-        let data = Git {
-            all: git(dir, &["rev-list", "--count", "--all"])?.parse().ok()?,
-            home: counts(dir, "refs/heads/ruukr", "refs/remotes/origin/ruukr"),
-            neuzot: counts(dir, "refs/heads/proj/neuzot", "refs/remotes/neuzot/main"),
-        };
-        // Retry incomplete samples after a timeout or a missing upstream.
-        if data.home.and_then(|b| b.ahead).is_some() && data.neuzot.and_then(|b| b.ahead).is_some()
-        {
-            self.git = Some((refs, data));
-        }
-        Some(data)
-    }
-
     pub fn sample(&mut self, home: &Path) -> Status {
         let mut status = Status {
-            git: self.git(&home.join("git")),
+            git: repositories(home),
             ..Default::default()
         };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let codex = std::env::var_os("CODEX_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".codex"));
-        if let Some((path, stamp)) = latest(codex_logs(&codex.join("sessions"))) {
+        if let Some((path, stamp)) = latest(codex_logs(&codex_sessions(home))) {
             status.record_activity("Codex", stamp, now);
             if let Some((old, time, cached)) = &self.session
                 && old == &path
@@ -240,16 +289,13 @@ impl Monitor {
             }
             status.codex.limits.retain(|(_, _, reset)| *reset > now);
         }
-        for (name, base, file) in [
-            ("Kun", ".kun/data/threads", "events.jsonl"),
-            ("Copilot", ".copilot/session-state", "events.jsonl"),
-        ] {
-            if let Some((_, stamp)) = latest(entries(&home.join(base)).map(|p| p.join(file))) {
+        for (name, base) in EVENT_DIRS {
+            if let Some((_, stamp)) = latest(entries(&home.join(base)).map(|p| p.join("events.jsonl"))) {
                 status.record_activity(name, stamp, now);
             }
         }
         if let Some((_, stamp)) = latest(
-            entries(&home.join(".gemini/antigravity-cli/conversations")).filter(|p| {
+            entries(&home.join(AGY_DIR)).filter(|p| {
                 matches!(
                     p.extension().and_then(|s| s.to_str()),
                     Some("db" | "db-wal")
@@ -258,7 +304,7 @@ impl Monitor {
         ) {
             status.record_activity("AGY", stamp, now);
         }
-        if let Some(stamp) = modified(&home.join(".local/share/big-pickle/runs.jsonl")) {
+        if let Some(stamp) = modified(&home.join(PICKLE_LOG)) {
             status.record_activity("Big Pickle", stamp, now);
         }
         status.finish_activity();
@@ -269,6 +315,75 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_finds_home_and_direct_worktrees_and_refreshes_without_new_commits() {
+        let home = std::env::temp_dir().join(format!("drawer-git-{}", std::process::id()));
+        fs::create_dir(&home).unwrap();
+        for args in [
+            &["--bare", "git"][..],
+            &["--separate-git-dir=meta", "Projects/b"],
+            &["Projects/a"],
+            &["Projects/other/nested"],
+        ] {
+            assert!(
+                Command::new("/usr/bin/git")
+                    .current_dir(&home)
+                    .args(["init", "-q"])
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let repos = repositories(&home);
+        assert_eq!(
+            repos.iter().map(|r| r.name.as_deref()).collect::<Vec<_>>(),
+            [None, Some("a"), Some("b")]
+        );
+        assert!(repos.iter().all(|r| r.changes == Some(0)));
+        fs::write(home.join("Projects/b/new"), "new").unwrap();
+        assert_eq!(repositories(&home)[2].changes, Some(1));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn git_counts_paths_once_and_uses_the_current_upstream() {
+        let data = b"# branch.head topic\0# branch.upstream team/release\0# branch.ab +12 -3\0\
+                     1 MM N... 100644 100644 100644 a b tracked\0\
+                     2 R. N... 100644 100644 100644 a b R100 new\0? old\0\
+                     u UU N... 100644 100644 100644 100644 a b c conflict\0\
+                     ? folder/new\nfile\xff\0! ignored\0";
+        assert_eq!(
+            parse_git(data),
+            (
+                4,
+                Tracking::Tracked {
+                    ahead: 12,
+                    behind: 3
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn git_distinguishes_unset_upstream_from_missing_counts() {
+        assert_eq!(parse_git(b"# branch.head main\0"), (0, Tracking::Unset));
+        assert_eq!(
+            parse_git(b"# branch.upstream team/gone\0? new\0"),
+            (1, Tracking::Unknown)
+        );
+        assert_eq!(
+            parse_git(b"# branch.upstream team/main\0# branch.ab +0 -0\0"),
+            (
+                0,
+                Tracking::Tracked {
+                    ahead: 0,
+                    behind: 0
+                }
+            )
+        );
+    }
 
     #[test]
     fn sort_by_recency_before_converting_each_age_once() {

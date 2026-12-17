@@ -20,7 +20,7 @@ pub(crate) use preview::TextLayout;
 
 // Keep the end of a path and the extension of a long filename visible. These
 // abbreviations are only for display. Actions always use the original path.
-fn fit_item(label: &str, width: f32, fs: f32) -> String {
+pub(super) fn fit_item(label: &str, width: f32, fs: f32) -> String {
     if label.contains('/') {
         let reversed: String = label.chars().rev().collect();
         return fit_label(&reversed, width, fs).chars().rev().collect();
@@ -552,19 +552,14 @@ fn footer(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, lang: U
         0.,
         0.,
     );
-    let actions = [
-        (CopyPath, if copied { "check" } else { "copy" }),
-        (Terminal, "terminal"),
-        (Attach, "paperclip"),
-        (Rename, "pencil"),
-        (Trash, "trash"),
-    ];
-    let count = match f.page.location {
-        Location::Local(_) => 5,
-        Location::Objects(_) => 3,
-        Location::Spaces => 0,
+    // Reserve the same slots even when the current row cannot be attached.
+    let icons = match f.page.location {
+        Location::Local(_) => 4.,
+        Location::Objects(_) => 2.,
+        Location::Spaces => 0.,
     };
-    let open_w = (w - h * count as f32 - m.gap).clamp(3.6 * m.label, 6. * m.label);
+    let ideal_attach = if icons > 0. { 7.4 * m.caption } else { 0. };
+    let open_w = (w - m.gap - icons * h - ideal_attach).clamp(3.6 * m.label, 6. * m.label);
     if f.allowed(Open) {
         button(
             frame,
@@ -575,18 +570,39 @@ fn footer(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, lang: U
             true,
         );
     }
-    if count == 0 {
+    if icons == 0. {
         return;
     }
-    let slot = ((w - open_w - m.gap) / count as f32).min(3.6 * m.label);
+    let available = w - open_w - m.gap;
+    let attach_w = ideal_attach.min(available - icons * 24. * ctx.s);
+    let slot = ((available - attach_w) / icons).min(3.6 * m.label);
     let start = x + open_w + m.gap;
-    for (i, &(act, glyph)) in actions.iter().take(count).enumerate() {
-        let left = if act == Trash {
-            x + w - slot
-        } else {
-            start + i as f32 * slot
-        };
-        icon(frame, f, m, [left, y, slot, h], act, glyph);
+    let copy = if copied { "check" } else { "copy" };
+    icon(frame, f, m, [start, y, slot, h], CopyPath, copy);
+    icon(frame, f, m, [start + slot, y, slot, h], Terminal, "terminal");
+    let left = start + 2. * slot;
+    let fs = m.label.min(attach_w / 6.3);
+    if f.allowed(Attach) {
+        button(frame, [left, y, attach_w, h], Attach.label(lang), fs, Attach, false);
+    } else {
+        let [r, g, b, _] = th.text_secondary.as_rgba();
+        frame.texts.push(TextItem {
+            spans: vec![],
+            text: Attach.label(lang).into(),
+            left,
+            top: y + (h - fs * 1.25) * 0.5,
+            width: attach_w,
+            height: (fs * 1.35).min(h),
+            font_size: fs,
+            color: Color::rgba(r, g, b, 85),
+            bold: false,
+            align: TextAlign::Center,
+            clip_y: None,
+        });
+    }
+    if f.page.local() {
+        icon(frame, f, m, [left + attach_w, y, slot, h], Rename, "pencil");
+        icon(frame, f, m, [x + w - slot, y, slot, h], Trash, "trash");
     }
 }
 

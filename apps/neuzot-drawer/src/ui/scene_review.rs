@@ -151,6 +151,42 @@ fn drawer_scene_review() {
 }
 
 #[test]
+fn shell_copy_targets_fit_the_narrow_ai_header() {
+    use crate::config::UiLanguage;
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Ai;
+    d.drawer.sidebar_open = false;
+    d.drawer.width = 320;
+    d.drawer.height = 800;
+    d.ai.messages.push(crate::services::ai_backend::ChatMessage {
+        model: None,
+        is_user: false,
+        content: "```bash\npwd\n```".into(),
+    });
+    for lang in [UiLanguage::Ko, UiLanguage::En] {
+        d.theme.ui_config.language = lang;
+        for (pad, label) in [
+            (14., lang.pick("복사 → 터미널", "Copy → Terminal")),
+            (48., lang.pick("복사→터미널", "Copy→Term")),
+        ] {
+            d.theme.ui_config.inner_pad = pad;
+            d.theme.ui_config.output_padding = pad;
+            for scale in [1, 2] {
+                d.drawer.scale = scale;
+                let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                let hit = |action| scene.hitboxes.iter().find(|h| h.action == action).unwrap();
+                let copy = hit(ClickAction::CopyCodeBlock(0, 0));
+                let jump = hit(ClickAction::CopyToTerminal(0, 0));
+                assert!(jump.x >= 0. && jump.x + jump.w < copy.x && copy.x + copy.w <= 320.);
+                assert_eq!(jump.y, copy.y);
+                assert!(scene.texts.iter().any(|t| t.text == label));
+                assert!(scene.texts.iter().any(|t| t.text == "pwd"));
+            }
+        }
+    }
+}
+
+#[test]
 fn ai_send_anchor_survives_first_message_and_attachment() {
     let mut d = test_domain();
     d.drawer.active_tab = TabId::Ai;
@@ -174,6 +210,7 @@ fn ai_send_anchor_survives_first_message_and_attachment() {
         });
     assert_eq!(anchor(&mut d), before);
     d.ai.push_attachment(crate::state::ai_state::AiAttachment {
+        kind: crate::state::ai_state::AttachmentKind::FullText,
         label: "note.txt".into(),
         content: "hi".into(),
     });
@@ -307,6 +344,62 @@ fn model_button_fits_label_without_shifting_selectors() {
     assert!(short.2 < long.2);
     assert!((short.0 - long.0).abs() < 0.01);
     assert_eq!((short.1, short.3), (long.1, long.3));
+}
+
+#[test]
+fn activity_footer_targets_pages_and_accessible_rows() {
+    use crate::config::UiLanguage;
+    use crate::services::agent_metrics::activity::sample_feed;
+    use crate::state::control_state::DashboardPage;
+    use crate::ui::ClickAction::{ActivityTask, DashboardOffset, OpenActivity, OpenDashboard};
+    use neuzot_ui::accessibility::{Frame, Rect};
+    for lang in [UiLanguage::Ko, UiLanguage::En] {
+        for width in [360, 440, 600, 1400] {
+            for scale in [1, 2] {
+                let mut d = test_domain();
+                d.drawer.drawer_focused = true;
+                d.drawer.active_tab = TabId::Ai;
+                d.drawer.drawer_width = width;
+                d.drawer.sidebar_open = true;
+                d.drawer.height = 800;
+                d.drawer.scale = scale;
+                d.theme.ui_config.language = lang;
+                d.control.status.activity = vec![("Codex", 0)];
+                for compact in [true, false] {
+                    d.drawer.compact = compact;
+                    d.drawer.width = d.drawer.dock_width();
+                    let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                    let hit = |a| scene.hitboxes.iter().find(|h| h.action == a)
+                        .unwrap_or_else(|| panic!("{a:?} at {width}, {scale}, {compact}"));
+                    let recent = hit(OpenActivity);
+                    let stats = hit(OpenDashboard);
+                    assert!(recent.h >= 23.99 && stats.h >= 23.99);
+                    assert!(recent.x + recent.w <= stats.x + 0.01 || recent.y + recent.h <= stats.y + 0.01);
+                    let mut frame = Frame::window("footer", Rect::ZERO);
+                    crate::accessibility::build(&d, &scene, &mut frame);
+                    let button = frame.node(frame.id("OpenActivity").unwrap());
+                    assert_eq!(button.label(), Some(lang.pick("최근 에이전트 활동 열기", "Open recent agent activity")));
+                }
+                d.ai.dashboard_return = Some((TabId::Ai, false, true));
+                d.control.dashboard_page = DashboardPage::Activity;
+                d.control.activity.feed = Some(sample_feed(1..=60));
+                let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                assert!(d.active_input().is_none());
+                let rows = scene.hitboxes.iter().filter(|h| matches!(h.action, ActivityTask(_))).count();
+                assert!(rows > 1 && scene.hitboxes.iter().any(|h| h.action == DashboardOffset(rows)));
+                let mut frame = Frame::window("activity", Rect::ZERO);
+                crate::accessibility::build(&d, &scene, &mut frame);
+                let task = frame.node(frame.id("ActivityTask(1)").unwrap());
+                assert!(task.label().unwrap().contains("작업 1"));
+                d.control.activity.detail = d.control.activity.find(1).cloned();
+                let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                assert!(scene.texts.iter().any(|t| t.text.contains("1,234,567")));
+                assert!(scene.texts.iter().any(|t| t.text == lang.pick("요청", "Request")));
+                assert!(scene.hitboxes.iter().any(|h| matches!(h.action, DashboardOffset(_))));
+                assert!(!scene.hitboxes.iter().any(|h| matches!(h.action, ActivityTask(_))));
+            }
+        }
+    }
 }
 
 #[test]
@@ -700,6 +793,39 @@ fn header_icons_stay_centered_in_their_click_targets_during_hover() {
             }
         }
     }
+}
+
+#[test]
+fn minimap_uses_the_window_icon_without_choosing_between_duplicate_launchers() {
+    use crate::apps::AppEntry;
+    use crate::mango_ipc::OpenWindow;
+    use crate::state::apps_state::window_app;
+    use neuzot_ui::glass::IconSource;
+
+    let mut d = test_domain();
+    d.drawer.sidebar_open = true;
+    let id = "org.example.Editor";
+    d.mango.windows = vec![OpenWindow {
+        id: 7, workspace: 1, app_id: id.into(), ..Default::default()
+    }];
+    d.apps.cached_icon_theme = d.theme.theme.icon_theme.clone();
+    d.apps.icon_path_cache.insert(id.into(), Some("window.png".into()));
+    for name in ["native", "flatpak"] {
+        d.apps.all_apps.push(AppEntry {
+            id: name.into(),
+            startup_wm_class: id.into(),
+            icon: name.into(),
+            ..Default::default()
+        });
+        d.apps.icon_path_cache.insert(name.into(), Some(format!("{name}.png").into()));
+    }
+
+    assert!(window_app(&d.apps.all_apps, id).is_none());
+    let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+    assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::MapFocus(7)));
+    assert!(scene.icons.iter().any(|i| matches!(&i.source,
+        IconSource::File(path) if path.ends_with("window.png")
+    )));
 }
 
 #[test]
@@ -1206,6 +1332,28 @@ fn file_controls_fit_both_languages_and_keep_their_accessible_names() {
                     };
                     for action in wanted {
                         assert!(hits.iter().any(|h| h.action == ClickAction::Files(*action)), "{action:?}");
+                    }
+                    if edit.is_none() {
+                        let mut right = 0.;
+                        for action in [
+                            Action::Open, Action::CopyPath, Action::Terminal,
+                            Action::Attach, Action::Rename, Action::Trash,
+                        ] {
+                            let hit = hits.iter().find(|h| h.action == ClickAction::Files(action)).unwrap();
+                            assert!(hit.x + 0.01 >= right && hit.w >= 23.99 && hit.h >= 24., "{hit:?}");
+                            right = hit.x + hit.w;
+                            if matches!(action, Action::Open | Action::Attach) {
+                                let s = scale as f32;
+                                assert!(scene.texts.iter().any(|t| t.text == action.label(lang)
+                                    && t.font_size >= 11. * s
+                                    && (t.left - hit.x * s).abs() < 0.01
+                                    && (t.width - hit.w * s).abs() < 0.01));
+                            }
+                        }
+                        let key = format!("files.{}.{}.Attach", d.files.serial, d.files.input_epoch);
+                        let attach = frame.node(frame.id(&key).unwrap());
+                        assert_eq!(attach.label(), Some(Action::Attach.label(lang)));
+                        assert_eq!(attach.keyboard_shortcut(), Some("Ctrl+Shift+A"));
                     }
                     for (i, hit) in hits.iter().enumerate() {
                         assert!(hit.w > 0. && hit.h > 0. && hit.x >= d.drawer.sidebar_width() as f32

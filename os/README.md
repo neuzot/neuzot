@@ -59,3 +59,59 @@ Each job starts in the current directory with the caller's PATH and no terminal 
 # 4. Boot Neuzot 0S in QEMU/KVM (SSH forwarded on 127.0.0.1:2222)
 ./os/scripts/run-vm.sh
 ```
+
+## Offline release qualification (separate from local QEMU)
+
+The Quickstart above is a development VM flow. Its disk builder hardcodes
+`os/config.toml`, which is a QEMU fixture containing a test password, and
+may pull or run privileged tools. Do not use that blueprint for a public
+image. The following Python 3.11+ preflight is separate: it never invokes
+the disk builder, changes a system, fetches an image, or produces a release.
+
+Prepare an explicit production blueprint with **no** `customizations.user`
+`password` field (keep installation authentication in the approved production
+installer policy). Export the exact build source to an ordinary archive from a
+clean checkout. For an uncommitted candidate use an explicitly curated,
+disposable source snapshot containing the intended changes; do not archive an
+active home directory, Git metadata, build cache, or local credentials.
+The source revision is the full Git commit anchoring the snapshot; the archive's
+SHA-256 identifies the exact bytes, including candidate changes if present.
+
+Use a separate evidence JSON with these fields (schematic placeholders, not
+passing values):
+
+```json
+{
+  "source_revision": "<full Git revision>",
+  "source_snapshot_sha256": "<source archive SHA-256>",
+  "blueprint_sha256": "<production blueprint SHA-256>",
+  "base_ref": "<registry/base@sha256:digest>",
+  "builder_ref": "<registry/image-builder@sha256:digest>",
+  "image_ref": "<registry/neuzot@sha256:digest>",
+  "osbuild_manifest_sha256": "<generated manifest SHA-256>",
+  "disk_sha256": "<generated disk SHA-256>"
+}
+```
+
+Use the base, builder, and candidate image digests that the approved builder
+actually consumed. Record digests from its outputs, not from mutable tags.
+The last two fields are only required when using the `artifacts` phase.
+
+```bash
+python3 os/scripts/release-preflight.py inputs \
+  --blueprint production.toml --source-snapshot candidate.tar --provenance release.json
+
+# After separate approved disk conversion:
+python3 os/scripts/release-preflight.py artifacts \
+  --blueprint production.toml --source-snapshot candidate.tar --provenance release.json \
+  --osbuild-manifest manifest-qcow2.json --disk disk.qcow2
+
+python3 os/scripts/test-release-preflight.py
+```
+
+The artifact phase requires the candidate digest in the OSBuild manifest's
+container-source map and compares the actual manifest and disk hashes. The
+preflight verifies local consistency, not the truth of recorded provenance
+or the absence of credentials elsewhere. Signing and signature verification,
+real installation, boot, and an A → B → A trial on the same disposable disk
+with Store reference and original-file hash checks are independent gates.

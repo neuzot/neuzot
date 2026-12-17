@@ -21,6 +21,7 @@ pub(crate) fn page_title(page: Page, lang: UiLanguage) -> &'static str {
     match page {
         Page::Overview => lang.pick("개요", "Overview"),
         Page::Status => lang.pick("Git 및 한도", "Git & limits"),
+        Page::Activity => lang.pick("최근 활동", "Recent activity"),
         Page::Chart(m) => title(m, lang),
     }
 }
@@ -174,6 +175,9 @@ pub(super) fn detail_rows(
 
 pub(crate) fn accessible(control: &ControlState, lang: UiLanguage) -> Vec<Row> {
     let page = control.dashboard_page;
+    if page == Page::Activity {
+        return activity::accessible(control, lang);
+    }
     if page == Page::Status {
         return rows(&control.status, lang);
     }

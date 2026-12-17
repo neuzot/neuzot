@@ -1,9 +1,44 @@
-#!/bin/sh
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
-# Different worktrees may use different lab code. Do not replace a running
-# checkout's executable between sandbox stages when Cargo shares its target.
 checkout=$(printf '%s' "$(pwd -P)" | sha256sum | cut -c1-12)
+# Older launchers do not hold leases. Never prune their directories.
+cache="$HOME/.cache/neuzot-test/managed-v1"
+current="$cache/$checkout"
+mkdir -p "$current"
+[[ ! -L "$cache" && ! -L "$current" ]]
+# Keep the directory inode stable. Shared leases allow status during a run,
+# and cover Cargo building the runner before the Rust lab takes its own lock.
+exec 9<"$current"
+flock -s 9
+touch "$current"
+
+# Keep at most two other idle checkouts within 12 GiB of du accounting.
+# Active checkouts are exempt. Recheck the budget on the next invocation.
+remaining=$((12 * 1024 * 1024))
+slots=2
+while read -r _ key; do
+    [[ $key =~ ^[0-9a-f]{12}$ && $key != "$checkout" ]] || continue
+    dir="$cache/$key"
+    [[ -d $dir && ! -L $dir ]] || continue
+    {
+        flock -xn 8 || continue
+        [[ -d $dir/runner || -d $dir/target ]] || continue
+        if (( slots > 0 )); then
+            usage=$(du -skx -- "$dir") || continue
+            size=${usage%%[[:space:]]*}
+            if (( size <= remaining )); then
+                remaining=$((remaining - size))
+                slots=$((slots - 1))
+                continue
+            fi
+        fi
+        rm -rf --one-file-system -- "$dir/runner" "$dir/target" ||
+            echo "Could not prune lab cache for $key" >&2
+    } 8<"$dir"
+done < <(find "$cache" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn)
+
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only
 exec cargo run --quiet --locked --offline --manifest-path tools/neuzot-lab/Cargo.toml \
-    --target-dir "$HOME/.cache/neuzot-test/$checkout/runner" -- "$@"
+    --target-dir "$current/runner" -- "$@"

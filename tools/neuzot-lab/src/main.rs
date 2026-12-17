@@ -472,7 +472,7 @@ fn main() -> Result<ExitCode> {
     let home = PathBuf::from(env::var_os("HOME").context("HOME is missing")?);
     let runs = home.join(".local/state/neuzot-lab").join(&hash[..12]);
     let target = home
-        .join(".cache/neuzot-test")
+        .join(".cache/neuzot-test/managed-v1")
         .join(&hash[..12])
         .join("target");
     fs::create_dir_all(&runs)?;

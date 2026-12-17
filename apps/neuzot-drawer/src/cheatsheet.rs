@@ -74,6 +74,8 @@ pub(crate) fn drawer_shortcuts(lang: crate::config::UiLanguage) -> KeybindSectio
     KeybindSection {
         title: lang.pick("드로어 기본 단축키", "Drawer shortcuts").to_string(),
         items: vec![
+            shortcut("Alt", "가리킨 요소 이름 보기", "Show the name under the pointer"),
+            shortcut("Alt + Click", "요소 이름 복사", "Copy element name"),
             shortcut("Ctrl + Tab", "다음 탭", "Next tab"),
             shortcut("Ctrl + Shift + Tab", "이전 탭", "Previous tab"),
             shortcut("Ctrl + F", "시스템에서 단축키 검색", "Find shortcuts in System"),

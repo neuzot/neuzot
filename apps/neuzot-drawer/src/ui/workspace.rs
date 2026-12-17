@@ -1,7 +1,8 @@
 use super::{ButtonFlags, ButtonStyle, ClickAction, TextAlign, TextItem, UiFrame};
+use super::layout::{Area, Areas};
 use crate::mango_ipc::MangoState;
 use crate::renderer::IconItem;
-use crate::state::apps_state::{AppsState, cached_icon, window_app};
+use crate::state::apps_state::{AppsState, window_app, window_icon};
 use crate::state::control_state::ControlState;
 use crate::state::drawer::DrawerWindowState;
 use ClickAction::*;
@@ -226,6 +227,7 @@ fn marker(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     f: &mut UiFrame<'_>,
+    areas_px: &mut Areas,
     state: &MangoState,
     control: &ControlState,
     apps: &mut AppsState,
@@ -249,6 +251,7 @@ pub(super) fn draw(
     let button_w = 28. * s;
     let open_w = if drawer.compact { (w - button_w).min(56. * s) } else { 0. };
     let space = if stacked { w } else { w - open_w - button_w };
+    areas_px.push((Area::Clock, [x, y, space, row]));
     let clock = &control.sidebar_time;
     let date = &control.sidebar_date;
     let (time_w, text_unit) = if space >= 99. * s && !date.is_empty() {
@@ -327,6 +330,7 @@ pub(super) fn draw(
         groups = bands(&slots, state.active_tag, false);
         grid = grid_for(&groups);
     }
+    areas_px.push((Area::WorkspaceMinimap, grid.bounds()));
     let [gx, gy, gw, gh] = grid.bounds();
     let mut outline = th.hairline_border;
     outline[3] *= 0.5;
@@ -395,9 +399,11 @@ pub(super) fn draw(
             };
             let d = pitch * 0.81;
             let app = window_app(&apps.all_apps, &win.app_id);
-            let icon = app
-                .filter(|_| d >= 12. * f.scale)
-                .and_then(|app| cached_icon(&mut apps.icon_path_cache, &app.icon, &th.icon_theme));
+            let icon = if d >= 12. * f.scale {
+                window_icon(&mut apps.icon_path_cache, app, &win.app_id, &th.icon_theme)
+            } else {
+                None
+            };
             let alert = control
                 .snapshot
                 .notifications
@@ -469,6 +475,7 @@ pub(super) fn draw(
         } else {
             0.
         };
+        areas_px.push((Area::WindowDetail, [x, at, w - end, line]));
         label(f, [x, at, w - end, line], detail, small, false);
         if let Some(win) = movable {
             let action = BeginMove(win.id);
@@ -485,7 +492,7 @@ pub(super) fn draw(
     // Reserve one compact line next to occupied workspaces so playback controls
     // never slide out from under the pointer when the minimap loses hover.
     let next = at + detail_h + 2. * gap;
-    sidebar_context::draw(f, control, [x, next, w, y + h - next], s, lang);
+    sidebar_context::draw(f, areas_px, control, [x, next, w, y + h - next], s, lang);
 }
 
 #[cfg(test)]

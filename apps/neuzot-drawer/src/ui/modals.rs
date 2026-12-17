@@ -5,6 +5,10 @@ use crate::ui::popover::{
 };
 use crate::ui::{ClickAction, HitBox, UiFrame};
 
+pub(crate) fn inspect_label(lang: crate::config::UiLanguage) -> &'static str {
+    lang.pick("요소 이름 복사", "Copy element name")
+}
+
 struct DrawerMenuPopover {
     lang: crate::config::UiLanguage,
     anchor: PopoverAnchor,
@@ -22,6 +26,7 @@ impl PopoverList for DrawerMenuPopover {
             PopoverItem::new(self.lang.pick("Omni-Locus 열기", "Open Omni-Locus"), ClickAction::MenuLocus),
             PopoverItem::new(self.lang.pick("창 전체 보기", "All windows"), ClickAction::OpenWindows),
             PopoverItem::new(self.lang.pick("사이드바 접기", "Hide sidebar"), ClickAction::ToggleSidebar),
+            PopoverItem::new(inspect_label(self.lang), ClickAction::MenuInspect),
             PopoverItem::new(self.lang.pick("정보", "Info"), ClickAction::MenuInfo),
             PopoverItem::new(self.lang.pick("종료", "Quit"), ClickAction::MenuQuit).danger(true),
         ]

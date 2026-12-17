@@ -5,7 +5,7 @@ use crate::app::AppCommand;
 use crate::services::ai_backend::{AiEffort, CodexSandbox, backend_display_name};
 use crate::state::{
     DomainState, TabId,
-    ai_state::{AI_SLASH_COMMANDS, AiSelector},
+    ai_state::{AI_SLASH_COMMANDS, AiSelector, AttachmentKind},
     drawer::SurfaceMode,
     files::Action as FileAction,
     memo::MemoView,
@@ -93,6 +93,11 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             BeginMove(_) if d.mango.moving.is_some() => lang.pick("창 이동 취소", "Cancel window move"),
             BeginMove(_) => lang.pick("창 이동", "Move window"),
             OpenDashboard => lang.pick("에이전트 대시보드 열기", "Open agent dashboard"),
+            OpenActivity => lang.pick("최근 에이전트 활동 열기", "Open recent agent activity"),
+            ActivityTask(id) => return Some(crate::ui::dashboard::task_label(d.control.activity.find(id)?, d.control.activity.feed.as_ref()?.now, lang)),
+            CloseDashboard if d.control.activity.detail.is_some() => lang.pick("활동 목록으로 돌아가기", "Back to activity"),
+            CloseDashboard if d.control.dashboard_page == crate::state::control_state::DashboardPage::Activity =>
+                lang.pick("최근 활동 닫기", "Close recent activity"),
             DashboardPage(page) => crate::ui::dashboard::page_title(page, lang),
             DashboardPeriod(week) => crate::ui::dashboard::period(week, lang),
             DashboardOffset(n) if n > d.control.dashboard_offset => lang.pick("다음 기록", "Next records"),
@@ -158,6 +163,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             MenuLocus => lang.pick("Omni-Locus 열기", "Open Omni-Locus"),
             OpenWindows => lang.pick("창 전체 보기", "Show all windows"),
             OpenSidebarMenu => return None,
+            MenuInspect => crate::ui::modals::inspect_label(lang),
             MenuInfo => lang.pick("정보", "About"),
             MenuQuit => lang.pick("종료", "Quit"),
             CloseInfoModal => lang.pick("정보 닫기", "Close About"),
@@ -185,7 +191,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             SettingsCompCycleDecoration => lang.pick("창 장식 변경", "Change window decorations"),
             SettingsCompCycleLayout => lang.pick("기본 창 배치 변경", "Change default window layout"),
             SettingsCompGapStep(n) => return Some(format!("{} {n:+}", lang.pick("창 간격", "Window gaps"))),
-            SettingsToggleSection(n) => return Some(format!("{} {}", lang.pick("설정 섹션", "Settings section"), n + 1)),
+            SettingsToggleSection(n) => crate::ui::system_tab::settings_section(lang, n),
             SettingsUiNumStep(field, step) => return Some(format!("{} {step:+}", field.localized_label(lang))),
             SettingsToggleCustomColors => lang.pick("사용자 지정 색상", "Custom colors"),
             SettingsUiColorFocus(field) => field.localized_label(lang),
@@ -232,7 +238,20 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             AiToggleCmdPalette => lang.pick("명령 팔레트", "Command palette"),
             AiAttachFile => lang.pick("파일 첨부", "Attach file"),
             AiRemoveAttachment(i) => {
-                return Some(format!("{} · {}", lang.pick("첨부 제거", "Remove attachment"), ai.attachments.get(i)?.label));
+                let attachment = ai.attachments.get(i)?;
+                let scope = match attachment.kind {
+                    AttachmentKind::FullText => lang.pick("파일 전문", "Full file text"),
+                    AttachmentKind::Excerpt => lang.pick(
+                        "파일 앞부분 최대 64 KiB와 전체 경로",
+                        "Up to the first 64 KiB of text and the full file path",
+                    ),
+                    AttachmentKind::PathOnly => lang.pick(
+                        "파일 내용 없이 전체 경로만",
+                        "Full file path only, no file contents",
+                    ),
+                };
+                let remove = lang.pick("보내지 않은 첨부 제거", "Remove unsent attachment");
+                return Some(format!("{remove} · {} · {scope}", attachment.label));
             }
             AiClear => lang.pick("새 대화", "New chat"),
             AiToggleHistory => lang.pick("대화 기록", "Chat history"),
@@ -255,6 +274,10 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             CopyCodeBlock(_, i) => return Some(match lang {
                 Ko => format!("코드 블록 {} 복사", i + 1),
                 En => format!("Copy code block {}", i + 1),
+            }),
+            CopyToTerminal(_, i) => return Some(match lang {
+                Ko => format!("코드 블록 {} 명령 복사 후 터미널로 이동", i + 1),
+                En => format!("Copy command from code block {} and switch to Terminal", i + 1),
             }),
             TranslateToggleMode => {
                 return Some(format!("{} · {}", lang.pick("번역 모드", "Translation mode"), lang.pick(t.force_mode.drawer_label(), t.force_mode.short_label())));
@@ -739,6 +762,7 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
                     | ToggleSidebar
                     | OpenWindows
                     | MenuLocus
+                    | MenuInspect
                     | MenuInfo
                     | MenuQuit
                     | ToggleTheme
@@ -763,6 +787,12 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
             continue;
         }
         let id = f.add(parent, &key, node, Some(Target::Control(a)));
+        if let ActivityTask(task) = a
+            && drawer.drawer_focused && !drawer.menu_open
+            && d.control.activity.tasks().get(d.control.dashboard_offset).is_some_and(|t| t.id == task)
+        {
+            f.focus(id);
+        }
         if menu == Some(parent) {
             if (drawer.menu_open && drawer.hovered_action == Some(a))
                 || (d.ai.selector_row == Some(menu_index) && d.ai.selector.is_some())

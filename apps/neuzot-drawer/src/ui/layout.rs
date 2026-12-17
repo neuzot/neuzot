@@ -4,6 +4,19 @@ use crate::theme;
 use crate::ui::tabs::{TabDrawCtx, draw_tab_body};
 use crate::ui::{ButtonStyle, ClickAction, HitBox, TextMeasurer, UiFrame, modals};
 
+pub(crate) enum Area {
+    Clock,
+    WorkspaceMinimap,
+    WindowDetail,
+    GitSummary,
+    GitStatusRow,
+    Terminal,
+    TerminalSearch,
+    TranslationResult,
+}
+
+pub(crate) type Areas = Vec<(Area, [f32; 4])>;
+
 pub(crate) struct DrawerScene {
     pub capsules: Vec<CapsuleInstance>,
     pub icons: Vec<IconItem>,
@@ -12,6 +25,7 @@ pub(crate) struct DrawerScene {
     pub overlay_icons: Vec<IconItem>,
     pub overlay_texts: Vec<TextItem>,
     pub hitboxes: Vec<HitBox>,
+    pub areas_px: Areas,
     pub desired_ime_rect: Option<[f32; 4]>,
 }
 
@@ -51,6 +65,7 @@ pub(crate) fn build_drawer_scene(
     let mut overlay_icons: Vec<IconItem> = Vec::new();
     let mut overlay_texts = Vec::new();
     let mut hitboxes = Vec::new();
+    let mut areas_px = Areas::new();
 
     // One glass surface shares the theme and focus animation across both columns.
     let base_bg = shell.background(
@@ -89,24 +104,21 @@ pub(crate) fn build_drawer_scene(
 
     let mut desired_ime_rect: Option<[f32; 4]> = None;
     domain.drawer.output_text_boxes.clear();
-    if matches!(domain.drawer.active_tab, TabId::Term | TabId::System) {
-        domain.drawer.active_input_box = None;
-    }
+    domain.drawer.active_input_box = None;
 
     let mut ui_frame = UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action)
         .with_hover_t(domain.drawer.anim_hover_t);
 
     if domain.drawer.compact {
-        domain.drawer.active_input_box = None;
         let unit = super::workspace::unit(sidebar_w, s);
         let pad = (8. * unit).min(sidebar_w * 0.05);
-        super::workspace::draw(&mut ui_frame, &domain.mango, &domain.control, &mut domain.apps,
+        super::workspace::draw(&mut ui_frame, &mut areas_px, &domain.mango, &domain.control, &mut domain.apps,
             &domain.drawer, metrics, lang,
             [pad, header_y, sidebar_w - 2.0 * pad, panel_h - header_y - pad]);
         capsules.append(&mut ui_frame.capsules);
         return DrawerScene {
             capsules, icons: ui_frame.icons, texts: ui_frame.texts, overlay_capsules,
-            overlay_icons, overlay_texts, hitboxes: ui_frame.hitboxes, desired_ime_rect: None,
+            overlay_icons, overlay_texts, hitboxes: ui_frame.hitboxes, areas_px, desired_ime_rect: None,
         };
     }
 
@@ -377,6 +389,7 @@ pub(crate) fn build_drawer_scene(
             overlay_icons: &mut overlay_icons,
             overlay_texts: &mut overlay_texts,
             hitboxes: &mut hitboxes,
+            areas_px: &mut areas_px,
             measurer,
             desired_ime_rect: &mut desired_ime_rect,
         },
@@ -394,7 +407,7 @@ pub(crate) fn build_drawer_scene(
             sidebar_w - s, header_y, s, shell.content.height,
             0.0, 0.0, divider, [0.0; 4], 0.0, 0.0,
         );
-        super::workspace::draw(&mut ui_frame, &domain.mango, &domain.control, &mut domain.apps,
+        super::workspace::draw(&mut ui_frame, &mut areas_px, &domain.mango, &domain.control, &mut domain.apps,
             &domain.drawer, metrics, lang,
             [pad, header_y, sidebar_w - 2.0 * pad, panel_h - header_y - pad]);
         capsules.append(&mut ui_frame.capsules);
@@ -436,6 +449,7 @@ pub(crate) fn build_drawer_scene(
         overlay_icons,
         overlay_texts,
         hitboxes,
+        areas_px,
         desired_ime_rect,
     }
 }
@@ -456,6 +470,7 @@ mod tests {
 
     struct StubTextMeasurer;
     include!("scene_review.rs");
+    include!("inspector_tests.rs");
 
     impl TextMeasurer for StubTextMeasurer {
         fn measure_cursor_offset(
@@ -561,16 +576,77 @@ mod tests {
         inspector.draw(&mut scene, &domain, false, &mut measure);
         assert_eq!(scene.overlay_texts.len(), before);
         inspector.draw(&mut scene, &domain, true, &mut measure);
-        assert_eq!(scene.overlay_texts.last().unwrap().text, "SelectTab");
+        assert!(scene.overlay_texts[before].text.contains(TabId::Files.label(domain.theme.ui_config.language)));
+        assert!(scene.overlay_texts[before + 1].text.contains("SelectTab"));
         assert_eq!(scene.hitboxes.len(), count);
         domain.drawer.drawer_focused = false;
         inspector.draw(&mut scene, &domain, true, &mut measure);
         domain.drawer.drawer_focused = true;
         inspector.set_pointer(None);
         inspector.draw(&mut scene, &domain, true, &mut measure);
-        assert_eq!(scene.overlay_texts.len(), before + 1);
+        assert_eq!(scene.overlay_texts.len(), before + 2);
         let [x, y, w, h] = scene.overlay_capsules.last().unwrap().rect;
         assert!(x >= 0.0 && x + w <= right * 2.0 && y >= 0.0 && y + h <= 1200.0);
+    }
+
+    #[test]
+    fn git_inspection_hides_repository_names_and_preserves_dashboard_clicks() {
+        use crate::config::UiLanguage::{En, Ko};
+        use crate::services::component_inspector::{ComponentInspector, Press};
+        use crate::services::sidebar_status::{Repository, Tracking};
+        use crate::state::control_state::DashboardPage;
+        let mut d = test_domain();
+        d.drawer.active_tab = TabId::Ai;
+        d.drawer.drawer_focused = true;
+        d.drawer.sidebar_open = true;
+        d.drawer.height = 980;
+        d.ai.dashboard_return = Some((TabId::Ai, true, false));
+        d.control.dashboard_page = DashboardPage::Status;
+        d.control.status.git.push(Repository {
+            name: Some("private".into()),
+            changes: Some(2),
+            tracking: Tracking::Tracked { ahead: 1, behind: 0 },
+        });
+        let mut inspector = ComponentInspector::default();
+        for lang in [Ko, En] {
+            d.theme.ui_config.language = lang;
+            for (width, scale) in [(320, 1), (900, 2)] {
+                d.drawer.width = width;
+                d.drawer.scale = scale;
+                let mut scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                let frame = inspector.draw(&mut scene, &d, false, &mut StubTextMeasurer);
+                inspector.present(frame);
+                d.drawer.hitboxes = scene.hitboxes;
+                let button = d.drawer.hitboxes.iter()
+                    .find(|hit| hit.action == ClickAction::OpenDashboard).unwrap();
+                let detail = [button.x + button.w * 0.5, button.y + button.h * 0.85];
+                let Press::Copy(label) = inspector.press(&mut d, true, detail) else {
+                    panic!("missing dashboard action");
+                };
+                assert!(label.ends_with("[OpenDashboard]"));
+                assert!(inspector.release());
+                let rail = d.drawer.sidebar_width() as f32 * scale as f32;
+                for (needle, sidebar, label) in [
+                    ("Δ2", true, lang.pick(
+                        "Neuzot Drawer › 사이드바 › Git 요약 [GitSummary]",
+                        "Neuzot Drawer › Sidebar › Git summary [GitSummary]",
+                    )),
+                    ("private", false, lang.pick(
+                        "Neuzot Drawer › 에이전트 대시보드 › Git 저장소 상태 [GitStatusRow]",
+                        "Neuzot Drawer › Agent dashboard › Git repository status [GitStatusRow]",
+                    )),
+                ] {
+                    let text = scene.texts.iter()
+                        .find(|t| (t.left < rail) == sidebar && t.text.contains(needle))
+                        .unwrap();
+                    let point = [text.left + text.width * 0.5, text.top + text.height * 0.5]
+                        .map(|v| v / scale as f32);
+                    assert_eq!(inspector.press(&mut d, false, point), Press::Pass);
+                    assert_eq!(inspector.press(&mut d, true, point), Press::Copy(label.into()));
+                    assert!(inspector.release());
+                }
+            }
+        }
     }
 
     #[test]
@@ -623,17 +699,40 @@ mod tests {
 
     #[test]
     fn all_attachments_have_remove_buttons() {
+        use crate::config::UiLanguage::{En, Ko};
+        use crate::state::ai_state::{AiAttachment, AttachmentKind::*};
+        use neuzot_ui::accessibility::{Frame, Rect};
+
         let mut domain = test_domain();
         domain.drawer.active_tab = TabId::Ai;
-        for i in 0..4 {
-            domain.ai.push_attachment(crate::state::ai_state::AiAttachment {
-                label: format!("{i}-긴파일이름이들어있는문서.txt"),
-                content: String::new(),
+        domain.drawer.sidebar_open = false;
+        domain.drawer.width = 320;
+        domain.drawer.height = 560;
+        domain.theme.ui_config.inner_pad = 48.;
+        let kinds = [FullText, Excerpt, PathOnly, FullText];
+        for (i, kind) in kinds.into_iter().enumerate() {
+            domain.ai.push_attachment(AiAttachment {
+                kind,
+                label: format!("report-revision-{i:02}.txt"),
+                content: "synthetic text".into(),
             });
         }
-        let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
-        for i in 0..4 {
-            assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::AiRemoveAttachment(i)));
+        for lang in [Ko, En] {
+            domain.theme.ui_config.language = lang;
+            let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
+            let mut frame = Frame::window("AI", Rect::ZERO);
+            crate::accessibility::build(&domain, &scene, &mut frame);
+            for (i, kind) in kinds.into_iter().enumerate() {
+                let action = ClickAction::AiRemoveAttachment(i);
+                let hit = scene.hitboxes.iter().find(|h| h.action == action).unwrap();
+                assert!(hit.w >= 24. && hit.h >= 24.);
+                let suffix = format!("{i:02}.txt");
+                let name = scene.texts.iter().find(|t| t.text.ends_with(&suffix)).unwrap();
+                let scope = scene.texts.iter().find(|t| t.text == kind.label(lang) && t.top == name.top).unwrap();
+                assert!(name.left + name.width <= scope.left && scope.left + scope.width <= hit.x);
+                let node = frame.node(frame.id(&format!("{action:?}")).unwrap());
+                assert!(node.label().unwrap().contains(&domain.ai.attachments[i].label));
+            }
         }
     }
 
@@ -1041,7 +1140,7 @@ mod tests {
                 assert!(scene.overlay_texts.iter().any(|t| t.text == lang.pick("종료", "Quit")));
                 assert_eq!(
                     rows.iter().map(|h| h.action).collect::<Vec<_>>(),
-                    [ToggleTheme, MenuLocus, OpenWindows, ToggleSidebar, MenuInfo, MenuQuit]
+                    [ToggleTheme, MenuLocus, OpenWindows, ToggleSidebar, MenuInspect, MenuInfo, MenuQuit]
                 );
                 for pair in rows.windows(2) {
                     assert!((pair[0].y + pair[0].h - pair[1].y).abs() < 0.01);

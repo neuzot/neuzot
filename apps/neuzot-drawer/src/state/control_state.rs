@@ -2,7 +2,8 @@
 
 use std::time::{Duration, Instant};
 
-use crate::services::agent_metrics::{Metric, Report};
+use crate::services::agent_metrics::{Metric, Report, activity::{Feed, Task}};
+use std::sync::Arc;
 use crate::services::control_backend::{AudioNode, ControlSnapshot, NotificationItem};
 
 use super::{TabId, kbd_state::SystemSubTab};
@@ -76,6 +77,7 @@ pub enum DashboardPage {
     Overview,
     Chart(Metric),
     Status,
+    Activity,
 }
 
 impl DashboardPage {
@@ -100,6 +102,29 @@ pub struct NotificationKey {
     revision: u64,
 }
 
+#[derive(Default)]
+pub struct ActivityView {
+    pub epoch: u64,
+    pub feed: Option<Arc<Feed>>,
+    pub detail: Option<Arc<Task>>,
+}
+
+impl ActivityView {
+    pub fn clear(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.feed = None;
+        self.detail = None;
+    }
+
+    pub fn tasks(&self) -> &[Arc<Task>] {
+        self.feed.as_ref().map_or(&[], |feed| feed.tasks.as_slice())
+    }
+
+    pub fn find(&self, id: u64) -> Option<&Arc<Task>> {
+        self.tasks().iter().find(|task| task.id == id)
+    }
+}
+
 pub struct ControlState {
     notification_revision: u64,
     pub return_to: Option<ReturnTo>,
@@ -114,6 +139,7 @@ pub struct ControlState {
     pub dashboard_page: DashboardPage,
     pub dashboard_week: bool,
     pub dashboard_offset: usize,
+    pub activity: ActivityView,
     pub section: ControlSection,
     pub snapshot: ControlSnapshot,
     pub selected: usize,
@@ -143,12 +169,33 @@ impl ControlState {
             dashboard_page: DashboardPage::default(),
             dashboard_week: false,
             dashboard_offset: 0,
+            activity: ActivityView::default(),
             section: ControlSection::Audio,
             snapshot: ControlSnapshot::default(),
             selected: 0,
             loading: false,
             status_flash: None,
         }
+    }
+
+    pub fn update_activity(&mut self, epoch: u64, feed: Arc<Feed>) -> bool {
+        let view = &mut self.activity;
+        if self.dashboard_page != DashboardPage::Activity || view.epoch != epoch {
+            return false;
+        }
+        // A refresh may reorder the list. Keep reading the same task, including
+        // when the source rotates or temporarily fails during an active write.
+        if let Some(task) = &view.detail {
+            if let Some(updated) = feed.tasks.iter().find(|t| t.id == task.id) {
+                view.detail = Some(updated.clone());
+            }
+        } else if self.dashboard_offset > 0 {
+            let old = view.tasks().get(self.dashboard_offset);
+            self.dashboard_offset = old.and_then(|task| feed.tasks.iter().position(|t| t.id == task.id))
+                .unwrap_or_else(|| self.dashboard_offset.min(feed.tasks.len().saturating_sub(1)));
+        }
+        view.feed = Some(feed);
+        true
     }
 
     pub fn notification_key(&self, index: usize) -> NotificationKey {

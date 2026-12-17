@@ -310,13 +310,14 @@ impl Panel<'_> {
 
 pub(crate) fn draw(
     f: &mut UiFrame<'_>,
+    areas_px: &mut Areas,
     control: &ControlState,
     lang: UiLanguage,
     [x, y, w, h]: [f32; 4],
     ui: f32,
 ) {
     if control.dashboard_page == Page::Status {
-        draw_status(f, &control.status, lang, [x, y, w, h], ui);
+        draw_status(f, areas_px, &control.status, lang, [x, y, w, h], ui);
         return;
     }
     let u = (f.scale * ui)
@@ -377,7 +378,7 @@ pub(crate) fn draw(
     match control.dashboard_page {
         Page::Overview => view.overview(f, body),
         Page::Chart(m) => view.detail(f, m, body),
-        Page::Status => unreachable!(),
+        Page::Status | Page::Activity => unreachable!(),
     }
     if foot > 0. {
         view.footer(f, [x, top + height + gap + nav, w, foot]);

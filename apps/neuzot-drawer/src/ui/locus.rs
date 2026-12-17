@@ -2302,6 +2302,7 @@ pub(crate) fn build_locus_scene(
         overlay_icons,
         overlay_texts,
         hitboxes,
+        areas_px: Vec::new(),
         desired_ime_rect,
     }
 }

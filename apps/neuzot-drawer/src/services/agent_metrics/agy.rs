@@ -5,6 +5,8 @@ use prost::Message;
 use rusqlite::{Connection, OpenFlags, Result};
 use std::{collections::HashMap, path::Path, time::Duration};
 
+pub(super) mod turns;
+
 // Narrow projections of the protobuf records. Unknown fields (including the
 // prompt, response and tool output) are skipped by prost.
 #[derive(Clone, Message)]
@@ -53,14 +55,18 @@ struct Usage {
     read: u64,
 }
 
-pub(super) fn read(path: &Path) -> Result<History> {
+pub(super) fn open(path: &Path) -> Result<Connection> {
     let db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     db.busy_timeout(Duration::from_millis(25))?;
     db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; BEGIN")?;
-    collect(&db)
+    Ok(db)
+}
+
+pub(super) fn read(path: &Path) -> Result<History> {
+    collect(&open(path)?)
 }
 
 fn collect(db: &Connection) -> Result<History> {

@@ -1,4 +1,5 @@
-//! The compact rail shows one recent event and outgoing commits. Full data lives in AI.
+//! Sidebar shortcuts lead to recent tasks and the separate statistics dashboard.
+mod activity;
 mod metrics;
 mod panel;
 mod plots;
@@ -7,8 +8,25 @@ use crate::{
     services::agent_metrics::{ASTRA, Metric, NEON, Report, pigment},
     state::control_state::{ControlState, DashboardPage as Page},
 };
+pub(crate) use activity::task_label;
 pub(crate) use metrics::{accessible, page_title, period};
 pub(super) use panel::draw;
+
+pub(super) fn draw_page(
+    f: &mut UiFrame<'_>,
+    areas_px: &mut Areas,
+    control: &ControlState,
+    lang: UiLanguage,
+    rect: [f32; 4],
+    ui: f32,
+    measurer: &mut dyn super::TextMeasurer,
+) {
+    if control.dashboard_page == Page::Activity {
+        activity::draw(f, control, lang, rect, ui, measurer);
+    } else {
+        draw(f, areas_px, control, lang, rect, ui);
+    }
+}
 
 fn current(control: &ControlState) -> Option<&Report> {
     control
@@ -18,11 +36,12 @@ fn current(control: &ControlState) -> Option<&Report> {
 }
 use super::{
     ClickAction, TextAlign, UiFrame,
+    layout::{Area, Areas},
     workspace::{aligned_label, button},
 };
 use crate::{
     config::UiLanguage,
-    services::sidebar_status::{Branch, Status},
+    services::sidebar_status::{Repository, Status, Tracking},
 };
 
 fn age(minutes: u64, lang: UiLanguage) -> String {
@@ -34,8 +53,66 @@ fn age(minutes: u64, lang: UiLanguage) -> String {
     }
 }
 
+fn git_totals(repos: &[Repository]) -> (Option<usize>, Tracking) {
+    let changes = repos
+        .iter()
+        .try_fold(0usize, |n, r| n.checked_add(r.changes?));
+    let mut tracking = Tracking::Unset;
+    for repo in repos {
+        tracking = match (tracking, repo.tracking) {
+            (Tracking::Unset, other) | (other, Tracking::Unset) => other,
+            (Tracking::Tracked { ahead, behind }, Tracking::Tracked { ahead: a, behind: b }) => {
+                let (Some(ahead), Some(behind)) = (ahead.checked_add(a), behind.checked_add(b))
+                else {
+                    return (changes, Tracking::Unknown);
+                };
+                Tracking::Tracked { ahead, behind }
+            }
+            _ => Tracking::Unknown,
+        };
+    }
+    (changes, tracking)
+}
+
+fn git_status(changes: Option<usize>, tracking: Tracking, lang: UiLanguage, short: bool) -> String {
+    let files = match changes {
+        Some(0) => lang.pick("변경 없음", "Clean").to_owned(),
+        Some(n) if short => format!("{n}{}", lang.pick("개 변경", " changed")),
+        Some(n) if lang == UiLanguage::Ko => format!("파일 {n}개 변경"),
+        Some(1) => "1 file changed".into(),
+        Some(n) => format!("{n} files changed"),
+        None => lang.pick("확인 불가", "Unknown").to_owned(),
+    };
+    match tracking {
+        Tracking::Tracked { ahead, behind } => format!("{files} · ↑{ahead} ↓{behind}"),
+        Tracking::Unset => format!("{files} · {}", lang.pick("업스트림 없음", "No upstream")),
+        Tracking::Unknown if changes.is_none() => files,
+        Tracking::Unknown => format!("{files} · ↑? ↓?"),
+    }
+}
+
+fn git_thumbnail(repos: &[Repository]) -> String {
+    if repos.is_empty() {
+        return "Git —".into();
+    }
+    let (changes, tracking) = git_totals(repos);
+    let files = changes.map_or_else(|| "?".into(), |n| n.to_string());
+    match tracking {
+        Tracking::Tracked { ahead, behind } => format!("Git Δ{files} ↑{ahead}↓{behind}"),
+        Tracking::Unset => format!("Git Δ{files} ↑—↓—"),
+        Tracking::Unknown => format!("Git Δ{files} ↑?↓?"),
+    }
+}
+
+fn git_font_size(text: &str, width: f32, size: f32) -> f32 {
+    // Use the same character budget as aligned_label, keeping the trailing counts visible.
+    let units: usize = text.chars().map(|c| if c.is_ascii() { 2 } else { 3 }).sum();
+    size.min(3. * width / (units as f32 + 0.1))
+}
+
 pub(super) fn thumbnail(
     f: &mut UiFrame<'_>,
+    areas_px: &mut Areas,
     data: &Status,
     lang: UiLanguage,
     [x, y, w, h]: [f32; 4],
@@ -44,19 +121,24 @@ pub(super) fn thumbnail(
     let action = ClickAction::OpenDashboard;
     let wide = w >= 100. * s;
     let target = if wide { 48. * s } else { w };
+    let left = if wide { w - target } else { w };
+    let activity_h = (24. * s).min(if wide { h } else { h - 27. * s });
+    let activity = ClickAction::OpenActivity;
+    f.menu_highlight([x, y, left, activity_h], activity, false, false, 1.);
+    f.hitbox_px(x, y, left, activity_h, activity);
+    let inset = if wide { 0. } else { activity_h };
     let detail = lang.pick("상세", "Details");
     let mut border = f.theme.hairline_border;
     border[3] *= 0.7;
     f.surface(x, y, w, f.scale, 0., 0., border, [0.; 4], 0., 0.);
     button(
         f,
-        [x + w - target, y, target, h],
+        [x + w - target, y + inset, target, h - inset],
         if wide { detail } else { "" },
         action,
         11. * s,
         false,
     );
-    let left = if wide { w - target } else { w };
     let recent = data
         .activity
         .first()
@@ -68,36 +150,30 @@ pub(super) fn thumbnail(
             }
         })
         .unwrap_or_else(|| lang.pick("기록 없음", "No events").to_owned());
-    let outgoing = data
-        .git
-        .and_then(|g| g.home?.ahead?.checked_add(g.neuzot?.ahead?))
-        .map_or_else(|| "Git  —".to_string(), |n| format!("Git  ↑{n}"));
-    if !wide {
-        for (i, text) in [recent.as_str(), outgoing.as_str(), detail]
-            .iter()
-            .enumerate()
-        {
-            let line = h / 3.;
-            aligned_label(
-                f,
-                [x, y + i as f32 * line, w, line],
-                text,
-                if i == 2 { 11. * s } else { 10. * s },
-                i == 2,
-                TextAlign::Center,
-            );
-        }
-        return;
+    let mut git = git_thumbnail(&data.git);
+    if git_font_size(&git, left, 10. * s) < 9. * s {
+        git.retain(|c| c != ' ');
     }
-    for (i, text) in [recent, outgoing].iter().enumerate() {
-        aligned_label(
-            f,
-            [x, y + 3. * s + i as f32 * 17. * s, left, 17. * s],
-            text,
-            10. * s,
-            i == 0,
-            TextAlign::Left,
-        );
+    let git = if git_font_size(&git, left, 10. * s) < 8. * f.scale {
+        git.trim_start_matches("Git")
+    } else {
+        &git
+    };
+    let git_size = git_font_size(git, left, 10. * s).max(8. * f.scale);
+    let align = if wide { TextAlign::Left } else { TextAlign::Center };
+    let arrow = if left >= 54. * s { 12. * s } else { 0. };
+    aligned_label(f, [x, y, left - arrow, activity_h], &recent, 11. * s, true, align);
+    if arrow > 0. {
+        f.lucide_icon("chevron-right", f.theme.text_secondary, x + left - arrow,
+            y + (activity_h - arrow) * 0.5, arrow);
+    }
+    let top = y + activity_h;
+    let line = (h - activity_h) / if wide { 1. } else { 2. };
+    let git_rect = [x, top, left, line];
+    areas_px.push((Area::GitSummary, git_rect));
+    aligned_label(f, git_rect, git, git_size, false, align);
+    if !wide {
+        aligned_label(f, [x, top + line, w, line], detail, 11. * s, true, align);
     }
 }
 
@@ -124,26 +200,28 @@ fn heading(name: &str, value: String) -> Row {
 }
 
 pub(crate) fn rows(data: &Status, lang: UiLanguage) -> Vec<Row> {
-    let mut rows = vec![heading(
-        "Git",
-        data.git.map_or_else(
-            || "—".into(),
-            |g| format!("{} {}", g.all, lang.pick("커밋", "commits")),
-        ),
-    )];
-    for (label, branch) in [
-        (lang.pick("홈", "Home"), data.git.and_then(|g| g.home)),
-        ("Neuzot", data.git.and_then(|g| g.neuzot)),
-    ] {
+    status_rows(data, lang, false)
+}
+
+fn status_rows(data: &Status, lang: UiLanguage, short: bool) -> Vec<Row> {
+    let total = if data.git.is_empty() {
+        "—".into()
+    } else {
+        match git_totals(&data.git) {
+            (Some(n), Tracking::Tracked { ahead, behind }) if lang == UiLanguage::Ko => {
+                format!("미커밋{n} ↑미푸시{ahead} ↓미수신{behind}")
+            }
+            (Some(n), Tracking::Tracked { ahead, behind }) if !short => {
+                format!("Δ{n} files ↑{ahead} ahead ↓{behind} behind")
+            }
+            (changes, tracking) => git_status(changes, tracking, lang, short),
+        }
+    };
+    let mut rows = vec![heading("Git", total)];
+    for repo in &data.git {
         rows.push(row(
-            label,
-            branch.map_or_else(
-                || "—".into(),
-                |Branch { total, ahead }| {
-                    let n = ahead.map_or_else(|| "—".into(), |n| n.to_string());
-                    format!("{total} · ↑{n} {}", lang.pick("미푸시", "unpushed"))
-                },
-            ),
+            repo.name.as_deref().unwrap_or(lang.pick("홈", "Home")),
+            git_status(repo.changes, repo.tracking, lang, short),
         ));
     }
     let c = &data.codex;
@@ -197,13 +275,14 @@ pub(crate) fn rows(data: &Status, lang: UiLanguage) -> Vec<Row> {
 
 fn draw_status(
     f: &mut UiFrame<'_>,
+    areas_px: &mut Areas,
     data: &Status,
     lang: UiLanguage,
     [x, y, w, h]: [f32; 4],
     ui: f32,
 ) {
-    let rows = rows(data, lang);
     let scale = f.scale;
+    let mut rows = status_rows(data, lang, w < 300. * scale);
     let unit = (scale * ui).min(w / 310.).max(scale * 0.85);
     let head = (38. * unit).min(h * 0.16);
     let back = (76. * unit).min(w * 0.32);
@@ -231,10 +310,18 @@ fn draw_status(
         12. * unit,
         false,
     );
-    let line = ((h - head) / (rows.len() as f32 + 0.9)).min(45. * unit);
+    let capacity = ((h - head) / (12.5 * scale) - 1.).floor().max(0.) as usize;
+    let non_git = rows.len() - data.git.len();
+    let visible = capacity.saturating_sub(non_git).min(data.git.len());
+    if visible < data.git.len() {
+        rows.drain(visible + 1..=data.git.len());
+        let more = data.git.len() - visible;
+        rows[0].key = format!("Git · +{more}{}", lang.pick("개", " more"));
+    }
+    let line = ((h - head) / (rows.len() as f32 + 1.)).clamp(12.5 * scale, 45. * unit);
     let size = (13. * unit).min(line * 0.64).max(10. * scale);
     let mut top = y + head;
-    for item in rows {
+    for (index, item) in rows.into_iter().enumerate() {
         if item.header {
             top += line * 0.3;
             f.surface(
@@ -250,10 +337,16 @@ fn draw_status(
                 0.,
             );
         }
-        if top + line > y + h + 0.1 || line < size * 1.25 {
+        if top + line > y + h + 0.1 {
             break;
         }
         let pad = 8. * unit;
+        let value_size = if index <= visible {
+            areas_px.push((Area::GitStatusRow, [x, top, w, line]));
+            git_font_size(&item.value, w * 0.60 - pad, size).max(8. * scale)
+        } else {
+            size
+        };
         aligned_label(
             f,
             [x + pad, top, w * 0.4 - pad, line],
@@ -266,7 +359,7 @@ fn draw_status(
             f,
             [x + w * 0.40, top, w * 0.60 - pad, line],
             &item.value,
-            size,
+            value_size,
             true,
             TextAlign::Left,
         );
@@ -299,7 +392,6 @@ fn draw_status(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::sidebar_status::Git;
 
     #[test]
     fn overview_and_every_detail_have_localized_controls_actual_values_and_fitted_bounds() {
@@ -320,8 +412,9 @@ mod tests {
                 for page in std::iter::once(Page::Overview).chain(Metric::ALL.map(Page::Chart)) {
                     control.dashboard_page = page;
                     let mut frame = UiFrame::new(scale, &theme, None);
-                    draw(
+                    panel::draw(
                         &mut frame,
+                        &mut Areas::new(),
                         &control,
                         lang,
                         [0., 0., w * scale, h * scale],
@@ -378,7 +471,14 @@ mod tests {
                 }
                 let mut f = UiFrame::new(1., &theme, None);
                 let series = [panel::tint(&f, ASTRA, 0.96), panel::tint(&f, NEON, 0.96)];
-                draw(&mut f, &control, UiLanguage::Ko, [0., 0., 800., 730.], 1.);
+                draw(
+                    &mut f,
+                    &mut Areas::new(),
+                    &control,
+                    UiLanguage::Ko,
+                    [0., 0., 800., 730.],
+                    1.,
+                );
                 let has_fill = |color| f.capsules.iter().any(|c| c.bg_color == color);
                 assert!(has_fill(theme.bg_elevated));
                 assert!(has_fill(theme.bg_surface_high));
@@ -398,17 +498,32 @@ mod tests {
         status.codex.context = Some((25000, 100000));
         status.codex.limits.push((300, 80, 999));
         status.activity.push(("Codex", 3));
+        status.git.push(Repository {
+            name: None,
+            changes: Some(2),
+            tracking: Tracking::Tracked { ahead: 3, behind: 1 },
+        });
+        for i in 0..5 {
+            status.git.push(Repository {
+                name: Some(format!("project-{i}-{}", "긴이름".repeat(10))),
+                changes: Some(0),
+                tracking: Tracking::Unset,
+            });
+        }
         for lang in [UiLanguage::Ko, UiLanguage::En] {
             for scale in [1., 2.] {
                 let mut f = UiFrame::new(scale, &theme, None);
+                let mut areas = Areas::new();
                 thumbnail(
                     &mut f,
+                    &mut areas,
                     &status,
                     lang,
                     [0., 0., 72. * scale, 40. * scale],
                     scale,
                 );
                 assert!(f.texts.iter().any(|t| t.text.contains("Codex")));
+                assert!(f.texts.iter().any(|t| t.text == "GitΔ2↑3↓1"));
                 assert!(
                     f.texts
                         .iter()
@@ -421,11 +536,16 @@ mod tests {
                 );
                 draw_status(
                     &mut f,
+                    &mut areas,
                     &status,
                     lang,
                     [0., 40. * scale, 240. * scale, 320. * scale],
                     1.,
                 );
+                assert_eq!(areas.iter().filter(|(a, _)| matches!(a, Area::GitStatusRow)).count(), 7);
+                assert!(f.texts.iter().any(|t| t.text == lang.pick("홈", "Home")));
+                assert!(f.texts.iter().any(|t| t.text.starts_with("project-4") && t.text.ends_with('…')));
+                assert!(f.texts.iter().any(|t| t.text.ends_with(lang.pick("업스트림 없음", "No upstream"))));
                 assert!(
                     f.hitboxes
                         .iter()
@@ -448,26 +568,73 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_distinguishes_unknown_from_synced() {
+    fn git_rows_keep_local_changes_and_upstream_counts_independent() {
+        for lang in [UiLanguage::Ko, UiLanguage::En] {
+            let mut status = Status::default();
+            assert_eq!(rows(&status, lang)[0].value, "—");
+            status.git = vec![
+                Repository {
+                    name: None,
+                    changes: Some(2),
+                    tracking: Tracking::Tracked { ahead: 3, behind: 0 },
+                },
+                Repository {
+                    name: Some("offline".into()),
+                    changes: Some(4),
+                    tracking: Tracking::Unset,
+                },
+                Repository {
+                    name: Some("同步".into()),
+                    changes: Some(0),
+                    tracking: Tracking::Tracked { ahead: 0, behind: 1 },
+                },
+            ];
+            let data = rows(&status, lang);
+            assert_eq!(data[0].value, lang.pick("미커밋6 ↑미푸시3 ↓미수신1", "Δ6 files ↑3 ahead ↓1 behind"));
+            assert_eq!(data[1].key, lang.pick("홈", "Home"));
+            assert_eq!(data[2].key, "offline");
+            assert_eq!(
+                data[2].value,
+                lang.pick("파일 4개 변경 · 업스트림 없음", "4 files changed · No upstream")
+            );
+            assert_eq!(data[3].key, "同步");
+            assert_eq!(data[3].value, lang.pick("변경 없음 · ↑0 ↓1", "Clean · ↑0 ↓1"));
+            assert!(!data.iter().any(|row| row.percent.is_some()));
+            status.git[2].tracking = Tracking::Unknown;
+            assert!(rows(&status, lang)[3].value.ends_with("↑? ↓?"));
+            status.git[2].changes = None;
+            assert_eq!(rows(&status, lang)[3].value, lang.pick("확인 불가", "Unknown"));
+        }
+    }
+
+    #[test]
+    fn many_projects_leave_space_for_limits_and_activity() {
+        use crate::theme::{Theme, ThemeMode};
+        let theme = Theme::from_mode(ThemeMode::Light);
         let status = Status {
-            git: Some(Git {
-                all: 3,
-                home: Some(Branch {
-                    total: 1,
-                    ahead: None,
-                }),
-                neuzot: Some(Branch {
-                    total: 2,
-                    ahead: Some(0),
-                }),
-            }),
+            git: (0..100)
+                .map(|i| Repository {
+                    name: Some(format!("repo-{i}")),
+                    changes: Some(1),
+                    tracking: Tracking::Tracked { ahead: 1, behind: 0 },
+                })
+                .collect(),
+            activity: vec![("Recent", 1)],
             ..Status::default()
         };
-        for lang in [UiLanguage::Ko, UiLanguage::En] {
-            let data = rows(&status, lang);
-            assert!(data[1].value.contains("↑—"));
-            assert!(data[2].value.contains("↑0"));
-            assert!(!data.iter().any(|row| row.percent.is_some()));
-        }
+        let mut frame = UiFrame::new(1., &theme, None);
+        draw_status(
+            &mut frame,
+            &mut Areas::new(),
+            &status,
+            UiLanguage::En,
+            [0., 0., 320., 320.],
+            1.,
+        );
+        assert!(frame.texts.iter().any(|t| t.text.contains("↑100 ahead ↓0 behind")));
+        assert!(frame.texts.iter().any(|t| t.text.contains("more")));
+        assert!(frame.texts.iter().any(|t| t.text == "Week left"));
+        assert!(frame.texts.iter().any(|t| t.text == "Recent"));
+        assert!(frame.texts.iter().all(|t| t.top + t.height <= 320.1));
     }
 }

@@ -306,6 +306,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
             domain.drawer.active_input_box = None;
         }
         if src_h >= ctrl_h + 4.0 * gap + line_h {
+            ctx.areas_px.push((super::layout::Area::TranslationResult, [body_x, res_y, avail_w, res_h]));
             ui_frame.surface(
                 body_x,
                 src_y,

@@ -1,13 +1,13 @@
 use super::*;
 use std::{fs::OpenOptions, io::Write};
-struct Fixture(PathBuf);
+pub(super) struct Fixture(pub(super) PathBuf);
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
-fn fixture() -> Fixture {
+pub(super) fn fixture() -> Fixture {
     let name = format!(
         "drawer-usage-{}-{:?}",
         std::process::id(),

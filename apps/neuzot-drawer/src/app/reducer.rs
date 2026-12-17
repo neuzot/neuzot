@@ -3,14 +3,16 @@ use crate::services::ai_backend::{AiEffort, ChatMessage};
 use crate::services::qmk_service;
 use crate::services::translate_provider::TranslateRequest;
 use crate::state::drawer::SurfaceMode;
+use crate::state::ai_state::PendingTerminalCopy;
 use crate::state::apps_state::AppsViewMode;
 use crate::state::files::{Action as FileAction, Preference};
-use crate::state::control_state::{ControlSection, ReturnTo};
+use crate::state::control_state::{ControlSection, DashboardPage, ReturnTo};
 use crate::state::kbd_state::SystemSubTab;
 use crate::state::translate_state::{TargetLang, TranslateMode, TranslatePolicy};
 use crate::state::{DomainState, TabId};
 use crate::theme;
 use crate::ui::ClickAction;
+use crate::ui::markdown::{MdBlock, terminal_command};
 
 pub fn query_drawer_state(state: &DomainState) -> &'static str {
     state.drawer.ipc_state_str()
@@ -51,11 +53,59 @@ pub fn reduce_smart_width_adjust(state: &mut DomainState, delta: i32) -> (bool, 
     }
 }
 
+fn terminal_copy_view(state: &DomainState) -> bool {
+    let ai = &state.ai;
+    let drawer = &state.drawer;
+    // The first pointer press can precede wl_keyboard::Enter. A subsequent
+    // focus loss cancels the request in the leave handler even if we return.
+    drawer.surface_mode == SurfaceMode::Drawer
+        && drawer.active_tab == TabId::Ai
+        && !drawer.compact
+        && !drawer.menu_open
+        && !drawer.info_modal_open
+        && !state.locus.is_open
+        && !state.kbd.kbd_menu_open
+        && !ai.history_open
+        && ai.dashboard_return.is_none()
+        && ai.selector.is_none()
+        && !ai.effort_menu_open
+        && !ai.is_cmd_palette_visible()
+        && ai.auth_prompt.is_none()
+}
+
+pub(crate) fn terminal_copy_current(state: &DomainState, id: u64) -> bool {
+    state.ai.pending_terminal_copy.as_ref().is_some_and(|pending| {
+        pending.id == id
+            && pending.generation == state.ai.gen_id
+            && pending.session == state.ai.active_session_id
+            && terminal_copy_view(state)
+    })
+}
+
 /// Pure state transition function: mutates `DomainState` and returns declarative `SideEffect`s.
 pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
     let mut effects = Vec::new();
     match cmd {
         AppCommand::Click(action) => reduce_click(state, action, &mut effects),
+        AppCommand::TerminalCopyDone { id, ok } => {
+            if state.ai.pending_terminal_copy.as_ref().map(|p| p.id) != Some(id) {
+                return effects;
+            }
+            let current = terminal_copy_current(state, id);
+            state.ai.pending_terminal_copy = None;
+            if !current {
+                return effects;
+            }
+            let lang = state.theme.ui_config.language;
+            let message = if ok {
+                state.kbd.term_search_open = false;
+                open_tab(state, TabId::Term, &mut effects);
+                lang.pick("명령어 복사됨 · Ctrl+V로 붙여넣기", "Command copied · Ctrl+V to paste")
+            } else {
+                lang.pick("명령어를 복사하지 못했습니다", "Could not copy command")
+            };
+            effects.push(SideEffect::TriggerOsdToast(message.into()));
+        }
         AppCommand::PointerCapabilities(caps) => {
             super::pointer::reduce(state, super::pointer::Input::Capabilities(caps), &mut effects);
         },
@@ -341,6 +391,15 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
         AppCommand::Toast(msg) => effects.push(SideEffect::TriggerOsdToast(msg)),
         AppCommand::Quit => effects.push(SideEffect::Quit),
     }
+    // Leaving and returning before the clipboard replies must not reopen the terminal.
+    if let Some(pending) = &state.ai.pending_terminal_copy
+        && (!terminal_copy_current(state, pending.id)
+            || effects.iter().any(|effect| matches!(effect,
+                SideEffect::CloseDrawer | SideEffect::SetDrawerFocus(false) | SideEffect::OpenLocus
+            )))
+    {
+        state.ai.pending_terminal_copy = None;
+    }
     effects
 }
 
@@ -616,12 +675,17 @@ fn dismiss_sidebar_menu(state: &mut DomainState, restore: bool, effects: &mut Ve
 }
 
 fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<SideEffect>) {
+    // Check before the normal click path dismisses any open menus.
+    if matches!(action, ClickAction::CopyToTerminal(..)) {
+        if state.ai.pending_terminal_copy.is_some() || !terminal_copy_view(state) {
+            return;
+        }
+    } else {
+        // Another action (including plain Copy) supersedes the pending switch.
+        state.ai.pending_terminal_copy = None;
+    }
     if action == ClickAction::OpenSidebarMenu
-        && (!state.drawer.sidebar_open || state.drawer.info_modal_open
-            || state.mango.drag.is_some() || state.files.preview.is_dragging()
-            || state.drawer.scroll_drag.is_some() || state.drawer.mouse_selecting
-            || state.drawer.output_selecting || state.kbd.term_selecting
-            || state.kbd.term_app_drag.is_some() || state.kbd.term_mouse_pending.is_some())
+        && (!state.drawer.sidebar_open || state.drawer.info_modal_open || state.pointer_busy())
     {
         return;
     }
@@ -672,6 +736,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
     match action {
         ClickAction::SelectTab(idx) => {
             state.ai.dashboard_return = None;
+            state.control.activity.clear();
             if state.drawer.active_tab != TabId::from_index(idx) {
                 state.control.return_to = None;
                 if state.files_active() {
@@ -744,19 +809,24 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
         }
-        ClickAction::OpenDashboard => {
+        ClickAction::OpenDashboard | ClickAction::OpenActivity => {
             let previous = state.ai.dashboard_return.unwrap_or((state.drawer.active_tab, state.drawer.compact, state.drawer.drawer_focused));
             let control_return = state.control.return_to.take();
             reduce_click(state, ClickAction::SelectTab(TabId::Ai.index()), effects);
             state.control.return_to = control_return;
             state.ai.dashboard_return = Some(previous);
-            state.control.dashboard_page = Default::default();
+            state.control.dashboard_page = if action == ClickAction::OpenActivity {
+                DashboardPage::Activity
+            } else {
+                DashboardPage::Overview
+            };
             state.control.dashboard_offset = 0;
             if !state.drawer.drawer_focused || state.drawer.compact {
                 effects.push(SideEffect::SetDrawerFocus(true));
             }
         }
         ClickAction::DashboardPage(page) => {
+            state.control.activity.clear();
             state.control.dashboard_page = page;
             state.control.dashboard_offset = 0;
             effects.push(SideEffect::Redraw);
@@ -770,7 +840,23 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.control.dashboard_offset = index;
             effects.push(SideEffect::Redraw);
         }
+        ClickAction::ActivityTask(id) => {
+            let view = &mut state.control.activity;
+            if state.ai.dashboard_return.is_some() && state.control.dashboard_page == DashboardPage::Activity
+                && view.detail.is_none() && let Some(task) = view.find(id).cloned()
+            {
+                view.detail = Some(task);
+                state.control.dashboard_offset = 0;
+                effects.push(SideEffect::Redraw);
+            }
+        }
         ClickAction::CloseDashboard => {
+            if let Some(task) = state.control.activity.detail.take() {
+                state.control.dashboard_offset = state.control.activity.tasks().iter()
+                    .position(|t| t.id == task.id).unwrap_or(0);
+                effects.push(SideEffect::Redraw);
+                return;
+            }
             if let Some((tab, compact, focused)) = state.ai.dashboard_return.take() {
                 let control_return = state.control.return_to.take();
                 reduce_click(state, ClickAction::SelectTab(tab.index()), effects);
@@ -1032,6 +1118,24 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                     effects.push(SideEffect::CopyToClipboard(text.to_string()));
                     state.drawer.set_copied_feedback(Some(idx));
                 }
+            }
+        }
+        ClickAction::CopyToTerminal(msg_idx, block_idx) => {
+            let ai = &mut state.ai;
+            ai.sync_md_cache();
+            if ai.messages.get(msg_idx).is_some_and(|msg| !msg.is_user)
+                && let Some(Some(blocks)) = ai.md_cache.get(msg_idx)
+                && let Some(MdBlock::CodeBlock { lang, code, closed: true }) = blocks.get(block_idx)
+                && let Some(command) = terminal_command(lang, code)
+                && let Some(id) = ai.terminal_copy_serial.checked_add(1)
+            {
+                ai.terminal_copy_serial = id;
+                ai.pending_terminal_copy = Some(PendingTerminalCopy {
+                    id,
+                    generation: ai.gen_id,
+                    session: ai.active_session_id.clone(),
+                });
+                effects.push(SideEffect::CopyForTerminal { id, text: command.to_owned() });
             }
         }
         ClickAction::CopyCodeBlock(msg_idx, block_idx) => {
@@ -1470,6 +1574,10 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             }
             effects.push(SideEffect::Redraw);
         }
+        ClickAction::MenuInspect => {
+            state.drawer.inspect_once = true;
+            effects.push(SideEffect::Redraw);
+        }
         ClickAction::MenuInfo => {
             state.drawer.info_modal_open = !state.drawer.info_modal_open;
             effects.push(SideEffect::Redraw);
@@ -1733,6 +1841,98 @@ mod tests {
         assert_eq!((&*st.ai.input.text, st.ai.scroll), ("초안", 17));
     }
 
+    fn terminal_copy_fixture() -> DomainState {
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        st.drawer.active_tab = TabId::Ai;
+        st.ai.input.insert_text("draft");
+        st.ai.messages.push(ChatMessage {
+            is_user: false,
+            model: None,
+            content: "```sh\npwd\n```".into(),
+        });
+        st.kbd.term_search_open = true;
+        st.kbd.term_search_query = "log".into();
+        st
+    }
+
+    fn start_terminal_copy(st: &mut DomainState) -> u64 {
+        let click = AppCommand::Click(ClickAction::CopyToTerminal(0, 0));
+        let effects = reduce(st, click.clone());
+        let [SideEffect::CopyForTerminal { id, text }] = effects.as_slice() else {
+            panic!("expected only a clipboard request, got {effects:?}");
+        };
+        assert_eq!(text, "pwd");
+        assert!(reduce(st, click).is_empty());
+        assert_eq!(st.drawer.active_tab, TabId::Ai);
+        *id
+    }
+
+    #[test]
+    fn terminal_copy_only_switches_after_success_and_keeps_the_draft_and_search() {
+        let mut st = terminal_copy_fixture();
+        let id = start_terminal_copy(&mut st);
+        st.theme.ui_config.language = crate::config::UiLanguage::Ko;
+        assert_eq!(
+            reduce(&mut st, AppCommand::TerminalCopyDone { id, ok: false }),
+            vec![SideEffect::TriggerOsdToast("명령어를 복사하지 못했습니다".into())]
+        );
+        assert!(st.kbd.term_search_open);
+        let retry = start_terminal_copy(&mut st);
+        assert!(retry > id);
+        assert!(reduce(&mut st, AppCommand::TerminalCopyDone { id, ok: true }).is_empty());
+        st.theme.ui_config.language = crate::config::UiLanguage::En;
+        let done = AppCommand::TerminalCopyDone { id: retry, ok: true };
+        let effects = reduce(&mut st, done.clone());
+        assert!(effects.contains(&SideEffect::EnsureTermPty));
+        assert!(effects.contains(&SideEffect::TriggerOsdToast("Command copied · Ctrl+V to paste".into())));
+        assert_eq!(st.drawer.active_tab, TabId::Term);
+        assert_eq!(st.ai.input.text, "draft");
+        assert!(!st.kbd.term_search_open);
+        assert_eq!(st.kbd.term_search_query, "log");
+        assert!(reduce(&mut st, done).is_empty());
+    }
+
+    #[test]
+    fn terminal_copy_rejects_invalid_targets_and_stale_replies() {
+        let mut st = terminal_copy_fixture();
+        st.ai.messages[0].is_user = true;
+        assert!(reduce(&mut st, AppCommand::Click(ClickAction::CopyToTerminal(0, 0))).is_empty());
+        for change in 0..5 {
+            let mut st = terminal_copy_fixture();
+            let id = start_terminal_copy(&mut st);
+            match change {
+                0 => st.ai.gen_id += 1,
+                1 => st.ai.active_session_id = Some("other".into()),
+                2 => {
+                    reduce(&mut st, AppCommand::DrawerSetFocus(false));
+                    reduce(&mut st, AppCommand::DrawerSetFocus(true));
+                }
+                3 => {
+                    let plain = AppCommand::Click(ClickAction::CopyCodeBlock(0, 0));
+                    assert_eq!(reduce(&mut st, plain), vec![SideEffect::CopyToClipboard("pwd".into())]);
+                }
+                _ => {
+                    reduce(&mut st, AppCommand::OpenTab(TabId::Files));
+                    reduce(&mut st, AppCommand::OpenTab(TabId::Ai));
+                }
+            }
+            assert!(reduce(&mut st, AppCommand::TerminalCopyDone { id, ok: true }).is_empty());
+            assert!(st.ai.pending_terminal_copy.is_none());
+            assert_eq!(st.drawer.active_tab, TabId::Ai);
+        }
+    }
+
+    #[test]
+    fn terminal_copy_can_start_before_the_keyboard_focus_grant() {
+        let mut st = terminal_copy_fixture();
+        st.drawer.drawer_focused = false;
+        let id = start_terminal_copy(&mut st);
+        st.drawer.drawer_focused = true;
+        reduce(&mut st, AppCommand::TerminalCopyDone { id, ok: true });
+        assert_eq!(st.drawer.active_tab, TabId::Term);
+    }
+
     #[test]
     fn terminal_jump_requires_scrollback_and_preserves_search() {
         let mut st = mock_domain();
@@ -1860,6 +2060,43 @@ mod tests {
         assert!(state.control_active());
         reduce(&mut state, AppCommand::ControlClose);
         assert_eq!(state.drawer.active_tab, TabId::Translate);
+    }
+
+    #[test]
+    fn activity_keeps_selection_during_refresh_and_drops_history_on_exit() {
+        use crate::services::agent_metrics::activity::sample_feed;
+        let mut state = mock_domain();
+        state.drawer.surface_mode = SurfaceMode::Drawer;
+        state.drawer.active_tab = TabId::Translate;
+        state.ai.input.text = "미전송".into();
+        state.drawer.enter_compact();
+        let effects = reduce(&mut state, AppCommand::Click(ClickAction::OpenActivity));
+        assert!(effects.contains(&SideEffect::SetDrawerFocus(true)));
+        state.drawer.compact = false;
+        state.drawer.drawer_focused = true;
+        let epoch = state.control.activity.epoch;
+        assert!(state.active_input().is_none());
+        assert!(state.control.update_activity(epoch, sample_feed([1, 2, 3])));
+        reduce(&mut state, AppCommand::Click(ClickAction::ActivityTask(42)));
+        assert!(state.control.activity.detail.is_none());
+        reduce(&mut state, AppCommand::Click(ClickAction::DashboardOffset(1)));
+        assert!(state.control.update_activity(epoch, sample_feed([4, 1, 2, 3])));
+        assert_eq!(state.control.dashboard_offset, 2);
+        reduce(&mut state, AppCommand::Click(ClickAction::ActivityTask(2)));
+        assert_eq!(state.control.dashboard_offset, 0);
+        assert!(state.control.update_activity(epoch, sample_feed([5, 4, 1, 2, 3])));
+        assert_eq!(state.control.activity.detail.as_ref().unwrap().id, 2);
+        assert!(reduce_smart_close(&mut state).0);
+        assert_eq!(state.control.dashboard_offset, 3);
+        assert!(state.control.activity.detail.is_none() && !state.drawer.compact);
+        assert!(reduce_smart_close(&mut state).0);
+        assert!(state.control.activity.feed.is_none() && state.drawer.compact);
+        assert_eq!(state.drawer.active_tab, TabId::Translate);
+        assert_eq!(state.ai.input.text, "미전송");
+        reduce(&mut state, AppCommand::Click(ClickAction::OpenActivity));
+        assert!(!state.control.update_activity(epoch, sample_feed([1])));
+        reduce(&mut state, AppCommand::Click(ClickAction::OpenDashboard));
+        assert_eq!(state.control.dashboard_page, DashboardPage::Overview);
     }
 
     #[test]
@@ -2589,7 +2826,8 @@ mod tests {
     #[test]
     fn an_attachment_cannot_switch_to_another_chat_or_steal_focus() {
         use crate::services::files::{Reply, ResultData};
-        use crate::state::{ai_state::AiAttachment, files::Busy};
+        use crate::state::ai_state::{AiAttachment, AttachmentKind};
+        use crate::state::files::Busy;
         for (focused, session, generation) in [(false, None, 1), (true, Some("new"), 1), (true, None, 2), (true, None, 1)] {
             let mut st = mock_domain();
             st.drawer.surface_mode = SurfaceMode::Drawer;
@@ -2600,7 +2838,11 @@ mod tests {
             st.ai.active_session_id = session.map(str::to_owned);
             st.ai.gen_id = generation;
             st.ai.input.insert_text("draft");
-            let item = AiAttachment { label: "file".into(), content: "sample".into() };
+            let item = AiAttachment {
+                kind: AttachmentKind::FullText,
+                label: "file".into(),
+                content: "sample".into(),
+            };
             st.finish_files(Reply {
                 serial: st.files.serial,
                 result: Ok(ResultData::Attachment(item, 1, None)),

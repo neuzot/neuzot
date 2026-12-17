@@ -9,7 +9,7 @@ use super::agent_metrics;
 use super::volume::wpctl;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Weak, mpsc};
 use std::thread;
 
 use smithay_client_toolkit::reexports::calloop::channel;
@@ -151,15 +151,22 @@ pub enum ControlRequest {
 #[derive(Debug, Clone)]
 pub enum ControlEvent {
     Metrics(Box<agent_metrics::Report>),
+    Activity(u64, Arc<agent_metrics::activity::Feed>),
     Sidebar(Vec<NotificationItem>, Option<MediaSnapshot>, Box<super::sidebar_status::Status>),
     Snapshot(Box<ControlSnapshot>),
     Audio(Vec<AudioNode>, Vec<AudioNode>),
     Feedback { message: String, refresh: bool },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DashboardQuery {
+    Metrics(agent_metrics::Query),
+    Activity(u64),
+}
+
 pub struct ControlClientHandle {
     req_tx: mpsc::Sender<ControlRequest>,
-    metrics_tx: mpsc::SyncSender<agent_metrics::Query>,
+    metrics_tx: mpsc::SyncSender<DashboardQuery>,
 }
 
 impl ControlClientHandle {
@@ -173,9 +180,19 @@ impl ControlClientHandle {
             .spawn(move || {
                 agent_metrics::load_portraits();
                 let mut monitor = agent_metrics::Monitor::default();
+                // Only the open activity view owns a strong reference to its excerpts.
+                let mut last = Weak::new();
                 while let Ok(query) = metrics_rx.recv() {
-                    let report = monitor.sample(&crate::paths::home_dir(), query);
-                    if ready.send(ControlEvent::Metrics(Box::new(report))).is_err() {
+                    let home = crate::paths::home_dir();
+                    let event = match query {
+                        DashboardQuery::Metrics(query) => ControlEvent::Metrics(Box::new(monitor.sample(&home, query))),
+                        DashboardQuery::Activity(epoch) => {
+                            let feed = Arc::new(agent_metrics::activity::Feed::read(&home, last.upgrade().as_deref()));
+                            last = Arc::downgrade(&feed);
+                            ControlEvent::Activity(epoch, feed)
+                        }
+                    };
+                    if ready.send(event).is_err() {
                         break;
                     }
                 }
@@ -188,7 +205,7 @@ impl ControlClientHandle {
         Self { req_tx, metrics_tx }
     }
 
-    pub fn refresh_metrics(&self, query: agent_metrics::Query) -> bool {
+    pub fn refresh_metrics(&self, query: DashboardQuery) -> bool {
         self.metrics_tx.try_send(query).is_ok()
     }
 

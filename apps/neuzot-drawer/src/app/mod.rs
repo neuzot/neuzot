@@ -37,6 +37,7 @@ pub enum SystemThemeOp {
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppCommand {
     Click(ClickAction),
+    TerminalCopyDone { id: u64, ok: bool },
     PointerCapabilities(neuzot_proto::PointerCapabilities),
     SidebarMenuAt([f32; 2]),
     AppsToggleViewMode,
@@ -142,6 +143,7 @@ pub enum SideEffect {
     },
     KillTranslateProcess,
     CopyToClipboard(String),
+    CopyForTerminal { id: u64, text: String },
     PickFileForAi,
     PasteClipboardAndTranslate,
     LaunchApp {

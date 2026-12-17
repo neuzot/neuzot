@@ -8,6 +8,7 @@ use ClickAction::{ControlMediaNext, ControlMediaPlayPause, ControlMediaPrev, Sid
 
 pub(super) fn draw(
     f: &mut UiFrame<'_>,
+    areas_px: &mut super::Areas,
     control_state: &ControlState,
     [x, y, w, h]: [f32; 4],
     s: f32,
@@ -24,15 +25,17 @@ pub(super) fn draw(
         return;
     }
     let page_min = control + 28. * s + 7. * 14. * f.scale;
-    let h = if h >= page_min + control + gap + 48. * s {
+    let footer = if w < 100. * s { 52. * s } else { 40. * s };
+    let h = if h >= page_min + control + gap * 2. + footer {
         super::super::dashboard::thumbnail(
             f,
+            areas_px,
             &control_state.status,
             lang,
-            [x, y + h - 40. * s, w, 40. * s],
+            [x, y + h - footer, w, footer],
             s,
         );
-        h - 48. * s
+        h - footer - gap
     } else {
         h
     };

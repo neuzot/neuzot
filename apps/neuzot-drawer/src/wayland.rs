@@ -30,7 +30,8 @@ use wayland_protocols::wp::text_input::zv3::client::{
 
 use crate::app::{AppCommand, ClipboardRequestKind};
 use crate::renderer::GlassRenderer;
-use crate::services::process::copy_to_clipboard;
+use crate::services::component_inspector::{ComponentInspector, Press};
+use crate::services::process::{copy_to_clipboard, copy_to_clipboard_with_status};
 use crate::state::TabId;
 use crate::state::translate_state::TranslateMode;
 use crate::ui::ClickAction;
@@ -80,6 +81,10 @@ pub(crate) fn layer_scale(layer: Option<&LayerSurface>) -> i32 {
 }
 
 impl WaylandHandles {
+    pub(crate) fn alt_only(&self) -> bool {
+        self.alt_down && !self.shift_down && !self.ctrl_down && !self.super_down
+    }
+
     fn matches_drawer(&self, surface: &wl_surface::WlSurface) -> bool {
         self.layer_surface
             .as_ref()
@@ -324,11 +329,17 @@ impl SeatHandler for AppState {
             if let Some(dev) = self.runtime.wl.cursor_shape_device.take() {
                 dev.destroy();
             }
+            self.runtime.inspector = Default::default();
+            self.domain.drawer.inspect_once = false;
+            self.domain.drawer.dirty = true;
             pointer.release();
         }
         if capability == Capability::Keyboard
             && let Some(kb) = self.runtime.wl.keyboard.take()
         {
+            self.runtime.wl.alt_down = false;
+            self.domain.drawer.inspect_once = false;
+            self.domain.drawer.dirty = true;
             kb.release();
         }
     }
@@ -492,8 +503,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         .is_some_and(|layer| layer.wl_surface().id() == surface.id())
                 {
                     state.runtime.wl.alt_down = false;
+                    state.domain.drawer.inspect_once = false;
                     state.domain.preserve_drawer_preedit(&state.runtime.wl.ime_preedit);
                     state.domain.files.leave();
+                    state.domain.ai.pending_terminal_copy = None;
                     state.domain.drawer.drawer_focused = false;
                     if state.domain.drawer.menu_open {
                         state.dispatch(AppCommand::DismissOverlays);
@@ -506,14 +519,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                 state.deactivate_text_input();
             }
             wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
-                state.runtime.wl.shift_down = (mods_depressed & 1) != 0;
-                state.runtime.wl.ctrl_down = (mods_depressed & 4) != 0;
-                let alt = (mods_depressed & 8) != 0;
-                if state.runtime.wl.alt_down != alt {
-                    state.runtime.wl.alt_down = alt;
-                    state.domain.drawer.dirty = true;
-                }
-                state.runtime.wl.super_down = (mods_depressed & 64) != 0;
+                let wl = &mut state.runtime.wl;
+                let was_alt = wl.alt_only();
+                wl.shift_down = (mods_depressed & 1) != 0;
+                wl.ctrl_down = (mods_depressed & 4) != 0;
+                wl.alt_down = (mods_depressed & 8) != 0;
+                wl.super_down = (mods_depressed & 64) != 0;
+                state.domain.drawer.dirty |= wl.alt_only() != was_alt;
             }
             wl_keyboard::Event::Key {
                 key,
@@ -526,6 +538,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     return;
                 }
                 if state.domain.drawer.surface_mode == SurfaceMode::None {
+                    return;
+                }
+                // Typing again in the draft supersedes a delayed tab switch.
+                if !matches!(key, 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126) {
+                    state.domain.ai.pending_terminal_copy = None;
+                }
+                if state.domain.drawer.inspect_once && key == 1 {
+                    state.domain.drawer.inspect_once = false;
+                    state.domain.drawer.dirty = true;
                     return;
                 }
                 let menu_key = key == 139 || (key == 68 && state.runtime.wl.shift_down
@@ -897,6 +918,25 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                 }
                 if state.domain.drawer.active_tab == TabId::Ai && state.domain.ai.dashboard_return.is_some() {
                     let page = state.domain.control.dashboard_page;
+                    if page == crate::state::control_state::DashboardPage::Activity {
+                        let control = &state.domain.control;
+                        let list = control.activity.detail.is_none();
+                        let tasks = control.activity.tasks();
+                        let index = control.dashboard_offset;
+                        let action = match key {
+                            14 | 105 => ClickAction::CloseDashboard,
+                            28 | 96 | 106 if list && index < tasks.len() => ClickAction::ActivityTask(tasks[index].id),
+                            103 if list => ClickAction::DashboardOffset(index.saturating_sub(1)),
+                            108 if list && index + 1 < tasks.len() => ClickAction::DashboardOffset(index + 1),
+                            104 | 109 | 103 | 108 => {
+                                state.dispatch(AppCommand::ScrollWheel { delta: if key < 108 { -1 } else { 1 } });
+                                return;
+                            }
+                            _ => return,
+                        };
+                        state.dispatch(AppCommand::Click(action));
+                        return;
+                    }
                     let action = match key {
                         103 | 104 | 108 | 109 => {
                             state.dispatch(AppCommand::ScrollWheel { delta: if key < 108 { -1 } else { 1 } });
@@ -1569,7 +1609,7 @@ impl PointerHandler for AppState {
                     let mut dragged_pos = None;
                     if let Some(ref mut renderer) = self.runtime.renderer {
                         let new_pos = [px * s, py * s];
-                        if self.runtime.wl.alt_down
+                        if self.runtime.wl.alt_only() || self.domain.drawer.inspect_once
                             || (renderer.pointer_pos[0] - new_pos[0]).abs() > 1.5
                             || (renderer.pointer_pos[1] - new_pos[1]).abs() > 1.5
                         {
@@ -1675,6 +1715,7 @@ impl PointerHandler for AppState {
                     self.domain.mango.drag = None;
                     self.runtime.wl.drawer_pointer.record(false);
                     self.runtime.inspector.set_pointer(None);
+                    self.domain.drawer.inspect_once = false;
                     self.runtime.wl.current_cursor_shape = Shape::Default;
                     if let Some(ref mut renderer) = self.runtime.renderer {
                         renderer.pointer_pos = [-1000.0, -1000.0];
@@ -1690,6 +1731,9 @@ impl PointerHandler for AppState {
                     }
                 }
                 PointerEventKind::Axis { vertical, .. } => {
+                    if ComponentInspector::active(&self.domain, self.runtime.wl.alt_only()) {
+                        continue;
+                    }
                     let delta = if vertical.discrete != 0 {
                         vertical.discrete
                     } else if vertical.absolute > 0.0 {
@@ -1779,6 +1823,27 @@ impl PointerHandler for AppState {
                 }
                 PointerEventKind::Press { button: 272, time, .. } => {
                     let (px, py) = (event.position.0 as f32, event.position.1 as f32);
+                    match self.runtime.inspector.press(
+                        &mut self.domain,
+                        self.runtime.wl.alt_only(),
+                        [px, py],
+                    ) {
+                        Press::Pass => {}
+                        Press::Consume => continue,
+                        Press::Copy(reference) => {
+                            let lang = self.domain.theme.ui_config.language;
+                            let tx = self.runtime.ipc_tx.clone();
+                            copy_to_clipboard_with_status(reference, move |ok| {
+                                let message = if ok {
+                                    lang.pick("요소 이름 복사됨", "Element name copied")
+                                } else {
+                                    lang.pick("요소 이름 복사 실패", "Could not copy element name")
+                                };
+                                let _ = tx.send(crate::ipc::IpcCommand::Toast(message.to_owned()));
+                            });
+                            continue;
+                        }
+                    }
                     let has_hitbox = self.domain.drawer.hitboxes.iter().rev()
                         .find(|hb| hb.contains(px, py))
                         .map(|hb| hb.action);
@@ -1964,6 +2029,10 @@ impl PointerHandler for AppState {
                     }
                 }
                 PointerEventKind::Press { button: 273, .. } => {
+                    if std::mem::take(&mut self.domain.drawer.inspect_once) {
+                        self.domain.drawer.dirty = true;
+                        continue;
+                    }
                     let (px, py) = (event.position.0 as f32, event.position.1 as f32);
                     if self.domain.drawer.in_sidebar(px) {
                         self.dispatch(AppCommand::SidebarMenuAt([px, py]));
@@ -1998,6 +2067,9 @@ impl PointerHandler for AppState {
                     }
                 }
                 PointerEventKind::Release { button: 272, .. } => {
+                    if self.runtime.inspector.release() {
+                        continue;
+                    }
                     if self.domain.drawer.scroll_drag.take().is_some() || self.domain.files.preview.end_drag() {
                         let (px, py) = (event.position.0 as f32, event.position.1 as f32);
                         let s = self.domain.drawer.scale.max(1) as f32;

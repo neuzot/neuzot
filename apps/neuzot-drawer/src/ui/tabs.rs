@@ -25,6 +25,7 @@ pub(crate) struct TabDrawCtx<'a> {
     pub overlay_icons: &'a mut Vec<IconItem>,
     pub overlay_texts: &'a mut Vec<TextItem>,
     pub hitboxes: &'a mut Vec<HitBox>,
+    pub areas_px: &'a mut super::layout::Areas,
     pub measurer: &'a mut dyn TextMeasurer,
     pub desired_ime_rect: &'a mut Option<[f32; 4]>,
 }
@@ -293,6 +294,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         };
         if domain.kbd.term_search_open {
             let sby = actions_y + sess_bar_h + 5.0 * s;
+            ctx.areas_px.push((ui::layout::Area::TerminalSearch, [body_x, sby, avail_w, search_bar_h]));
             ui_frame.surface(
                 body_x,
                 sby,
@@ -404,6 +406,7 @@ fn draw_term_tab_body(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             0.0,
         );
 
+        ctx.areas_px.push((ui::layout::Area::Terminal, [body_x, term_y, avail_w, term_h]));
         let pad_x = 12.0 * s;
         let pad_y = 10.0 * s;
         let inner_x = body_x + pad_x;

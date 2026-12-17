@@ -45,6 +45,15 @@ impl AppState {
 
     pub(crate) fn handle_control_event(&mut self, ev: ControlEvent) {
         match ev {
+            ControlEvent::Activity(epoch, feed) => {
+                if self.domain.ai.dashboard_return.is_some()
+                    && !self.domain.drawer.compact
+                    && self.domain.drawer.surface_mode == SurfaceMode::Drawer
+                    && self.domain.control.update_activity(epoch, feed)
+                {
+                    self.domain.drawer.dirty = true;
+                }
+            }
             ControlEvent::Metrics(report) => {
                 if self.domain.ai.dashboard_return.is_some()
                     && report.query.week == self.domain.control.dashboard_week

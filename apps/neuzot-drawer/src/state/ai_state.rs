@@ -14,8 +14,26 @@ pub struct StreamChunkMark {
     pub arrived_at: Instant,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentKind {
+    FullText,
+    Excerpt,
+    PathOnly,
+}
+
+impl AttachmentKind {
+    pub fn label(self, lang: crate::config::UiLanguage) -> &'static str {
+        match self {
+            Self::FullText => lang.pick("전문", "Full text"),
+            Self::Excerpt => lang.pick("일부+경로", "Part + path"),
+            Self::PathOnly => lang.pick("경로만", "Path only"),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AiAttachment {
+    pub kind: AttachmentKind,
     pub label: String,
     pub content: String,
 }
@@ -174,6 +192,12 @@ pub enum AiSelector {
     Skills,
 }
 
+pub(crate) struct PendingTerminalCopy {
+    pub id: u64,
+    pub generation: u64,
+    pub session: Option<String>,
+}
+
 pub struct AiState {
     // Unsent files never enter the persisted conversation history.
     drafts: std::collections::HashMap<Option<String>, Draft>,
@@ -198,6 +222,8 @@ pub struct AiState {
     pub error: String,
     pub generating: bool,
     pub gen_id: u64,
+    pub(crate) terminal_copy_serial: u64,
+    pub(crate) pending_terminal_copy: Option<PendingTerminalCopy>,
     pub pid: Arc<AtomicU32>,
     pub auth_prompt: Option<AiAuthPrompt>,
     pub scroll: usize,
@@ -252,6 +278,8 @@ impl AiState {
             error: String::new(),
             generating: false,
             gen_id: 0,
+            terminal_copy_serial: 0,
+            pending_terminal_copy: None,
             pid: Arc::new(AtomicU32::new(0)),
             auth_prompt: None,
             scroll: 0,
@@ -628,6 +656,7 @@ impl AiState {
     }
 
     pub fn clear_conversation(&mut self) {
+        self.pending_terminal_copy = None;
         self.input = rice_input::InputBuffer::new();
         self.dismissed_slash = None;
         self.input_scroll = 0.0;
@@ -786,6 +815,7 @@ mod tests {
         ai.new_conversation();
         ai.input.text = "unsent".into();
         ai.push_attachment(AiAttachment {
+            kind: AttachmentKind::FullText,
             label: "a".into(),
             content: "private".into(),
         });
@@ -877,12 +907,14 @@ mod tests {
         for i in 0..4 {
             assert!(ai.can_add_attachment());
             assert!(ai.push_attachment(AiAttachment {
+                kind: AttachmentKind::FullText,
                 label: format!("f{i}.txt"),
                 content: format!("body-{i}"),
             }));
         }
         assert!(!ai.can_add_attachment());
         assert!(!ai.push_attachment(AiAttachment {
+            kind: AttachmentKind::FullText,
             label: "f4.txt".into(),
             content: "overflow".into(),
         }));
