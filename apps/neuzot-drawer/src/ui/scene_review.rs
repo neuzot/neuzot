@@ -174,6 +174,7 @@ fn ai_send_anchor_survives_first_message_and_attachment() {
         });
     assert_eq!(anchor(&mut d), before);
     d.ai.push_attachment(crate::state::ai_state::AiAttachment {
+        kind: crate::state::ai_state::AttachmentKind::FullText,
         label: "note.txt".into(),
         content: "hi".into(),
     });
@@ -1206,6 +1207,28 @@ fn file_controls_fit_both_languages_and_keep_their_accessible_names() {
                     };
                     for action in wanted {
                         assert!(hits.iter().any(|h| h.action == ClickAction::Files(*action)), "{action:?}");
+                    }
+                    if edit.is_none() {
+                        let mut right = 0.;
+                        for action in [
+                            Action::Open, Action::CopyPath, Action::Terminal,
+                            Action::Attach, Action::Rename, Action::Trash,
+                        ] {
+                            let hit = hits.iter().find(|h| h.action == ClickAction::Files(action)).unwrap();
+                            assert!(hit.x + 0.01 >= right && hit.w >= 23.99 && hit.h >= 24., "{hit:?}");
+                            right = hit.x + hit.w;
+                            if matches!(action, Action::Open | Action::Attach) {
+                                let s = scale as f32;
+                                assert!(scene.texts.iter().any(|t| t.text == action.label(lang)
+                                    && t.font_size >= 11. * s
+                                    && (t.left - hit.x * s).abs() < 0.01
+                                    && (t.width - hit.w * s).abs() < 0.01));
+                            }
+                        }
+                        let key = format!("files.{}.{}.Attach", d.files.serial, d.files.input_epoch);
+                        let attach = frame.node(frame.id(&key).unwrap());
+                        assert_eq!(attach.label(), Some(Action::Attach.label(lang)));
+                        assert_eq!(attach.keyboard_shortcut(), Some("Ctrl+Shift+A"));
                     }
                     for (i, hit) in hits.iter().enumerate() {
                         assert!(hit.w > 0. && hit.h > 0. && hit.x >= d.drawer.sidebar_width() as f32

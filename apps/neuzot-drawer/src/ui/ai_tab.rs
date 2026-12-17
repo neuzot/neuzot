@@ -448,13 +448,20 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         || !domain.ai.error.trim().is_empty()
         || domain.ai.auth_prompt.is_some();
     let has_attachments = !domain.ai.attachments.is_empty();
-    let file_cols = if avail_w - 2.0 * in_pad >= 174.0 * s * ui {
+    // Reserve space for the filename, delivery scope and independent remove target.
+    let att_gap = 6.0 * s;
+    let att_scale = s * ui.clamp(1.0, 1.25);
+    let file_cols = if domain.ai.attachments.len() > 1
+        && avail_w - 2.0 * in_pad >= 400.0 * att_scale + att_gap
+    {
         2
     } else {
         1
     };
     let file_rows = domain.ai.attachments.len().div_ceil(file_cols);
-    let att_row_h = file_rows as f32 * 30.0 * s * ui;
+    let att_h = 24.0 * att_scale;
+    let att_stride = att_h + 4.0 * s;
+    let att_row_h = file_rows as f32 * att_stride;
     let toolbar_h = 34.0 * s * ui;
     let min_h = in_pad * 1.75 + toolbar_h + 12.0 * s + 28.0 * s * ui;
     use neuzot_ui::shell::ShellMetrics;
@@ -654,26 +661,40 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         clip_y: Some([input_text_top, input_text_top + input_text_h]),
     });
 
-    // 첨부 파일 필 칩 행 (clip-1.txt ×)
+    // The filename and scope are read-only. Only × removes the attachment.
     if has_attachments {
-        let gap = 6.0 * s;
-        let aw = (input_text_w + gap) / file_cols as f32 - gap;
-        let att_h = 22.0 * s * ui;
-        let att_fs = 10.5 * s * ui;
+        let aw = (input_text_w + att_gap) / file_cols as f32 - att_gap;
+        let available = aw - att_h - 2.0 * att_gap;
+        let att_fs = (11.0 * att_scale).min(available / 14.0).max(11.0 * s);
+        let scope_w = 6.4 * att_fs;
+        let name_w = (available - scope_w).max(0.0);
         for (aidx, att) in domain.ai.attachments.iter().enumerate() {
-            let ax = input_text_left + (aidx % file_cols) as f32 * (aw + gap);
-            let ay = att_y + (aidx / file_cols) as f32 * 30.0 * s * ui;
-            let limit = ((aw / att_fs) as usize).saturating_sub(5).max(1);
-            let lbl = if att.label.chars().count() > limit {
-                format!("{}… ×", att.label.chars().take(limit).collect::<String>())
-            } else {
-                format!("{} ×", att.label)
-            };
+            let ax = input_text_left + (aidx % file_cols) as f32 * (aw + att_gap);
+            let ay = att_y + (aidx / file_cols) as f32 * att_stride + 2.0 * s;
+            let name = super::files_tab::fit_item(&att.label, name_w, att_fs);
+            for (text, left, width, color) in [
+                (name, ax, name_w, domain.theme.theme.text_primary),
+                (att.kind.label(lang).to_owned(), ax + name_w + att_gap, scope_w, domain.theme.theme.text_accent),
+            ] {
+                ui_frame.texts.push(TextItem {
+                    spans: Vec::new(),
+                    text,
+                    left,
+                    top: ay + (att_h - att_fs * 1.25) * 0.5,
+                    width,
+                    height: att_fs * 1.35,
+                    font_size: att_fs,
+                    color,
+                    bold: false,
+                    align: TextAlign::Left,
+                    clip_y: None,
+                });
+            }
             ui_frame.button_styled(
                 ButtonStyle::Subtle,
-                [ax, ay + 2.0 * s, aw, att_h, 6.0 * s],
-                &lbl,
-                (att_fs, domain.theme.theme.text_secondary),
+                [ax + aw - att_h, ay, att_h, att_h, 6.0 * s],
+                "×",
+                (14.0 * att_scale, domain.theme.theme.text_secondary),
                 crate::ui::ButtonFlags {
                     active: false,
                     force_hover: false,

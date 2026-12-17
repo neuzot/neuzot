@@ -623,17 +623,40 @@ mod tests {
 
     #[test]
     fn all_attachments_have_remove_buttons() {
+        use crate::config::UiLanguage::{En, Ko};
+        use crate::state::ai_state::{AiAttachment, AttachmentKind::*};
+        use neuzot_ui::accessibility::{Frame, Rect};
+
         let mut domain = test_domain();
         domain.drawer.active_tab = TabId::Ai;
-        for i in 0..4 {
-            domain.ai.push_attachment(crate::state::ai_state::AiAttachment {
-                label: format!("{i}-긴파일이름이들어있는문서.txt"),
-                content: String::new(),
+        domain.drawer.sidebar_open = false;
+        domain.drawer.width = 320;
+        domain.drawer.height = 560;
+        domain.theme.ui_config.inner_pad = 48.;
+        let kinds = [FullText, Excerpt, PathOnly, FullText];
+        for (i, kind) in kinds.into_iter().enumerate() {
+            domain.ai.push_attachment(AiAttachment {
+                kind,
+                label: format!("report-revision-{i:02}.txt"),
+                content: "synthetic text".into(),
             });
         }
-        let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
-        for i in 0..4 {
-            assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::AiRemoveAttachment(i)));
+        for lang in [Ko, En] {
+            domain.theme.ui_config.language = lang;
+            let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
+            let mut frame = Frame::window("AI", Rect::ZERO);
+            crate::accessibility::build(&domain, &scene, &mut frame);
+            for (i, kind) in kinds.into_iter().enumerate() {
+                let action = ClickAction::AiRemoveAttachment(i);
+                let hit = scene.hitboxes.iter().find(|h| h.action == action).unwrap();
+                assert!(hit.w >= 24. && hit.h >= 24.);
+                let suffix = format!("{i:02}.txt");
+                let name = scene.texts.iter().find(|t| t.text.ends_with(&suffix)).unwrap();
+                let scope = scene.texts.iter().find(|t| t.text == kind.label(lang) && t.top == name.top).unwrap();
+                assert!(name.left + name.width <= scope.left && scope.left + scope.width <= hit.x);
+                let node = frame.node(frame.id(&format!("{action:?}")).unwrap());
+                assert!(node.label().unwrap().contains(&domain.ai.attachments[i].label));
+            }
         }
     }
 

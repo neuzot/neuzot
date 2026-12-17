@@ -5,7 +5,7 @@ use crate::app::AppCommand;
 use crate::services::ai_backend::{AiEffort, CodexSandbox, backend_display_name};
 use crate::state::{
     DomainState, TabId,
-    ai_state::{AI_SLASH_COMMANDS, AiSelector},
+    ai_state::{AI_SLASH_COMMANDS, AiSelector, AttachmentKind},
     drawer::SurfaceMode,
     files::Action as FileAction,
     memo::MemoView,
@@ -232,7 +232,20 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             AiToggleCmdPalette => lang.pick("명령 팔레트", "Command palette"),
             AiAttachFile => lang.pick("파일 첨부", "Attach file"),
             AiRemoveAttachment(i) => {
-                return Some(format!("{} · {}", lang.pick("첨부 제거", "Remove attachment"), ai.attachments.get(i)?.label));
+                let attachment = ai.attachments.get(i)?;
+                let scope = match attachment.kind {
+                    AttachmentKind::FullText => lang.pick("파일 전문", "Full file text"),
+                    AttachmentKind::Excerpt => lang.pick(
+                        "파일 앞부분 최대 64 KiB와 전체 경로",
+                        "Up to the first 64 KiB of text and the full file path",
+                    ),
+                    AttachmentKind::PathOnly => lang.pick(
+                        "파일 내용 없이 전체 경로만",
+                        "Full file path only, no file contents",
+                    ),
+                };
+                let remove = lang.pick("보내지 않은 첨부 제거", "Remove unsent attachment");
+                return Some(format!("{remove} · {} · {scope}", attachment.label));
             }
             AiClear => lang.pick("새 대화", "New chat"),
             AiToggleHistory => lang.pick("대화 기록", "Chat history"),

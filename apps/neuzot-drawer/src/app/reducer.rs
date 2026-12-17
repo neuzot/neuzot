@@ -2589,7 +2589,8 @@ mod tests {
     #[test]
     fn an_attachment_cannot_switch_to_another_chat_or_steal_focus() {
         use crate::services::files::{Reply, ResultData};
-        use crate::state::{ai_state::AiAttachment, files::Busy};
+        use crate::state::ai_state::{AiAttachment, AttachmentKind};
+        use crate::state::files::Busy;
         for (focused, session, generation) in [(false, None, 1), (true, Some("new"), 1), (true, None, 2), (true, None, 1)] {
             let mut st = mock_domain();
             st.drawer.surface_mode = SurfaceMode::Drawer;
@@ -2600,7 +2601,11 @@ mod tests {
             st.ai.active_session_id = session.map(str::to_owned);
             st.ai.gen_id = generation;
             st.ai.input.insert_text("draft");
-            let item = AiAttachment { label: "file".into(), content: "sample".into() };
+            let item = AiAttachment {
+                kind: AttachmentKind::FullText,
+                label: "file".into(),
+                content: "sample".into(),
+            };
             st.finish_files(Reply {
                 serial: st.files.serial,
                 result: Ok(ResultData::Attachment(item, 1, None)),
