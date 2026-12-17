@@ -243,12 +243,12 @@ pub(super) fn draw(
         Some(MapFocus(_) | Workspace(_) | MoveHere(..) | BeginMove(_))
     ) || state.moving.is_some()
         || state.drag.is_some();
-    let stacked = drawer.compact && w < 98. * s;
+    let stacked = drawer.compact && w < 128. * s;
     let row = (32. * s).min(h * 0.16);
     let head = if stacked { row * 2. } else { row };
-    let button_w = if stacked { w * 0.5 } else { 28. * s };
-    let buttons = if drawer.compact { 2. } else { 1. };
-    let space = if stacked { w } else { w - buttons * button_w };
+    let button_w = 28. * s;
+    let open_w = if drawer.compact { (w - button_w).min(56. * s) } else { 0. };
+    let space = if stacked { w } else { w - open_w - button_w };
     let clock = &control.sidebar_time;
     let date = &control.sidebar_date;
     let (time_w, text_unit) = if space >= 99. * s && !date.is_empty() {
@@ -264,17 +264,24 @@ pub(super) fn draw(
     let icon = if th.is_light > 0.5 { "moon" } else { "sun" };
     f.ghost_icon_button(
         &metrics,
-        [x + w - buttons * button_w, by, button_w, row],
+        [x + w - open_w - button_w, by, button_w, row],
         icon,
         th.text_secondary,
         ToggleLightDark,
     );
     if drawer.compact {
+        let open = if open_w < 50. * s {
+            lang.pick("열기", "Open")
+        } else if matches!(drawer.side, crate::state::drawer::DrawerSide::Right) {
+            lang.pick("« 열기", "« Open")
+        } else {
+            lang.pick("열기 »", "Open »")
+        };
         f.menu_button(
-            [x + w - button_w, by, button_w, row],
+            [x + w - open_w, by, open_w, row],
             ToggleCompact,
-            if matches!(drawer.side, crate::state::drawer::DrawerSide::Right) { "«" } else { "»" },
-            17. * s,
+            open,
+            12. * s,
             false,
         );
     }

@@ -18,10 +18,7 @@ impl PopoverList for DrawerMenuPopover {
 
     fn items(&self) -> Vec<PopoverItem> {
         vec![
-            PopoverItem::new(
-                format!("{}: {}", self.lang.pick("테마", "Theme"), self.theme_label),
-                ClickAction::ToggleTheme,
-            ),
+            PopoverItem::new(&self.theme_label, ClickAction::ToggleTheme),
             PopoverItem::new(self.lang.pick("Omni-Locus 열기", "Open Omni-Locus"), ClickAction::MenuLocus),
             PopoverItem::new(self.lang.pick("창 전체 보기", "All windows"), ClickAction::OpenWindows),
             PopoverItem::new(self.lang.pick("사이드바 접기", "Hide sidebar"), ClickAction::ToggleSidebar),
@@ -31,7 +28,7 @@ impl PopoverList for DrawerMenuPopover {
     }
 
     fn width_bounds(&self, scale: f32) -> (f32, f32) {
-        (176.0 * scale, 220.0 * scale)
+        (176.0 * scale, 260.0 * scale)
     }
 }
 
@@ -104,7 +101,7 @@ pub(crate) fn draw_modals_and_menu(
                 false,
                 th.text_secondary,
             ),
-            (&format!("Theme: {:?}", th.mode), false, th.text_secondary),
+            (&domain.theme.menu_theme_label(), false, th.text_secondary),
             (
                 &format!("Font Size: {:.0} px", domain.drawer.font_size),
                 false,
@@ -181,7 +178,7 @@ pub(crate) fn draw_modals_and_menu(
         let menu_popover = DrawerMenuPopover {
             lang: domain.theme.ui_config.language,
             anchor,
-            theme_label: th.mode.label().to_string(),
+            theme_label: domain.theme.menu_theme_label(),
         };
         let mut pop_ctx = PopoverRenderCtx {
             progress: menu_t.max(0.02),

@@ -13,6 +13,7 @@ pub enum AppsViewMode {
 }
 
 impl AppsViewMode {
+    #[cfg(test)]
     pub const ALL: [Self; 3] = [Self::Grid, Self::List, Self::Files];
 
     pub fn position(self) -> f32 {

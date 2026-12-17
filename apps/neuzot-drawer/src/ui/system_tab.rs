@@ -71,12 +71,11 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
     let bar_step = bar_h + 3. * s;
     let top_div_y = body_y + count.div_ceil(cols) as f32 * bar_step;
     let btn_w = (avail_w - 4. * s * (cols - 1) as f32) / cols as f32;
-    let ind_col = [
-        domain.theme.theme.accent[0],
-        domain.theme.theme.accent[1],
-        domain.theme.theme.accent[2],
-        0.95,
-    ];
+    // Reserve the moving underline for the main navigation.
+    ui_frame.surface(
+        body_x, body_y, avail_w, top_div_y - body_y - 3. * s,
+        ui_frame.radius_sm, 0., domain.theme.theme.bg_elevated, [0.; 4], 0., 0.,
+    );
 
     for (index, sub) in SystemSubTab::ALL.into_iter().enumerate() {
         let active = domain.kbd.system_tab == sub;
@@ -86,10 +85,13 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
             SystemSubTab::Control if btn_w < ctx.metrics.caption * 9. => lang.pick("제어", "Control"),
             SystemSubTab::Keyboard if btn_w < ctx.metrics.caption * 5. => lang.pick("키보드", "Keys"),
             SystemSubTab::Graphic if btn_w < ctx.metrics.caption * 5. => lang.pick("그래픽", "GPU"),
+            SystemSubTab::Files if btn_w < ctx.metrics.caption * 8.5 => lang.pick("파일 설정", "File prefs"),
             _ => sub.label(lang),
         };
-        let units: f32 = label.chars().map(|ch| if ch.is_ascii() { 0.65 } else { 1.05 }).sum();
-        let font_size = ctx.metrics.caption.min(btn_w / units);
+        let units: f32 = label.chars().map(|ch| if ch == ' ' { 0.35 } else if ch.is_ascii() { 0.58 } else { 1.05 }).sum();
+        let font_size = ctx.metrics.caption.min((btn_w - 4. * s) / units).max(11. * s);
+        let action = ClickAction::SetSystemSubTab(sub);
+        ui_frame.menu_highlight([cx, cy, btn_w, bar_h], action, active, false, 1.);
         ui_frame.button_styled(
             ButtonStyle::Ghost,
             [cx, cy, btn_w, bar_h, 6.0 * s],
@@ -107,24 +109,8 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
                 force_hover: false,
                 bold: active,
             },
-            ClickAction::SetSystemSubTab(sub),
+            action,
         );
-        if active {
-            let ind_inset = 10.0 * s;
-            let ind_h = (2.0 * s).max(2.0);
-            ui_frame.surface(
-                cx + ind_inset,
-                cy + bar_step - ind_h,
-                (btn_w - ind_inset * 2.0).max(16.0 * s),
-                ind_h,
-                ind_h * 0.5,
-                0.0,
-                ind_col,
-                ind_col,
-                0.0,
-                0.0,
-            );
-        }
     }
 
     ui_frame.surface(
@@ -648,17 +634,12 @@ fn draw_appearance_panel(
             );
             let matugen_w = 76.0 * s * ui;
             let scheme_w = 60.0 * s * ui;
-            let scheme_label = if theme.is_light > 0.5 {
-                lang.pick("밝게", "Light")
-            } else {
-                lang.pick("어둡게", "Dark")
-            };
             ui_frame.pill_button(
                 right_x - matugen_w - scheme_w - 6.0 * s,
                 sy,
                 scheme_w,
                 btn_h,
-                scheme_label,
+                theme_state.scheme_label(),
                 11.0 * s * ui,
                 theme.text_primary,
                 true,
@@ -827,6 +808,54 @@ fn draw_appearance_panel(
             );
         }
         cur_y += row_step;
+
+        // Preview the requested size directly, even when the shell has reached
+        // its width-dependent scale cap. Reserve the maximum line height so a
+        // one-pixel adjustment doesn't move the controls below it.
+        let sample_y = body_y + cur_y - scroll;
+        let sample_fs = drawer.font_size * s;
+        let sample_h = 32. * s * 1.25;
+        let sample_w = 5. * 32. * s;
+        let note_fs = metrics.caption.min(inner_w / 14.);
+        let stacked = inner_w < sample_w + metrics.gap + 14. * note_fs;
+        let note_h = note_fs * 1.35;
+        let (note_x, note_y, note_w) = if stacked {
+            (left_x, sample_y + sample_h, inner_w)
+        } else {
+            let offset = sample_w + metrics.gap;
+            (left_x + offset, sample_y + (sample_h - note_h) * 0.5, inner_w - offset)
+        };
+        if sample_y < clip_bottom && sample_y + sample_h > clip_top {
+            ui_frame.texts.push(TextItem {
+                spans: vec![],
+                text: "가나다 Aa".into(),
+                left: left_x,
+                top: sample_y + (sample_h - sample_fs * 1.25) * 0.5,
+                width: sample_w.min(inner_w),
+                height: sample_h,
+                font_size: sample_fs,
+                color: theme.text_primary,
+                bold: false,
+                align: TextAlign::Left,
+                clip_y: clip,
+            });
+        }
+        if note_y < clip_bottom && note_y + note_h > clip_top {
+            ui_frame.texts.push(TextItem {
+                spans: vec![],
+                text: lang.pick("드로어 폭에 맞춰 크기 조정", "Text fits the drawer width").into(),
+                left: note_x,
+                top: note_y,
+                width: note_w,
+                height: note_h,
+                font_size: note_fs,
+                color: theme.text_secondary,
+                bold: false,
+                align: TextAlign::Left,
+                clip_y: clip,
+            });
+        }
+        cur_y += sample_h + if stacked { note_h } else { 0. } + metrics.gap;
 
         // Icon Theme
         let sy = body_y + cur_y - scroll;

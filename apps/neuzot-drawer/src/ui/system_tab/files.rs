@@ -38,17 +38,17 @@ pub(super) fn draw(
         });
     };
     let center = y + step * 0.5;
-    let left = header::view_switch(
+    let button_h = m.button.min(step - m.tight).max(24. * s);
+    header::view_switch(
         frame,
         m,
-        [right, center],
+        [x, center - button_h * 0.5, w, button_h],
+        lang,
         domain.apps.view_mode,
         domain.drawer.anim_apps_view_t,
     );
-    label(frame, lang.pick("보기 모드", "View mode"), center, left);
 
     let button_w = (4.5 * m.caption).clamp(44. * s, 66. * s);
-    let button_h = m.button.min(step - m.tight).max(24. * s);
     for (i, preference) in Preference::ALL.into_iter().enumerate() {
         let cy = center + (i + 1) as f32 * step;
         let enabled = preference.enabled(&domain.files);

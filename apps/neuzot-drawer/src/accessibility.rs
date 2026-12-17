@@ -60,7 +60,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
         match a {
             SelectTab(i) => TabId::ALL.get(i)?.label(lang),
             Files(action) => return d.files.action_name(action, lang),
-            ToggleCompact if d.drawer.compact => lang.pick("본문 펼치기", "Expand drawer"),
+            ToggleCompact if d.drawer.compact => lang.pick("드로어 열기", "Open drawer"),
             ToggleCompact => lang.pick("본문 접기", "Collapse drawer"),
             ToggleSidebar => {
                 if d.drawer.sidebar_open {
@@ -70,9 +70,9 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
                 }
             }
             ToggleDrawerSide => lang.pick("드로어 위치 전환", "Switch drawer side"),
-            ToggleTheme => lang.pick("테마 변경", "Change theme"),
-            ToggleLightDark if d.theme.theme.is_light > 0.5 => lang.pick("다크 모드로 전환", "Switch to dark mode"),
-            ToggleLightDark => lang.pick("일반 모드로 전환", "Switch to light mode"),
+            ToggleTheme => return Some(d.theme.menu_theme_label()),
+            ToggleLightDark if d.theme.theme.is_light > 0.5 => lang.pick("어둡게 전환", "Switch to dark mode"),
+            ToggleLightDark => lang.pick("밝게 전환", "Switch to light mode"),
             SidebarPage(Page::Alerts) => lang.pick("알림", "Alerts"),
             SidebarPage(Page::Calendar) => lang.pick("달력", "Calendar"),
             Calendar(Navigation::Previous) => lang.pick("이전 달", "Previous month"),
@@ -204,6 +204,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             MemoRetry => lang.pick("다시 시도", "Retry"),
             MemoOpen(i) => crate::ui::memo_tab::title(d.memo.notes.get(i)?.title(), lang),
             AppsClearSearch => lang.pick("앱 검색어 지우기", "Clear app search"),
+            ShowApps => lang.pick("앱", "Apps"),
             AppsSetViewMode(mode) => mode.label(lang),
             SettingsFiles(pref) => pref.label(lang),
             AiToggleSelector(kind) => return Some(selector_name(d, kind)),
@@ -323,6 +324,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
                 crate::ui::system_tab::pointer_action_label(action, d.theme.ui_config.language)
             },
             TermRestart => lang.pick("터미널 다시 시작", "Restart terminal"),
+            TermJumpToLatest => lang.pick("최신 출력으로 이동", "Jump to latest output"),
             TermNewSession => lang.pick("터미널 새 세션", "New terminal session"),
             TermSelectSession(i) => {
                 return Some(format!(
@@ -392,9 +394,21 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
                 }
             }
         }
+        ShowApps => select(d.apps.view_mode != crate::state::apps_state::AppsViewMode::Files),
+        AppsSetViewMode(crate::state::apps_state::AppsViewMode::Files) => {
+            select(d.apps.view_mode == crate::state::apps_state::AppsViewMode::Files)
+        }
         AppsSetViewMode(mode) => {
             n.set_role(Role::RadioButton);
             n.set_toggled((d.apps.view_mode == mode).into());
+        }
+        SettingsFontInc | SettingsFontDec => {
+            let lang = d.theme.ui_config.language;
+            n.set_description(format!(
+                "{:.0}px · {}",
+                d.drawer.font_size,
+                lang.pick("드로어 폭에 맞춰 크기 조정", "Text fits the drawer width"),
+            ));
         }
         SettingsFiles(pref) => {
             n.set_role(Role::Switch);

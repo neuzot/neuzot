@@ -208,6 +208,7 @@ impl AppState {
                 | AppCommand::CheatsheetToggle
                 | AppCommand::Click(
                     ClickAction::SelectTab(_)
+                        | ClickAction::ShowApps
                         | ClickAction::AppsSetViewMode(_)
                         | ClickAction::Files(_)
                         | ClickAction::MemoNew
@@ -554,6 +555,10 @@ impl AppState {
                     self.runtime.term_pty.restart(cols, rows);
                     self.refresh_term_snapshot();
                     self.domain.drawer.dirty = true;
+                }
+                SideEffect::TermJumpToLatest => {
+                    self.runtime.term_pty.jump_to_latest();
+                    self.refresh_term_snapshot();
                 }
                 SideEffect::TermNewSession => {
                     let (cols, rows) = self.domain.kbd.desired_term_grid;

@@ -157,6 +157,7 @@ pub enum SideEffect {
     RefreshKbdAndKeybinds,
     EnsureTermPty,
     RestartTermPty,
+    TermJumpToLatest,
     TermNewSession,
     TermSelectSession(usize),
     TermCloseSession(usize),

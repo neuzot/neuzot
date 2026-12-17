@@ -862,6 +862,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
         }
+        ClickAction::ShowApps => set_files_view(state, state.apps.last_app_view, None, effects),
         ClickAction::AppsSetViewMode(mode) => set_files_view(state, mode, None, effects),
         ClickAction::SettingsFiles(pref) => {
             state.files.toggle_preference(pref);
@@ -1374,6 +1375,16 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::RestartTermPty);
             effects.push(SideEffect::Redraw);
         }
+        ClickAction::TermJumpToLatest => {
+            if state.drawer.surface_mode == SurfaceMode::Drawer
+                && state.drawer.active_tab == TabId::Term
+                && state.kbd.term_snapshot.scrollback > 0
+            {
+                state.kbd.clear_term_selection();
+                effects.push(SideEffect::TermJumpToLatest);
+                effects.push(SideEffect::Redraw);
+            }
+        }
         ClickAction::TermNewSession => {
             state.kbd.clear_term_selection();
             effects.push(SideEffect::TermNewSession);
@@ -1720,6 +1731,31 @@ mod tests {
         let fx = reduce(&mut st, AppCommand::OpenTab(TabId::Ai));
         assert!(fx.iter().any(|e| matches!(e, SideEffect::SetDrawerFocus(true))));
         assert_eq!((&*st.ai.input.text, st.ai.scroll), ("초안", 17));
+    }
+
+    #[test]
+    fn terminal_jump_requires_scrollback_and_preserves_search() {
+        let mut st = mock_domain();
+        st.drawer.surface_mode = SurfaceMode::Drawer;
+        st.drawer.active_tab = TabId::Ai;
+        st.kbd.term_snapshot.scrollback = 12;
+        st.kbd.term_search_open = true;
+        st.kbd.term_search_query = "error".into();
+        st.kbd.select_term_word(((1, 0), (1, 4)));
+        let jump = AppCommand::Click(ClickAction::TermJumpToLatest);
+        assert!(reduce(&mut st, jump.clone()).is_empty());
+        st.drawer.active_tab = TabId::Term;
+        st.kbd.term_snapshot.scrollback = 0;
+        assert!(reduce(&mut st, jump.clone()).is_empty());
+        assert!(st.kbd.term_sel.is_some());
+        st.kbd.term_snapshot.scrollback = 12;
+        assert_eq!(
+            reduce(&mut st, jump),
+            vec![SideEffect::TermJumpToLatest, SideEffect::Redraw]
+        );
+        assert!(st.kbd.term_sel.is_none());
+        assert!(st.kbd.term_search_open);
+        assert_eq!(st.kbd.term_search_query, "error");
     }
 
     #[test]
@@ -2423,6 +2459,9 @@ mod tests {
         assert!(app.is_some());
         switch(&mut st, AppsViewMode::Grid);
         assert!(app == capture(&st));
+        switch(&mut st, AppsViewMode::Files);
+        reduce(&mut st, AppCommand::Click(ClickAction::ShowApps));
+        assert_eq!(st.apps.view_mode, AppsViewMode::Grid);
         cycle(&mut st, false);
         assert!(st.files_active() && st.files.page.local());
         assert!(app != capture(&st));
