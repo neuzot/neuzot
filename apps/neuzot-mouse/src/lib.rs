@@ -3,7 +3,6 @@ pub mod chord;
 pub mod context;
 pub mod gesture;
 pub mod input;
-pub mod mango_ipc;
 pub mod math;
 pub mod overlay;
 pub mod render;

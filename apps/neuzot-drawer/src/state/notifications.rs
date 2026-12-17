@@ -1,6 +1,6 @@
 //! A notification supplies an identity, never a command or a window title.
 use crate::apps::AppEntry;
-use crate::mango_ipc::MangoState;
+use crate::comp_ipc::CompState;
 use crate::services::control_backend::NotificationItem;
 use crate::state::apps_state::window_app;
 
@@ -25,7 +25,7 @@ impl NotificationItem {
         }
     }
 
-    pub fn target(&self, apps: &[AppEntry], map: &MangoState) -> Option<Target> {
+    pub fn target(&self, apps: &[AppEntry], map: &CompState) -> Option<Target> {
         let entry = self.desktop_entry.trim();
         let identity = if entry.is_empty() {
             self.app_name.trim()
@@ -70,7 +70,7 @@ impl NotificationItem {
             .min_by_key(|win| {
                 (
                     !win.is_focused,
-                    win.workspace != map.active_tag,
+                    win.workspace != map.active_workspace,
                     !win.is_visible,
                 )
             });
@@ -87,7 +87,7 @@ impl NotificationItem {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mango_ipc::OpenWindow;
+    use crate::comp_ipc::OpenWindow;
 
     fn mail() -> AppEntry {
         AppEntry {
@@ -107,7 +107,7 @@ mod tests {
 
     #[test]
     fn notification_prefers_a_running_window_even_on_another_workspace() {
-        let mut map = MangoState::default();
+        let mut map = CompState::default();
         let apps = [mail()];
         assert_eq!(note().target(&apps, &map), Some(Target::Launcher(0)));
         map.windows.push(OpenWindow {
@@ -143,7 +143,7 @@ mod tests {
         ];
         let mut n = note();
         n.desktop_entry = "org.example.desktop".into();
-        let mut map = MangoState::default();
+        let mut map = CompState::default();
         map.windows.push(OpenWindow {
             id: 1,
             app_id: "org.example".into(),
@@ -168,7 +168,7 @@ mod tests {
     fn unknown_desktop_id_never_falls_back_to_a_conflicting_name_or_command() {
         let mut n = note();
         let mut apps = vec![mail()];
-        let map = MangoState::default();
+        let map = CompState::default();
         n.desktop_entry = "unrelated.desktop".into();
         assert_eq!(n.target(&apps, &map), None);
         n.desktop_entry.clear();

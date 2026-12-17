@@ -3,7 +3,7 @@ name = "neuzot-mouse"
 version = "0.1.0"
 edition = "2024"
 default-run = "neuzot-mouse"
-description = "Neuzot 0S right-click 8-direction radial Ping Dial mouse gesture daemon (Wayland/MangoWC)"
+description = "Neuzot 0S right-click 8-direction radial Ping Dial mouse gesture daemon (Wayland)"
 
 [[bin]]
 name = "neuzot-mouse-popup"

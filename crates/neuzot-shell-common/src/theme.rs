@@ -318,11 +318,7 @@ pub fn parse_css_color(s: &str) -> Option<(u8, u8, u8, f32)> {
 }
 
 pub fn colors_css_path() -> std::path::PathBuf {
-    let primary = config_home().join("mango/colors.css");
-    if primary.exists() {
-        return primary;
-    }
-    config_home().join("mango/waybar/colors.css")
+    config_home().join("neuzot/colors.css")
 }
 
 fn apply_system_colors_css(theme: &mut Theme) {
@@ -618,10 +614,9 @@ pub fn set_system_accent_hex(hex: &str) {
 }
 
 pub fn sync_matugen_theme() {
-    let script = crate::paths::mango_script("generate_adaptive_theme.sh");
-    if script.exists() {
-        let _ = std::process::Command::new("bash").arg(script).status();
-    }
+    let _ = std::process::Command::new("neuzot-wallpaper")
+        .arg("theme")
+        .status();
 }
 
 impl Theme {

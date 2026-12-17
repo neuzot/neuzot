@@ -1,5 +1,5 @@
 pub use neuzot_shell_common::config;
-use neuzot_shell_common::{paths,mango_ipc,theme,popup_config as tr_popup};
+use neuzot_shell_common::{comp_ipc, paths, popup_config as tr_popup, theme};
 mod accessibility;
 mod app;
 mod apps;
@@ -40,9 +40,9 @@ use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::Z
 
 use crate::app::ClipboardRequestKind;
 use crate::apps::{load_app_frecency, load_desktop_apps};
-use crate::cheatsheet::load_mango_keybinds;
+use crate::cheatsheet::load_keybinds;
 use crate::ipc::IpcCommand;
-use crate::mango_ipc::{MangoEvent, MangoState};
+use crate::comp_ipc::{CompEvent, CompState};
 use crate::runtime::ShellRuntime;
 use crate::services::{
     ai_backend::AiEvent,
@@ -79,7 +79,6 @@ impl AppState {
             layer.set_exclusive_zone(w as i32);
             layer.commit();
             self.domain.drawer.dirty = true;
-            self.spawn_drawer_outside_click_watcher();
         }
     }
 
@@ -101,7 +100,6 @@ impl AppState {
             layer.set_exclusive_zone(w as i32);
             layer.commit();
             self.domain.drawer.dirty = true;
-            self.spawn_drawer_outside_click_watcher();
         }
     }
 
@@ -165,7 +163,7 @@ impl AppState {
         layer_surface.set_size(dw, 0);
         layer_surface.set_exclusive_zone(dw as i32);
         layer_surface
-            .set_keyboard_interactivity(self.drawer_keyboard_mode(!self.domain.drawer.compact));
+            .set_keyboard_interactivity(Self::drawer_keyboard_mode(!self.domain.drawer.compact));
         layer_surface.commit();
 
         self.runtime.wl.layer_surface = Some(layer_surface);
@@ -179,121 +177,12 @@ impl AppState {
         self.domain.drawer.dirty = true;
     }
 
-    fn drawer_keyboard_mode(&self, focused: bool) -> KeyboardInteractivity {
-        if !focused {
-            KeyboardInteractivity::None
-        } else if self.runtime.native_drawer_focus {
+    fn drawer_keyboard_mode(focused: bool) -> KeyboardInteractivity {
+        if focused {
             KeyboardInteractivity::OnDemand
         } else {
-            KeyboardInteractivity::Exclusive
+            KeyboardInteractivity::None
         }
-    }
-
-    pub(crate) fn spawn_drawer_outside_click_watcher(&mut self) {
-        if self.runtime.native_drawer_focus
-            || !self.domain.drawer.drawer_focused
-            || self.domain.drawer.compact
-            || std::env::var_os("NEUZOT_TEST_CHILD").is_some()
-        {
-            return;
-        }
-        use std::fs::OpenOptions;
-        use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
-
-        self.runtime
-            .drawer_watch_active
-            .store(false, Ordering::SeqCst);
-        let flag = Arc::new(AtomicBool::new(true));
-        self.runtime.drawer_watch_active = Arc::clone(&flag);
-        let drawer_w = self.domain.drawer.dock_width() as i32;
-        let drawer_side = self.domain.drawer.side;
-        let ipc_tx = self.runtime.ipc_tx.clone();
-
-        std::thread::spawn(move || {
-            // Parse `struct input_event` from bytes instead of casting to a
-            // `#[repr(C)]` struct: no `unsafe`, no alignment/layout assumptions.
-            fn parse_input_event(buf: &[u8]) -> Option<(u16, u16, i32)> {
-                Some((
-                    u16::from_ne_bytes(buf.get(16..18)?.try_into().ok()?),
-                    u16::from_ne_bytes(buf.get(18..20)?.try_into().ok()?),
-                    i32::from_ne_bytes(buf.get(20..24)?.try_into().ok()?),
-                ))
-            }
-
-            let mut files = Vec::new();
-            if let Ok(entries) = std::fs::read_dir("/dev/input") {
-                for ent in entries.flatten() {
-                    let name = ent.file_name();
-                    if name.to_string_lossy().starts_with("event")
-                        && let Ok(f) = OpenOptions::new()
-                            .read(true)
-                            .custom_flags(0o4000)
-                            .open(ent.path())
-                    {
-                        files.push(f);
-                    }
-                }
-            }
-            if files.is_empty() {
-                return;
-            }
-            let mut drain_buf = [0u8; 24 * 16];
-            for f in &mut files {
-                while let Ok(n) = f.read(&mut drain_buf) {
-                    if n == 0 {
-                        break;
-                    }
-                }
-            }
-
-            let mut buf = [0u8; 24];
-            // Back off while idle: a full-speed /dev/input poll is wasteful when
-            // the pointer is still, and the wake-up latency still stays <= 100ms.
-            let mut poll_delay = 15u64;
-            while flag.load(Ordering::SeqCst) {
-                let mut saw_event = false;
-                let mut saw_click = false;
-                for f in &mut files {
-                    while let Ok(n) = f.read(&mut buf) {
-                        if n < 24 {
-                            break;
-                        }
-                        saw_event = true;
-                        if let Some((type_, code, value)) = parse_input_event(&buf)
-                            && type_ == 1
-                            && value == 1
-                            && (0x110..=0x112).contains(&code)
-                        {
-                            saw_click = true;
-                        }
-                    }
-                }
-                poll_delay = if saw_event {
-                    15
-                } else {
-                    (poll_delay * 2).min(100)
-                };
-                if saw_click && let Some((cx, cy, mon_name)) = mango_ipc::query_cursor_pos() {
-                    let (mx, _, mw, _) = mango_ipc::find_monitor_rect(cx, cy, mon_name.as_deref())
-                        .unwrap_or((0i32, 0i32, 5120i32, 2160i32));
-                    // 드로어 위치(좌/우)에 따라 바깥 클릭 판정
-                    let clicked_outside = match drawer_side {
-                        crate::state::drawer::DrawerSide::Right => cx < mx + mw - drawer_w,
-                        crate::state::drawer::DrawerSide::Left => cx > mx + drawer_w,
-                    };
-                    if clicked_outside && flag.swap(false, Ordering::SeqCst) {
-                        let _ = ipc_tx.send(IpcCommand::DrawerUnfocus);
-                        return;
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(poll_delay));
-            }
-        });
     }
 
     pub(crate) fn set_drawer_focus(&mut self, focused: bool) {
@@ -320,21 +209,14 @@ impl AppState {
         if let Some(ref layer) = self.runtime.wl.layer_surface {
             // After an outside press the layer is still OnDemand. Renew
             // its grant with a mode transition on an explicit request.
-            if focused
-                && self.runtime.native_drawer_focus
-                && !expanding
-                && !self.domain.drawer.drawer_focused
-            {
+            if focused && !expanding && !self.domain.drawer.drawer_focused {
                 layer.set_keyboard_interactivity(KeyboardInteractivity::None);
                 layer.commit();
             }
-            layer.set_keyboard_interactivity(self.drawer_keyboard_mode(focused));
+            layer.set_keyboard_interactivity(Self::drawer_keyboard_mode(focused));
             layer.commit();
         }
         if !focused {
-            self.runtime
-                .drawer_watch_active
-                .store(false, std::sync::atomic::Ordering::SeqCst);
             self.domain.preserve_drawer_preedit(&self.runtime.wl.ime_preedit);
             self.deactivate_text_input();
         }
@@ -352,13 +234,10 @@ impl AppState {
         self.runtime.accessibility = None;
         self.domain.drawer.compact = false;
         self.domain.drawer.sidebar_open = false;
-        self.domain.mango.drag = None;
-        self.domain.mango.moving = None;
+        self.domain.comp.drag = None;
+        self.domain.comp.moving = None;
         self.runtime.clipboard_requests.clear();
         self.runtime.pending_drawer_close = false;
-        self.runtime
-            .drawer_watch_active
-            .store(false, std::sync::atomic::Ordering::SeqCst);
         if self.domain.drawer.surface_mode == SurfaceMode::None {
             return;
         }
@@ -538,7 +417,7 @@ impl AppState {
                 self.domain.kbd.keymap = load_kbd_keymap();
             }
             if self.domain.kbd.cheatsheet_sections.is_empty() {
-                self.domain.kbd.cheatsheet_sections = load_mango_keybinds(self.domain.theme.ui_config.language);
+                self.domain.kbd.cheatsheet_sections = load_keybinds(self.domain.theme.ui_config.language);
             }
         }
 
@@ -610,9 +489,9 @@ impl AppState {
         if self.hot_reload_theme_configs() {
             let lang = self.domain.theme.ui_config.language;
             if previous != lang {
-                self.domain.kbd.cheatsheet_sections = load_mango_keybinds(lang);
+                self.domain.kbd.cheatsheet_sections = load_keybinds(lang);
                 if self.domain.locus.is_open {
-                    self.domain.locus.guide_hotkeys = state::locus_state::load_mango_guide_hotkeys(lang);
+                    self.domain.locus.guide_hotkeys = state::locus_state::load_guide_hotkeys(lang);
                 }
             }
             self.domain.drawer.dirty = true;
@@ -759,7 +638,7 @@ fn run_daemon() {
                 std::time::Instant::now() - Duration::from_secs(1),
             )
         },
-        mango: MangoState::default(),
+        comp: CompState::default(),
         ai: AiState::from_config()
             .with_sessions(crate::services::ai_history::load_ai_sessions()),
         translate: TranslateState::new(
@@ -822,11 +701,6 @@ fn run_daemon() {
             locus_surface: locus_controller::LocusSurface::new(),
             wl,
             pending_drawer_close: false,
-            native_drawer_focus: mango_ipc::query_comp_json("status").is_some_and(|status| {
-                status["native_drawer_focus"] == true
-                    && std::env::var("WAYLAND_DISPLAY").is_ok_and(|name| status["socket"] == name)
-            }),
-            drawer_watch_active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             hub_tx,
             pointer_status_tx,
             job_runs_tx,
@@ -871,30 +745,30 @@ fn run_daemon() {
         }
     }).expect("Failed to insert app catalog events");
 
-    let (mango_tx, mango_rx) = channel::channel::<MangoEvent>();
-    mango_ipc::spawn_watchers(mango_tx);
+    let (comp_tx, comp_rx) = channel::channel::<CompEvent>();
+    comp_ipc::spawn_watcher(comp_tx);
     loop_handle
-        .insert_source(mango_rx, |event, _, state| {
+        .insert_source(comp_rx, |event, _, state| {
             if let channel::Event::Msg(ev) = event {
                 match ev {
-                    MangoEvent::WindowsChanged(windows) => {
-                        if state.domain.mango.moving.is_some_and(|id| {
+                    CompEvent::WindowsChanged(windows) => {
+                        if state.domain.comp.moving.is_some_and(|id| {
                             !windows.iter().any(|w| w.id == id && w.is_focused)
                         }) {
-                            state.domain.mango.moving = None;
+                            state.domain.comp.moving = None;
                         }
-                        state.domain.mango.windows = windows;
+                        state.domain.comp.windows = windows;
                         state.domain.drawer.dirty = true;
                     }
-                    MangoEvent::TagsUpdated {
-                        active_tag,
+                    CompEvent::WorkspaceChanged {
+                        active_workspace,
                         layout,
                     } => {
-                        let prev_tag = state.domain.mango.active_tag;
-                        state.domain.mango.active_tag = active_tag;
-                        state.domain.mango.layout = layout;
-                        if prev_tag != active_tag
-                            && let Some(sp) = state.domain.locus.space_for_tag(active_tag)
+                        let prev_workspace = state.domain.comp.active_workspace;
+                        state.domain.comp.active_workspace = active_workspace;
+                        state.domain.comp.layout = layout;
+                        if prev_workspace != active_workspace
+                            && let Some(sp) = state.domain.locus.space_for_workspace(active_workspace)
                             && !sp
                                 .name
                                 .eq_ignore_ascii_case(&state.domain.locus.active_space)
@@ -914,7 +788,7 @@ fn run_daemon() {
                 }
             }
         })
-        .expect("Failed to insert mango_rx");
+        .expect("Failed to insert comp_rx");
 
     loop_handle
         .insert_source(volume_rx, |event, _, state| {

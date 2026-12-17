@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+image=$1
+ui=$2
+read -r width height < <(neuzot-comp ipc monitors | jq -er '
+    (.monitors | (map(select(.active)) | first) // first)
+    | select(.width > 0 and .height > 0) | [.width, .height] | @tsv')
+strip=$(magick "$image" -resize "${width}x${height}^" -gravity Center \
+    -extent "${width}x${height}" -gravity East -crop "$((width < 440 ? width : 440))x${height}+0+0" \
+    +repage -resize '1x1!' -depth 8 -format '#%[hex:u.p{0,0}]' info:)
+lightness=$(pastel format hsl "$strip" | grep -oE '[0-9]+(\.[0-9]+)?%' | tail -n1 | tr -d '%')
+alpha=$(LC_ALL=C awk -v l="$lightness" 'BEGIN { printf "%.2f", 0.46 + (l / 100.0) * 0.22 }')
+tint=$(pastel darken 0.35 "$strip" | pastel format rgb | grep -oE '[0-9]+, [0-9]+, [0-9]+')
+tmp=$(mktemp "${ui%/*}/.widget.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+jq -e --argjson a "$alpha" --arg rgb "$tint" '
+    .drawer_bg_alpha = $a |
+    .colors.bg_base = ("rgba(" + $rgb + ", " + ($a | tostring) + ")") |
+    .colors.bg_chat = ("rgba(" + $rgb + ", 0.36)")
+' "$ui" >"$tmp"
+mv -f -- "$tmp" "$ui"

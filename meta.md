@@ -98,11 +98,11 @@ flowchart TB
 | `neuzot-lock` | 네이티브 화면 잠금 & 유휴 데몬 | `ext-session-lock-v1`, `ext-idle-notify-v1` | `neuzot-idle.service` |
 | `neuzot-mouse` | 우클릭 8방향 방사형 Ping Dial 마우스 제스처 데몬 | `evdev` / `uinput`, `wlr-layer-shell` | `neuzot-mouse.service` |
 | `neuzot-comp` | 기본 Rust `Smithay` 네이티브 Wayland 컴포지터 (DRM-KMS/Nested, XWayland, Dual Kawase 블러, Unix Socket IPC) | `xdg-shell`, `wlr-layer-shell`, `dmabuf`, `text-input-v3`, `session-lock`, `data-control`, Unix Socket | — |
-| `neuzot-keymap` | QMK(Corne v4) × MangoWC 키맵 SSOT 검증·생성기 | CLI 도구 ([README](./apps/neuzot-keymap/README.md)) | — |
+| `neuzot-keymap` | QMK(Corne v4) × Neuzot 키맵 SSOT 검증·생성기 | CLI 도구 ([README](./apps/neuzot-keymap/README.md)) | — |
 
 ### 3.3 Immutable OS 파이프라인 (`os/`)
 - `quay.io/fedora/fedora-bootc` 기반 부팅 가능한 불변 OS OCI 이미지 및 QCOW2 VM 디스크 빌드 파이프라인 ([os/README.md](./os/README.md)).
-- `greetd`/`tuigreet` + `neuzot-comp` (Zero MangoWC) + Neuzot 워크스페이스 바이너리 8종 + 시스템 전역 `neuzot-session.target` 유닛 내장.
+- `greetd`/`tuigreet` + `neuzot-comp` + Neuzot 워크스페이스 바이너리 8종 + 시스템 전역 `neuzot-session.target` 유닛 내장.
 
 ---
 
@@ -115,12 +115,12 @@ flowchart TB
 - **한/영 IME (`neuzot-fcitx5.service`)**: `fcitx5` 기반 텍스트 조합.
 
 ### 4.2 장기 로드맵 (컴포지터 & 입력 네이티브 통합)
-- **Phase 0 (완료 — 결합도 최소화)**: `mmsg` 등 MangoWC 종속 호출을 `wm_adapter` 계층 뒤로 격리하고 `neuzot-comp` IPC 인터페이스로 추상화.
+- **Phase 0 (완료 — 결합도 최소화)**: 드로어와 마우스가 `neuzot-shell-common::comp_ipc`로 컴포지터를 직접 제어한다.
 - **Phase 1 (완료 — `apps/neuzot-comp` 기본 컴포지터 전환)**:
   1. Nested 창 / DRM-KMS 멀티 출력 + `center_tile`/`tile`/`scroller` 타일링 구현
   2. `wlr-layer-shell`(`neuzot-drawer`, `neuzot-notify`) + Dual Kawase 배경 블러 셰이더 구현
   3. `fcitx5`(`text-input-v3`), `ext-session-lock-v1`(`neuzot-lock`), `XWayland`, `data-control` 구현
-  4. `neuzot-comp ipc`로 호스트 세션(`rice-session`, 비상 탈출 `NEUZOT_WM=mango` 유지) 및 불변 OS 파이프라인(`os/`, Zero MangoWC) 전환 완료
+  4. `neuzot-comp ipc`로 호스트 세션(`neuzot-session`) 및 불변 OS 파이프라인(`os/`) 전환 완료
 - **Phase 2 (`neuzot-inputd` — 단일 Rust 입력 데몬 통합)**:
   - `neuzot-comp`와 별도 프로세스 경계(장애 격리)는 유지하되, 분산된 `xremap` + `neuzot-mouse` + `neuzot-wheel`을 단일 Rust 입력 데몬으로 통합해 키보드+마우스 복합 제스처와 단일 상태머신을 구현한다.
 - **Phase 3 (`neuzot-ime` — 자체 Rust 네이티브 IME & 자동 언어 판별)**:
@@ -170,7 +170,7 @@ flowchart TB
 - [ ] **`neuzot-drawer` 앱 실행 cgroup 스코프 분리**
   - `apps/neuzot-drawer` 내부 앱 런처가 `systemd-run --user --scope --slice=app.slice`로 사용자 앱을 독립 실행하도록 통일.
 - [x] **`neuzot-comp` → `neuzot-drawer` / 호스트 스크립트 / `os/` 파이프라인 전환**
-  - `apps/neuzot-drawer/src/services/wm_adapter.rs`, 호스트 `~/.local/bin/` 스크립트(소켓 부재 시 `mmsg` 폴백), `os/` 불변 OS 파이프라인(100% `neuzot-comp`, Zero MangoWC)을 `neuzot-comp ipc` 중심으로 전환 완료.
+  - 드로어, 마우스와 호스트 도구는 같은 `neuzot-comp` 소켓을 사용한다. 배경 선택과 팔레트는 `$XDG_CONFIG_HOME/neuzot/` 아래의 `current_wallpaper`, `colors.css`로 공유한다.
 - [x] **`neuzot-comp` 핵심 프로토콜 & XWayland 클립보드 보강**
   - `wp_linux_drm_syncobj_v1` (Explicit Sync), `wlr-screencopy`, `idle-inhibit`, `xdg-activation`, `fractional-scale`, `viewporter`, `pointer-constraints`, `relative-pointer`, `keyboard-shortcuts-inhibit`, `cursor-shape`, XWayland ↔ Wayland 클립보드 브릿지 구현 완료.
 - [ ] **단일 Rust 입력 데몬 (`neuzot-inputd`) 통합**
@@ -183,4 +183,4 @@ flowchart TB
 ## 8. 관련 문서
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — 워크스페이스 격리 원칙
 - [os/README.md](./os/README.md) — Immutable `bootc` OS 이미지 빌드 가이드
-- [apps/neuzot-keymap/README.md](./apps/neuzot-keymap/README.md) — QMK × MangoWC 키맵 SSOT 가이드
+- [apps/neuzot-keymap/README.md](./apps/neuzot-keymap/README.md) — QMK × Neuzot 키맵 SSOT 가이드

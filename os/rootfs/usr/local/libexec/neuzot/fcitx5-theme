@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+WALLPAPER=$1
+CFG_DIR=$2
+PRIMARY=$3
+DATA_DIR=${XDG_DATA_HOME:-}
+[[ $DATA_DIR = /* ]] || DATA_DIR=$HOME/.local/share
+THEME_DIR=$DATA_DIR/fcitx5/themes/material-you
+CLASSICUI_CONF=$CFG_DIR/fcitx5/conf/classicui.conf
+LUMA="0.2"
+if [ -n "$WALLPAPER" ] && [ -f "$WALLPAPER" ] && command -v magick >/dev/null 2>&1; then
+    LUMA=$(magick "$WALLPAPER" -resize 64x64\! -colorspace Gray -format "%[fx:mean]" info: 2>/dev/null || echo "0.2")
+fi
+
+IS_DARK=$(awk -v l="$LUMA" 'BEGIN { print (l < 0.5) ? 1 : 0 }')
+
+if [ "$IS_DARK" = "1" ]; then
+    BG_COLOR="#f4f6fa38"
+    FG_COLOR="#14161a"
+    HL_BG="#dce2ec66"
+    HL_FG="#14161a"
+    BORDER_COLOR="$PRIMARY"
+    MODE_LABEL="dark-bg -> light-popup"
+else
+    BG_COLOR="#14161a38"
+    FG_COLOR="#f4f6fa"
+    HL_BG="#272c3466"
+    HL_FG="#f4f6fa"
+    BORDER_COLOR="$PRIMARY"
+    MODE_LABEL="light-bg -> dark-popup"
+fi
+
+mkdir -p "$THEME_DIR"
+for svg in arrow.svg next.svg prev.svg radio.svg; do
+    if [ -f "/usr/share/fcitx5/themes/default-dark/$svg" ] && [ ! -e "$THEME_DIR/$svg" ]; then
+        cp "/usr/share/fcitx5/themes/default-dark/$svg" "$THEME_DIR/$svg"
+    fi
+done
+
+tmp=$(mktemp "$THEME_DIR/.theme.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+cat <<EOF >"$tmp"
+[Metadata]
+Name=Material You Adaptive
+Version=1
+Author=41dev
+Description=High-contrast adaptive Material You theme ($MODE_LABEL, luma=$LUMA)
+ScaleWithDPI=True
+
+[InputPanel]
+NormalColor=$FG_COLOR
+HighlightCandidateColor=$HL_FG
+HighlightColor=$HL_FG
+HighlightBackgroundColor=$HL_BG
+PageButtonAlignment=Last Candidate
+
+[InputPanel/TextMargin]
+Left=6
+Right=6
+Top=2
+Bottom=2
+
+[InputPanel/ContentMargin]
+Left=4
+Right=4
+Top=4
+Bottom=4
+
+[InputPanel/Background]
+Color=$BG_COLOR
+BorderColor=$BORDER_COLOR
+BorderWidth=2
+
+[InputPanel/Background/Margin]
+Left=2
+Right=2
+Top=2
+Bottom=2
+
+[InputPanel/Highlight]
+Color=$HL_BG
+
+[InputPanel/Highlight/Margin]
+Left=4
+Right=4
+Top=4
+Bottom=4
+
+[Menu]
+NormalColor=$FG_COLOR
+HighlightCandidateColor=$HL_FG
+HighlightColor=$HL_FG
+
+[Menu/Background]
+Color=$BG_COLOR
+BorderColor=$BORDER_COLOR
+BorderWidth=2
+
+[Menu/Background/Margin]
+Left=2
+Right=2
+Top=2
+Bottom=2
+
+[Menu/Highlight]
+Color=$HL_BG
+EOF
+mv -f -- "$tmp" "$THEME_DIR/theme.conf"
+mkdir -p "${CLASSICUI_CONF%/*}"
+if [[ ! -e $CLASSICUI_CONF ]]; then
+    cat >"$CLASSICUI_CONF" <<'CONF'
+Vertical Candidate List=False
+PerScreenDPI=True
+UseInputMethodLanguageToDisplayText=True
+Theme=material-you
+Font="Noto Sans CJK KR Bold 18"
+CONF
+fi
+if pgrep -u "$UID" -x fcitx5 >/dev/null 2>&1; then
+    XDG_CONFIG_HOME="$CFG_DIR" XDG_DATA_HOME="$DATA_DIR" fcitx5-remote -r >/dev/null 2>&1 || true
+fi

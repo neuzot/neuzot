@@ -87,10 +87,10 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
                     En => format!("{month} · Return to today, {day} {current}"),
                 });
             }
-            CycleTag => lang.pick("다음 작업공간", "Next workspace"),
+            CycleWorkspace => lang.pick("다음 작업공간", "Next workspace"),
             CycleLayout => lang.pick("창 배치 변경", "Change window layout"),
             Workspace(n) => return Some(format!("{} {n}", lang.pick("작업공간", "Workspace"))),
-            BeginMove(_) if d.mango.moving.is_some() => lang.pick("창 이동 취소", "Cancel window move"),
+            BeginMove(_) if d.comp.moving.is_some() => lang.pick("창 이동 취소", "Cancel window move"),
             BeginMove(_) => lang.pick("창 이동", "Move window"),
             OpenDashboard => lang.pick("에이전트 대시보드 열기", "Open agent dashboard"),
             OpenActivity => lang.pick("최근 에이전트 활동 열기", "Open recent agent activity"),
@@ -146,7 +146,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
                 En => format!("Move to workspace {n}"),
             }),
             MapFocus(id) => {
-                let win = d.mango.windows.iter().find(|w| w.id == id)?;
+                let win = d.comp.windows.iter().find(|w| w.id == id)?;
                 let app = crate::state::apps_state::window_app(&d.apps.all_apps, &win.app_id);
                 let alert = d.control.snapshot.notifications.iter().any(|n| n.matches_app(&win.app_id, app));
                 return Some(format!(
@@ -176,7 +176,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             SettingsCycleIconTheme => lang.pick("아이콘 테마 변경", "Change icon theme"),
             SettingsIconSizeDec => lang.pick("아이콘 크기 줄이기", "Decrease icon size"),
             SettingsIconSizeInc => lang.pick("아이콘 크기 키우기", "Increase icon size"),
-            SettingsOpenConfig => lang.pick("설정 파일 열기", "Open settings file"),
+            SettingsOpenConfig => lang.pick("comp.json 열기", "Open comp.json"),
             SettingsWordFocusInput => lang.pick("환영 문구 입력", "Enter greeting"),
             SettingsWordSave => lang.pick("환영 문구 저장", "Save greeting"),
             SettingsWordEdit(i) => return Some(match lang {
@@ -486,13 +486,13 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
             n.set_disabled()
         }
         MapFocus(id) => n.set_toggled(
-            d.mango
+            d.comp
                 .windows
                 .iter()
                 .any(|v| v.id == id && v.is_focused)
                 .into(),
         ),
-        Workspace(i) => n.set_toggled((d.mango.active_tag == i).into()),
+        Workspace(i) => n.set_toggled((d.comp.active_workspace == i).into()),
         TranslateToggleAlt => n.set_toggled(d.translate.alt_mode.into()),
         TranslateToggleHistory => n.set_expanded(d.translate.history_open),
         TranslateToggleSettings => n.set_expanded(d.translate.settings_open),

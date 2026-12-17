@@ -55,12 +55,45 @@ mod inspector {
     }
 
     #[test]
+    fn workspace_and_config_controls_share_accessible_and_inspector_names() {
+        use crate::state::kbd_state::SystemSubTab;
+        use neuzot_ui::accessibility::{Frame, Rect};
+
+        let mut d = test_domain();
+        let mut inspector = ComponentInspector::default();
+        d.drawer.height = 1200;
+        d.drawer.active_tab = TabId::System;
+        d.drawer.anim_tab_pos = TabId::System.index() as f32;
+        d.kbd.system_tab = SystemSubTab::Appearance;
+        d.kbd.appearance_collapsed_mask = 0b11;
+        for lang in [Ko, En] {
+            d.theme.ui_config.language = lang;
+            let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+            let mut frame = Frame::window("probe", Rect::ZERO);
+            crate::accessibility::build(&d, &scene, &mut frame);
+            let editor = lang.pick("comp.json 열기", "Open comp.json");
+            assert!(scene.texts.iter().any(|t| t.text == editor));
+            present(&mut d, &mut inspector);
+            for (action, label) in [
+                (CycleWorkspace, lang.pick("다음 작업공간", "Next workspace")),
+                (SettingsOpenConfig, editor),
+            ] {
+                let node = frame.node(frame.id(&format!("{action:?}")).unwrap());
+                assert_eq!(node.label(), Some(label));
+                let point = center(&d, action);
+                let name = reference(&mut inspector, &mut d, point);
+                assert!(name.ends_with(&format!("{label} [{action:?}]")));
+            }
+        }
+    }
+
+    #[test]
     fn minimap_inset_row_and_marker_are_distinct_and_private() {
         let mut d = test_domain();
         d.drawer.sidebar_open = true;
         d.drawer.drawer_focused = true;
         d.drawer.height = 800;
-        d.mango.windows.push(crate::mango_ipc::OpenWindow {
+        d.comp.windows.push(crate::comp_ipc::OpenWindow {
             id: 12345,
             workspace: 1,
             title: "private title".into(),
@@ -73,7 +106,7 @@ mod inspector {
             d.theme.ui_config.language = lang;
             for scale in [1, 2] {
                 d.drawer.scale = scale;
-                d.mango.moving = None;
+                d.comp.moving = None;
                 present(&mut d, &mut i);
                 let point = center(&d, MapFocus(12345));
                 let marker = reference(&mut i, &mut d, point);
@@ -96,12 +129,12 @@ mod inspector {
                 assert!(
                     reference(&mut i, &mut d, [row[0], top - 1.]).ends_with("[WorkspaceMinimap]")
                 );
-                d.mango.moving = Some(12345);
+                d.comp.moving = Some(12345);
                 present(&mut d, &mut i);
                 let target = center(&d, MoveHere(12345, 2));
                 assert!(reference(&mut i, &mut d, target).ends_with("[MoveHere]"));
-                assert_eq!(d.mango.moving, Some(12345));
-                assert!(d.mango.drag.is_none());
+                assert_eq!(d.comp.moving, Some(12345));
+                assert!(d.comp.drag.is_none());
             }
         }
     }

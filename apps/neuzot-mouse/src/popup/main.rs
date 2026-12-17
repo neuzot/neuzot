@@ -9,7 +9,7 @@ mod wayland;
 use ipc::IpcCommand;
 use neuzot_ui::UiLanguage;
 use neuzot_shell_common::{
-    keyhub, mango_ipc, paths,
+    keyhub, comp_ipc, paths,
     popup_config::PopupTranslateConfig,
     services,
     services::{

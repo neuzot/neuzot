@@ -103,8 +103,8 @@ pub const LOCUS_COMMANDS: [LocusCommandDef; 7] = [
         ko_title: "단축키 안내 (?)",
         ko_subtitle: "현재 키보드 단축키 검색",
         title: "Shortcuts Guide (?)",
-        subtitle: "Live shortcuts from ~/.config/neuzot/keybinds.json (?)",
-        keywords: "shortcuts keys keybinds cheatsheet hotkeys guide help mango vim 빔 단축키 가이드",
+        subtitle: "Search shortcuts from neuzot/keybinds.json (?)",
+        keywords: "shortcuts keys keybinds cheatsheet hotkeys guide help neuzot 단축키 가이드",
     },
     LocusCommandDef {
         id: LocusCommandId::GarbageCollect,
@@ -139,109 +139,10 @@ pub struct GuideHotkey {
     pub desc: String,
 }
 
-fn clean_md_cell(s: &str) -> String {
-    s.trim()
-        .replace('`', "")
-        .replace("**", "")
-        .replace("\\`", "`")
-        .trim()
-        .to_string()
-}
-
-/// Parse `~/.config/neuzot/KEYMAP.md` tables into searchable shortcut rows.
-pub fn parse_mango_guide(md: &str, lang: crate::config::UiLanguage) -> Vec<GuideHotkey> {
-    let mut out = Vec::new();
-    let mut category = lang.pick("일반", "General").to_string();
-    let mut in_code_fence = false;
-    let mut table_header: Vec<String> = Vec::new();
-
-    for raw_line in md.lines() {
-        let line = raw_line.trim();
-        if line.starts_with("```") {
-            in_code_fence = !in_code_fence;
-            continue;
-        }
-        if in_code_fence {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("## ") {
-            let trimmed = rest.trim();
-            // Strip leading "1. " section number if present
-            let clean = trimmed
-                .split_once(". ")
-                .filter(|(num, _)| !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()))
-                .map(|(_, name)| name.trim())
-                .unwrap_or(trimmed);
-            category = clean.to_string();
-            table_header.clear();
-            continue;
-        }
-        if !line.starts_with('|') || !line.ends_with('|') {
-            table_header.clear();
-            continue;
-        }
-        let cells: Vec<String> = line
-            .trim_matches('|')
-            .split('|')
-            .map(clean_md_cell)
-            .collect();
-        if cells.is_empty() {
-            continue;
-        }
-        // Skip alignment separator row like | :--- | :--- |
-        if cells
-            .iter()
-            .all(|c| c.is_empty() || c.chars().all(|ch| matches!(ch, '-' | ':' | ' ')))
-        {
-            continue;
-        }
-        // First non-separator row of a table is the header
-        if table_header.is_empty() {
-            table_header = cells;
-            continue;
-        }
-
-        // Detect multi-pair tables (e.g. | 키 | 레이아웃 | 키 | 레이아웃 |)
-        let first_hdr = table_header.first().map(String::as_str).unwrap_or("");
-        if table_header.len() >= 4 && matches!(first_hdr, "키" | "물리 키") {
-            for pair in cells.chunks(2) {
-                if pair.len() == 2 && !pair[0].is_empty() && !pair[1].is_empty() {
-                    let desc = if first_hdr == "물리 키" {
-                        format!("{} {} (Corne)", lang.pick("태그 이동", "Switch to tag"), pair[1])
-                    } else {
-                        format!("{}: {}", lang.pick("레이아웃", "Layout"), pair[1])
-                    };
-                    let keys = if first_hdr == "물리 키" {
-                        format!("Meta + {}", pair[0])
-                    } else {
-                        format!("F17 → {}", pair[0])
-                    };
-                    out.push(GuideHotkey {
-                        keys,
-                        category: category.clone(),
-                        desc,
-                    });
-                }
-            }
-            continue;
-        }
-
-        // Standard 2- or 3-column table: | 기능/동작 | 단축키/물리 키 | (optional Mango 수신) |
-        if cells.len() >= 2 && !cells[0].is_empty() && !cells[1].is_empty() {
-            out.push(GuideHotkey {
-                keys: cells[1].clone(),
-                category: category.clone(),
-                desc: cells[0].clone(),
-            });
-        }
-    }
-    out
-}
-
 #[derive(Debug, serde::Deserialize)]
 struct KeybindsJsonFile {
     #[serde(default)]
-    bindings: Vec<KeybindJsonEntry>,
+    bindings: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -270,14 +171,15 @@ fn format_key_label(key: &str) -> String {
     }
 }
 
-fn format_mod_label(m: &str) -> String {
-    match m.trim().to_ascii_lowercase().as_str() {
-        "super" | "meta" | "logo" | "mod4" => "Super".to_string(),
-        "ctrl" | "control" => "Ctrl".to_string(),
-        "shift" => "Shift".to_string(),
-        "alt" | "mod1" => "Alt".to_string(),
-        other => other.to_string(),
-    }
+fn format_mod_label(m: &str) -> Option<String> {
+    let label = match m.trim().to_ascii_lowercase().as_str() {
+        "super" | "meta" | "logo" | "mod4" => "Super",
+        "ctrl" | "control" => "Ctrl",
+        "shift" => "Shift",
+        "alt" | "mod1" => "Alt",
+        _ => return None,
+    };
+    Some(label.into())
 }
 
 fn infer_keybind_category(action: &str, lang: crate::config::UiLanguage) -> &'static str {
@@ -286,7 +188,12 @@ fn infer_keybind_category(action: &str, lang: crate::config::UiLanguage) -> &'st
         lang.pick("작업 공간", "Workspace")
     } else if a.starts_with("focus") {
         lang.pick("포커스", "Focus")
-    } else if a.starts_with("toggle-") || a.starts_with("layout") || a.starts_with("resize-focused ") || a == "close" {
+    } else if a.starts_with("toggle-")
+        || a.starts_with("layout ")
+        || a.starts_with("resize-focused ")
+        || a.starts_with("move-tile ")
+        || matches!(a, "close" | "overview")
+    {
         lang.pick("창", "Window")
     } else if a == "reload" || a == "quit" {
         lang.pick("시스템", "System")
@@ -305,9 +212,12 @@ pub fn parse_keybinds_json_hotkeys(raw: &str, lang: crate::config::UiLanguage) -
     parsed
         .bindings
         .into_iter()
+        .filter_map(|item| serde_json::from_value::<KeybindJsonEntry>(item).ok())
         .filter(|b| !b.key.trim().is_empty() && !b.action.trim().is_empty())
-        .map(|b| {
-            let mut parts: Vec<String> = b.mods.iter().map(|m| format_mod_label(m)).collect();
+        .filter_map(|b| {
+            let mut parts = b.mods.iter()
+                .map(|m| format_mod_label(m))
+                .collect::<Option<Vec<_>>>()?;
             parts.push(format_key_label(&b.key));
             let keys = parts.join(" + ");
             let category = b
@@ -322,41 +232,21 @@ pub fn parse_keybinds_json_hotkeys(raw: &str, lang: crate::config::UiLanguage) -
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                // The previous generator described a tile action that never
-                // existed. Refresh only its exact default, keeping custom text.
-                .filter(|s| {
-                    b.action.trim() != "spawn neuzot-drawer ipc smart-width-cycle"
-                        || *s != "타일/드로어 너비 프리셋 순환"
-                })
                 .map(str::to_owned)
                 .unwrap_or_else(|| crate::cheatsheet::binding_label(b.action.trim(), lang));
-            GuideHotkey {
+            Some(GuideHotkey {
                 keys,
                 category,
                 desc,
-            }
+            })
         })
         .collect()
 }
 
-pub fn load_mango_guide_hotkeys(lang: crate::config::UiLanguage) -> Vec<GuideHotkey> {
-    let config = crate::paths::config_home();
-    let keybinds_json = config.join("neuzot/keybinds.json");
-    if let Ok(raw) = std::fs::read_to_string(&keybinds_json) {
-        let items = parse_keybinds_json_hotkeys(&raw, lang);
-        if !items.is_empty() {
-            return items;
-        }
-    }
-
-    let primary = config.join("neuzot/KEYMAP.md");
-    let path = if primary.exists() {
-        primary
-    } else {
-        config.join("mango/MANGO_GUIDE.md")
-    };
+pub fn load_guide_hotkeys(lang: crate::config::UiLanguage) -> Vec<GuideHotkey> {
+    let path = crate::paths::config_home().join("neuzot/keybinds.json");
     std::fs::read_to_string(path)
-        .map(|md| parse_mango_guide(&md, lang))
+        .map(|raw| parse_keybinds_json_hotkeys(&raw, lang))
         .unwrap_or_default()
 }
 
@@ -372,7 +262,7 @@ pub enum RecentDownloads {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocusItem {
-    Window(crate::mango_ipc::OpenWindow),
+    Window(crate::comp_ipc::OpenWindow),
     Space(LocusSpace),
     Flow(LocusFlow),
     ClipEntry(ClipEntry),
@@ -450,7 +340,7 @@ pub enum ActionPanelMode {
 }
 
 pub struct LocusState {
-    pub windows: Vec<crate::mango_ipc::OpenWindow>,
+    pub windows: Vec<crate::comp_ipc::OpenWindow>,
     pub is_open: bool,
     pub input: rice_input::InputBuffer,
     pub scope: LocusScope,
@@ -893,7 +783,7 @@ impl LocusState {
             }
         }
 
-        // 5. SHORTCUTS GUIDE section (`?` prefix loads live from ~/.config/neuzot/KEYMAP.md)
+        // 5. SHORTCUTS GUIDE section (`?` prefix loads live from ~/.config/neuzot/keybinds.json)
         if prefix == QueryPrefix::Shortcuts
             || (!term_lower.is_empty() && prefix == QueryPrefix::None)
         {
@@ -1081,8 +971,8 @@ impl LocusState {
         self.scroll = 0;
     }
 
-    /// Stable 1-based MangoWC tag (`1..=9`) assigned to a Space ordered by `id`.
-    pub fn tag_for_space(&self, space_name: &str) -> Option<usize> {
+    /// Stable 1-based workspace (`1..=9`) assigned to a Space ordered by `id`.
+    pub fn workspace_for_space(&self, space_name: &str) -> Option<usize> {
         let mut ordered: Vec<&LocusSpace> = self.spaces.iter().collect();
         ordered.sort_by_key(|s| s.id);
         ordered
@@ -1092,14 +982,14 @@ impl LocusState {
             .map(|idx| idx + 1)
     }
 
-    /// Resolves the Space bound to a 1-based MangoWC tag (`1..=9`), ordered by `id`.
-    pub fn space_for_tag(&self, tag_1_based: usize) -> Option<&LocusSpace> {
-        if tag_1_based == 0 || tag_1_based > 9 {
+    /// Resolves the Space bound to a 1-based workspace (`1..=9`), ordered by `id`.
+    pub fn space_for_workspace(&self, workspace_1_based: usize) -> Option<&LocusSpace> {
+        if workspace_1_based == 0 || workspace_1_based > 9 {
             return None;
         }
         let mut ordered: Vec<&LocusSpace> = self.spaces.iter().collect();
         ordered.sort_by_key(|s| s.id);
-        ordered.get(tag_1_based - 1).copied()
+        ordered.get(workspace_1_based - 1).copied()
     }
 }
 
@@ -1286,7 +1176,7 @@ mod tests {
     fn window_search_preserves_duplicate_titles_and_isolates_prefix() {
         let mut st = sample_state();
         for id in 1..=6 {
-            st.windows.push(crate::mango_ipc::OpenWindow {
+            st.windows.push(crate::comp_ipc::OpenWindow {
                 id, app_id: "Firefox".into(), title: "Dev".into(),
                 workspace: id as usize, is_visible: id == 1,
                 ..Default::default()
@@ -1360,22 +1250,22 @@ mod tests {
     }
 
     #[test]
-    fn space_and_mango_tag_mapping_is_stable_by_id() {
+    fn space_and_workspace_mapping_is_stable_by_id() {
         let st = sample_state();
-        assert_eq!(st.tag_for_space("Inbox"), Some(1));
-        assert_eq!(st.tag_for_space("Dev"), Some(2));
-        assert_eq!(st.tag_for_space("Missing"), None);
-        assert_eq!(st.space_for_tag(1).map(|s| s.name.as_str()), Some("Inbox"));
-        assert_eq!(st.space_for_tag(2).map(|s| s.name.as_str()), Some("Dev"));
-        assert_eq!(st.space_for_tag(0), None);
-        assert_eq!(st.space_for_tag(9), None);
+        assert_eq!(st.workspace_for_space("Inbox"), Some(1));
+        assert_eq!(st.workspace_for_space("Dev"), Some(2));
+        assert_eq!(st.workspace_for_space("Missing"), None);
+        assert_eq!(st.space_for_workspace(1).map(|s| s.name.as_str()), Some("Inbox"));
+        assert_eq!(st.space_for_workspace(2).map(|s| s.name.as_str()), Some("Dev"));
+        assert_eq!(st.space_for_workspace(0), None);
+        assert_eq!(st.space_for_workspace(9), None);
     }
 
     #[test]
-    fn drawer_width_help_updates_only_the_obsolete_default() {
+    fn drawer_width_help_localizes_missing_descriptions_and_keeps_custom_ones() {
         use crate::config::UiLanguage::{En, Ko};
         let raw = r#"{"bindings":[
-            {"key":"a","action":"spawn neuzot-drawer ipc smart-width-cycle","desc":"타일/드로어 너비 프리셋 순환"},
+            {"key":"a","action":"spawn neuzot-drawer ipc smart-width-cycle"},
             {"key":"b","action":"spawn neuzot-drawer ipc smart-width-cycle","desc":"내 단축키"},
             {"key":"Up","action":"resize-focused height 50"}
         ]}"#;
@@ -1387,6 +1277,28 @@ mod tests {
         assert_eq!(en[1].desc, ko[1].desc);
         assert_eq!(en[2].category, "Window");
         assert_eq!(ko[2].category, "창");
+    }
+
+    #[test]
+    fn invalid_rows_do_not_hide_valid_shortcuts_or_create_unmodified_keys() {
+        use crate::config::UiLanguage::En;
+        let raw = r#"{"bindings":[
+            {"mods":["mod4"],"key":"space","action":"overview"},
+            {"mods":"ctrl","key":"q","action":"close"},
+            {"mods":["supr"],"key":"r","action":"reload"},
+            {"key":"a"},
+            {"key":"XF86Launch6","action":"spawn neuzot-mouse-popup selection"}
+        ]}"#;
+        let mut st = sample_state();
+        st.guide_hotkeys = parse_keybinds_json_hotkeys(raw, En);
+        st.input.insert_text("?");
+        let rows = st.build_rows(En, "", &[], &HashMap::new());
+        let keys: Vec<_> = rows.iter().filter_map(|row| match row {
+            LocusRow::Item(LocusItem::GuideHotkey(hk)) => Some(hk.keys.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(keys, ["Super + Space", "XF86Launch6"]);
+        assert!(parse_keybinds_json_hotkeys("invalid", En).is_empty());
     }
 
     #[test]

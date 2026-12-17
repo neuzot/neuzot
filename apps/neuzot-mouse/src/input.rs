@@ -11,7 +11,7 @@ use evdev::{AttributeSet, Device, EventType, InputEvent, InputEventKind, Key, Re
 use crate::chord::{ChordAction, SideChordMachine};
 use crate::context::{WindowContext, classify_app};
 use crate::gesture::{GestureEvent, GestureMachine};
-use crate::mango_ipc;
+use neuzot_shell_common::comp_ipc;
 
 /// Emergency self-kill threshold: if more than this many events arrive in 1 second,
 /// assume a virtual-device feedback loop and immediately ungrab + exit.
@@ -355,28 +355,8 @@ fn parse_dial_target(value: &serde_json::Value) -> Option<WindowContext> {
 }
 
 pub(crate) fn press_context(at: u128) -> Option<WindowContext> {
-    if mango_ipc::is_neuzot_comp_available() {
-        let raw = mango_ipc::send_comp_ipc(&format!("dial-target {at}"))?;
-        let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-        if !value
-            .get("error")
-            .and_then(|e| e.as_str())
-            .is_some_and(|e| e.starts_with("unknown ipc command:"))
-        {
-            return parse_dial_target(&value);
-        }
-    }
-    // Legacy compositor without pointer hit testing.
-    match crate::drawer::target(at) {
-        crate::drawer::Target::Drawer => Some(drawer_context()),
-        crate::drawer::Target::Blocked => None,
-        crate::drawer::Target::Client => Some(client_context(
-            None,
-            mango_ipc::query_focused_client()
-                .map(|c| c.app_id)
-                .unwrap_or_default(),
-        )),
-    }
+    let value = comp_ipc::query_comp_json(&format!("dial-target {at}"))?;
+    parse_dial_target(&value)
 }
 
 #[test]

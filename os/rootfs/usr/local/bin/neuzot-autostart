@@ -24,6 +24,7 @@ fi
 
 # Start all Neuzot 0S user daemons (shell, store, portal, polkit, notify, tray)
 systemctl --user start --no-block neuzot-session.target
+neuzot-wallpaper &
 
 # Seed starter Spaces & Flows on first boot and open Locus for immediate demo
 (

@@ -963,7 +963,6 @@ fn draw_appearance_panel(
         }
         cur_y += row_step;
 
-        // Open ui.json
         let sy = body_y + cur_y - scroll;
         if row_visible(sy, btn_h) {
             draw_setting_label(
@@ -982,7 +981,7 @@ fn draw_appearance_panel(
                 sy,
                 cfg_btn_w,
                 btn_h,
-                lang.pick("ui.json 열기", "Open ui.json"),
+                lang.pick("comp.json 열기", "Open comp.json"),
                 11.0 * s * ui,
                 theme.text_accent,
                 false,
@@ -1426,7 +1425,7 @@ fn draw_graphic_panel(
     let rows = [
         (
             lang.pick("컴포지터", "Compositor"),
-            ["MangoWC (scenefx GLES2)", "neuzot-comp (Smithay GLES2)"],
+            ["neuzot-comp", "Smithay GLES2"],
         ),
         (lang.pick("UI 도구", "UI toolkit"), ["neuzot-ui", "wgpu / Vulkan + glyphon"]),
         (

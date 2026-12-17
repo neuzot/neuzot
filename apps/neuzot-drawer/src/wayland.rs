@@ -459,10 +459,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     if state.domain.drawer.compact {
                         return;
                     }
-                    if !state.domain.drawer.drawer_focused {
-                        state.domain.drawer.drawer_focused = true;
-                        state.spawn_drawer_outside_click_watcher();
-                    }
+                    state.domain.drawer.drawer_focused = true;
                     state.domain.drawer.dirty = true;
                 }
                 if let Some(ref ti) = state.runtime.wl.text_input {
@@ -494,9 +491,6 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     if state.domain.drawer.menu_open {
                         state.dispatch(AppCommand::DismissOverlays);
                     }
-                    state.runtime
-                        .drawer_watch_active
-                        .store(false, std::sync::atomic::Ordering::SeqCst);
                     state.domain.drawer.dirty = true;
                 }
                 state.deactivate_text_input();
@@ -616,8 +610,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     }
                     // Keep the workspace visible while dismissing a search in the tool.
                     if !state.runtime.wl.shift_down
-                        && state.domain.mango.drag.is_none()
-                        && state.domain.mango.moving.is_none()
+                        && state.domain.comp.drag.is_none()
+                        && state.domain.comp.moving.is_none()
                         && (state.domain.apps_active()
                             || state.domain.keyboard_search_active())
                     {
@@ -702,9 +696,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                 }
 
                 if key == 1 && state.domain.drawer.sidebar_open {
-                    if state.domain.mango.drag.is_some() || state.domain.mango.moving.is_some() {
-                        state.domain.mango.drag = None;
-                        state.domain.mango.moving = None;
+                    if state.domain.comp.drag.is_some() || state.domain.comp.moving.is_some() {
+                        state.domain.comp.drag = None;
+                        state.domain.comp.moving = None;
                         state.domain.drawer.dirty = true;
                     } else {
                         state.dispatch(AppCommand::Click(ClickAction::ToggleSidebar));
@@ -712,7 +706,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     return;
                 }
 
-                if key == 1 && state.domain.mango.moving.take().is_some() {
+                if key == 1 && state.domain.comp.moving.take().is_some() {
                     state.domain.drawer.dirty = true;
                     return;
                 }
@@ -721,19 +715,19 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     && !state.runtime.wl.super_down && (2..=10).contains(&key)
                     && state.runtime.wl.ime_preedit.is_empty() && !state.domain.drawer.menu_open
                 {
-                    let tag = (key - 1) as usize;
-                    if state.runtime.wl.shift_down && state.domain.mango.moving.is_none() {
-                        let Some(win) = state.domain.mango.windows.iter().find(|w| w.is_focused)
+                    let workspace = (key - 1) as usize;
+                    if state.runtime.wl.shift_down && state.domain.comp.moving.is_none() {
+                        let Some(win) = state.domain.comp.windows.iter().find(|w| w.is_focused)
                         else { return; };
                         state.dispatch(AppCommand::Click(ClickAction::BeginMove(win.id)));
-                        if state.domain.mango.moving.is_none() {
+                        if state.domain.comp.moving.is_none() {
                             return;
                         }
                     }
-                    let action = if let Some(id) = state.domain.mango.moving {
-                        ClickAction::MoveHere(id, tag)
+                    let action = if let Some(id) = state.domain.comp.moving {
+                        ClickAction::MoveHere(id, workspace)
                     } else {
-                        ClickAction::Workspace(tag)
+                        ClickAction::Workspace(workspace)
                     };
                     state.dispatch(AppCommand::Click(action));
                     return;
@@ -1681,7 +1675,7 @@ impl PointerHandler for AppState {
                     self.update_drawer_hover(px, py, is_enter);
                 }
                 PointerEventKind::Leave { .. } => {
-                    self.domain.mango.drag = None;
+                    self.domain.comp.drag = None;
                     self.runtime.wl.drawer_pointer.record(false);
                     self.runtime.inspector.set_pointer(None);
                     self.domain.drawer.inspect_once = false;
@@ -1720,12 +1714,12 @@ impl PointerHandler for AppState {
                             let over_map = drawer.hitboxes.iter().any(|h| h.contains(x,y)
                                 && matches!(h.action, ClickAction::Workspace(_)));
                             if over_map && !drawer.menu_open
-                                && !drawer.info_modal_open && self.domain.mango.drag.is_none()
+                                && !drawer.info_modal_open && self.domain.comp.drag.is_none()
                             {
-                                let map = &self.domain.mango;
+                                let map = &self.domain.comp;
                                 if self.runtime.wl.shift_down {
                                     let row: Vec<_> = map.windows.iter()
-                                        .filter(|v| v.workspace == map.active_tag).collect();
+                                        .filter(|v| v.workspace == map.active_workspace).collect();
                                     if let Some(i) = row.iter().position(|v| v.is_focused)
                                         && let Some(next) = i.checked_add_signed(delta.signum() as isize)
                                         && let Some(win) = row.get(next)
@@ -1733,8 +1727,8 @@ impl PointerHandler for AppState {
                                         self.dispatch(AppCommand::Click(ClickAction::MapFocus(win.id)));
                                     }
                                 } else {
-                                    let tag = (map.active_tag as i32 + delta.signum()).clamp(1,9);
-                                    self.dispatch(AppCommand::Click(ClickAction::Workspace(tag as usize)));
+                                    let workspace = (map.active_workspace as i32 + delta.signum()).clamp(1,9);
+                                    self.dispatch(AppCommand::Click(ClickAction::Workspace(workspace as usize)));
                                 }
                             }
                             continue;
@@ -1858,7 +1852,7 @@ impl PointerHandler for AppState {
                     if self.domain.drawer.in_sidebar(px) && !self.domain.drawer.info_modal_open {
                         match has_hitbox {
                             Some(ClickAction::MapFocus(id)) => {
-                                self.domain.mango.drag = Some((id,px,py));
+                                self.domain.comp.drag = Some((id,px,py));
                                 self.domain.drawer.dirty = true;
                             }
                             Some(action) => self.dispatch(AppCommand::Click(action)),
@@ -2054,7 +2048,7 @@ impl PointerHandler for AppState {
                         self.domain.drawer.dirty = true;
                         continue;
                     }
-                    if let Some((id,sx,sy)) = self.domain.mango.drag.take() {
+                    if let Some((id,sx,sy)) = self.domain.comp.drag.take() {
                         let (x,y) = (event.position.0 as f32,event.position.1 as f32);
                         self.domain.drawer.dirty = true;
                         let action = self.domain.drawer.hitboxes.iter().rev()
@@ -2065,14 +2059,14 @@ impl PointerHandler for AppState {
                             }
                         } else {
                             let target = match action {
-                                Some(ClickAction::Workspace(tag)) => Some((tag,"end".to_string())),
-                                Some(ClickAction::MapFocus(other)) if other != id => self.domain.mango.windows.iter()
+                                Some(ClickAction::Workspace(workspace)) => Some((workspace,"end".to_string())),
+                                Some(ClickAction::MapFocus(other)) if other != id => self.domain.comp.windows.iter()
                                     .find(|win|win.id==other).map(|win|(win.workspace,other.to_string())),
                                 _ => None,
                             };
-                            if let Some((tag,anchor)) = target {
-                                self.domain.mango.move_failed = crate::mango_ipc::send_comp_ipc(
-                                    &format!("map-drop {id} {tag} {anchor}")).as_deref()!=Some("ok");
+                            if let Some((workspace,anchor)) = target {
+                                self.domain.comp.move_failed = crate::comp_ipc::send_comp_ipc(
+                                    &format!("map-drop {id} {workspace} {anchor}")).as_deref()!=Some("ok");
                             }
                         }
                         continue;

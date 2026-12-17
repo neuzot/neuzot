@@ -2,7 +2,7 @@ use crate::AppState;
 use crate::app::{AppCommand, reducer};
 use crate::ipc::IpcCommand;
 use crate::services::wm_adapter::{
-    AutoWmAdapter, DrawerFocusState, SmartFocusAction, WmAdapter, plan_smart_focus,
+    DrawerFocusState, NeuzotCompWmAdapter, SmartFocusAction, WmAdapter, plan_smart_focus,
 };
 use crate::theme::ThemeMode;
 
@@ -51,25 +51,24 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
             let _ = reply_tx.send(state.domain.drawer.side.as_str());
         }
         IpcCommand::SmartFocus(dir, reply_tx) => {
-            let wm = AutoWmAdapter;
+            let wm = NeuzotCompWmAdapter;
             let drawer_state = DrawerFocusState::from_drawer(
                 state.domain.drawer.surface_mode,
                 state.domain.drawer.drawer_focused,
             );
-            match plan_smart_focus(&wm, drawer_state, state.domain.drawer.side, dir) {
-                SmartFocusAction::NoOp => {}
+            let confirmed = match plan_smart_focus(&wm, drawer_state, state.domain.drawer.side, dir) {
+                SmartFocusAction::NoOp => true,
                 SmartFocusAction::FocusDrawer => {
                     state.dispatch(AppCommand::DrawerSetFocus(true));
+                    true
                 }
                 SmartFocusAction::UnfocusDrawerAndFocusClient(client_id) => {
                     state.dispatch(AppCommand::DrawerSetFocus(false));
-                    if let Some(id) = client_id {
-                        wm.focus_client(id);
-                    }
+                    client_id.is_none_or(|id| wm.focus_client(id))
                 }
                 SmartFocusAction::FocusDir(d) => wm.focus_dir(d),
-            }
-            let _ = reply_tx.send(());
+            };
+            let _ = reply_tx.send(confirmed);
         }
         IpcCommand::DrawerToggleSide => state.dispatch(AppCommand::DrawerToggleSide),
         IpcCommand::DrawerSetSide(side) => state.dispatch(AppCommand::DrawerSetSide(side)),
@@ -89,7 +88,7 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
             let _ = reply_tx.send(handled);
         }
         IpcCommand::DrawerToggle => state.dispatch(AppCommand::DrawerToggle),
-        // Releasing keyboard exclusivity restores the compositor's selected client.
+        // Releasing drawer focus restores the compositor's selected client.
         IpcCommand::DrawerSmartToggle => state.dispatch(AppCommand::DrawerSmartToggle),
         IpcCommand::DrawerOpen => state.dispatch(AppCommand::DrawerOpen),
         IpcCommand::DrawerClose => state.dispatch(AppCommand::DrawerClose),

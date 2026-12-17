@@ -103,7 +103,7 @@ impl Wallpaper {
                     .map(PathBuf::from)
                     .filter(|p| p.is_absolute())
                     .unwrap_or_else(|| home.join(".config"))
-                    .join("mango/current_wallpaper");
+                    .join("neuzot/current_wallpaper");
                 let directory = home.join("Pictures/wallpapers");
                 let mut previous = None;
                 while requests.recv().is_ok() {

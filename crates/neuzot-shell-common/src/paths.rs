@@ -77,16 +77,6 @@ pub fn rice_state_file(name: &str) -> PathBuf {
     state_home().join("rice-shell").join(name)
 }
 
-/// Returns `$HOME/.config/mango`.
-pub fn mango_config_dir() -> PathBuf {
-    config_home().join("mango")
-}
-
-/// Returns `$HOME/.config/mango/scripts/<name>`.
-pub fn mango_script(name: &str) -> PathBuf {
-    mango_config_dir().join("scripts").join(name)
-}
-
 /// Returns `$HOME/.local/src/KBD`.
 pub fn kbd_config_dir() -> PathBuf {
     home_dir().join(".local/src/KBD")

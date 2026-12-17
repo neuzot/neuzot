@@ -27,33 +27,6 @@ fn query(command: &str) -> io::Result<String> {
     Ok(reply.trim().to_owned())
 }
 
-#[derive(PartialEq, Debug)]
-pub enum Target {
-    Drawer,
-    Client,
-    Blocked,
-}
-
-pub fn target(at: u128) -> Target {
-    match query(&format!("drawer gesture-target {at}")) {
-        Ok(s) if s == "drawer" => Target::Drawer,
-        Ok(s) if s == "client" => Target::Client,
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            Target::Client
-        }
-        // An older drawer cannot identify the pointer. Only allow a closed panel.
-        Ok(s) if s.is_empty() && query("drawer state").as_deref().ok() == Some("closed") => {
-            Target::Client
-        }
-        _ => Target::Blocked,
-    }
-}
-
 /// None means the terminal is inactive. An active, empty terminal must
 /// never fall through to a PRIMARY offer from another client.
 pub fn pty_selection() -> io::Result<Option<bool>> {
@@ -89,7 +62,7 @@ pub fn execute(command: &str) {
 /// Only a committed browser action may transfer keyboard focus.
 pub fn prepare_browser(id: u64) -> bool {
     let command = format!("dial-focus {id}");
-    let focus = || crate::mango_ipc::send_comp_ipc(&command);
+    let focus = || neuzot_shell_common::comp_ipc::send_comp_ipc(&command);
     match focus().as_deref() {
         Some("ok") => return true,
         Some("exclusive") if matches!(query("drawer state").as_deref(), Ok("focused")) => {}

@@ -105,8 +105,8 @@ fn get_ocr_engine() -> Result<&'static Mutex<RustO>, String> {
 
 fn query_cursor_and_monitor() -> Result<(f32, f32, Option<MonitorRect>), String> {
     let (cx, cy, mon_name) =
-        crate::mango_ipc::query_cursor_pos().ok_or_else(|| "cursorpos 조회 실패".to_string())?;
-    let mon_rect = crate::mango_ipc::find_monitor_rect(cx, cy, mon_name.as_deref())
+        crate::comp_ipc::query_cursor_pos().ok_or_else(|| "cursorpos 조회 실패".to_string())?;
+    let mon_rect = crate::comp_ipc::find_monitor_rect(cx, cy, mon_name.as_deref())
         .map(|(x, y, w, h)| MonitorRect { x, y, w, h });
     Ok((cx as f32, cy as f32, mon_rect))
 }
@@ -159,9 +159,9 @@ fn target_crop(target: &serde_json::Value) -> Option<(f32, f32, Option<MonitorRe
     let cx = point["x"].as_f64()? as f32;
     let cy = point["y"].as_f64()? as f32;
     let id: u64 = target["identity"]["window_id"].as_str()?.parse().ok()?;
-    let windows = crate::mango_ipc::query_comp_json("clients")?;
+    let windows = crate::comp_ipc::query_comp_json("clients")?;
     let client = windows["clients"].as_array()?.iter().find(|w| w["id"] == id)?;
-    let (x, y, w, h) = crate::mango_ipc::find_monitor_rect(cx.floor() as i32, cy.floor() as i32, None)?;
+    let (x, y, w, h) = crate::comp_ipc::find_monitor_rect(cx.floor() as i32, cy.floor() as i32, None)?;
     let bounds = window_bounds(client, MonitorRect { x, y, w, h }, cx, cy)?;
     Some((cx, cy, Some(bounds)))
 }
@@ -177,7 +177,7 @@ pub fn word(
     }
     let (cx, cy, mon) = if let Some(target) = target {
         let Some(crop) = target_crop(target) else { return Ok(None) };
-        if crate::mango_ipc::query_comp_json("text-target pointer").as_ref() != Some(target) {
+        if crate::comp_ipc::query_comp_json("text-target pointer").as_ref() != Some(target) {
             return Ok(None);
         }
         crop

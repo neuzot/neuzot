@@ -8,7 +8,7 @@ const CATEGORY_ORDER: &[(&str, &str)] = &[
     ("focus", "1. 포커싱 & 뷰 이동 (우메타 RGUI + 방향키 중심)"),
     (
         "tile_move",
-        "2. 타일 이동 · 크기 조절 · 태그 이동 (좌메타 LGUI + 방향키 중심)",
+        "2. 타일 이동 · 크기 조절 · 워크스페이스 이동 (좌메타 LGUI + 방향키 중심)",
     ),
     ("window_state", "3. 창 상태 제어"),
     ("layout", "4. 레이아웃 전환"),
@@ -18,23 +18,12 @@ const CATEGORY_ORDER: &[(&str, &str)] = &[
 ];
 
 #[derive(Debug, Default, Clone)]
-struct Meta {
-    name: String,
-    keyboard: String,
-    wm: String,
-    env_root: String,
-}
-
-#[derive(Debug, Default, Clone)]
 struct Binding {
     category: String,
     id: String,
-    kind: String,
-    bind_group: String,
     physical: String,
     wire: String,
-    dispatcher: String,
-    arg: String,
+    action: String,
     desc: String,
 }
 
@@ -45,14 +34,6 @@ struct Workspaces {
     skip_view_start_key: bool,
     view_mod: String,
     move_mod: String,
-    multi_view_mod: String,
-}
-
-#[derive(Debug, Default, Clone)]
-struct LayoutItem {
-    key: String,
-    layout: String,
-    desc: String,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -63,20 +44,15 @@ struct WorkspaceKey {
 
 #[derive(Debug, Default, Clone)]
 struct Spec {
-    meta: Meta,
     workspaces: Workspaces,
     bindings: Vec<Binding>,
-    layout_select: Vec<LayoutItem>,
     workspace_keys: Vec<WorkspaceKey>,
 }
 
 enum Section {
     None,
-    Meta,
     Workspaces,
-    QmkWire,
     Binding(Binding),
-    LayoutSelect(LayoutItem),
     WorkspaceKey(WorkspaceKey),
 }
 
@@ -129,13 +105,7 @@ fn parse_value(raw: &str) -> Result<String, String> {
 fn flush_section(spec: &mut Spec, sec: &mut Section) {
     let prev = std::mem::replace(sec, Section::None);
     match prev {
-        Section::Binding(mut b) => {
-            if b.kind.is_empty() {
-                b.kind = "bind".into();
-            }
-            spec.bindings.push(b);
-        }
-        Section::LayoutSelect(item) => spec.layout_select.push(item),
+        Section::Binding(b) => spec.bindings.push(b),
         Section::WorkspaceKey(item) => spec.workspace_keys.push(item),
         _ => {}
     }
@@ -150,29 +120,14 @@ fn parse_toml(input: &str) -> Result<Spec, String> {
         if line.is_empty() {
             continue;
         }
-        if line == "[meta]" {
-            flush_section(&mut spec, &mut sec);
-            sec = Section::Meta;
-            continue;
-        }
         if line == "[workspaces]" {
             flush_section(&mut spec, &mut sec);
             sec = Section::Workspaces;
             continue;
         }
-        if line == "[qmk_wire]" {
-            flush_section(&mut spec, &mut sec);
-            sec = Section::QmkWire;
-            continue;
-        }
         if line == "[[bindings]]" {
             flush_section(&mut spec, &mut sec);
             sec = Section::Binding(Binding::default());
-            continue;
-        }
-        if line == "[[layout_select]]" {
-            flush_section(&mut spec, &mut sec);
-            sec = Section::LayoutSelect(LayoutItem::default());
             continue;
         }
         if line == "[[workspace_keys]]" {
@@ -191,13 +146,6 @@ fn parse_toml(input: &str) -> Result<Spec, String> {
         let val = parse_value(v).map_err(|e| format!("Line {}: {e}", line_no + 1))?;
 
         match &mut sec {
-            Section::Meta => match key {
-                "name" => spec.meta.name = val,
-                "keyboard" => spec.meta.keyboard = val,
-                "wm" => spec.meta.wm = val,
-                "env_root" => spec.meta.env_root = val,
-                _ => {}
-            },
             Section::Workspaces => match key {
                 "count" => {
                     spec.workspaces.count = val
@@ -214,26 +162,15 @@ fn parse_toml(input: &str) -> Result<Spec, String> {
                 }
                 "view_mod" => spec.workspaces.view_mod = val,
                 "move_mod" => spec.workspaces.move_mod = val,
-                "multi_view_mod" => spec.workspaces.multi_view_mod = val,
                 _ => {}
             },
-            Section::QmkWire => {}
             Section::Binding(b) => match key {
                 "category" => b.category = val,
                 "id" => b.id = val,
-                "kind" => b.kind = val,
                 "physical" => b.physical = val,
                 "wire" => b.wire = val,
-                "dispatcher" => b.dispatcher = val,
-                "bind_group" => b.bind_group = val,
-                "arg" => b.arg = val,
+                "action" => b.action = val,
                 "desc" => b.desc = val,
-                _ => {}
-            },
-            Section::LayoutSelect(item) => match key {
-                "key" => item.key = val,
-                "layout" => item.layout = val,
-                "desc" => item.desc = val,
                 _ => {}
             },
             Section::WorkspaceKey(item) => match key {
@@ -257,29 +194,28 @@ fn parse_toml(input: &str) -> Result<Spec, String> {
     Ok(spec)
 }
 
-fn normalize_wire(kind: &str, wire: &str) -> Result<String, String> {
-    let mut parts = wire.split(',').map(str::trim);
-    let Some(raw_mods) = parts.next() else {
-        return Err(format!("Invalid wire spec: '{wire}'"));
-    };
-    let Some(raw_key) = parts.next() else {
+fn parse_wire(wire: &str) -> Result<(Vec<String>, String), String> {
+    let Some((raw_mods, raw_key)) = wire.split_once(',') else {
         return Err(format!("Invalid wire spec (expected 'MODS,KEY'): '{wire}'"));
     };
-    if parts.next().is_some() || raw_key.is_empty() {
+    let key = raw_key.trim();
+    if key.is_empty() || key.contains(',') {
         return Err(format!("Invalid wire spec (expected 'MODS,KEY'): '{wire}'"));
     }
-    let mut mods: Vec<String> = raw_mods
+    let mods = raw_mods
         .split('+')
         .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .map(str::to_uppercase)
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("NONE"))
+        .map(str::to_ascii_lowercase)
         .collect();
+    Ok((mods, key.to_string()))
+}
+
+fn normalize_wire(wire: &str) -> Result<String, String> {
+    let (mut mods, key) = parse_wire(wire)?;
     mods.sort();
-    Ok(format!(
-        "{kind}:{},{key}",
-        mods.join("+"),
-        key = raw_key.to_lowercase()
-    ))
+    mods.dedup();
+    Ok(format!("{},{}", mods.join("+"), key.to_ascii_lowercase()))
 }
 
 fn validate(spec: &Spec) -> Vec<String> {
@@ -294,7 +230,11 @@ fn validate(spec: &Spec) -> Vec<String> {
             errors.push(format!("Duplicate binding id: {}", b.id));
         }
 
-        match normalize_wire(&b.kind, &b.wire) {
+        if b.action.trim().is_empty() {
+            errors.push(format!("[{}] Missing action", b.id));
+        }
+
+        match normalize_wire(&b.wire) {
             Ok(norm) => {
                 if let Some(prev) = seen_wires.insert(norm, b.id.clone()) {
                     errors.push(format!(
@@ -310,17 +250,12 @@ fn validate(spec: &Spec) -> Vec<String> {
     let ws = &spec.workspaces;
     for i in 0..ws.count {
         let key = ws.start_key + i;
-        let entries = [
-            ("ws_view", &ws.view_mod),
-            ("ws_move", &ws.move_mod),
-            ("ws_multi", &ws.multi_view_mod),
-        ];
-        for (label, m) in entries {
+        for (label, m) in [("ws_view", &ws.view_mod), ("ws_move", &ws.move_mod)] {
             if m.is_empty() || (label == "ws_view" && i == 0 && ws.skip_view_start_key) {
                 continue;
             }
             let wire = format!("{m},{key}");
-            if let Ok(norm) = normalize_wire("bind", &wire) {
+            if let Ok(norm) = normalize_wire(&wire) {
                 let tag_id = format!("{label}_{}", i + 1);
                 if let Some(prev) = seen_wires.insert(norm, tag_id.clone()) {
                     errors.push(format!(
@@ -328,13 +263,6 @@ fn validate(spec: &Spec) -> Vec<String> {
                     ));
                 }
             }
-        }
-    }
-
-    let mut seen_layout_keys = HashSet::new();
-    for item in &spec.layout_select {
-        if !seen_layout_keys.insert(item.key.clone()) {
-            errors.push(format!("Duplicate layout_select key: '{}'", item.key));
         }
     }
 
@@ -350,95 +278,6 @@ fn validate(spec: &Spec) -> Vec<String> {
     }
 
     errors
-}
-
-fn render_bind_conf(spec: &Spec) -> String {
-    let mut lines = vec![
-        "# Generated by neuzot-keymap (Rust) — DO NOT EDIT DIRECTLY".to_string(),
-        format!("# Keyboard: {} | WM: {}", spec.meta.keyboard, spec.meta.wm),
-        String::new(),
-    ];
-
-    let mut grouped: BTreeMap<&str, Vec<&Binding>> = BTreeMap::new();
-    for b in &spec.bindings {
-        grouped.entry(b.category.as_str()).or_default().push(b);
-    }
-
-    for (cat, title) in CATEGORY_ORDER {
-        let Some(items) = grouped.get(cat) else {
-            continue;
-        };
-        lines.push(format!("# {title}"));
-        let mut prev_group: Option<&str> = None;
-        for b in items {
-            let prefix = if b.kind == "axis" { "axisbind" } else { "bind" };
-            let same_group =
-                !b.bind_group.is_empty() && prev_group.map(|g| g == b.bind_group).unwrap_or(false);
-            if !same_group {
-                lines.push(format!("# [{}] {}", b.physical, b.desc));
-            }
-            lines.push(format!("{prefix}={},{},{}", b.wire, b.dispatcher, b.arg));
-            prev_group = if b.bind_group.is_empty() {
-                None
-            } else {
-                Some(b.bind_group.as_str())
-            };
-        }
-        lines.push(String::new());
-    }
-
-    let ws = &spec.workspaces;
-    if ws.count > 0 {
-        lines.push("# 8. 워크스페이스(태그) 직접 접근 (_NUM 0~8 -> Tag 1~9)".into());
-        for i in 0..ws.count {
-            if i == 0 && ws.skip_view_start_key {
-                continue;
-            }
-            lines.push(format!(
-                "bind={},{},view,{}",
-                ws.view_mod,
-                ws.start_key + i,
-                i + 1
-            ));
-        }
-        lines.push(String::new());
-        for i in 0..ws.count {
-            lines.push(format!(
-                "bind={},{},tag,{}",
-                ws.move_mod,
-                ws.start_key + i,
-                i + 1
-            ));
-        }
-        lines.push(String::new());
-        for i in 0..ws.count {
-            lines.push(format!(
-                "bind={},{},toggleview,{}",
-                ws.multi_view_mod,
-                ws.start_key + i,
-                i + 1
-            ));
-        }
-        lines.push(String::new());
-    }
-
-    if !spec.workspace_keys.is_empty() {
-        lines
-            .push("# 9. Corne V4 40% 전용 워크스페이스 직접 접근 (넘패드 물리 위치 그대로)".into());
-        lines.push(
-            "# 하단(n/m/,) = Tag 1~3 | 홈로우(h/j/k) = Tag 4~6 | 상단(y/u/i) = Tag 7~9".into(),
-        );
-        for wk in &spec.workspace_keys {
-            lines.push(format!("bind={},{},view,{}", ws.view_mod, wk.key, wk.tag));
-        }
-        lines.push(String::new());
-        for wk in &spec.workspace_keys {
-            lines.push(format!("bind={},{},tag,{}", ws.move_mod, wk.key, wk.tag));
-        }
-        lines.push(String::new());
-    }
-
-    lines.join("\n")
 }
 
 fn json_escape(s: &str) -> String {
@@ -461,95 +300,12 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-fn parse_wire_to_comp(wire: &str) -> Option<(Vec<String>, String)> {
-    let (raw_mods, raw_key) = wire.split_once(',')?;
-    let key = raw_key.trim();
-    if key.is_empty() {
-        return None;
-    }
-    let mods: Vec<String> = raw_mods
-        .split('+')
-        .map(str::trim)
-        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("NONE"))
-        .map(str::to_ascii_lowercase)
-        .collect();
-    Some((mods, key.to_string()))
-}
-
-fn map_binding_to_comp_action(dispatcher: &str, arg: &str) -> Option<String> {
-    let d = dispatcher.trim();
-    let a = arg.trim();
-    match d {
-        "focusdir" => match a.to_ascii_lowercase().as_str() {
-            "left" | "right" | "up" | "down" => {
-                Some(format!("focus-dir {}", a.to_ascii_lowercase()))
-            }
-            _ => None,
-        },
-        "move_client" if matches!(a, "up" | "down" | "left" | "right") => {
-            Some(format!("move-tile {a}"))
-        }
-        "viewtoleft" => Some("ws prev".into()),
-        "viewtoright" => Some("ws next".into()),
-        "viewtoleft_have_client" => Some("ws prev-used".into()),
-        "viewtoright_have_client" => Some("ws next-used".into()),
-        "tagtoleft" => Some("move-ws prev".into()),
-        "tagtoright" => Some("move-ws next".into()),
-        "killclient" => Some("close".to_string()),
-        "togglefloating" => Some("toggle-floating".to_string()),
-        "togglemaximizescreen" => Some("toggle-maximized".into()),
-        "togglefullscreen" | "togglefakefullscreen" => Some("toggle-fullscreen".to_string()),
-        "reload_config" => Some("reload".to_string()),
-        "quit" => Some("quit".to_string()),
-        "switch_layout" => Some("layout next".to_string()),
-        "setlayout" if !a.is_empty() => Some(format!("layout {a}")),
-        "overcircle" => match a.to_ascii_lowercase().as_str() {
-            "next" => Some("focus next".to_string()),
-            "prev" => Some("focus prev".to_string()),
-            _ => None,
-        },
-        "view" => a
-            .parse::<usize>()
-            .ok()
-            .filter(|n| (1..=9).contains(n))
-            .map(|n| format!("ws {n}")),
-        "tag" => a
-            .parse::<usize>()
-            .ok()
-            .filter(|n| (1..=9).contains(n))
-            .map(|n| format!("move-ws {n}")),
-        "spawn" if !a.is_empty() => Some(format!("spawn {a}")),
-        // The shared keymap also generates Mango bindings. Only Neuzot can
-        // handle these height shortcuts directly in the compositor.
-        "spawn_shell" if a == "$HOME/.config/mango/scripts/smart_window_adjust.sh up" => {
-            Some("resize-focused height 50".into())
-        }
-        "spawn_shell" if a == "$HOME/.config/mango/scripts/smart_window_adjust.sh down" => {
-            Some("resize-focused height -50".into())
-        }
-        "spawn_shell" if !a.is_empty() => Some(format!("spawn {a}")),
-        _ => None,
-    }
-}
-
 fn render_comp_keybinds_json(spec: &Spec) -> String {
     let mut entries: Vec<(Vec<String>, String, String)> = Vec::new();
 
     for b in &spec.bindings {
-        let Some((mods, mut key)) = parse_wire_to_comp(&b.wire) else {
-            continue;
-        };
-        if b.kind == "axis" {
-            key = match key.as_str() {
-                "UP" => "WheelUp".into(),
-                "DOWN" => "WheelDown".into(),
-                _ => continue,
-            };
-        }
-        let Some(action) = map_binding_to_comp_action(&b.dispatcher, &b.arg) else {
-            continue;
-        };
-        entries.push((mods, key, action));
+        let (mods, key) = parse_wire(&b.wire).expect("validated key binding");
+        entries.push((mods, key, b.action.clone()));
     }
 
     let ws = &spec.workspaces;
@@ -559,12 +315,12 @@ fn render_comp_keybinds_json(spec: &Spec) -> String {
             let key_num = ws.start_key + i;
             if !(i == 0 && ws.skip_view_start_key)
                 && !ws.view_mod.is_empty()
-                && let Some((mods, key)) = parse_wire_to_comp(&format!("{},{key_num}", ws.view_mod))
+                && let Ok((mods, key)) = parse_wire(&format!("{},{key_num}", ws.view_mod))
             {
                 entries.push((mods, key, format!("ws {tag}")));
             }
             if !ws.move_mod.is_empty()
-                && let Some((mods, key)) = parse_wire_to_comp(&format!("{},{key_num}", ws.move_mod))
+                && let Ok((mods, key)) = parse_wire(&format!("{},{key_num}", ws.move_mod))
             {
                 entries.push((mods, key, format!("move-ws {tag}")));
             }
@@ -573,12 +329,12 @@ fn render_comp_keybinds_json(spec: &Spec) -> String {
 
     for wk in &spec.workspace_keys {
         if !ws.view_mod.is_empty()
-            && let Some((mods, key)) = parse_wire_to_comp(&format!("{},{}", ws.view_mod, wk.key))
+            && let Ok((mods, key)) = parse_wire(&format!("{},{}", ws.view_mod, wk.key))
         {
             entries.push((mods, key, format!("ws {}", wk.tag)));
         }
         if !ws.move_mod.is_empty()
-            && let Some((mods, key)) = parse_wire_to_comp(&format!("{},{}", ws.move_mod, wk.key))
+            && let Ok((mods, key)) = parse_wire(&format!("{},{}", ws.move_mod, wk.key))
         {
             entries.push((mods, key, format!("move-ws {}", wk.tag)));
         }
@@ -602,24 +358,6 @@ fn render_comp_keybinds_json(spec: &Spec) -> String {
     }
     lines.push("  ]".to_string());
     lines.push("}".to_string());
-    lines.push(String::new());
-    lines.join("\n")
-}
-
-fn render_keymodes_toml(spec: &Spec) -> String {
-    let mut lines = vec![
-        "# Generated by neuzot-keymap (Rust) — DO NOT EDIT DIRECTLY".to_string(),
-        "# MangoWC 레이아웃 선택 키모드 (Meta + N 진입 → 1키 선택 후 자동 복귀)".to_string(),
-        String::new(),
-        "[bind.layout_select]".to_string(),
-    ];
-    for item in &spec.layout_select {
-        lines.push(format!(
-            "{} = \"spawn_shell,{}/bin/select-layout {}\"",
-            item.key, spec.meta.env_root, item.layout
-        ));
-    }
-    lines.push("Escape = \"setkeymode,default\"".into());
     lines.push(String::new());
     lines.join("\n")
 }
@@ -731,7 +469,7 @@ fn render_keymap_section(spec: &Spec) -> String {
         };
         lines.push(format!("## {title}"));
         lines.push(String::new());
-        lines.push("| 기능 | 단축키 | Mango 수신 |".into());
+        lines.push("| 기능 | 단축키 | neuzot-comp 수신 |".into());
         lines.push("| :--- | :--- | :--- |".into());
         for b in items {
             lines.push(format!("| {} | `{}` | `{}` |", b.desc, b.physical, b.wire));
@@ -739,61 +477,45 @@ fn render_keymap_section(spec: &Spec) -> String {
         lines.push(String::new());
     }
 
-    if !spec.layout_select.is_empty() {
-        lines.push("## 레이아웃 즉시 선택 (`F17` → 1키)".into());
-        lines.push(String::new());
-        lines.push("| 기능 | 단축키 | 레이아웃 |".into());
-        lines.push("| :--- | :--- | :--- |".into());
-        for item in &spec.layout_select {
-            lines.push(format!(
-                "| {} | `F17 → {}` | `{}` |",
-                item.desc, item.key, item.layout
-            ));
-        }
-        lines.push(String::new());
-    }
-
     let ws = &spec.workspaces;
-    if ws.count > 0 {
-        lines.push("## 워크스페이스 (태그 1~9)".into());
+    if ws.count > 0 || !spec.workspace_keys.is_empty() {
+        lines.push("## 워크스페이스".into());
         lines.push(String::new());
         lines.push("| 기능 | 단축키 |".into());
         lines.push("| :--- | :--- |".into());
-        if ws.skip_view_start_key {
+        let skip = usize::from(ws.skip_view_start_key);
+        if ws.count > skip && !ws.view_mod.is_empty() {
             lines.push(format!(
-                "| 태그 2~{} 보기 | `{} + 1~{}` |",
+                "| 워크스페이스 {}~{} 보기 | `{} + {}~{}` |",
+                1 + skip,
                 ws.count,
                 ws.view_mod,
+                ws.start_key + skip,
                 ws.start_key + ws.count - 1
             ));
-        } else {
+        }
+        if ws.count > 0 && !ws.move_mod.is_empty() {
             lines.push(format!(
-                "| 태그 1~{} 보기 | `{} + {}~{}` |",
+                "| 창을 워크스페이스 1~{}로 이동 | `{} + {}~{}` |",
                 ws.count,
-                ws.view_mod,
+                ws.move_mod,
                 ws.start_key,
                 ws.start_key + ws.count - 1
             ));
         }
-        lines.push(format!(
-            "| 창을 태그 1~{}로 이동 | `{} + {}~{}` |",
-            ws.count,
-            ws.move_mod,
-            ws.start_key,
-            ws.start_key + ws.count - 1
-        ));
-        lines.push(format!(
-            "| 여러 태그 동시 보기 토글 (1~{}) | `{} + {}~{}` |",
-            ws.count,
-            ws.multi_view_mod,
-            ws.start_key,
-            ws.start_key + ws.count - 1
-        ));
         for wk in &spec.workspace_keys {
-            lines.push(format!(
-                "| 태그 {} 이동 (Corne 넘패드) | `{} + {}` |",
-                wk.tag, ws.view_mod, wk.key
-            ));
+            if !ws.view_mod.is_empty() {
+                lines.push(format!(
+                    "| 워크스페이스 {} 보기 | `{} + {}` |",
+                    wk.tag, ws.view_mod, wk.key
+                ));
+            }
+            if !ws.move_mod.is_empty() {
+                lines.push(format!(
+                    "| 창을 워크스페이스 {}로 이동 | `{} + {}` |",
+                    wk.tag, ws.move_mod, wk.key
+                ));
+            }
         }
         lines.push(String::new());
     }
@@ -842,11 +564,14 @@ fn config_root() -> Option<PathBuf> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    run(&args, &resolve_project_root(), config_root().as_deref())
+}
+
+fn run(args: &[String], root: &Path, config: Option<&Path>) -> ExitCode {
     let check_only = args.iter().any(|a| a == "--check");
-    let apply = args.iter().any(|a| a == "--apply");
+    let deploy = args.iter().any(|a| a == "--apply");
     let generate_comp_only = args.iter().any(|a| a == "generate-comp" || a == "--comp");
 
-    let root = resolve_project_root();
     let spec_path = root.join("keymap.toml");
     let raw = match fs::read_to_string(&spec_path) {
         Ok(s) => s,
@@ -874,10 +599,9 @@ fn main() -> ExitCode {
     }
 
     println!(
-        "Validation OK: {} bindings, {} workspaces, {} layouts (0 collisions).",
+        "Validation OK: {} bindings, {} workspaces (0 collisions).",
         spec.bindings.len(),
-        spec.workspaces.count,
-        spec.layout_select.len()
+        spec.workspaces.count
     );
 
     if check_only {
@@ -892,108 +616,75 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    let out_path = out_dir.join("keybinds.json");
+    if let Err(e) = fs::write(&out_path, &comp_keybinds_json) {
+        eprintln!("Failed to write {}: {e}", out_path.display());
+        return ExitCode::FAILURE;
+    }
+
+    let keymap_section = render_keymap_section(&spec);
+    if !generate_comp_only {
+        for (name, content) in [
+            ("qmk_hooks.inc", render_qmk_hooks()),
+            ("KEYMAP_SECTION.md", keymap_section.as_str()),
+        ] {
+            let path = out_dir.join(name);
+            if let Err(e) = fs::write(&path, content) {
+                eprintln!("Failed to write {}: {e}", path.display());
+                return ExitCode::FAILURE;
+            }
+        }
+        println!("Generated artifacts in {}", out_dir.display());
+        if !deploy {
+            return ExitCode::SUCCESS;
+        }
+    }
+
+    let Some(config) = config else {
+        eprintln!("No configuration directory available");
+        return ExitCode::FAILURE;
+    };
+    let neuzot_dir = config.join("neuzot");
+    if let Err(e) = fs::create_dir_all(&neuzot_dir) {
+        eprintln!("Failed to create {}: {e}", neuzot_dir.display());
+        return ExitCode::FAILURE;
+    }
+    let comp_dst = neuzot_dir.join("keybinds.json");
+    if let Err(e) = fs::write(&comp_dst, &comp_keybinds_json) {
+        eprintln!("Failed to write {}: {e}", comp_dst.display());
+        return ExitCode::FAILURE;
+    }
     if generate_comp_only {
-        let out_path = out_dir.join("keybinds.json");
-        if let Err(e) = fs::write(&out_path, &comp_keybinds_json) {
-            eprintln!("Failed to write {}: {e}", out_path.display());
-            return ExitCode::FAILURE;
-        }
-        let Some(config) = config_root() else {
-            eprintln!("No configuration directory available");
-            return ExitCode::FAILURE;
-        };
-        let neuzot_dir = config.join("neuzot");
-        if let Err(e) = fs::create_dir_all(&neuzot_dir) {
-            eprintln!("Failed to create {}: {e}", neuzot_dir.display());
-            return ExitCode::FAILURE;
-        }
-        let dst = neuzot_dir.join("keybinds.json");
-        if let Err(e) = fs::write(&dst, &comp_keybinds_json) {
-            eprintln!("Failed to write {}: {e}", dst.display());
-            return ExitCode::FAILURE;
-        }
         println!("Generated neuzot-comp keybinds:");
         println!("  - {}", out_path.display());
-        println!("  - {}", dst.display());
+        println!("  - {}", comp_dst.display());
         return ExitCode::SUCCESS;
     }
 
-    let bind_conf = render_bind_conf(&spec);
-    let keymodes_toml = render_keymodes_toml(&spec);
-    let qmk_hooks = render_qmk_hooks().to_string();
-    let keymap_section = render_keymap_section(&spec);
-
-    let outputs = [
-        ("bind.conf", bind_conf.as_str()),
-        ("keymodes.toml", keymodes_toml.as_str()),
-        ("qmk_hooks.inc", qmk_hooks.as_str()),
-        ("KEYMAP_SECTION.md", keymap_section.as_str()),
-        ("keybinds.json", comp_keybinds_json.as_str()),
-    ];
-    for (name, content) in outputs {
-        let p = out_dir.join(name);
-        if let Err(e) = fs::write(&p, content) {
-            eprintln!("Failed to write {}: {e}", p.display());
-            return ExitCode::FAILURE;
-        }
-    }
-    println!("Generated artifacts in {}", out_dir.display());
-
-    if apply {
-        let Some(config) = config_root() else {
-            eprintln!("No configuration directory available");
-            return ExitCode::FAILURE;
-        };
-        let mango_dir = config.join("mango");
-        let neuzot_dir = config.join("neuzot");
-        if let Err(e) = fs::create_dir_all(&mango_dir).and_then(|_| fs::create_dir_all(&neuzot_dir))
+    let guide_dst = neuzot_dir.join("KEYMAP.md");
+    let updated_guide = if guide_dst.exists() {
+        match fs::read_to_string(&guide_dst)
+            .map_err(|e| e.to_string())
+            .and_then(|doc| splice_marker_section(&doc, &keymap_section))
         {
-            eprintln!("Failed to create config dirs: {e}");
-            return ExitCode::FAILURE;
-        }
-
-        let bind_dst = mango_dir.join("bind.conf");
-        let modes_dst = mango_dir.join("keymodes.toml");
-        if let Err(e) =
-            fs::write(&bind_dst, &bind_conf).and_then(|_| fs::write(&modes_dst, &keymodes_toml))
-        {
-            eprintln!("Failed to deploy mango configs: {e}");
-            return ExitCode::FAILURE;
-        }
-
-        let comp_dst = neuzot_dir.join("keybinds.json");
-        if let Err(e) = fs::write(&comp_dst, &comp_keybinds_json) {
-            eprintln!("Failed to write {}: {e}", comp_dst.display());
-            return ExitCode::FAILURE;
-        }
-
-        let guide_dst = neuzot_dir.join("KEYMAP.md");
-        let updated_guide = if guide_dst.exists() {
-            match fs::read_to_string(&guide_dst)
-                .map_err(|e| e.to_string())
-                .and_then(|doc| splice_marker_section(&doc, &keymap_section))
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("Failed to update {}: {e}", guide_dst.display());
-                    return ExitCode::FAILURE;
-                }
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Failed to update {}: {e}", guide_dst.display());
+                return ExitCode::FAILURE;
             }
-        } else {
-            format!("# Neuzot 0S 단축키 가이드\n\n{MARKER_BEGIN}\n{keymap_section}\n{MARKER_END}\n")
-        };
-
-        if let Err(e) = fs::write(&guide_dst, updated_guide) {
-            eprintln!("Failed to write {}: {e}", guide_dst.display());
-            return ExitCode::FAILURE;
         }
+    } else {
+        format!("# Neuzot 0S 단축키 가이드\n\n{MARKER_BEGIN}\n{keymap_section}\n{MARKER_END}\n")
+    };
 
-        println!("Applied:");
-        println!("  - {}", bind_dst.display());
-        println!("  - {}", modes_dst.display());
-        println!("  - {}", comp_dst.display());
-        println!("  - {}", guide_dst.display());
+    if let Err(e) = fs::write(&guide_dst, updated_guide) {
+        eprintln!("Failed to write {}: {e}", guide_dst.display());
+        return ExitCode::FAILURE;
     }
+
+    println!("Applied:");
+    println!("  - {}", comp_dst.display());
+    println!("  - {}", guide_dst.display());
 
     ExitCode::SUCCESS
 }
@@ -1002,44 +693,33 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    #[test]
-    fn normalize_wire_sorts_modifiers_case_insensitively() {
-        assert_eq!(
-            normalize_wire("bind", "SHIFT+SUPER,Up").unwrap(),
-            normalize_wire("bind", "super+shift,up").unwrap()
-        );
-    }
+    const KEYMAP: &str = include_str!("../keymap.toml");
 
     #[test]
-    fn detects_duplicate_wire_collision() {
+    fn detects_duplicate_wire_despite_modifier_order_and_case() {
         let sample = r#"
-[meta]
-name = "test"
 [[bindings]]
-category = "focus"
 id = "a"
 wire = "SUPER+SHIFT,Up"
-dispatcher = "viewtoleft"
+action = "ws prev"
 [[bindings]]
-category = "focus"
 id = "b"
-wire = "SHIFT+SUPER,up"
-dispatcher = "tagtoleft"
+wire = "shift+super,up"
+action = "move-ws prev"
 "#;
-        let spec = parse_toml(sample).unwrap();
-        let errs = validate(&spec);
-        assert_eq!(errs.len(), 1);
-        assert!(errs[0].contains("Wire collision"));
+        let errors = validate(&parse_toml(sample).unwrap());
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("Wire collision"));
     }
 
     #[test]
-    fn parses_real_keymap_toml_without_collisions() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("keymap.toml");
-        let raw = fs::read_to_string(path).unwrap();
-        let spec = parse_toml(&raw).unwrap();
-        assert!(validate(&spec).is_empty());
-        assert_eq!(spec.workspaces.count, 9);
-        assert_eq!(spec.layout_select.len(), 9);
+    fn rejects_missing_or_blank_actions() {
+        for action in ["", "action = \"   \""] {
+            let raw = format!("[[bindings]]\nid = \"a\"\nwire = \"SUPER,a\"\n{action}");
+            let errors = validate(&parse_toml(&raw).unwrap());
+            assert_eq!(errors.len(), 1);
+            assert!(errors[0].contains("action"));
+        }
     }
 
     #[test]
@@ -1054,37 +734,109 @@ dispatcher = "tagtoleft"
 
     #[test]
     fn renders_neuzot_comp_keybinds_json_from_real_keymap() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("keymap.toml");
-        let raw = fs::read_to_string(path).unwrap();
-        let spec = parse_toml(&raw).unwrap();
+        let spec = parse_toml(KEYMAP).unwrap();
+        assert!(validate(&spec).is_empty());
         let json = render_comp_keybinds_json(&spec);
-
         assert!(json.starts_with("{\n  \"bindings\": [\n"));
-        assert!(
-            json.contains("\"mods\": [\"super\"], \"key\": \"Up\", \"action\": \"focus-dir up\"")
-        );
-        assert!(json.contains("\"mods\": [\"alt\"], \"key\": \"F4\", \"action\": \"close\""));
-        assert!(json.contains("\"mods\": [\"super\"], \"key\": \"r\", \"action\": \"reload\""));
-        assert!(json.contains(
-            "\"mods\": [\"super\", \"shift\"], \"key\": \"Escape\", \"action\": \"quit\""
-        ));
-        assert!(json.contains("\"mods\": [\"super\"], \"key\": \"space\", \"action\": \"spawn neuzot-drawer ipc locus toggle\""));
-        assert!(json.contains("\"mods\": [\"super\"], \"key\": \"1\", \"action\": \"ws 1\""));
-        assert!(json.contains(
-            "\"mods\": [\"super\", \"shift\"], \"key\": \"1\", \"action\": \"move-ws 1\""
-        ));
-        assert!(json.contains("\"mods\": [\"super\"], \"key\": \"9\", \"action\": \"ws 9\""));
-        assert!(!json.contains("\"key\": \"n\", \"action\": \"ws 1\""));
-        for action in ["ws prev", "ws next-used", "move-ws next", "move-tile left"] {
-            assert!(json.contains(&format!("\"action\": \"{action}\"")));
+        assert_eq!(json.matches("\"action\":").count(), 68);
+
+        let check = |mods: &str, key: &str, action: &str| {
+            let mods = mods
+                .split_whitespace()
+                .map(|m| format!("\"{m}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let entry = format!(r#""mods": [{mods}], "key": "{key}", "action": "{action}""#);
+            assert!(json.contains(&entry), "missing {entry}");
+        };
+        check("super", "Up", "focus-dir up");
+        check("super", "WheelUp", "ws prev");
+        check("super", "WheelDown", "ws next");
+        check("super", "Tab", "ws next-used");
+        check("super shift", "Down", "move-ws next");
+        check("super ctrl", "Left", "move-tile left");
+        check("super ctrl shift", "Up", "resize-focused height 50");
+        check("super ctrl shift", "Down", "resize-focused height -50");
+        check("super", "t", "spawn-terminal");
+        check("super shift", "w", "spawn neuzot-wallpaper select");
+        check("", "Print", "spawn neuzot-screenshot");
+        check("ctrl", "Print", "spawn neuzot-screenshot full");
+        check("", "XF86Launch9", "toggle-fullscreen");
+        check("super shift", "f", "toggle-fullscreen");
+        check("super", "backslash", "toggle-floating");
+        check("super ctrl", "n", "layout next");
+        check("alt", "F4", "close");
+        check("super", "r", "reload");
+        check("super shift", "Escape", "quit");
+        check("super", "space", "spawn neuzot-drawer ipc locus toggle");
+        for n in 1..=9 {
+            check("super", &n.to_string(), &format!("ws {n}"));
+            check("super shift", &n.to_string(), &format!("move-ws {n}"));
         }
+    }
+
+    #[test]
+    fn cli_writes_only_the_requested_artifacts() {
+        fn names(dir: &Path) -> Vec<String> {
+            let mut files = fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect::<Vec<_>>();
+            files.sort();
+            files
+        }
+
+        let root = env::temp_dir().join(format!("neuzot-keymap-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("keymap.toml"), KEYMAP).unwrap();
+        let out = root.join("out");
+        let config = root.join("config");
+        let dest = config.join("neuzot");
+        let invoke = |args: &[String]| {
+            assert_eq!(run(args, &root, Some(&config)), ExitCode::SUCCESS);
+        };
+
+        invoke(&["--check".into()]);
+        assert!(!out.exists() && !config.exists());
+
+        invoke(&["generate-comp".into()]);
+        assert_eq!(names(&out), ["keybinds.json"]);
+        assert_eq!(names(&config), ["neuzot"]);
+        assert_eq!(names(&dest), ["keybinds.json"]);
+        let json = fs::read(out.join("keybinds.json")).unwrap();
+        assert_eq!(fs::read(dest.join("keybinds.json")).unwrap(), json);
+        fs::remove_dir_all(&config).unwrap();
+        fs::remove_dir_all(&out).unwrap();
+
+        invoke(&[]);
         assert_eq!(
-            map_binding_to_comp_action("spawn_shell", "echo hello").as_deref(),
-            Some("spawn echo hello")
+            names(&out),
+            ["KEYMAP_SECTION.md", "keybinds.json", "qmk_hooks.inc"]
         );
-        assert!(json.contains("WheelUp") && json.contains("WheelDown"));
-        assert!(json.contains("\"key\": \"Up\", \"action\": \"resize-focused height 50\""));
-        assert!(json.contains("\"key\": \"Down\", \"action\": \"resize-focused height -50\""));
-        assert!(!json.contains("smart_window_adjust.sh"));
+        assert!(!config.exists());
+        assert_eq!(fs::read(out.join("keybinds.json")).unwrap(), json);
+        let qmk = fs::read_to_string(out.join("qmk_hooks.inc")).unwrap();
+        assert!(qmk.contains("case KC_UP:") && qmk.contains("case KC_LEFT:"));
+        let section = fs::read_to_string(out.join("KEYMAP_SECTION.md")).unwrap();
+        assert!(section.contains("neuzot-comp 수신"));
+        assert!(section.contains("SUPER,WheelUp"));
+
+        invoke(&["--apply".into()]);
+        assert_eq!(names(&config), ["neuzot"]);
+        assert_eq!(names(&dest), ["KEYMAP.md", "keybinds.json"]);
+        assert_eq!(fs::read(dest.join("keybinds.json")).unwrap(), json);
+        let guide = dest.join("KEYMAP.md");
+        assert!(fs::read_to_string(&guide).unwrap().contains(&section));
+        let manual = format!("header\n{MARKER_BEGIN}\n{MARKER_END}\nfooter");
+        fs::write(&guide, &manual).unwrap();
+        fs::remove_file(dest.join("keybinds.json")).unwrap();
+        invoke(&["--comp".into()]);
+        assert_eq!(fs::read(dest.join("keybinds.json")).unwrap(), json);
+        assert_eq!(fs::read_to_string(&guide).unwrap(), manual);
+        invoke(&["--apply".into()]);
+        let doc = fs::read_to_string(&guide).unwrap();
+        assert!(doc.starts_with("header\n") && doc.ends_with("\nfooter"));
+        assert!(doc.contains(section.trim_end()));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

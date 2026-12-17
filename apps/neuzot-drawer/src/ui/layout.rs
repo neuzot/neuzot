@@ -112,7 +112,7 @@ pub(crate) fn build_drawer_scene(
     if domain.drawer.compact {
         let unit = super::workspace::unit(sidebar_w, s);
         let pad = (8. * unit).min(sidebar_w * 0.05);
-        super::workspace::draw(&mut ui_frame, &mut areas_px, &domain.mango, &domain.control, &mut domain.apps,
+        super::workspace::draw(&mut ui_frame, &mut areas_px, &domain.comp, &domain.control, &mut domain.apps,
             &domain.drawer, metrics, lang,
             [pad, header_y, sidebar_w - 2.0 * pad, panel_h - header_y - pad]);
         capsules.append(&mut ui_frame.capsules);
@@ -170,28 +170,25 @@ pub(crate) fn build_drawer_scene(
     let badge_fs = (pill_fs * 0.92).clamp(metrics.caption, metrics.body)
         .min(header_h * 0.54)
         .min(room / 12.0);
-    let tag_w = if expanded { 0. } else if compact { 3.2 } else { 5.0 } * badge_fs;
+    let workspace_w = if expanded { 0. } else if compact { 3.2 } else { 5.0 } * badge_fs;
     let layout_w = (if compact { 4.0 } else { 5.0 }) * badge_fs;
     let layout_x = group_end - layout_w;
-    let tag_x = layout_x - tag_w;
-    let tag = if compact {
-        format!("#{}", domain.mango.active_tag)
+    let workspace_x = layout_x - workspace_w;
+    let workspace = if compact {
+        format!("#{}", domain.comp.active_workspace)
     } else {
-        format!("{} {}", lang.pick("공간", "Space"), domain.mango.active_tag)
+        format!("{} {}", lang.pick("공간", "Space"), domain.comp.active_workspace)
     };
-    let layout = match domain.mango.layout.as_str() {
-        "tile" | "T" => lang.pick("타일", "Tile"),
+    let layout = match domain.comp.layout.as_str() {
+        "tile" => lang.pick("타일", "Tile"),
         "center_tile" => lang.pick("중앙", "Center"),
-        "monocle" => lang.pick("단일", "Solo"),
-        "scroller" | "scrolling" => lang.pick("스크롤", "Scroll"),
+        "scroller" => lang.pick("스크롤", "Scroll"),
         "floating" => lang.pick("자유", "Float"),
-        "grid" => lang.pick("격자", "Grid"),
-        "deck" => lang.pick("데크", "Deck"),
         other => other,
     };
     let layout: String = layout.chars().take(if compact { 5 } else { 7 }).collect();
     ui_frame.surface(
-        tag_x, header_y, tag_w + layout_w, header_h, ui_frame.radius_sm, 0.0,
+        workspace_x, header_y, workspace_w + layout_w, header_h, ui_frame.radius_sm, 0.0,
         th.bg_elevated, th.hairline_border, 0.0, 0.0,
     );
     if !expanded {
@@ -201,7 +198,7 @@ pub(crate) fn build_drawer_scene(
         );
     }
     for (action, x, width, label) in [
-        (ClickAction::CycleTag, tag_x, tag_w, tag),
+        (ClickAction::CycleWorkspace, workspace_x, workspace_w, workspace),
         (ClickAction::CycleLayout, layout_x, layout_w, layout),
     ] {
         if width <= 0. { continue; }
@@ -407,7 +404,7 @@ pub(crate) fn build_drawer_scene(
             sidebar_w - s, header_y, s, shell.content.height,
             0.0, 0.0, divider, [0.0; 4], 0.0, 0.0,
         );
-        super::workspace::draw(&mut ui_frame, &mut areas_px, &domain.mango, &domain.control, &mut domain.apps,
+        super::workspace::draw(&mut ui_frame, &mut areas_px, &domain.comp, &domain.control, &mut domain.apps,
             &domain.drawer, metrics, lang,
             [pad, header_y, sidebar_w - 2.0 * pad, panel_h - header_y - pad]);
         capsules.append(&mut ui_frame.capsules);
@@ -458,7 +455,7 @@ pub(crate) fn build_drawer_scene(
 mod tests {
     use super::*;
     use crate::config::UiConfig;
-    use crate::mango_ipc::MangoState;
+    use crate::comp_ipc::CompState;
     use crate::renderer::TextSpan;
     use crate::services::qmk_service::KbdKeymapData;
     use crate::state::{
@@ -538,7 +535,7 @@ mod tests {
                 colors_css_mtime: None,
                 last_hot_reload: std::time::Instant::now(),
             },
-            mango: MangoState::default(),
+            comp: CompState::default(),
             ai: AiState::new("gemini".into()),
             translate: TranslateState::new(vec![], vec![], PopupTranslateConfig::default()),
             apps: AppsState::new(vec![]),
@@ -886,7 +883,7 @@ mod tests {
         let mut domain = test_domain();
         domain.drawer.height = 720;
         domain.drawer.anim_focus_t = 1.0;
-        domain.mango.layout = "center_tile".into();
+        domain.comp.layout = "center_tile".into();
         for width in [320, 360, 440, 900] {
             for sidebar in [true, false] {
                 domain.drawer.width = width;
@@ -898,11 +895,11 @@ mod tests {
                     let mut right = domain.drawer.sidebar_width() as f32;
                     assert!(!scene.hitboxes.iter().any(|h| h.action == OpenWindows));
                     let controls: &[ClickAction] = if sidebar {
-                        assert!(!scene.hitboxes.iter().any(|h| h.action == CycleTag));
+                        assert!(!scene.hitboxes.iter().any(|h| h.action == CycleWorkspace));
                         assert!(!scene.hitboxes.iter().any(|h| h.action == ToggleSidebar));
                         &[CycleLayout, ToggleDrawerSide]
                     } else {
-                        &[ToggleSidebar, CycleTag, CycleLayout, ToggleDrawerSide]
+                        &[ToggleSidebar, CycleWorkspace, CycleLayout, ToggleDrawerSide]
                     };
                     for &action in controls {
                         let hit = scene.hitboxes.iter().find(|h| h.action == action).unwrap();
@@ -1053,17 +1050,17 @@ mod tests {
         domain.drawer.height = 800;
         domain.drawer.width = 600;
         domain.drawer.sidebar_open = true;
-        domain.mango.windows = [(7, -800, true), (8, 0, false)].into_iter()
-            .map(|(id, x, is_focused)| crate::mango_ipc::OpenWindow {
+        domain.comp.windows = [(7, -800, true), (8, 0, false)].into_iter()
+            .map(|(id, x, is_focused)| crate::comp_ipc::OpenWindow {
                 id, x, width: 800, height: 600, is_focused, is_visible: true, workspace: 1,
                 title: format!("창{id}"), app_id: "editor".into(), ..Default::default()
             }).collect();
-        domain.mango.windows.push(crate::mango_ipc::OpenWindow {
+        domain.comp.windows.push(crate::comp_ipc::OpenWindow {
             id: 9, workspace: 3, is_visible: false, ..Default::default()
         });
         for scale in [1, 2] {
             domain.drawer.scale = scale;
-            domain.mango.moving = None;
+            domain.comp.moving = None;
             domain.drawer.hovered_action = None;
             let idle = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
             assert!(!idle.texts.iter().any(|t| t.text == "창7"));
@@ -1087,13 +1084,13 @@ mod tests {
             assert!(get(MapFocus(9)).y > get(MapFocus(8)).y);
             assert!(domain.drawer.in_sidebar(get(MapFocus(7)).x));
             assert!(!scene.hitboxes.iter().any(|h| h.action == OpenSidebarMenu));
-            domain.mango.drag = Some((7, 0., 0.));
+            domain.comp.drag = Some((7, 0., 0.));
             domain.drawer.hovered_action = Some(MapFocus(9));
             let drag = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
             assert!(drag.texts.iter().any(|t| t.text == "창7"));
-            domain.mango.drag = None;
+            domain.comp.drag = None;
             domain.drawer.hovered_action = None;
-            domain.mango.moving = Some(7);
+            domain.comp.moving = Some(7);
             let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
             assert!(scene.hitboxes.iter().any(|h| h.action == MoveHere(7, 9)));
             for frame in [&drag, &scene] {

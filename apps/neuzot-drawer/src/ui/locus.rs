@@ -1078,11 +1078,11 @@ pub(crate) fn build_locus_scene(
                                     clip,
                                 );
 
-                                let tag_prefix = domain
+                                let workspace_prefix = domain
                                     .locus
-                                    .tag_for_space(&sp.name)
+                                    .workspace_for_space(&sp.name)
                                     .map(|t| format!("T{t}"));
-                                let acc_label = match (is_active, tag_prefix) {
+                                let acc_label = match (is_active, workspace_prefix) {
                                     (true, Some(t)) => format!("{t} · {}", lang.pick("활성", "Active")),
                                     (true, None) => lang.pick("활성", "Active").to_string(),
                                     (false, Some(t)) => t,

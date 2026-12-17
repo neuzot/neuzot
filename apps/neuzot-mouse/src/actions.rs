@@ -80,14 +80,14 @@ pub fn execute_action(kind: ActionKind, window_id: Option<u64>) {
             let Some(id) = window_id else { return };
             if crate::drawer::prepare_browser(id) {
                 let request = format!("browser {id} {}", cmd.name());
-                if crate::mango_ipc::send_comp_ipc(&request).as_deref() != Some("ok") {
+                if neuzot_shell_common::comp_ipc::send_comp_ipc(&request).as_deref() != Some("ok") {
                     eprintln!("[neuzot-mouse] browser command cancelled: {}", cmd.name());
                 }
             }
         }
         ActionKind::Extract(kind) => {
             let Some(id) = window_id else { return };
-            let Some(line) = crate::mango_ipc::send_comp_ipc(&format!("text-target {kind}")) else {return};
+            let Some(line) = neuzot_shell_common::comp_ipc::send_comp_ipc(&format!("text-target {kind}")) else {return};
             let Ok(target) = serde_json::from_str::<serde_json::Value>(&line) else {return};
             if target["identity"]["window_id"].as_str().and_then(|s| s.parse::<u64>().ok()) == Some(id) {
                 crate::drawer::extract(kind == "selection");

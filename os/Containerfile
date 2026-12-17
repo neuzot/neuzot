@@ -94,6 +94,11 @@ RUN dnf install -y \
       google-noto-sans-fonts \
       google-noto-color-emoji-fonts \
       dejavu-sans-fonts \
+      zenity \
+      jq \
+      ImageMagick \
+      pastel \
+      matugen \
       grim \
       slurp \
       wl-clipboard \

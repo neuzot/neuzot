@@ -168,7 +168,7 @@ pub const AI_SLASH_COMMANDS: [(&str, &str, &str, &str); 4] = [
         "󰌌",
         "Keymap",
         "/keymap",
-        "Corne v4 키맵과 MangoWM 단축키·설정 팁을 알려줘.",
+        "Corne v4 키맵과 Neuzot 단축키·설정 팁을 알려줘.",
     ),
     (
         "✦",

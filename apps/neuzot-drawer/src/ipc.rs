@@ -10,8 +10,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::paths;
-use crate::services::wm_adapter::{AutoWmAdapter, FocusDir, WmAdapter};
+use crate::comp_ipc::send_comp_ipc;
+use crate::services::wm_adapter::{FocusDir, NeuzotCompWmAdapter, WmAdapter};
 use crate::state::{TabId, drawer::DrawerSide};
 
 #[derive(Debug, Clone)]
@@ -29,7 +29,7 @@ pub enum IpcCommand {
     LocusState(mpsc::SyncSender<&'static str>),
     TextPty(bool, mpsc::SyncSender<String>),
     DrawerState(mpsc::SyncSender<&'static str>),
-    SmartFocus(FocusDir, mpsc::SyncSender<()>),
+    SmartFocus(FocusDir, mpsc::SyncSender<bool>),
     SmartClose(mpsc::SyncSender<bool>),
     SmartWidthCycle(mpsc::SyncSender<bool>),
     SmartWidthAdjust(i32, mpsc::SyncSender<bool>),
@@ -356,8 +356,9 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
                         }
                     }
                     ParsedIpcLine::QuerySmartFocus(dir) => {
-                        if query_ipc(&tx, |rtx| IpcCommand::SmartFocus(dir, rtx)).is_some() {
-                            let _ = stream.write_all(b"ok\n");
+                        if let Some(confirmed) = query_ipc(&tx, |rtx| IpcCommand::SmartFocus(dir, rtx)) {
+                            let reply = if confirmed { "ok" } else { "unconfirmed" };
+                            let _ = writeln!(stream, "{reply}");
                         }
                     }
                     ParsedIpcLine::QuerySmartClose => {
@@ -574,14 +575,19 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
             return Ok(());
         }
         ParsedIpcLine::QuerySmartFocus(dir) => {
-            if should_pass(request_reply(&format!("smart-focus {}", dir.as_str()))?.as_deref(), "ok")? {
-                AutoWmAdapter.focus_dir(dir);
+            let reply = request_reply(&format!("smart-focus {}", dir.as_str()))?;
+            if reply.as_deref() == Some("unconfirmed")
+                || (should_pass(reply.as_deref(), "ok")? && !NeuzotCompWmAdapter.focus_dir(dir))
+            {
+                return Err("Window focus was not confirmed by neuzot-comp".into());
             }
             return Ok(());
         }
         ParsedIpcLine::QuerySmartClose => {
-            if should_pass(request_reply("smart-close")?.as_deref(), "closed")? {
-                crate::mango_ipc::dispatch("killclient");
+            if should_pass(request_reply("smart-close")?.as_deref(), "closed")?
+                && send_comp_ipc("close").as_deref() != Some("ok")
+            {
+                return Err("Window close was not confirmed by neuzot-comp".into());
             }
             return Ok(());
         }
@@ -594,18 +600,13 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
         }
         ParsedIpcLine::QuerySmartWidthAdjust(delta) => {
             if should_pass(request_reply(&format!("smart-width-adjust {delta}"))?.as_deref(), "handled")? {
-                if crate::mango_ipc::is_neuzot_comp_available() {
-                    let command = format!("resize-focused width {delta}");
-                    return match crate::mango_ipc::send_comp_ipc(&command).as_deref() {
-                        Some("ok") => Ok(()),
-                        Some(reply) if serde_json::from_str::<serde_json::Value>(reply)
-                            .is_ok_and(|value| value["ok"] == false) => Err("Compositor rejected window resize".into()),
-                        _ => Err("Window resize was not confirmed by neuzot-comp".into()),
-                    };
-                }
-                Command::new(paths::mango_script("smart_window_adjust.sh"))
-                    .arg(if delta < 0 { "left" } else { "right" })
-                    .spawn().map_err(|e| e.to_string())?;
+                let command = format!("resize-focused width {delta}");
+                return match send_comp_ipc(&command).as_deref() {
+                    Some("ok") => Ok(()),
+                    Some(reply) if serde_json::from_str::<serde_json::Value>(reply)
+                        .is_ok_and(|value| value["ok"] == false) => Err("Compositor rejected window resize".into()),
+                    _ => Err("Window resize was not confirmed by neuzot-comp".into()),
+                };
             }
             return Ok(());
         }
@@ -731,6 +732,9 @@ mod tests {
             assert!(read_reply(stream).is_err());
         }
         assert!(should_pass(Some("unexpected"), "closed").is_err());
+        assert!(should_pass(Some("unconfirmed"), "ok").is_err());
+        assert!(!should_pass(Some("ok"), "ok").unwrap());
+        assert!(should_pass(None, "ok").unwrap());
         assert!(!should_pass(Some("closed"), "closed").unwrap());
         assert!(should_pass(Some("pass"), "closed").unwrap());
         assert!(parse_ipc_line("smart-width-adjust xyz").is_none());

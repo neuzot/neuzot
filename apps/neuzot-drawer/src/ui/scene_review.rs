@@ -629,7 +629,7 @@ fn sidebar_calendar_fits_six_weeks_and_does_not_cover_other_controls() {
     d.control.snapshot.notifications = (0..20).map(|_| serde_json::from_str(
         r#"{"app_name":"Mail","summary":"Hidden preview"}"#,
     ).unwrap()).collect();
-    d.mango.windows = (1..=9).map(|workspace| crate::mango_ipc::OpenWindow {
+    d.comp.windows = (1..=9).map(|workspace| crate::comp_ipc::OpenWindow {
         id: workspace as u64, workspace, ..Default::default()
     }).collect();
     for lang in [UiLanguage::Ko, UiLanguage::En] {
@@ -798,14 +798,14 @@ fn header_icons_stay_centered_in_their_click_targets_during_hover() {
 #[test]
 fn minimap_uses_the_window_icon_without_choosing_between_duplicate_launchers() {
     use crate::apps::AppEntry;
-    use crate::mango_ipc::OpenWindow;
+    use crate::comp_ipc::OpenWindow;
     use crate::state::apps_state::window_app;
     use neuzot_ui::glass::IconSource;
 
     let mut d = test_domain();
     d.drawer.sidebar_open = true;
     let id = "org.example.Editor";
-    d.mango.windows = vec![OpenWindow {
+    d.comp.windows = vec![OpenWindow {
         id: 7, workspace: 1, app_id: id.into(), ..Default::default()
     }];
     d.apps.cached_icon_theme = d.theme.theme.icon_theme.clone();
@@ -830,7 +830,7 @@ fn minimap_uses_the_window_icon_without_choosing_between_duplicate_launchers() {
 
 #[test]
 fn minimap_icon_keeps_its_target_and_has_no_idle_disc() {
-    use crate::mango_ipc::OpenWindow;
+    use crate::comp_ipc::OpenWindow;
     use neuzot_ui::glass::IconSource;
     let mut d = test_domain();
     d.drawer.sidebar_open = true;
@@ -840,7 +840,7 @@ fn minimap_icon_keeps_its_target_and_has_no_idle_disc() {
         icon: "probe".into(),
         ..Default::default()
     }];
-    d.mango.windows = vec![OpenWindow {
+    d.comp.windows = vec![OpenWindow {
         id: 7, workspace: 1, app_id: "probe".into(), ..Default::default()
     }];
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
@@ -854,7 +854,7 @@ fn minimap_icon_keeps_its_target_and_has_no_idle_disc() {
                 d.drawer.scale = scale;
                 let mut idle = None;
                 for (focus, hover) in [(false, false), (false, true), (true, false), (true, true)] {
-                    d.mango.windows[0].is_focused = focus;
+                    d.comp.windows[0].is_focused = focus;
                     d.drawer.hovered_action = hover.then_some(ClickAction::MapFocus(7));
                     let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
                     let hit = scene.hitboxes.iter().find(|h| h.action == ClickAction::MapFocus(7)).unwrap();

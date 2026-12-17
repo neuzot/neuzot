@@ -58,7 +58,7 @@ pub enum ClickAction {
     ToggleTheme,
     ToggleLightDark,
     ToggleDrawerSide,
-    CycleTag,
+    CycleWorkspace,
     Workspace(usize),
     BeginMove(u64),
     MoveHere(u64, usize),

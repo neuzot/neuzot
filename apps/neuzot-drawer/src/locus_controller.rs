@@ -26,7 +26,7 @@ use crate::services::process::{copy_to_clipboard, launch_detached};
 use crate::services::store_client::{StoreEvent, StoreRequest};
 use crate::state::locus_state::{
     ActionPanelMode, LOCUS_HEIGHT, LOCUS_WIDTH, LocusActionId, LocusCommandId, LocusItem,
-    LocusScope, LocusState, load_mango_guide_hotkeys,
+    LocusScope, LocusState, load_guide_hotkeys,
 };
 use crate::ui::{ClickAction, HitBox};
 
@@ -119,9 +119,9 @@ impl AppState {
         locus.job_open_pending = false;
         let _ = self.runtime.job_runs_tx.send(JobRequest::List(locus.job_generation));
         // Keep selection stable while background window updates arrive.
-        self.domain.locus.windows.clone_from(&self.domain.mango.windows);
+        self.domain.locus.windows.clone_from(&self.domain.comp.windows);
         self.domain.locus.is_open = true;
-        self.domain.locus.guide_hotkeys = load_mango_guide_hotkeys(self.domain.theme.ui_config.language);
+        self.domain.locus.guide_hotkeys = load_guide_hotkeys(self.domain.theme.ui_config.language);
         let (clips, snippets) = self.runtime.clipboard_history.snapshot();
         self.domain.locus.clips = clips;
         self.domain.locus.snippets = snippets;
@@ -390,14 +390,14 @@ impl AppState {
 
     fn focus_locus_window(&mut self, id: u64) {
         // focus-id acknowledges even a stale ID. Check before dismissing the picker.
-        if crate::mango_ipc::send_comp_ipc(&format!("focus-id {id}")).as_deref() == Some("ok")
-            && crate::mango_ipc::query_comp_json("focused")
+        if crate::comp_ipc::send_comp_ipc(&format!("focus-id {id}")).as_deref() == Some("ok")
+            && crate::comp_ipc::query_comp_json("focused")
                 .and_then(|v| v["id"].as_u64()) == Some(id)
         {
             self.set_drawer_focus(false);
             self.close_locus();
         } else {
-            self.domain.locus.windows.clone_from(&self.domain.mango.windows);
+            self.domain.locus.windows.clone_from(&self.domain.comp.windows);
             self.domain.locus.selected = 0;
             self.domain.locus.scroll = 0;
             self.domain.locus.set_flash(self.domain.theme.ui_config.language.pick("선택한 창으로 전환할 수 없습니다", "Cannot focus this window"));
@@ -428,11 +428,8 @@ impl AppState {
     pub(crate) fn handle_locus_click(&mut self, act: ClickAction) {
         match act {
             ClickAction::OpenWindows => {
-                self.set_drawer_focus(false);
-                if crate::mango_ipc::is_neuzot_comp_available() {
-                    let _ = crate::mango_ipc::send_comp_ipc("overview");
-                } else {
-                    crate::mango_ipc::dispatch("toggleoverview");
+                if crate::comp_ipc::send_comp_ipc("overview").as_deref() == Some("ok") {
+                    self.set_drawer_focus(false);
                 }
             }
             ClickAction::LocusFocusWindow(id) => self.focus_locus_window(id),
@@ -529,8 +526,8 @@ impl AppState {
         match item {
             LocusItem::Window(w) => self.focus_locus_window(w.id),
             LocusItem::Space(sp) => {
-                if let Some(tag) = self.domain.locus.tag_for_space(&sp.name) {
-                    crate::mango_ipc::switch_tag(tag);
+                if let Some(workspace) = self.domain.locus.workspace_for_space(&sp.name) {
+                    crate::comp_ipc::switch_workspace(workspace);
                 }
                 self.runtime
                     .store_client
@@ -540,8 +537,8 @@ impl AppState {
                 self.close_locus();
             }
             LocusItem::Flow(flow) => {
-                if let Some(tag) = self.domain.locus.tag_for_space(&flow.space_name) {
-                    crate::mango_ipc::switch_tag(tag);
+                if let Some(workspace) = self.domain.locus.workspace_for_space(&flow.space_name) {
+                    crate::comp_ipc::switch_workspace(workspace);
                 }
                 self.runtime
                     .store_client
@@ -631,7 +628,7 @@ impl AppState {
                     self.runtime.locus_surface.dirty = true;
                 }
                 LocusCommandId::OpenShortcuts => {
-                    self.domain.locus.guide_hotkeys = load_mango_guide_hotkeys(self.domain.theme.ui_config.language);
+                    self.domain.locus.guide_hotkeys = load_guide_hotkeys(self.domain.theme.ui_config.language);
                     self.domain.locus.input.text = "?".to_string();
                     self.domain.locus.input.cursor = 1;
                     self.domain.locus.selected = 0;
@@ -1050,7 +1047,7 @@ mod tests {
     #[test]
     fn enter_requires_painted_window_identity_even_with_matching_query() {
         let mut state = LocusState::new();
-        state.windows.push(crate::mango_ipc::OpenWindow {
+        state.windows.push(crate::comp_ipc::OpenWindow {
             id: 29, app_id: "Browser".into(), title: "alpha".into(),
             workspace: 3, is_visible: false,
                 ..Default::default()

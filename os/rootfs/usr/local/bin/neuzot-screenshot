@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+area=()
+editor=()
+case ${1:-} in
+    full) editor=(--fullscreen) ;;
+    '')
+        geometry=$(slurp -b 00000066 -c 89b4faff -s 00000000 -w 2) || exit 0
+        [[ -n $geometry ]] || exit 0
+        area=(-g "$geometry")
+        ;;
+    *) exit 2 ;;
+esac
+
+directory=$HOME/Pictures/Screenshots
+mkdir -p "$directory"
+if command -v satty >/dev/null; then
+    grim "${area[@]}" -t ppm - | satty --filename - "${editor[@]}"
+else
+    grim "${area[@]}" "$directory/$(date +%Y%m%d-%H%M%S-%N).png"
+fi

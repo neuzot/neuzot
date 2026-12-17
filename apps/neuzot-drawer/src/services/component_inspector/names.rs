@@ -56,7 +56,7 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
         ToggleDrawerSide => name(header, "드로어 위치", "Drawer side", "ToggleDrawerSide"),
         ToggleCompact => name(header, "본문 접기·펼치기", "Toggle body", "ToggleCompact"),
         ToggleSidebar => name(header, "사이드바 열기", "Show sidebar", "ToggleSidebar"),
-        CycleTag => name(header, "다음 작업공간", "Next workspace", "CycleTag"),
+        CycleWorkspace => name(header, "다음 작업공간", "Next workspace", "CycleWorkspace"),
         CycleLayout => name(header, "창 배치", "Window layout", "CycleLayout"),
         OpenSidebarMenu => name(sidebar, "메뉴 열기", "Open menu", "OpenSidebarMenu"),
         ToggleTheme => name(menu, "테마 변경", "Change theme", "ToggleTheme"),
@@ -151,7 +151,7 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
         }
         SettingsIconSizeDec => name(fonts, "아이콘 작게", "Smaller icons", "SettingsIconSizeDec"),
         SettingsIconSizeInc => name(fonts, "아이콘 크게", "Larger icons", "SettingsIconSizeInc"),
-        SettingsOpenConfig => name(fonts, "설정 파일 열기", "Open config", "SettingsOpenConfig"),
+        SettingsOpenConfig => name(fonts, "comp.json 열기", "Open comp.json", "SettingsOpenConfig"),
         SettingsWordFocusInput => name(greetings, "입력란", "Text field", "SettingsWordFocusInput"),
         SettingsWordSave => name(greetings, "저장", "Save", "SettingsWordSave"),
         SettingsWordEdit(_) => name(greetings, "편집", "Edit", "SettingsWordEdit"),

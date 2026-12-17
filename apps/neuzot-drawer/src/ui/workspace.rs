@@ -1,6 +1,6 @@
 use super::{ButtonFlags, ButtonStyle, ClickAction, TextAlign, TextItem, UiFrame};
 use super::layout::{Area, Areas};
-use crate::mango_ipc::MangoState;
+use crate::comp_ipc::CompState;
 use crate::renderer::IconItem;
 use crate::state::apps_state::{AppsState, window_app, window_icon};
 use crate::state::control_state::ControlState;
@@ -92,13 +92,13 @@ pub(super) fn button(
 // Keep workspace order stable when focus changes. A same-workspace drop
 // swaps windows. Cross-workspace drops insert before the target or append.
 fn preview(
-    state: &MangoState,
+    state: &CompState,
     hovered: Option<ClickAction>,
     slots: &mut [(usize, u64)],
 ) -> Option<usize> {
     let (id, _, _) = state.drag?;
     let from = slots.iter().position(|&(_, win)| win == id)?;
-    let (tag, mut to) = match hovered? {
+    let (workspace, mut to) = match hovered? {
         MapFocus(other) if other != id => {
             let to = slots.iter().position(|&(_, win)| win == other)?;
             if slots[from].0 == slots[to].0 {
@@ -107,7 +107,7 @@ fn preview(
             }
             (slots[to].0, to)
         }
-        Workspace(tag) => (tag, slots.partition_point(|&(n, _)| n <= tag)),
+        Workspace(workspace) => (workspace, slots.partition_point(|&(n, _)| n <= workspace)),
         _ => return None,
     };
     if from < to {
@@ -116,7 +116,7 @@ fn preview(
     } else {
         slots[to..=from].rotate_right(1);
     }
-    slots[to] = (tag, id);
+    slots[to] = (workspace, id);
     Some(to)
 }
 
@@ -124,8 +124,8 @@ fn preview(
 // fill the initial square, so nine windows on one workspace still fit.
 fn bands(slots: &[(usize, u64)], active: usize, moving: bool) -> Vec<(usize, usize)> {
     let mut lines = [0usize; 9];
-    for &(tag, _) in slots {
-        if let Some(n) = tag.checked_sub(1).and_then(|i| lines.get_mut(i)) {
+    for &(workspace, _) in slots {
+        if let Some(n) = workspace.checked_sub(1).and_then(|i| lines.get_mut(i)) {
             *n += 1;
         }
     }
@@ -228,7 +228,7 @@ fn marker(
 pub(super) fn draw(
     f: &mut UiFrame<'_>,
     areas_px: &mut Areas,
-    state: &MangoState,
+    state: &CompState,
     control: &ControlState,
     apps: &mut AppsState,
     drawer: &DrawerWindowState,
@@ -294,7 +294,7 @@ pub(super) fn draw(
         .iter()
         .map(|win| (win.workspace, win.id))
         .collect();
-    slots.sort_by_key(|&(tag, _)| tag);
+    slots.sort_by_key(|&(workspace, _)| workspace);
     // Keep room for both pages even on a short output with many windows.
     let detail_h = if !state.windows.is_empty() || state.move_failed { 28. * s } else { 0. };
     let available = h - head - 3. * gap - detail_h;
@@ -309,16 +309,16 @@ pub(super) fn draw(
             bands.iter().map(|(_, n)| n).sum(),
         )
     };
-    let mut groups = bands(&slots, state.active_tag, state.moving.is_some());
+    let mut groups = bands(&slots, state.active_workspace, state.moving.is_some());
     let mut grid = grid_for(&groups);
     // Targets always use the committed order, even if a preview wraps a row.
     let mut first = 0;
-    for &(tag, lines) in &groups {
+    for &(workspace, lines) in &groups {
         let [_, upper, _, pitch] = grid.cell(first);
-        let row = state.moving.map_or(Workspace(tag), |id| MoveHere(id, tag));
+        let row = state.moving.map_or(Workspace(workspace), |id| MoveHere(id, workspace));
         f.hitbox_px(grid.x, upper, grid.bounds()[2], lines as f32 * pitch, row);
         if state.moving.is_none() {
-            for (j, &(_, id)) in slots.iter().filter(|v| v.0 == tag).enumerate() {
+            for (j, &(_, id)) in slots.iter().filter(|v| v.0 == workspace).enumerate() {
                 let [left, upper, width, height] = grid.cell(first + j);
                 f.hitbox_px(left, upper, width, height, MapFocus(id));
             }
@@ -327,7 +327,7 @@ pub(super) fn draw(
     }
     let dropped = preview(state, f.hovered, &mut slots).map(|i| slots[i]);
     if dropped.is_some() {
-        groups = bands(&slots, state.active_tag, false);
+        groups = bands(&slots, state.active_workspace, false);
         grid = grid_for(&groups);
     }
     areas_px.push((Area::WorkspaceMinimap, grid.bounds()));
@@ -349,12 +349,12 @@ pub(super) fn draw(
         0.,
     );
     let mut first = 0;
-    for (tag, lines) in groups {
+    for (workspace, lines) in groups {
         let [_, upper, _, pitch] = grid.cell(first);
         let row_h = lines as f32 * pitch;
-        let row = state.moving.map_or(Workspace(tag), |id| MoveHere(id, tag));
-        let target = dropped.is_some_and(|v| v.0 == tag) || f.is_hovered(row);
-        let active = tag == state.active_tag;
+        let row = state.moving.map_or(Workspace(workspace), |id| MoveHere(id, workspace));
+        let target = dropped.is_some_and(|v| v.0 == workspace) || f.is_hovered(row);
+        let active = workspace == state.active_workspace;
         let pad = (pitch * 0.04).min(2. * s);
         if active || target {
             fill[3] = if target { 0.10 } else { 0.048 };
@@ -371,7 +371,7 @@ pub(super) fn draw(
                 0.,
             );
         }
-        let mut windows = slots.iter().filter(|v| v.0 == tag);
+        let mut windows = slots.iter().filter(|v| v.0 == workspace);
         for i in first..first + lines * MarkerGrid::COLS {
             let [left, upper, pitch, _] = grid.cell(i);
             let cx = left + pitch * 0.5;
@@ -498,7 +498,7 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mango_ipc::OpenWindow;
+    use crate::comp_ipc::OpenWindow;
 
     #[test]
     fn square_grid_wraps_within_each_workspace() {
@@ -522,7 +522,7 @@ mod tests {
 
     #[test]
     fn preview_matches_compositor_insertion_swap_and_append() {
-        let state = MangoState {
+        let state = CompState {
             windows: [(1, 1), (2, 1), (3, 2)]
                 .into_iter()
                 .map(|(id, workspace)| OpenWindow {
@@ -537,7 +537,7 @@ mod tests {
         let mut slots = [(1, 1), (1, 2), (2, 3)];
         assert_eq!(preview(&state, Some(MapFocus(2)), &mut slots), Some(1));
         assert_eq!(slots, [(1, 1), (1, 3), (1, 2)]);
-        let state = MangoState {
+        let state = CompState {
             drag: Some((1, 0., 0.)),
             ..state
         };

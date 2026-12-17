@@ -3,8 +3,8 @@ use std::sync::Arc;
 use crate::AppState;
 use crate::app::{AppCommand, ClipboardRequestKind, SideEffect, SystemThemeOp, reducer};
 use crate::apps::{launch_app_with_fallback, save_app_frecency};
-use crate::cheatsheet::load_mango_keybinds;
-use crate::mango_ipc;
+use crate::cheatsheet::load_keybinds;
+use crate::comp_ipc;
 use crate::paths;
 use crate::services::{
     ai_backend,
@@ -22,8 +22,8 @@ use crate::theme;
 use crate::ui::ClickAction;
 
 fn focus_window(id: u64) -> bool {
-    mango_ipc::send_comp_ipc(&format!("focus-id {id}")).as_deref() == Some("ok")
-        && mango_ipc::query_comp_json("focused").and_then(|v| v["id"].as_u64()) == Some(id)
+    comp_ipc::send_comp_ipc(&format!("focus-id {id}")).as_deref() == Some("ok")
+        && comp_ipc::query_comp_json("focused").and_then(|v| v["id"].as_u64()) == Some(id)
 }
 
 impl AppState {
@@ -325,7 +325,7 @@ impl AppState {
                 SideEffect::RefreshPointerCapabilities => {
                     let tx = self.runtime.pointer_status_tx.clone();
                     std::thread::spawn(move || {
-                        let caps = crate::mango_ipc::query_comp_json("status")
+                        let caps = crate::comp_ipc::query_comp_json("status")
                             .and_then(|json| serde_json::from_value(json["pointer_capabilities"].clone()).ok())
                             .unwrap_or_default();
                         let _ = tx.send(caps);
@@ -512,7 +512,7 @@ impl AppState {
                     use crate::state::notifications::Target;
                     let Some(note) = self.domain.control.notification(key) else { continue };
                     let apps = &self.domain.apps.all_apps;
-                    let opened = match note.target(apps, &self.domain.mango) {
+                    let opened = match note.target(apps, &self.domain.comp) {
                         Some(Target::Window(id)) => focus_window(id),
                         Some(Target::Launcher(i)) => {
                             launch_app_with_fallback(Some(&apps[i].exec_argv), None)
@@ -533,18 +533,18 @@ impl AppState {
                         self.set_drawer_focus(false);
                     }
                 }
-                SideEffect::MoveWindow(id, tag) => {
-                    self.domain.mango.move_failed = mango_ipc::send_comp_ipc(
-                        &format!("move-id {id} {tag}")
+                SideEffect::MoveWindow(id, workspace) => {
+                    self.domain.comp.move_failed = comp_ipc::send_comp_ipc(
+                        &format!("move-id {id} {workspace}")
                     ).as_deref() != Some("ok");
                     self.domain.drawer.dirty = true;
                 }
-                SideEffect::MangoSwitchTag(tag) => mango_ipc::switch_tag(tag),
-                SideEffect::MangoCycleLayout => mango_ipc::cycle_layout(),
+                SideEffect::SwitchWorkspace(workspace) => comp_ipc::switch_workspace(workspace),
+                SideEffect::CycleLayout => comp_ipc::cycle_layout(),
                 SideEffect::RefreshKbdAndKeybinds => {
                     self.domain.kbd.keymap = load_kbd_keymap();
                     self.domain.kbd.layer = 0;
-                    self.domain.kbd.cheatsheet_sections = load_mango_keybinds(self.domain.theme.ui_config.language);
+                    self.domain.kbd.cheatsheet_sections = load_keybinds(self.domain.theme.ui_config.language);
                 }
                 SideEffect::EnsureTermPty => {
                     let (cols, rows) = self.domain.kbd.desired_term_grid;
@@ -580,15 +580,11 @@ impl AppState {
                     self.refresh_term_snapshot();
                     self.domain.drawer.dirty = true;
                 }
-                SideEffect::OpenMangoConfigEditor => {
-                    let cfg_path = paths::mango_config_dir().join("config.conf");
-                    let p = cfg_path.to_string_lossy();
-                    launch_app_with_fallback(
-                        None,
-                        Some(&format!(
-                            "sh -c 'command -v zed >/dev/null && exec zed \"{p}\" || exec kitty -e ${{EDITOR:-nano}} \"{p}\"'"
-                        )),
-                    );
+                SideEffect::OpenCompConfigEditor => {
+                    let path = paths::config_home().join(neuzot_proto::COMP_SETTINGS_REL_PATH);
+                    let _ = launch_detached(std::process::Command::new("sh")
+                        .args(["-c", r#"command -v zed >/dev/null && exec zed "$1" || exec kitty -e ${EDITOR:-nano} "$1""#, "sh"])
+                        .arg(path));
                 }
                 SideEffect::AdjustLevel(act) => {
                     let id = self.runtime.level_id.wrapping_add(1);

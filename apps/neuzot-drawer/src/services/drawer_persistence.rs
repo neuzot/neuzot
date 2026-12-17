@@ -49,7 +49,7 @@ pub fn load_persisted_drawer_state() -> PersistedDrawerState {
     let path = paths::rice_state_file("drawer.state");
     let Ok(raw) = std::fs::read_to_string(&path) else {
         // Use the wide preset on first launch when it fits in one third of the output.
-        let wide = crate::mango_ipc::query_comp_json("monitors").is_some_and(|data| {
+        let wide = crate::comp_ipc::query_monitors_json().is_some_and(|data| {
             data["monitors"].as_array().is_some_and(|outputs| outputs.iter().any(|o| {
                 o["active"] == true && o["width"].as_u64().is_some_and(|width| width >= 3 * 1400)
             }))

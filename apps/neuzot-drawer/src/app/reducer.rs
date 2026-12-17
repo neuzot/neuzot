@@ -190,7 +190,6 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
             }
             open_tab(state, tab, &mut effects);
         }
-        // Legacy shortcut bindings now toggle the existing keyboard tab.
         AppCommand::CheatsheetToggle
             if state.drawer.surface_mode == SurfaceMode::Drawer
                 && !state.drawer.compact
@@ -700,8 +699,8 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
     }
     state.drawer.scroll_drag = None;
     let mut closed_overlay = false;
-    let moving = state.mango.moving.take();
-    state.mango.move_failed = false;
+    let moving = state.comp.moving.take();
+    state.comp.move_failed = false;
     if moving.is_some() {
         effects.push(SideEffect::Redraw);
     }
@@ -808,13 +807,13 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::SyncDrawerSide);
             effects.push(SideEffect::Redraw);
         }
-        ClickAction::Workspace(tag) => effects.push(SideEffect::MangoSwitchTag(tag)),
+        ClickAction::Workspace(workspace) => effects.push(SideEffect::SwitchWorkspace(workspace)),
         ClickAction::ToggleCompact => {
             if state.drawer.compact {
                 effects.push(SideEffect::SetDrawerFocus(true));
             } else {
                 state.drawer.enter_compact();
-                state.mango.drag = None;
+                state.comp.drag = None;
                 effects.push(SideEffect::SetDrawerFocus(false));
                 effects.push(SideEffect::SyncDrawerSize);
             }
@@ -822,7 +821,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         }
         ClickAction::ToggleSidebar => {
             state.drawer.sidebar_open = !state.drawer.sidebar_open;
-            state.mango.drag = None;
+            state.comp.drag = None;
             state.ai.close_popups();
             state.drawer.disarm_submit();
             effects.push(SideEffect::ResetImeInput);
@@ -913,21 +912,21 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::FocusMapWindow(id));
         }
         ClickAction::BeginMove(id) => {
-            if moving.is_none() && state.mango.windows.iter().any(|w| w.id == id && w.is_focused) {
-                state.mango.moving = Some(id);
+            if moving.is_none() && state.comp.windows.iter().any(|w| w.id == id && w.is_focused) {
+                state.comp.moving = Some(id);
             }
             effects.push(SideEffect::Redraw);
         }
-        ClickAction::MoveHere(id, tag) => {
-            if moving == Some(id) && tag != state.mango.active_tag && (1..=9).contains(&tag) {
-                effects.push(SideEffect::MoveWindow(id, tag));
+        ClickAction::MoveHere(id, workspace) => {
+            if moving == Some(id) && workspace != state.comp.active_workspace && (1..=9).contains(&workspace) {
+                effects.push(SideEffect::MoveWindow(id, workspace));
             }
         }
-        ClickAction::CycleTag => {
-            let next_tag = (state.mango.active_tag % 9) + 1;
-            effects.push(SideEffect::MangoSwitchTag(next_tag));
+        ClickAction::CycleWorkspace => {
+            let next_workspace = (state.comp.active_workspace % 9) + 1;
+            effects.push(SideEffect::SwitchWorkspace(next_workspace));
         }
-        ClickAction::CycleLayout => effects.push(SideEffect::MangoCycleLayout),
+        ClickAction::CycleLayout => effects.push(SideEffect::CycleLayout),
         ClickAction::LaunchApp(orig_idx) => {
             if let Some((app_id, exec_argv, exec)) = state.apps.all_apps.get(orig_idx).map(|app| {
                 (
@@ -1681,7 +1680,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.drawer.settings_word_focused = false;
             state.drawer.settings_word_editing = None;
             effects.push(SideEffect::SetDrawerFocus(false));
-            effects.push(SideEffect::OpenMangoConfigEditor);
+            effects.push(SideEffect::OpenCompConfigEditor);
         }
         ClickAction::SettingsWordFocusInput => {
             state.kbd.color_edit_field = None;
@@ -1751,7 +1750,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mango_ipc::MangoState;
+    use crate::comp_ipc::CompState;
     use crate::services::qmk_service::{KbdKeymapData, KbdLayer};
     use crate::state::{
         ai_state::AiState,
@@ -1804,9 +1803,9 @@ mod tests {
         st.drawer.info_modal_open = true;
         assert!(reduce(&mut st, open.clone()).is_empty());
         st.drawer.info_modal_open = false;
-        st.mango.drag = Some((42, 14., 120.));
+        st.comp.drag = Some((42, 14., 120.));
         assert!(reduce(&mut st, open.clone()).is_empty());
-        st.mango.drag = None;
+        st.comp.drag = None;
         st.ai.selector = Some(crate::state::ai_state::AiSelector::Model);
         reduce(&mut st, open);
         assert!(st.drawer.menu_open && st.ai.selector.is_none());
@@ -2028,7 +2027,7 @@ mod tests {
                 colors_css_mtime: None,
                 last_hot_reload: std::time::Instant::now(),
             },
-            mango: MangoState::default(),
+            comp: CompState::default(),
             ai: AiState::new("gemini".into()),
             translate: TranslateState::new(vec![], vec![], PopupTranslateConfig::default()),
             apps: AppsState::new(vec![]),
@@ -2289,9 +2288,34 @@ mod tests {
     }
 
     #[test]
+    fn workspace_and_layout_clicks_wait_for_the_compositor_snapshot() {
+        let mut state = mock_domain();
+        state.comp.active_workspace = 9;
+        state.comp.layout = "center_tile".into();
+        for (click, expected) in [
+            (ClickAction::Workspace(3), SideEffect::SwitchWorkspace(3)),
+            (ClickAction::CycleWorkspace, SideEffect::SwitchWorkspace(1)),
+            (ClickAction::CycleLayout, SideEffect::CycleLayout),
+        ] {
+            let effects = reduce(&mut state, AppCommand::Click(click));
+            assert!(effects.contains(&expected));
+            assert_eq!(state.comp.active_workspace, 9);
+            assert_eq!(state.comp.layout, "center_tile");
+        }
+    }
+
+    #[test]
+    fn settings_open_the_compositor_config_and_release_focus() {
+        let mut state = mock_domain();
+        let effects = reduce(&mut state, AppCommand::Click(ClickAction::SettingsOpenConfig));
+        assert!(effects.contains(&SideEffect::SetDrawerFocus(false)));
+        assert!(effects.contains(&SideEffect::OpenCompConfigEditor));
+    }
+
+    #[test]
     fn sidebar_move_requires_the_armed_window_and_cancels_on_second_click() {
         let mut state = mock_domain();
-        state.mango.windows.push(crate::mango_ipc::OpenWindow {
+        state.comp.windows.push(crate::comp_ipc::OpenWindow {
             id: 12, is_focused: true, ..Default::default()
         });
         let mut click = |action| reduce(&mut state, AppCommand::Click(action));
@@ -3438,7 +3462,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_shortcuts_toggle_uses_the_keyboard_tab_and_keeps_the_draft() {
+    fn cheatsheet_toggle_uses_the_keyboard_tab_and_keeps_the_draft() {
         let mut st = mock_domain();
         st.drawer.surface_mode = SurfaceMode::Drawer;
         st.drawer.active_tab = TabId::Ai;

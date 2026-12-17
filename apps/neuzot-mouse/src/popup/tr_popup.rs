@@ -172,8 +172,8 @@ struct PopupAnchor {
 
 impl PopupAnchor {
     fn current() -> Option<Self> {
-        let (x, y, name) = crate::mango_ipc::query_cursor_pos()?;
-        let monitor = crate::mango_ipc::find_monitor_rect(x, y, name.as_deref())?;
+        let (x, y, name) = crate::comp_ipc::query_cursor_pos()?;
+        let monitor = crate::comp_ipc::find_monitor_rect(x, y, name.as_deref())?;
         Some(Self { cursor: (x, y), monitor })
     }
 
@@ -493,7 +493,7 @@ impl TranslatePopup {
                         }
                     }
                 }
-                if clicked && let Some((cx, cy, _)) = crate::mango_ipc::query_cursor_pos() {
+                if clicked && let Some((cx, cy, _)) = crate::comp_ipc::query_cursor_pos() {
                     let Ok(global_rect) = bounds.lock() else { return; };
                     let inside = cx >= global_rect[0]
                         && cx <= global_rect[2]
@@ -828,7 +828,6 @@ impl TranslatePopup {
         let is_wiki = self.is_wiki();
         self.hitboxes.clear();
 
-        // Raycast-faithful translucent frosted glass (MangoWC blur_layer=1)
         let is_light = theme.is_light > 0.5;
         let pal = neuzot_ui::GlassPalette::for_mode(is_light);
         let panel_bg = pal.surface_main;

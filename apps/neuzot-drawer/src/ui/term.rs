@@ -732,7 +732,7 @@ pub(crate) fn draw_term_tab(
         cur_y += kbd_card_h + (km_cfg.margin_bottom.clamp(0.0, 80.0) * s);
     }
 
-    // ── 2. 설정된 단축키 안내 (MangoWC bind.conf) + 인라인 검색 ──
+    // ── 2. 설정된 단축키 안내 (keybinds.json) + 인라인 검색 ──
     let filtered_sections: Vec<KeybindSection> = if !is_searching {
         cheatsheet_sections.to_vec()
     } else {
@@ -923,7 +923,7 @@ pub(crate) fn draw_term_tab(
             let empty_msg = if is_searching {
                 format!("{} · {term_q_raw}", lang.pick("해당하는 단축키가 없습니다", "No matching shortcuts"))
             } else {
-                lang.pick("설정된 단축키(mango/bind.conf)가 없습니다.", "No shortcuts configured (mango/bind.conf).").to_string()
+                lang.pick("설정된 단축키(neuzot/keybinds.json)가 없습니다.", "No shortcuts configured (neuzot/keybinds.json).").to_string()
             };
             ui_frame.texts.push(TextItem {
                 spans: Vec::new(),

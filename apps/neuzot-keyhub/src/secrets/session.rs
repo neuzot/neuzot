@@ -1,7 +1,7 @@
 //! An authorization is valid for one unlocked interval. Reopening the screen
 //! cannot revive a socket the compositor closed, or a cancelled request.
 use super::*;
-use neuzot_shell_common::{keyhub::credentials, mango_ipc::neuzot_comp_socket_path, paths};
+use neuzot_shell_common::{keyhub::credentials, comp_ipc::neuzot_comp_socket_path, paths};
 use std::{fs, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},

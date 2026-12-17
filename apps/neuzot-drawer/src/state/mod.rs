@@ -15,7 +15,7 @@ pub mod scrollbar;
 pub mod theme_state;
 pub use neuzot_shell_common::translate_state;
 
-use crate::mango_ipc::MangoState;
+use crate::comp_ipc::CompState;
 use ai_state::AiState;
 use apps_state::AppsState;
 use control_state::ControlState;
@@ -77,7 +77,7 @@ impl TabId {
 pub struct DomainState {
     pub drawer: DrawerWindowState,
     pub theme: ThemeState,
-    pub mango: MangoState,
+    pub comp: CompState,
     pub ai: AiState,
     pub translate: TranslateState,
     pub apps: AppsState,
@@ -91,7 +91,7 @@ pub struct DomainState {
 
 impl DomainState {
     pub fn pointer_busy(&self) -> bool {
-        self.mango.drag.is_some()
+        self.comp.drag.is_some()
             || self.files.preview.is_dragging()
             || self.drawer.scroll_drag.is_some()
             || self.drawer.mouse_selecting

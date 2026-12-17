@@ -1,52 +1,61 @@
-# neuzot-keymap — Corne v4 (QMK) × MangoWC (OS/WM) 단축키 단일 진실 공급원
+# neuzot-keymap
 
-일반 키보드 + QWERTY(`hjkl` / `ijkl`) 전제로 작성된 기존 단축키를 모두 걷어내고,
-**분리형 Corne v4 (41키 Colemak 커스텀 QMK)** 물리 레이아웃에 맞춰 OS 시스템과 MangoWC WM의 모든 단축키를 정의·검증·생성하는 프로젝트입니다.
-
-## 핵심 설계 원칙
-
-1. **우메타(`RGUI`) + 방향키 = 포커싱 & 뷰 이동 (읽기/탐색 계층)**
-   - 창(타일)이나 워크스페이스(태그)의 **시선(포커스/뷰)만 이동**하며, 창을 끌고 가지 않습니다.
-   - `RGUI + Left / Right` → 좌/우 타일 포커스 이동 (`smart_focus.sh`)
-   - `RGUI + Up / Down` → 인접 워크스페이스(태그) 상/하 이동 (`viewtoleft` / `viewtoright`)
-   - `RGUI + Shift + Up / Down` → 상/하 타일 포커스 이동 (`focusdir up / down`)
-2. **좌메타(`LGUI`) + 방향키 = 타일 이동 & 변형 (조작/배치 계층)**
-   - 현재 포커스된 **타일 자체를 움직이거나 크기를 바꾸고 태그로 보냅니다.**
-   - `LGUI + Left / Right / Up / Down` → 타일 위치 이동 (`move_client`)
-   - `LGUI + Shift + Left / Right / Up / Down` → 타일/위젯 크기 조절 (`smart_window_adjust` / `smart-width-adjust`)
-   - `LGUI + Alt + Up / Down` → 현재 타일을 인접 워크스페이스로 함께 이동 (`tagtoleft` / `tagtoright`)
-3. **QMK → Wayland Wire Protocol 분리**
-   - Wayland/MangoWC는 `LGUI`와 `RGUI`를 모두 `SUPER`로 합쳐서 받습니다.
-   - 따라서 QMK 펌웨어(`keymap.c`)가 물리 `LGUI` / `RGUI` + 방향키를 서로 다른 논리 조합(`SUPER`, `SUPER+ALT`, `SUPER+CTRL`, `SUPER+CTRL+SHIFT`, `SUPER+SHIFT`)으로 인코딩해 전송하고, MangoWC는 해당 논리 조합만 깔끔하게 바인딩합니다.
-4. **QWERTY 유산 제거**
-   - `hjkl` / `ijkl` 중복 바인딩을 전부 제거하고, Corne v4의 물리 방향키(`UP`/`DOWN`/`LEFT`/`RIGHT`)와 엄지 클러스터(`LALT`/`LSFT`/`LGUI`/`RGUI`/`RSFT`/`RALT`)를 기준으로 단일화합니다.
-
-## 파일 구조
-
-```text
-neuzot-keymap/
-├── Cargo.toml          # Zero-dependency Rust 프로젝트 (외부 크레이트 0개)
-├── README.md           # 설계 원칙 및 사용법
-├── keymap.toml         # 단일 진실 공급원 (OS / WM / 레이아웃 / 태그 / 미디어 전체 정의)
-├── src/
-│   └── main.rs         # TOML 파서 · 충돌 검증기 · 산출물 생성기 · 단위 테스트
-└── out/                # 실행 시 생성되는 산출물 (git 미추적, 검토 후 ruukr에 반영)
-    ├── bind.conf       # MangoWC 키바인딩
-    ├── keymodes.toml   # MangoWC 레이아웃 선택 키모드
-    ├── qmk_hooks.inc   # QMK keymap.c용 좌/우 메타 방향키 분기 스니펫
-    └── CHEATSHEET.md   # 물리 키 기준 전체 단축키표
-```
+Corne v4의 41키 Colemak 배열에 맞춘 Neuzot 단축키 생성기입니다.
+[`keymap.toml`](./keymap.toml)에서 단축키를 편집하면 `neuzot-comp` 설정과 QMK 방향키 후크, 단축키 안내를 생성합니다. 외부 Rust 크레이트를 사용하지 않습니다.
 
 ## 사용법
 
+현재 디렉터리에서 `keymap.toml`을 먼저 찾고, 없으면 `~/Projects/neuzot/apps/neuzot-keymap`에서 찾습니다.
+
 ```bash
 cd ~/Projects/neuzot/apps/neuzot-keymap
-
-# 개발 루프
 cargo test
 cargo run -- --check
-
-# 배포 바이너리 실행 (~/.local/bin/neuzot-keymap)
-neuzot-keymap            # 충돌 검증 + out/ 생성
-neuzot-keymap --check    # 충돌 검증만 실행
+cargo run
 ```
+
+설치한 바이너리는 다음과 같이 사용합니다.
+
+| 명령 | 프로젝트의 `out/` | 사용자 설정 디렉터리 |
+| --- | --- | --- |
+| `neuzot-keymap --check` | 단축키 충돌과 필수 항목만 검사 | 변경 없음 |
+| `neuzot-keymap` | `keybinds.json`, `qmk_hooks.inc`, `KEYMAP_SECTION.md` 생성 | 변경 없음 |
+| `neuzot-keymap generate-comp` 또는 `neuzot-keymap --comp` | `keybinds.json` 생성 | `keybinds.json` 교체 |
+| `neuzot-keymap --apply` | 세 파일 모두 생성 | `keybinds.json` 교체 및 `KEYMAP.md` 갱신 |
+
+사용자 설정 디렉터리는 `$XDG_CONFIG_HOME/neuzot`입니다. `XDG_CONFIG_HOME`이 없거나 상대 경로이면 `~/.config/neuzot`을 사용합니다.
+**배포하면 기존 개인 단축키 파일 전체를 덮어씁니다.** 먼저 기본 명령으로 생성한 `out/keybinds.json`을 검토하세요.
+
+`KEYMAP.md`가 없으면 새로 만듭니다. 기존 문서에서는 `<!-- BEGIN:neuzot-keymap -->`과 `<!-- END:neuzot-keymap -->` 사이만 교체합니다. 표식이 없으면 문서 갱신에 실패하며, 이때 단축키 파일은 이미 교체된 상태입니다.
+
+## 단축키 편집
+
+`physical`은 키보드에서 누르는 조합이고 `wire`는 컴포지터가 받는 조합입니다.
+`action`에는 [neuzot-comp IPC 명령](../neuzot-comp/src/ipc.rs)을 그대로 씁니다.
+
+```toml
+[[bindings]]
+category = "tile_move"
+id = "resize_up"
+physical = "LGUI + Shift + Up"
+wire = "SUPER+CTRL+SHIFT,Up"
+action = "resize-focused height 50"
+desc = "현재 타일 높이 늘리기 (+50px)"
+```
+
+보조 키가 없는 경우 `NONE,Print`처럼 씁니다. 휠은 `SUPER,WheelUp`, `SUPER,WheelDown`처럼 방향키와 구분합니다.
+`[workspaces]`는 숫자 1~9에 `SUPER`를 더하면 해당 워크스페이스를 보고, `SUPER+SHIFT`를 더하면 현재 창을 보내도록 설정합니다.
+
+## Corne 방향키
+
+컴포지터는 양쪽 메타 키를 모두 `SUPER`로 받습니다. QMK가 좌우 메타 키에 따라 다른 보조 키를 보내도록 `out/qmk_hooks.inc`의 방향키 처리 코드를 펌웨어의 `process_record_user()`에 반영합니다.
+후크는 고정된 코드이므로 방향키 조합을 바꾸면 [후크](./src/main.rs)와 `keymap.toml`을 함께 확인하세요.
+
+| 물리 조합 | 컴포지터에 전달되는 조합 | 동작 |
+| --- | --- | --- |
+| `RGUI + 좌우` | `SUPER + 좌우` | 타일 또는 드로어로 포커스 이동 |
+| `RGUI + 상하` | `SUPER + ALT + 상하` | 이전 또는 다음 워크스페이스 보기 |
+| `RGUI + Shift + 상하` | `SUPER + 상하` | 위아래 타일로 포커스 이동 |
+| `LGUI + 방향키` | `SUPER + CTRL + 방향키` | 현재 타일 이동 |
+| `LGUI + Shift + 방향키` | `SUPER + CTRL + SHIFT + 방향키` | 좌우로 너비 조절, 위아래로 높이 조절 |
+| `LGUI + Alt + 상하` | `SUPER + SHIFT + 상하` | 현재 타일과 함께 이전 또는 다음 워크스페이스로 이동 |

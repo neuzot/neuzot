@@ -115,7 +115,7 @@ pub struct GlassPalette {
 }
 
 impl GlassPalette {
-    /// Raycast obsidian frosted glass (for MangoWC `blur_layer=1`).
+    /// Raycast obsidian frosted glass.
     pub const fn raycast_dark() -> Self {
         Self {
             surface_main: [0.011, 0.012, 0.016, 0.78],

@@ -20,7 +20,7 @@ pub struct StoreObject {
 }
 
 /// A Mercury OS Flow: a reusable workflow context bound to a Space.
-/// Activating a Flow switches Space + MangoWC tag and launches its workspace commands.
+/// Activating a Flow switches Space + compositor workspace and launches its workspace commands.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Flow {
     pub id: i64,

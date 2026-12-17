@@ -23,6 +23,24 @@ use crate::input::OverlayCmd;
 use crate::math::GUI_SIZE;
 use crate::render::{DialRenderer, PreBufferCache};
 
+fn cursor_monitor_local() -> Option<(i32, i32, String)> {
+    use neuzot_shell_common::comp_ipc;
+    let ((x, y, name), monitors) = std::thread::scope(|scope| {
+        let monitors = scope.spawn(comp_ipc::query_monitors_json);
+        Some((comp_ipc::query_cursor_pos()?, monitors.join().ok()??))
+    })?;
+    let monitor = comp_ipc::monitor_at(&monitors, x, y, name.as_deref())?;
+    let dial = GUI_SIZE as i32;
+    let local = |point: i32, start: i32, size: i32| {
+        (point - start - dial / 2).clamp(0, (size - dial).max(0))
+    };
+    Some((
+        local(x, monitor.x, monitor.width),
+        local(y, monitor.y, monitor.height),
+        monitor.name.to_owned(),
+    ))
+}
+
 pub struct OverlayApp {
     pub registry_state: RegistryState,
     pub compositor_state: CompositorState,
@@ -61,14 +79,14 @@ impl OverlayApp {
             }
             OverlayCmd::Prepare { pressed_at } => {
                 self.hide(conn);
-                let ((local_x, local_y, monitor_name, _), context) = std::thread::scope(|scope| {
+                let (placement, context) = std::thread::scope(|scope| {
                     let target = scope.spawn(|| crate::input::press_context(pressed_at));
                     (
-                        crate::mango_ipc::cursor_monitor_local(),
+                        cursor_monitor_local(),
                         target.join().ok().flatten(),
                     )
                 });
-                let Some(context) = context else {
+                let (Some((local_x, local_y, monitor_name)), Some(context)) = (placement, context) else {
                     return;
                 };
                 self.active_idx = -1;
@@ -103,11 +121,7 @@ impl OverlayApp {
                 layer_surface.set_size(GUI_SIZE, GUI_SIZE);
                 layer_surface.set_exclusive_zone(-1);
                 layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
-                // `mango_ipc::cursor_monitor_local()` already returns the clamped
-                // top-left corner of the 380x380 overlay in monitor-local space.
-                let margin_left = local_x.max(0);
-                let margin_top = local_y.max(0);
-                layer_surface.set_margin(margin_top, 0, 0, margin_left);
+                layer_surface.set_margin(local_y, 0, 0, local_x);
                 layer_surface.commit();
 
                 self.layer_surface = Some(layer_surface);

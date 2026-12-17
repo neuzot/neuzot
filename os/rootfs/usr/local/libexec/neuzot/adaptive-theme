@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+image=$1
+config=$2
+helpers=${0%/*}
+palette=$config/neuzot/colors.css
+matugen=$HOME/.cargo/bin/matugen
+[[ -x $matugen ]] || matugen=$(command -v matugen) || {
+    echo 'Automatic colors require matugen' >&2
+    exit 1
+}
+
+data=$("$matugen" image "$image" --json hex -m dark --source-color-index 0)
+values=$(jq -er '
+    .colors as $p |
+    ["primary","on_primary","primary_container","secondary","tertiary","surface",
+     "surface_container_low","surface_container","surface_container_high",
+     "surface_container_highest","on_surface","on_surface_variant",
+     "outline","outline_variant"] | .[] as $key |
+    ($p[$key].default.color // $p[$key].dark.color // "") as $v |
+    if ($v | test("^#[a-fA-F0-9]{6}$")) then [$key, $v] | @tsv
+    else error("Invalid palette color: " + $key) end
+' <<<"$data")
+declare -A color
+while read -r key hex; do color[$key]=$hex; done <<<"$values"
+
+rgb() {
+    local hex=${color[$1]}
+    printf '%d, %d, %d' "0x${hex:1:2}" "0x${hex:3:2}" "0x${hex:5:2}"
+}
+
+tmp=$(mktemp "$config/neuzot/.palette.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+cat >"$tmp" <<CSS
+@define-color base_bg rgba($(rgb surface), 0.82);
+@define-color base_bg_hover rgba($(rgb surface_container), 0.92);
+@define-color border_glass rgba($(rgb outline), 0.28);
+@define-color border_glass_hover rgba($(rgb primary), 0.45);
+@define-color surface ${color[surface]};
+@define-color surface_container_low ${color[surface_container_low]};
+@define-color surface_container ${color[surface_container]};
+@define-color surface_container_high ${color[surface_container_high]};
+@define-color surface_container_highest ${color[surface_container_highest]};
+@define-color outline_variant rgba($(rgb outline_variant), 0.35);
+@define-color primary ${color[primary]};
+@define-color on_primary ${color[on_primary]};
+@define-color primary_container ${color[primary_container]};
+@define-color secondary ${color[secondary]};
+@define-color tertiary ${color[tertiary]};
+@define-color text_main ${color[on_surface]};
+@define-color text_dim ${color[on_surface_variant]};
+@define-color highlight ${color[primary]};
+@define-color accent ${color[primary]};
+CSS
+mv -f -- "$tmp" "$palette"
+trap - EXIT
+
+if [[ -f $config/rice-shell/ui.json ]]; then
+    "$helpers/widget-colors" "$image" "$config/rice-shell/ui.json" || echo 'Widget colors unchanged' >&2
+fi
+if [[ -d $config/fcitx5 ]] || command -v fcitx5 >/dev/null; then
+    "$helpers/fcitx5-theme" "$image" "$config" "${color[primary]}"
+fi
+if pgrep -u "$UID" -x waybar >/dev/null; then
+    pkill -u "$UID" -USR2 -x waybar || true
+fi

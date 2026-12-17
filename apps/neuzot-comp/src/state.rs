@@ -1771,8 +1771,26 @@ impl NeuzotCompState {
     }
 
     pub fn spawn_terminal(&self) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let installed = |name: &str| {
+            std::env::split_paths(&path).any(|dir| {
+                dir.join(name).metadata().is_ok_and(|m| {
+                    m.is_file() && m.permissions().mode() & 0o111 != 0
+                })
+            })
+        };
+        let use_scope = std::env::var_os("XDG_RUNTIME_DIR")
+            .is_some_and(|dir| std::path::Path::new(&dir).join("systemd/private").exists())
+            && installed("systemd-run");
         for terminal in ["kitty", "foot"] {
-            let mut cmd = Command::new(terminal);
+            let mut cmd = if use_scope && installed(terminal) {
+                let mut scope = Command::new("systemd-run");
+                scope.args(["--user", "--scope", "--quiet", "--slice=app.slice", "--", terminal]);
+                scope
+            } else {
+                Command::new(terminal)
+            };
             cmd.env("WAYLAND_DISPLAY", &self.socket_name);
             if let Some(d) = self.x11_display {
                 cmd.env("DISPLAY", format!(":{d}"));

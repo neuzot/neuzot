@@ -144,8 +144,7 @@ impl SideChordMachine {
         None
     }
 
-    /// Wheel scroll while holding `BTN_SIDE` immediately engages `Super_L` so
-    /// MangoWC `axisbind=SUPER,UP/DOWN` workspace switching works with zero delay.
+    /// Scrolling with `BTN_SIDE` held engages Super before the first wheel event.
     pub fn on_wheel(&mut self) -> Vec<ChordAction> {
         let mut out = Vec::new();
         if self.side_down_at.is_some() && !self.side_super_active && !self.side_chord_used {

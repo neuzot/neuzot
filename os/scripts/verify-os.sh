@@ -15,7 +15,7 @@ fi
 echo "PASS: Zero symlinks under os/"
 
 # 2. Shell syntax checks
-for sh in os/scripts/*.sh os/rootfs/usr/local/bin/neuzot-session os/rootfs/usr/local/bin/neuzot-autostart os/rootfs/usr/local/bin/neuzot-ctl; do
+for sh in os/scripts/*.sh os/rootfs/usr/local/bin/neuzot-* os/rootfs/usr/local/libexec/neuzot/*; do
     bash -n "$sh"
     echo "PASS: bash -n $sh"
 done
@@ -69,13 +69,17 @@ if grep -R -qE 'org.freedesktop.impl.portal.Secret=neuzot-keyhub|neuzot-keyhub-s
 fi
 echo "PASS: KeyHub dependencies and opt-in activation"
 
-# 3b. Zero MangoWC / mmsg references under os/
-if grep -rn -i "mango\|mmsg" os/ --exclude-dir=out --exclude="verify-os.sh" >/dev/null 2>&1; then
-    echo "FAIL: MangoWC/mmsg references still exist under os/" >&2
-    grep -rn -i "mango\|mmsg" os/ --exclude-dir=out --exclude="verify-os.sh" >&2
+if grep -rInEi 'mango(wc|wm|nag)?|\bmmsg\b|NEUZOT_WM' apps crates os \
+    --exclude-dir=out --exclude-dir=target --exclude=verify-os.sh; then
+    echo "FAIL: non-native compositor references" >&2
+    exit 1
+elif [[ $? != 1 ]]; then
     exit 1
 fi
-echo "PASS: Zero MangoWC/mmsg references under os/"
+for helper in bin/neuzot-{wallpaper,screenshot} libexec/neuzot/{adaptive-theme,widget-colors,fcitx5-theme}; do
+    [[ -x os/rootfs/usr/local/$helper ]] || { echo "FAIL: $helper is not executable" >&2; exit 1; }
+done
+echo "PASS: native compositor commands and desktop helpers"
 
 # 4. Systemd user units ExecStart binary verification
 for unit in os/rootfs/usr/lib/systemd/user/*.service; do

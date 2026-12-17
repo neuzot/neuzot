@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=${XDG_CONFIG_HOME:-}
+[[ $root = /* ]] || root=$HOME/.config
+config=$root/neuzot
+current=$config/current_wallpaper
+pictures=$HOME/Pictures/wallpapers
+mode=${1:-}
+case $mode in
+    select)
+        target=$(zenity --file-selection --filename="$pictures/" \
+            --file-filter='*.jpg *.jpeg *.png *.webp *.JPG *.JPEG *.PNG *.WEBP') || exit 0
+        ;;
+    ''|theme)
+        target=''
+        if [[ -f $current ]]; then
+            target=$(<"$current")
+            target=${target%$'\r'}
+        fi
+        if [[ $target != /* || ! -f $target ]]; then
+            [[ -d $pictures ]] || exit 0
+            IFS= read -r -d '' target < <(
+                find "$pictures" -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) \
+                    -print0 | LC_ALL=C sort -z
+            ) || exit 0
+        fi
+        ;;
+    *) target=$mode ;;
+esac
+
+[[ -f $target && $target != *$'\n'* && $target != *$'\r'* ]] || exit 1
+[[ $target = /* ]] || target=$PWD/$target
+mkdir -p "$config"
+exec 9<"$config"
+flock -x 9
+if [[ ! -f $current || $(<"$current") != "$target" ]]; then
+    tmp=$(mktemp "$config/.wallpaper.XXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    printf '%s\n' "$target" >"$tmp"
+    mv -f -- "$tmp" "$current"
+    trap - EXIT
+fi
+helpers=$(cd -- "$(dirname -- "$0")/../libexec/neuzot" && pwd)
+exec "$helpers/adaptive-theme" "$target" "$root"

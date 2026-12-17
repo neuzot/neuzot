@@ -8,8 +8,6 @@
 //! before the Wayland handles they were created from.
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 
 use smithay_client_toolkit::reexports::calloop::channel;
@@ -33,8 +31,6 @@ pub(crate) struct ShellRuntime {
     pub(crate) locus_surface: LocusSurface,
     pub(crate) wl: WaylandHandles,
     pub(crate) pending_drawer_close: bool,
-    pub(crate) native_drawer_focus: bool,
-    pub(crate) drawer_watch_active: Arc<AtomicBool>,
     pub(crate) hub_tx: channel::Sender<crate::state::keyhub::Reply>,
     pub(crate) ai_tx: channel::Sender<AiEvent>,
     pub(crate) terminal_copy_tx: channel::Sender<(u64, bool)>,

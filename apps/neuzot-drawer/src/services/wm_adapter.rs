@@ -1,5 +1,4 @@
 use serde_json::Value;
-use std::process::Stdio;
 
 use crate::state::drawer::{DrawerSide, SurfaceMode};
 
@@ -82,66 +81,12 @@ pub enum DrawerFocusEffect {
     UnfocusDrawer,
 }
 
-/// Adapter trait decoupling smart focus navigation from concrete window manager IPC (`mmsg`).
 pub trait WmAdapter {
     fn active_monitor_name(&self) -> Option<String>;
     fn focusing_client(&self) -> Option<WmClient>;
     fn visible_clients(&self, monitor: &str) -> Vec<WmClient>;
-    fn focus_client(&self, id: u64);
-    fn focus_dir(&self, dir: FocusDir);
-}
-
-/// Concrete `WmAdapter` backed by MangoWC's `mmsg` CLI.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct MangoWmAdapter;
-
-impl MangoWmAdapter {
-    fn query_json(args: &[&str]) -> Option<Value> {
-        let out = crate::mango_ipc::mmsg_command()
-            .args(args)
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        serde_json::from_slice(&out.stdout).ok()
-    }
-
-    fn dispatch(args: &[&str]) {
-        let _ = crate::services::process::launch_detached(crate::mango_ipc::mmsg_command()
-            .arg("dispatch")
-            .args(args));
-    }
-}
-
-impl WmAdapter for MangoWmAdapter {
-    fn active_monitor_name(&self) -> Option<String> {
-        let v = Self::query_json(&["get", "all-monitors"])?;
-        parse_active_monitor_name(&v)
-    }
-
-    fn focusing_client(&self) -> Option<WmClient> {
-        let v = Self::query_json(&["get", "focusing-client"])?;
-        parse_client(&v)
-    }
-
-    fn visible_clients(&self, monitor: &str) -> Vec<WmClient> {
-        let Some(v) = Self::query_json(&["get", "all-clients"]) else {
-            return Vec::new();
-        };
-        parse_visible_clients(&v, monitor)
-    }
-
-    fn focus_client(&self, id: u64) {
-        let target = format!("client,{id}");
-        Self::dispatch(&["focusid", &target]);
-    }
-
-    fn focus_dir(&self, dir: FocusDir) {
-        let arg = format!("focusdir,{}", dir.as_str());
-        Self::dispatch(&[&arg]);
-    }
+    fn focus_client(&self, id: u64) -> bool;
+    fn focus_dir(&self, dir: FocusDir) -> bool;
 }
 
 /// Concrete `WmAdapter` backed by `neuzot-comp`'s Unix domain socket IPC.
@@ -150,75 +95,28 @@ pub struct NeuzotCompWmAdapter;
 
 impl WmAdapter for NeuzotCompWmAdapter {
     fn active_monitor_name(&self) -> Option<String> {
-        let v = crate::mango_ipc::query_comp_json("monitors")?;
+        let v = crate::comp_ipc::query_monitors_json()?;
         parse_active_monitor_name(&v)
     }
 
     fn focusing_client(&self) -> Option<WmClient> {
-        let v = crate::mango_ipc::query_comp_json("focused")?;
+        let v = crate::comp_ipc::query_comp_json("focused")?;
         parse_client(&v)
     }
 
     fn visible_clients(&self, monitor: &str) -> Vec<WmClient> {
-        let Some(v) = crate::mango_ipc::query_comp_json("clients") else {
+        let Some(v) = crate::comp_ipc::query_comp_json("clients") else {
             return Vec::new();
         };
         parse_visible_clients(&v, monitor)
     }
 
-    fn focus_client(&self, id: u64) {
-        let _ = crate::mango_ipc::send_comp_ipc(&format!("focus-id {id}"));
+    fn focus_client(&self, id: u64) -> bool {
+        crate::comp_ipc::send_comp_ipc(&format!("focus-id {id}")).as_deref() == Some("ok")
     }
 
-    fn focus_dir(&self, dir: FocusDir) {
-        let _ = crate::mango_ipc::send_comp_ipc(&format!("focus-dir {}", dir.as_str()));
-    }
-}
-
-/// Auto-detecting `WmAdapter`: uses `NeuzotCompWmAdapter` when the `neuzot-comp` IPC socket
-/// is present, and falls back to `MangoWmAdapter` (`mmsg`) otherwise.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct AutoWmAdapter;
-
-impl WmAdapter for AutoWmAdapter {
-    fn active_monitor_name(&self) -> Option<String> {
-        if crate::mango_ipc::is_neuzot_comp_available() {
-            NeuzotCompWmAdapter.active_monitor_name()
-        } else {
-            MangoWmAdapter.active_monitor_name()
-        }
-    }
-
-    fn focusing_client(&self) -> Option<WmClient> {
-        if crate::mango_ipc::is_neuzot_comp_available() {
-            NeuzotCompWmAdapter.focusing_client()
-        } else {
-            MangoWmAdapter.focusing_client()
-        }
-    }
-
-    fn visible_clients(&self, monitor: &str) -> Vec<WmClient> {
-        if crate::mango_ipc::is_neuzot_comp_available() {
-            NeuzotCompWmAdapter.visible_clients(monitor)
-        } else {
-            MangoWmAdapter.visible_clients(monitor)
-        }
-    }
-
-    fn focus_client(&self, id: u64) {
-        if crate::mango_ipc::is_neuzot_comp_available() {
-            NeuzotCompWmAdapter.focus_client(id);
-        } else {
-            MangoWmAdapter.focus_client(id);
-        }
-    }
-
-    fn focus_dir(&self, dir: FocusDir) {
-        if crate::mango_ipc::is_neuzot_comp_available() {
-            NeuzotCompWmAdapter.focus_dir(dir);
-        } else {
-            MangoWmAdapter.focus_dir(dir);
-        }
+    fn focus_dir(&self, dir: FocusDir) -> bool {
+        crate::comp_ipc::send_comp_ipc(&format!("focus-dir {}", dir.as_str())).as_deref() == Some("ok")
     }
 }
 
@@ -418,12 +316,14 @@ mod tests {
                 .collect()
         }
 
-        fn focus_client(&self, id: u64) {
+        fn focus_client(&self, id: u64) -> bool {
             self.calls.borrow_mut().push(WmCall::FocusClient(id));
+            true
         }
 
-        fn focus_dir(&self, dir: FocusDir) {
+        fn focus_dir(&self, dir: FocusDir) -> bool {
             self.calls.borrow_mut().push(WmCall::FocusDir(dir));
+            true
         }
     }
 
@@ -443,7 +343,7 @@ mod tests {
         let left_tile = client(1, 0, 1200);
         let right_tile = client(2, 1200, 1200);
 
-        // Inner tile moving right -> normal focusdir right
+        // Inner tile moving right -> normal focus right
         let wm_inner = MockWmAdapter::new(
             "DP-2",
             Some(left_tile.clone()),
@@ -518,7 +418,7 @@ mod tests {
         let left_tile = client(10, 440, 1000);
         let right_tile = client(20, 1440, 1000);
 
-        // Moving left from right tile -> normal focusdir left
+        // Moving left from right tile -> normal focus left
         let wm_inner = MockWmAdapter::new(
             "DP-2",
             Some(right_tile.clone()),
@@ -608,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_mmsg_monitor_and_visible_client_json() {
+    fn filters_clients_by_active_monitor_and_visibility() {
         let mon_json: Value = serde_json::json!({
             "monitors": [
                 { "name": "HDMI-1", "active": false },
