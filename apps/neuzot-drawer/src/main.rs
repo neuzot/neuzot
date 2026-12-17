@@ -227,6 +227,7 @@ impl AppState {
         self.domain.files.leave();
         self.domain.ai.pending_terminal_copy = None;
         self.domain.ai.dashboard_return = None;
+        self.domain.control.git = None;
         self.domain.control.activity.clear();
         self.domain.control.visible = false;
         self.domain.control.return_to = None;
@@ -1054,7 +1055,9 @@ fn run_daemon() {
                     light: state.domain.theme.theme.is_light > 0.5,
                 })
             };
-            if next_metrics.is_none_or(|(old, due)| old != query || now >= due)
+            if let Some(view) = &mut state.domain.control.git {
+                view.schedule(&state.domain.control.status.git, |job| state.runtime.control_client.request_git(job));
+            } else if next_metrics.is_none_or(|(old, due)| old != query || now >= due)
                 && state.runtime.control_client.refresh_metrics(query)
             {
                 next_metrics = Some((query, now + std::time::Duration::from_secs(5)));
@@ -1094,6 +1097,11 @@ fn run_daemon() {
                 break;
             }
             panic!("EventLoop dispatch failed: {err:?}");
+        }
+        if let Some(view) = &mut state.domain.control.git {
+            let preedit = if state.domain.locus.is_open { "" } else { &state.runtime.wl.ime_preedit };
+            view.sync_search(&state.domain.control.status.git, preedit);
+            state.domain.drawer.dirty |= view.expire_notice();
         }
         state.domain.memo.sync_search();
         if state.domain.memo.autosave() {

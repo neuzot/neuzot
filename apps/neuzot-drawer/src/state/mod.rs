@@ -5,6 +5,7 @@ pub mod control_state;
 pub mod drawer;
 pub mod file_preview;
 pub mod files;
+pub mod git_files;
 pub mod kbd_state;
 pub mod pointer;
 pub mod keyhub;
@@ -245,7 +246,9 @@ impl DomainState {
             };
         }
         match self.drawer.active_tab {
-            TabId::Ai if self.ai.history_open || self.ai.dashboard_return.is_some() => None,
+            TabId::Ai if self.ai.dashboard_return.is_some() => self.control.git.as_ref()
+                .filter(|view| view.searching).map(|view| &view.input),
+            TabId::Ai if self.ai.history_open => None,
             TabId::Ai => Some(&self.ai.input),
             TabId::Translate if self.translation_panel().is_some() => None,
             TabId::Translate => Some(&self.translate.input),
@@ -272,7 +275,9 @@ impl DomainState {
             };
         }
         match self.drawer.active_tab {
-            TabId::Ai if self.ai.history_open || self.ai.dashboard_return.is_some() => None,
+            TabId::Ai if self.ai.dashboard_return.is_some() => self.control.git.as_mut()
+                .filter(|view| view.searching).map(|view| &mut view.input),
+            TabId::Ai if self.ai.history_open => None,
             TabId::Ai => Some(&mut self.ai.input),
             TabId::Translate if self.translation_panel().is_some() => None,
             TabId::Translate => Some(&mut self.translate.input),

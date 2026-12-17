@@ -8,6 +8,7 @@ use crate::state::apps_state::AppsViewMode;
 use crate::state::files::{Action as FileAction, Preference};
 use crate::state::control_state::{ControlSection, DashboardPage, ReturnTo};
 use crate::state::kbd_state::SystemSubTab;
+use crate::state::git_files::{Action as GitAction, GitView};
 use crate::state::translate_state::{TargetLang, TranslateMode, TranslatePolicy};
 use crate::state::{DomainState, TabId};
 use crate::theme;
@@ -287,6 +288,12 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                 match state.drawer.active_tab {
                     TabId::Ai => {
                         if state.ai.dashboard_return.is_some() {
+                            if let Some(view) = &state.control.git {
+                                let step = if view.preview.is_some() { 3 } else { 1 };
+                                let action = view.step(delta.signum() as isize * step);
+                                reduce_click(state, ClickAction::Git(action), &mut effects);
+                                return effects;
+                            }
                             // Page through exactly the same records as the visible arrows.
                             let current = state.control.dashboard_offset;
                             if let Some(action) = state.drawer.hitboxes.iter().map(|h| h.action).find(
@@ -754,6 +761,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
     match action {
         ClickAction::SelectTab(idx) => {
             state.ai.dashboard_return = None;
+            state.control.git = None;
             state.control.activity.clear();
             if state.drawer.active_tab != TabId::from_index(idx) {
                 state.control.return_to = None;
@@ -812,6 +820,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             if state.drawer.compact {
                 effects.push(SideEffect::SetDrawerFocus(true));
             } else {
+                state.control.git = None;
                 state.drawer.enter_compact();
                 state.comp.drag = None;
                 effects.push(SideEffect::SetDrawerFocus(false));
@@ -826,6 +835,26 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.drawer.disarm_submit();
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
+        }
+        ClickAction::Git(GitAction::Open(repo, incoming)) => {
+            if repo.is_some_and(|i| i >= state.control.status.git.len()) { return; }
+            if state.ai.dashboard_return.is_none() {
+                reduce_click(state, ClickAction::OpenDashboard, effects);
+            }
+            state.control.dashboard_page = DashboardPage::Status;
+            state.control.activity.clear();
+            state.control.git = Some(GitView::new(&state.control.status.git, repo, incoming));
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::Git(GitAction::Back) => reduce_click(state, ClickAction::CloseDashboard, effects),
+        ClickAction::Git(action) => {
+            let control = &mut state.control;
+            if let Some(view) = &mut control.git {
+                if let Some((id, text)) = view.apply(&control.status.git, action) {
+                    effects.push(SideEffect::CopyGitPaths(id, text));
+                }
+                effects.push(SideEffect::Redraw);
+            }
         }
         ClickAction::OpenDashboard | ClickAction::OpenActivity => {
             let previous = state.ai.dashboard_return.unwrap_or((state.drawer.active_tab, state.drawer.compact, state.drawer.drawer_focused));
@@ -844,6 +873,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             }
         }
         ClickAction::DashboardPage(page) => {
+            state.control.git = None;
             state.control.activity.clear();
             state.control.dashboard_page = page;
             state.control.dashboard_offset = 0;
@@ -869,6 +899,14 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             }
         }
         ClickAction::CloseDashboard => {
+            if let Some(view) = &mut state.control.git {
+                if !view.back() {
+                    state.control.git = None;
+                }
+                effects.push(SideEffect::ResetImeInput);
+                effects.push(SideEffect::Redraw);
+                return;
+            }
             if let Some(task) = state.control.activity.detail.take() {
                 state.control.dashboard_offset = state.control.activity.tasks().iter()
                     .position(|t| t.id == task.id).unwrap_or(0);
@@ -2064,6 +2102,44 @@ mod tests {
             assert_eq!(st.ai.input.text, "보존할 메시지");
             assert_eq!(st.translate.force_target, crate::state::translate_state::TargetLang::Ja);
         }
+    }
+
+    #[test]
+    fn git_search_and_preview_leave_the_original_editor_and_session_intact() {
+        use crate::services::sidebar_status::{Repository, git::LocalFile};
+        let mut state = mock_domain();
+        state.drawer.surface_mode = SurfaceMode::Drawer;
+        state.drawer.active_tab = TabId::Translate;
+        state.drawer.drawer_focused = true;
+        state.ai.input.insert_text("draft");
+        state.control.status.git.push(Repository {
+            root: "/repo".into(), changes: Some(1),
+            files: [LocalFile { path: "한글.txt".into(), old_path: None, xy: *b".M", conflict: false }].into(),
+            ..Repository::default()
+        });
+        let click = |action| AppCommand::Click(ClickAction::Git(action));
+        reduce(&mut state, click(GitAction::Open(Some(0), false)));
+        assert_eq!(state.control.git.as_ref().unwrap().repo, Some(0));
+        assert!(state.active_input().is_none());
+        reduce(&mut state, click(GitAction::Search));
+        assert!(state.preserve_drawer_preedit("한"));
+        let view = state.control.git.as_mut().unwrap();
+        view.sync_search(&state.control.status.git, "");
+        let rev = view.revision;
+        let copy = reduce(&mut state, click(GitAction::Copy(rev, 0)));
+        assert!(copy.iter().any(|e| matches!(e, SideEffect::CopyGitPaths(_, path) if path == "/repo/한글.txt")));
+        assert!(state.control.git.as_ref().unwrap().preview.is_none());
+        reduce(&mut state, click(GitAction::File(rev, 0)));
+        assert!(state.control.git.as_ref().unwrap().preview.is_some());
+        assert!(reduce_smart_close(&mut state).0);
+        assert!(state.control.git.as_ref().unwrap().preview.is_none());
+        assert!(reduce_smart_close(&mut state).0);
+        assert!(state.control.git.is_none());
+        assert_eq!(state.control.dashboard_page, DashboardPage::Status);
+        assert!(state.ai.dashboard_return.is_some());
+        assert!(reduce_smart_close(&mut state).0);
+        assert_eq!(state.drawer.active_tab, TabId::Translate);
+        assert_eq!(state.ai.input.text, "draft");
     }
 
     #[test]

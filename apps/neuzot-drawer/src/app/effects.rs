@@ -196,7 +196,7 @@ impl AppState {
                 | AppCommand::ControlOpen(_)
                 | AppCommand::ControlToggle(_)
                 | AppCommand::Click(ClickAction::SidebarAlerts)
-                | AppCommand::Click(ClickAction::OpenDashboard)
+                | AppCommand::Click(ClickAction::OpenDashboard | ClickAction::Git(_))
                 | AppCommand::Click(ClickAction::OpenActivity)
                 | AppCommand::OpenSystemKeyboard
                 | AppCommand::CheatsheetToggle
@@ -468,6 +468,12 @@ impl AppState {
                 }
                 SideEffect::KillTranslateProcess => kill_pid(&self.domain.translate.pid),
                 SideEffect::CopyToClipboard(text) => copy_to_clipboard(&text),
+                SideEffect::CopyGitPaths(id, text) => {
+                    let tx = self.runtime.control_client.events.clone();
+                    copy_to_clipboard_with_status(text, move |ok| {
+                        let _ = tx.send(crate::services::control_backend::ControlEvent::GitCopied(id, ok));
+                    });
+                }
                 SideEffect::CopyForTerminal { id, text } => {
                     let tx = self.runtime.terminal_copy_tx.clone();
                     copy_to_clipboard_with_status(text, move |ok| {

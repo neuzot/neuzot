@@ -25,7 +25,7 @@ pub(super) fn draw(
         return;
     }
     let page_min = control + 28. * s + 7. * 14. * f.scale;
-    let footer = if w < 100. * s { 52. * s } else { 40. * s };
+    let footer = if w < 100. * s { 72. * s } else { 48. * s };
     let h = if h >= page_min + control + gap * 2. + footer {
         super::super::dashboard::thumbnail(
             f,

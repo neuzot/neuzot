@@ -603,6 +603,7 @@ mod tests {
             name: Some("private".into()),
             changes: Some(2),
             tracking: Tracking::Tracked { ahead: 1, behind: 0 },
+            ..Repository::default()
         });
         let mut inspector = ComponentInspector::default();
         for lang in [Ko, En] {
@@ -640,6 +641,53 @@ mod tests {
                         .map(|v| v / scale as f32);
                     assert_eq!(inspector.press(&mut d, false, point), Press::Pass);
                     assert_eq!(inspector.press(&mut d, true, point), Press::Copy(label.into()));
+                    assert!(inspector.release());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn git_file_hits_have_static_names_at_both_scales() {
+        use crate::config::UiLanguage::{En, Ko};
+        use crate::services::component_inspector::{ComponentInspector, Press};
+        use crate::services::sidebar_status::{Repository, git::LocalFile};
+        use crate::state::git_files::{Action, GitView};
+        let mut d = test_domain();
+        d.drawer.active_tab = TabId::Ai;
+        d.drawer.drawer_focused = true;
+        d.drawer.sidebar_open = false;
+        d.drawer.height = 800;
+        d.ai.dashboard_return = Some((TabId::Ai, false, true));
+        d.control.status.git.push(Repository {
+            root: "/private/secret".into(), name: Some("secret".into()), changes: Some(1),
+            files: [LocalFile { path: "query.txt".into(), old_path: None, xy: *b".M", conflict: false }].into(),
+            ..Repository::default()
+        });
+        let mut view = GitView::new(&d.control.status.git, None, false);
+        view.apply(&d.control.status.git, Action::Search);
+        view.input.insert_text("query");
+        view.sync_search(&d.control.status.git, "");
+        let rev = view.revision;
+        d.control.git = Some(view);
+        let mut inspector = ComponentInspector::default();
+        for (width, scale) in [(360, 1), (440, 2), (900, 2)] {
+            for lang in [Ko, En] {
+                d.theme.ui_config.language = lang;
+                d.drawer.width = width;
+                d.drawer.scale = scale;
+                let mut scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                let frame = inspector.draw(&mut scene, &d, false, &mut StubTextMeasurer);
+                inspector.present(frame);
+                d.drawer.hitboxes = scene.hitboxes;
+                for action in [Action::File(rev, 0), Action::Copy(rev, 0), Action::CopyAll, Action::Search] {
+                    let target = ClickAction::Git(action);
+                    let hit = d.drawer.hitboxes.iter().find(|h| h.action == target).unwrap();
+                    let point = [hit.x + hit.w * 0.5, hit.y + hit.h * 0.5];
+                    assert_eq!(d.drawer.hitboxes.iter().rev().find(|h| h.contains(point[0], point[1])).unwrap().action, target);
+                    let Press::Copy(label) = inspector.press(&mut d, true, point) else { panic!("missing Git control"); };
+                    assert!(label.contains(action.name(lang).1));
+                    assert!(!label.contains("secret") && !label.contains("query"));
                     assert!(inspector.release());
                 }
             }

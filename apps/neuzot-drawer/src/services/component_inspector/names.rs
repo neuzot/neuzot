@@ -88,6 +88,16 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
         SidebarAlerts => name(sidebar, "알림 보기", "View alerts", "SidebarAlerts"),
         SidebarNotification(_) => name(sidebar, "알림 항목", "Notification", "SidebarNotification"),
         OpenDashboard => Name::new(sidebar, stats, "OpenDashboard"),
+        Git(action) => {
+            use crate::state::git_files::Action;
+            let (label, symbol) = action.name(lang);
+            let section = match action {
+                Action::Open(None, false) => sidebar,
+                Action::Open(..) => stats,
+                _ => lang.pick("대시보드 › Git 파일", "Dashboard › Git files"),
+            };
+            Name::new(section, label, symbol)
+        }
         OpenActivity => name(sidebar, "최근 활동", "Recent activity", "OpenActivity"),
         ActivityTask(_) => name(
             lang.pick("최근 활동", "Recent activity"),

@@ -8,6 +8,7 @@
 use super::agent_metrics;
 use super::volume::wpctl;
 use std::path::Path;
+use crate::state::git_files::{Answer, Job, Request};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Weak, mpsc};
 use std::thread;
@@ -152,6 +153,8 @@ pub enum ControlRequest {
 #[derive(Debug, Clone)]
 pub enum ControlEvent {
     Metrics(Box<agent_metrics::Report>),
+    Git(Weak<()>, Box<Answer>),
+    GitCopied(u64, bool),
     Activity(u64, Arc<agent_metrics::activity::Feed>),
     Sidebar(Vec<NotificationItem>, Option<MediaSnapshot>, Box<super::sidebar_status::Status>),
     Snapshot(Box<ControlSnapshot>),
@@ -165,9 +168,30 @@ pub enum DashboardQuery {
     Activity(u64),
 }
 
+enum DashboardWork {
+    Query(DashboardQuery),
+    Git(Box<Job>),
+}
+
+fn git_answer(job: Job) -> Option<ControlEvent> {
+    use super::sidebar_status::git;
+    let alive = || job.token.strong_count() > 0;
+    if !alive() { return None; }
+    let result = match job.request {
+        Request::Compare(incoming) => Answer::Changes(
+            job.index, incoming, git::changes(&job.repo, incoming, &alive),
+        ),
+        Request::Preview(scope, path, old) => Answer::Preview(
+            git::preview(&job.repo, scope, &path, old.as_deref()),
+        ),
+    };
+    alive().then(|| ControlEvent::Git(job.token, Box::new(result)))
+}
+
 pub struct ControlClientHandle {
+    pub(crate) events: channel::Sender<ControlEvent>,
     req_tx: mpsc::Sender<ControlRequest>,
-    metrics_tx: mpsc::SyncSender<DashboardQuery>,
+    metrics_tx: mpsc::SyncSender<DashboardWork>,
 }
 
 impl ControlClientHandle {
@@ -185,6 +209,15 @@ impl ControlClientHandle {
                 let mut last = Weak::new();
                 while let Ok(query) = metrics_rx.recv() {
                     let home = crate::paths::home_dir();
+                    let query = match query {
+                        DashboardWork::Query(query) => query,
+                        DashboardWork::Git(job) => {
+                            if let Some(event) = git_answer(*job) && ready.send(event).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                    };
                     let event = match query {
                         DashboardQuery::Metrics(query) => ControlEvent::Metrics(Box::new(monitor.sample(&home, query))),
                         DashboardQuery::Activity(epoch) => {
@@ -199,15 +232,20 @@ impl ControlClientHandle {
                 }
             })
             .expect("failed to spawn dashboard worker");
+        let events = event_tx.clone();
         thread::Builder::new()
             .name("neuzot-control-worker".to_string())
             .spawn(move || worker_loop(req_rx, event_tx))
             .expect("failed to spawn neuzot-control worker");
-        Self { req_tx, metrics_tx }
+        Self { req_tx, metrics_tx, events }
     }
 
     pub fn refresh_metrics(&self, query: DashboardQuery) -> bool {
-        self.metrics_tx.try_send(query).is_ok()
+        self.metrics_tx.try_send(DashboardWork::Query(query)).is_ok()
+    }
+
+    pub fn request_git(&self, job: Job) -> bool {
+        self.metrics_tx.try_send(DashboardWork::Git(Box::new(job))).is_ok()
     }
 
     pub fn send(&self, req: ControlRequest) {

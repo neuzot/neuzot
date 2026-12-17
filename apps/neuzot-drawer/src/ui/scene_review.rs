@@ -373,8 +373,10 @@ fn activity_footer_targets_pages_and_accessible_rows() {
                         .unwrap_or_else(|| panic!("{a:?} at {width}, {scale}, {compact}"));
                     let recent = hit(OpenActivity);
                     let stats = hit(OpenDashboard);
-                    assert!(recent.h >= 23.99 && stats.h >= 23.99);
-                    assert!(recent.x + recent.w <= stats.x + 0.01 || recent.y + recent.h <= stats.y + 0.01);
+                    let git = hit(ClickAction::Git(crate::state::git_files::Action::Open(None, false)));
+                    assert!(recent.h >= 23.99 && stats.h >= 23.99 && git.h >= 23.99);
+                    assert!(recent.y + recent.h <= git.y + 0.01);
+                    assert!(git.x + git.w <= stats.x + 0.01 || git.y + git.h <= stats.y + 0.01);
                     let mut frame = Frame::window("footer", Rect::ZERO);
                     crate::accessibility::build(&d, &scene, &mut frame);
                     let button = frame.node(frame.id("OpenActivity").unwrap());

@@ -45,6 +45,17 @@ impl AppState {
 
     pub(crate) fn handle_control_event(&mut self, ev: ControlEvent) {
         match ev {
+            ControlEvent::Git(token, answer) => {
+                let control = &mut self.domain.control;
+                if let Some(view) = &mut control.git {
+                    self.domain.drawer.dirty |= view.receive(&control.status.git, token, *answer);
+                }
+            }
+            ControlEvent::GitCopied(id, ok) => {
+                if let Some(view) = &mut self.domain.control.git {
+                    self.domain.drawer.dirty |= view.copied(id, ok);
+                }
+            }
             ControlEvent::Activity(epoch, feed) => {
                 if self.domain.ai.dashboard_return.is_some()
                     && !self.domain.drawer.compact
@@ -65,6 +76,9 @@ impl AppState {
             }
             ControlEvent::Sidebar(notes, media, status) => {
                 self.domain.control.sidebar_pending = false;
+                if let Some(view) = &mut self.domain.control.git {
+                    view.refresh(&self.domain.control.status.git, &status.git);
+                }
                 let snap = &mut self.domain.control.snapshot;
                 if (self.domain.drawer.sidebar_open || self.domain.ai.dashboard_return.is_some()) && self.domain.drawer.surface_mode == SurfaceMode::Drawer
                     && (notes != snap.notifications || media != snap.media || self.domain.control.status != *status) {

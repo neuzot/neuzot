@@ -593,6 +593,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         state.domain.drawer.dirty = true;
                         return;
                     }
+                    if state.domain.control.git.is_some() && !state.runtime.wl.ime_preedit.is_empty() {
+                        state.reset_ime_input();
+                        state.domain.drawer.dirty = true;
+                        return;
+                    }
                     if let Some(action) = state.domain.tab_escape_action() {
                         state.dispatch(AppCommand::Click(action));
                         return;
@@ -893,6 +898,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     return;
                 }
                 if state.domain.drawer.active_tab == TabId::Ai && state.domain.ai.dashboard_return.is_some() {
+                    if state.domain.control.git.is_some() {
+                        state.handle_git_key(key);
+                        return;
+                    }
+                    if key == 34 && !state.runtime.wl.ctrl_down && !state.runtime.wl.alt_down && !state.runtime.wl.super_down {
+                        let open = crate::state::git_files::Action::Open(None, false);
+                        state.dispatch(AppCommand::Click(ClickAction::Git(open)));
+                        return;
+                    }
                     let page = state.domain.control.dashboard_page;
                     if page == crate::state::control_state::DashboardPage::Activity {
                         let control = &state.domain.control;

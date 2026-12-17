@@ -1,5 +1,7 @@
 //! Sidebar shortcuts lead to recent tasks and the separate statistics dashboard.
 mod activity;
+mod git_files;
+use crate::state::git_files::Action as GitAction;
 mod metrics;
 mod panel;
 mod plots;
@@ -20,6 +22,9 @@ pub(super) fn draw_page(
     ui: f32,
     measurer: &mut dyn super::TextMeasurer,
 ) {
+    if control.git.is_some() {
+        return git_files::draw(f, control, lang, rect, ui, measurer);
+    }
     match control.dashboard_page {
         Page::Activity => activity::draw(f, control, lang, rect, ui, measurer),
         Page::Status => draw_status(f, areas_px, control, lang, rect, ui, |text, width, size| {
@@ -112,10 +117,21 @@ fn git_thumbnail(repos: &[Repository]) -> String {
     }
 }
 
+fn git_units(text: &str) -> f32 {
+    text.chars().map(|c| if c.is_ascii() { 2 } else { 3 }).sum::<u32>() as f32
+}
+
 fn git_font_size(text: &str, width: f32, size: f32) -> f32 {
     // Use the same character budget as aligned_label, keeping the trailing counts visible.
-    let units: usize = text.chars().map(|c| if c.is_ascii() { 2 } else { 3 }).sum();
-    size.min(3. * width / (units as f32 + 0.1))
+    size.min(3. * width / (git_units(text) + 0.1))
+}
+
+fn git_target(
+    f: &mut UiFrame<'_>, [x, y, w, h]: [f32; 4], repo: Option<usize>, incoming: bool,
+) {
+    let action = ClickAction::Git(GitAction::Open(repo, incoming));
+    f.menu_highlight([x, y, w, h], action, false, false, 1.);
+    f.hitbox_px(x, y, w, h, action);
 }
 
 pub(super) fn thumbnail(
@@ -134,7 +150,7 @@ pub(super) fn thumbnail(
     let activity = ClickAction::OpenActivity;
     f.menu_highlight([x, y, left, activity_h], activity, false, false, 1.);
     f.hitbox_px(x, y, left, activity_h, activity);
-    let inset = if wide { 0. } else { activity_h };
+    let inset = if wide { 0. } else { (h + activity_h) * 0.5 };
     let detail = lang.pick("상세", "Details");
     let mut border = f.theme.hairline_border;
     border[3] *= 0.7;
@@ -179,7 +195,22 @@ pub(super) fn thumbnail(
     let line = (h - activity_h) / if wide { 1. } else { 2. };
     let git_rect = [x, top, left, line];
     areas_px.push((Area::GitSummary, git_rect));
-    aligned_label(f, git_rect, git, git_size, false, align);
+    if let Some(split) = git.find('↓') {
+        let (prefix, incoming) = git.split_at(split);
+        let width = ((git_units(git) + 0.1) * git_size / 3.).min(left);
+        let start = if wide { x } else { x + (left - width) * 0.5 };
+        let cut = width * git_units(prefix) / git_units(git);
+        let suffix = [start + cut, top, width - cut, line];
+        let hit = (left - (start - x) - cut).max(24. * f.scale).min(left * 0.5);
+        git_target(f, [x, top, left - hit, line], None, false);
+        git_target(f, [x + left - hit, top, hit, line], None, true);
+        aligned_label(f, [start, top, cut, line], prefix,
+            git_font_size(prefix, cut, git_size), false, TextAlign::Left);
+        aligned_label(f, suffix, incoming, git_font_size(incoming, suffix[2], git_size), false, TextAlign::Left);
+    } else {
+        git_target(f, git_rect, None, false);
+        aligned_label(f, git_rect, git, git_size, false, align);
+    }
     if !wide {
         aligned_label(f, [x, top + line, w, line], detail, 11. * s, true, align);
     }
@@ -383,6 +414,7 @@ fn draw_status(
         let pad = 8. * unit;
         let value_size = if index <= visible {
             areas_px.push((Area::GitStatusRow, [x, top, w, line]));
+            git_target(f, [x, top, w, line], index.checked_sub(1), false);
             git_font_size(&item.value, w * 0.60 - pad, size).max(8. * scale)
         } else {
             size
@@ -395,14 +427,20 @@ fn draw_status(
             item.header,
             TextAlign::Left,
         );
-        aligned_label(
-            f,
-            [x + w * 0.40, top, w * 0.60 - pad, line],
-            &item.value,
-            value_size,
-            true,
-            TextAlign::Left,
-        );
+        let left = x + w * 0.40;
+        let width = w * 0.60 - pad;
+        if index <= visible && let Some(split) = item.value.find('↓') {
+            let (prefix, incoming) = item.value.split_at(split);
+            let cut = (git_units(prefix) * value_size / 3.)
+                .min(width * git_units(prefix) / git_units(&item.value));
+            let area = [left + cut, top, width - cut + pad, line];
+            git_target(f, area, index.checked_sub(1), true);
+            aligned_label(f, [left, top, cut, line], prefix.trim_end(),
+                git_font_size(prefix.trim_end(), cut, value_size), true, TextAlign::Left);
+            aligned_label(f, area, incoming, git_font_size(incoming, area[2], value_size), true, TextAlign::Left);
+        } else {
+            aligned_label(f, [left, top, width, line], &item.value, value_size, true, TextAlign::Left);
+        }
         // Check the bold heading against the actual glyphs. Narrow model IDs
         // can fit in full even when the character budget would abbreviate them.
         if item.header && index > visible {
@@ -558,12 +596,14 @@ mod tests {
             name: None,
             changes: Some(2),
             tracking: Tracking::Tracked { ahead: 3, behind: 1 },
+            ..Repository::default()
         });
         for i in 0..5 {
             status.git.push(Repository {
                 name: Some(format!("project-{i}-{}", "긴이름".repeat(10))),
                 changes: Some(0),
                 tracking: Tracking::Unset,
+                ..Repository::default()
             });
         }
         for lang in [UiLanguage::Ko, UiLanguage::En] {
@@ -579,7 +619,7 @@ mod tests {
                     scale,
                 );
                 assert!(f.texts.iter().any(|t| t.text.contains("Codex")));
-                assert!(f.texts.iter().any(|t| t.text == "GitΔ2↑3↓1"));
+                assert!(f.texts.windows(2).any(|pair| pair[0].text == "GitΔ2↑3" && pair[1].text == "↓1"));
                 assert!(
                     f.texts
                         .iter()
@@ -647,16 +687,19 @@ mod tests {
                     name: None,
                     changes: Some(2),
                     tracking: Tracking::Tracked { ahead: 3, behind: 0 },
+                    ..Repository::default()
                 },
                 Repository {
                     name: Some("offline".into()),
                     changes: Some(4),
                     tracking: Tracking::Unset,
+                    ..Repository::default()
                 },
                 Repository {
                     name: Some("同步".into()),
                     changes: Some(0),
                     tracking: Tracking::Tracked { ahead: 0, behind: 1 },
+                    ..Repository::default()
                 },
             ];
             let data = status_rows(&control, lang, false);
@@ -688,6 +731,7 @@ mod tests {
                     name: Some(format!("repo-{i}")),
                     changes: Some(1),
                     tracking: Tracking::Tracked { ahead: 1, behind: 0 },
+                    ..Repository::default()
                 })
                 .collect(),
             activity: vec![("Recent", 1)],
@@ -703,7 +747,8 @@ mod tests {
             1.,
             |_, _, _| true,
         );
-        assert!(frame.texts.iter().any(|t| t.text.contains("↑100 ahead ↓0 behind")));
+        assert!(frame.texts.iter().any(|t| t.text.contains("↑100 ahead")));
+        assert!(frame.texts.iter().any(|t| t.text == "↓0 behind"));
         assert!(frame.texts.iter().any(|t| t.text.contains("more")));
         assert!(frame.texts.iter().any(|t| t.text == "Week left"));
         assert!(frame.texts.iter().any(|t| t.text == "Loading…"));

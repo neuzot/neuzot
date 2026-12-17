@@ -195,13 +195,6 @@ impl InspectFrame {
                 .then_some(name)
         });
         if let Some(hit) = hits.iter().rev().find(|hit| hit.contains(x, y)) {
-            // The narrow rail uses one OpenDashboard target for all three lines.
-            if hit.action == ClickAction::OpenDashboard
-                && let Some(name) = area()
-                && name == area_name(self.lang, &Area::GitSummary)
-            {
-                return Some(name);
-            }
             if hit.action == ClickAction::ToggleSidebar && self.masked {
                 return Some(Name::new(
                     self.lang.pick("사이드바 › 메뉴", "Sidebar › Menu"),

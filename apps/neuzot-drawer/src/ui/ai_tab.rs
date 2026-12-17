@@ -307,6 +307,13 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             ui,
             measurer,
         );
+        if domain.control.git.as_ref().is_some_and(|v| v.searching)
+            && let Some(hit) = ui_frame.hitboxes.iter().find(|h| {
+                h.action == ClickAction::Git(crate::state::git_files::Action::Search)
+            })
+        {
+            *desired_ime_rect_ref = Some([hit.x * s, hit.y * s, hit.w * s, hit.h * s]);
+        }
         capsules.extend(ui_frame.capsules);
         icons.extend(ui_frame.icons);
         texts.extend(ui_frame.texts);

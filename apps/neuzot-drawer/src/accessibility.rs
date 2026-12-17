@@ -93,6 +93,22 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             BeginMove(_) if d.comp.moving.is_some() => lang.pick("창 이동 취소", "Cancel window move"),
             BeginMove(_) => lang.pick("창 이동", "Move window"),
             OpenDashboard => lang.pick("에이전트 대시보드 열기", "Open agent dashboard"),
+            Git(action) => {
+                use crate::state::git_files::Action;
+                let name = action.name(lang).0;
+                match action {
+                    Action::Open(Some(i), _) | Action::Repository(Some(i)) => {
+                        let r = d.control.status.git.get(i)?;
+                        return Some(format!("{} · {name}", r.name.as_deref().unwrap_or(lang.pick("홈", "Home"))));
+                    }
+                    Action::File(rev, i) | Action::Copy(rev, i) => {
+                        let view = d.control.git.as_ref().filter(|view| view.revision == rev)?;
+                        let file = view.rows.get(i)?;
+                        return Some(format!("{name} · {}", file.path.display()));
+                    }
+                    _ => name,
+                }
+            }
             OpenActivity => lang.pick("최근 에이전트 활동 열기", "Open recent agent activity"),
             ActivityTask(id) => return Some(crate::ui::dashboard::task_label(d.control.activity.find(id)?, d.control.activity.feed.as_ref()?.now, lang)),
             CloseDashboard if d.control.activity.detail.is_some() => lang.pick("활동 목록으로 돌아가기", "Back to activity"),
@@ -444,6 +460,12 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
         SetSystemSubTab(tab) => select(d.kbd.system_tab == tab),
         SidebarPage(page) => select(d.control.sidebar_page == page),
         DashboardPage(page) => select(d.control.dashboard_page == page),
+        Git(crate::state::git_files::Action::Filter(filter)) => {
+            select(d.control.git.as_ref().is_some_and(|v| v.filter == filter))
+        }
+        Git(crate::state::git_files::Action::Untracked) => {
+            n.set_toggled(d.control.git.as_ref().is_some_and(|v| v.include_untracked).into())
+        }
         DashboardPeriod(week) => select(d.control.dashboard_week == week),
         ControlNotification(key) => n.set_selected(d.control.selected == key.index),
         ControlSelectSection(i) => select(d.control.section as usize == i),
@@ -632,7 +654,7 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
     } else {
         None
     };
-    if tab == TabId::Ai && d.ai.dashboard_return.is_some() && !modal && !drawer.compact {
+    if tab == TabId::Ai && d.ai.dashboard_return.is_some() && d.control.git.is_none() && !modal && !drawer.compact {
         for (i, row) in crate::ui::dashboard::accessible(&d.control, lang).into_iter().enumerate() {
             let name = format!("{} {}", row.key, row.value);
             let mut node = Node::new(Role::Label);

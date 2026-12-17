@@ -1,10 +1,13 @@
 //! Local, read-only samples collected by the sidebar worker, never by the renderer.
+pub mod git;
+
+use git::repository;
 use serde_json::Value;
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -22,83 +25,33 @@ pub struct Codex {
     pub limits: Vec<(u64, u8, u64)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Repository {
     pub name: Option<String>,
+    pub root: PathBuf,
+    pub git_dir: &'static str,
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub head: Option<String>,
+    pub files: Arc<[git::LocalFile]>,
     pub changes: Option<usize>,
     pub tracking: Tracking,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tracking {
-    Tracked { ahead: u64, behind: u64 },
+    Tracked {
+        ahead: u64,
+        behind: u64,
+    },
     Unset,
+    #[default]
     Unknown,
 }
 
 #[derive(Default)]
 pub struct Monitor {
     session: Option<(PathBuf, SystemTime, Codex)>,
-}
-
-fn parse_git(data: &[u8]) -> (usize, Tracking) {
-    let mut changes = 0;
-    let mut tracking = Tracking::Unset;
-    let mut records = data.split(|&b| b == 0);
-    while let Some(record) = records.next() {
-        if record.starts_with(b"# branch.upstream ") && tracking == Tracking::Unset {
-            tracking = Tracking::Unknown;
-        } else if let Some(counts) = record.strip_prefix(b"# branch.ab +")
-            && let Ok(counts) = std::str::from_utf8(counts)
-            && let Some((ahead, behind)) = counts.split_once(" -")
-            && let (Ok(ahead), Ok(behind)) = (ahead.parse(), behind.parse())
-        {
-            tracking = Tracking::Tracked { ahead, behind };
-        } else if record.starts_with(b"2 ") {
-            changes += 1;
-            records.next();
-        } else if matches!(record, [b'1' | b'u' | b'?', b' ', ..]) {
-            changes += 1;
-        }
-    }
-    (changes, tracking)
-}
-
-fn repository(root: &Path, git_dir: &str, name: Option<String>) -> Repository {
-    let sample = Command::new("/usr/bin/timeout")
-        .current_dir(root)
-        .args([
-            "-k",
-            "0.1",
-            "0.4",
-            "/usr/bin/git",
-            "--no-lazy-fetch",
-            "-c",
-            "core.fsmonitor=false",
-            "--git-dir",
-            git_dir,
-            "--work-tree=.",
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "--ahead-behind",
-            "--renames",
-            "-z",
-            if name.is_none() { "-uno" } else { "-uall" },
-        ])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_ALLOW_PROTOCOL", "")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| parse_git(&out.stdout));
-    Repository {
-        name,
-        changes: sample.map(|(changes, _)| changes),
-        tracking: sample.map_or(Tracking::Unknown, |(_, tracking)| tracking),
-    }
 }
 
 fn has_repository(root: &Path) -> bool {
@@ -315,75 +268,6 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn git_finds_home_and_direct_worktrees_and_refreshes_without_new_commits() {
-        let home = std::env::temp_dir().join(format!("drawer-git-{}", std::process::id()));
-        fs::create_dir(&home).unwrap();
-        for args in [
-            &["--bare", "git"][..],
-            &["--separate-git-dir=meta", "Projects/b"],
-            &["Projects/a"],
-            &["Projects/other/nested"],
-        ] {
-            assert!(
-                Command::new("/usr/bin/git")
-                    .current_dir(&home)
-                    .args(["init", "-q"])
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        }
-        let repos = repositories(&home);
-        assert_eq!(
-            repos.iter().map(|r| r.name.as_deref()).collect::<Vec<_>>(),
-            [None, Some("a"), Some("b")]
-        );
-        assert!(repos.iter().all(|r| r.changes == Some(0)));
-        fs::write(home.join("Projects/b/new"), "new").unwrap();
-        assert_eq!(repositories(&home)[2].changes, Some(1));
-        fs::remove_dir_all(home).unwrap();
-    }
-
-    #[test]
-    fn git_counts_paths_once_and_uses_the_current_upstream() {
-        let data = b"# branch.head topic\0# branch.upstream team/release\0# branch.ab +12 -3\0\
-                     1 MM N... 100644 100644 100644 a b tracked\0\
-                     2 R. N... 100644 100644 100644 a b R100 new\0? old\0\
-                     u UU N... 100644 100644 100644 100644 a b c conflict\0\
-                     ? folder/new\nfile\xff\0! ignored\0";
-        assert_eq!(
-            parse_git(data),
-            (
-                4,
-                Tracking::Tracked {
-                    ahead: 12,
-                    behind: 3
-                }
-            )
-        );
-    }
-
-    #[test]
-    fn git_distinguishes_unset_upstream_from_missing_counts() {
-        assert_eq!(parse_git(b"# branch.head main\0"), (0, Tracking::Unset));
-        assert_eq!(
-            parse_git(b"# branch.upstream team/gone\0? new\0"),
-            (1, Tracking::Unknown)
-        );
-        assert_eq!(
-            parse_git(b"# branch.upstream team/main\0# branch.ab +0 -0\0"),
-            (
-                0,
-                Tracking::Tracked {
-                    ahead: 0,
-                    behind: 0
-                }
-            )
-        );
-    }
 
     #[test]
     fn sort_by_recency_before_converting_each_age_once() {

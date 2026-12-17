@@ -13,6 +13,7 @@ pub(crate) enum Destination {
 #[derive(PartialEq, Eq)]
 pub(crate) enum Editor {
     Locus,
+    Git(u64),
     Space(bool),
     Drawer(TabId, u64),
     Memo(Option<std::ffi::OsString>),
@@ -64,6 +65,7 @@ impl Destination {
                 TabId::Term if state.kbd.term_search_open => return None,
                 TabId::Term => return terminal.map(Self::Terminal),
                 TabId::Memo => Editor::Memo(state.memo.active_id().map(ToOwned::to_owned)),
+                TabId::Ai if state.ai.dashboard_return.is_some() => Editor::Git(state.control.git.as_ref()?.revision),
                 TabId::Ai => Editor::Drawer(TabId::Ai, state.ai.gen_id),
                 TabId::Files => Editor::Drawer(TabId::Files, state.files.input_epoch),
                 TabId::Translate => Editor::Drawer(TabId::Translate, state.translate.gen_id),

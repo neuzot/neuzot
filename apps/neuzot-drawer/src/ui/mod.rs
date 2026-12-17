@@ -72,6 +72,7 @@ pub enum ClickAction {
     SidebarNotification(crate::state::control_state::NotificationKey),
     ControlNotification(crate::state::control_state::NotificationKey),
     OpenDashboard,
+    Git(crate::state::git_files::Action),
     OpenActivity,
     ActivityTask(u64),
     DashboardPage(crate::state::control_state::DashboardPage),

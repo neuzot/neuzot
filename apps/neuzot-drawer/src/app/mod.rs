@@ -1,6 +1,7 @@
 pub(crate) mod clipboard;
 pub mod effects;
 mod files;
+mod git_files;
 pub mod ipc_dispatch;
 mod pointer;
 pub mod reducer;
@@ -143,6 +144,7 @@ pub enum SideEffect {
     },
     KillTranslateProcess,
     CopyToClipboard(String),
+    CopyGitPaths(u64, String),
     CopyForTerminal { id: u64, text: String },
     PickFileForAi,
     PasteClipboardAndTranslate,
