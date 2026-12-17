@@ -552,6 +552,7 @@ pub fn format_status_json(state: &NeuzotCompState) -> String {
         "xwayland_display": x11,
         "native_wallpaper": true,
         "native_drawer_focus": true,
+        "pointer_capabilities": state.pointer_capabilities,
     })
     .to_string()
 }
