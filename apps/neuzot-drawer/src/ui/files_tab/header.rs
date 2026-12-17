@@ -119,6 +119,12 @@ pub(crate) fn draw(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>, app_count
                 ClickAction::Files(Action::Clear),
             )
         };
+        // Keep compact headers short and leave room for the result count.
+        let label = if !inline || w - offset < 14. * m.body {
+            lang.pick(label, "Search")
+        } else {
+            label
+        };
         files.input_scroll = field(
             &mut frame,
             drawer,
