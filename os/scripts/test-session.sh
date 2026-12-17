@@ -48,6 +48,8 @@ startup() {
 
 startup
 grep -qx 'neuzot-comp ipc session-start' "$TRACE"
+grep -Eq '^dbus-update-activation-environment --systemd .*GTK_IM_MODULE.*QT_IM_MODULE.*XMODIFIERS' "$TRACE"
+grep -Eq '^systemctl --user import-environment .*GTK_IM_MODULE.*QT_IM_MODULE.*XMODIFIERS' "$TRACE"
 if grep -q 'locus open' "$TRACE"; then exit 1; fi
 REQUESTED=0 startup
 grep -qx 'neuzot-drawer ipc locus open' "$TRACE"
@@ -61,6 +63,8 @@ NEUZOT_SESSION_RESTORE=0 startup
 if grep -q 'session-start' "$TRACE"; then exit 1; fi
 startup
 grep -qx 'neuzot-comp ipc session-start' "$TRACE"
+grep -Eq '^dbus-update-activation-environment --systemd .*GTK_IM_MODULE.*QT_IM_MODULE.*XMODIFIERS' "$TRACE"
+grep -Eq '^systemctl --user import-environment .*GTK_IM_MODULE.*QT_IM_MODULE.*XMODIFIERS' "$TRACE"
 ./neuzot-ctl session status >/dev/null
 grep -qx 'neuzot-comp ipc session-status' "$TRACE"
 if ./neuzot-ctl session disable unexpected 2>/dev/null; then exit 1; fi
