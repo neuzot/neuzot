@@ -6,6 +6,7 @@ pub fn list() {
     println!("quick               Wayland and X11 clients, focus and capture");
     println!("session-recovery    Desktop launch and placement across logout and compositor crash");
     println!("drawer-stress       IPC latency, resource lifetime and idle lock");
+    println!("notify-osd          Notification overlay, focus, drawer IPC and recovery");
     println!("native-ime          Private Wayland GTK3 editor and real Fcitx text-input-v3");
     println!("keyhub-gui          Native vault prompt, focus switching and Esc in KO/EN");
 }
@@ -13,6 +14,6 @@ pub fn list() {
 pub fn graphical(stage: &str) -> bool {
     matches!(
         stage,
-        "quick" | "native-ime" | "drawer-stress" | "keyhub-gui" | "session-recovery"
+        "quick" | "native-ime" | "drawer-stress" | "keyhub-gui" | "notify-osd" | "session-recovery"
     )
 }

@@ -36,20 +36,24 @@ pub(crate) fn selector_items(ai: &AiState, selector: AiSelector, lang: crate::co
             return vec![PopoverItem::new(label, ClickAction::AiSelectSandbox(ai.sandbox.toggled()))];
         }
         AiSelector::Permission => return info(lang.pick("CLI에서 권한을 관리합니다", "Permissions are managed by the CLI")),
-        AiSelector::Skills => {
-            if ai.skills.is_empty() {
-                return info(lang.pick("설치된 스킬이 없습니다", "No installed skills"));
+        AiSelector::Plugins => {
+            if ai.catalog.plugins.is_empty() {
+                return info(if ai.catalog_loading {
+                    lang.pick("플러그인 조회 중…", "Loading plugins…")
+                } else {
+                    lang.pick("설치된 플러그인이 없습니다", "No installed plugins")
+                });
             }
-            let page = ai.skills_page;
-            let pages = ai.skills.len().div_ceil(AiState::SKILLS_PER_PAGE);
+            let page = ai.plugins_page;
+            let pages = ai.catalog.plugins.len().div_ceil(AiState::AI_PAGE_SIZE);
             if page > 0 {
-                items.push(PopoverItem::new(lang.pick("↑ 이전", "↑ Previous"), ClickAction::AiSkillsPage(-1)));
+                items.push(PopoverItem::new(lang.pick("↑ 이전", "↑ Previous"), ClickAction::AiPluginsPage(-1)));
             }
-            items.extend(ai.skills.iter().skip(page * AiState::SKILLS_PER_PAGE)
-                .take(AiState::SKILLS_PER_PAGE)
+            items.extend(ai.catalog.plugins.iter().skip(page * AiState::AI_PAGE_SIZE)
+                .take(AiState::AI_PAGE_SIZE)
                 .map(|name| PopoverItem::new(name.clone(), ClickAction::ModalCard)));
             if page + 1 < pages {
-                items.push(PopoverItem::new(format!("↓ {}  {}/{pages}", lang.pick("다음", "Next"), page + 1), ClickAction::AiSkillsPage(1)));
+                items.push(PopoverItem::new(format!("↓ {}  {}/{pages}", lang.pick("다음", "Next"), page + 1), ClickAction::AiPluginsPage(1)));
             }
             return items;
         }
@@ -144,10 +148,24 @@ pub(crate) fn quick_action(prefix: &str, lang: crate::config::UiLanguage) -> (&'
     }
 }
 
+pub(crate) fn palette_notice(ai: &AiState, lang: crate::config::UiLanguage, no_results: bool) -> Option<&'static str> {
+    if !ai.cmd_palette_open || (!no_results && !ai.catalog.skills.is_empty()) {
+        return None;
+    }
+    Some(if ai.catalog_loading {
+        lang.pick("스킬 조회 중…", "Loading skills…")
+    } else if no_results {
+        lang.pick("일치하는 명령이나 스킬이 없습니다", "No matching commands or skills")
+    } else {
+        lang.pick("설치된 스킬이 없습니다", "No installed skills")
+    })
+}
+
 struct CommandPalettePopover<'a> {
     lang: crate::config::UiLanguage,
     anchor: PopoverAnchor,
-    filtered: &'a [usize],
+    ai: &'a AiState,
+    filtered: &'a [ClickAction],
     selected_row: usize,
 }
 
@@ -157,23 +175,64 @@ impl PopoverList for CommandPalettePopover<'_> {
     }
 
     fn items(&self) -> Vec<PopoverItem> {
-        self.filtered
-            .iter()
-            .map(|&cmd_idx| {
-                let prefix = AI_SLASH_COMMANDS[cmd_idx].2;
-                let (icon, label) = quick_action(prefix, self.lang);
-                PopoverItem::new(
-                    label,
-                    ClickAction::AiQuickPrompt(cmd_idx),
-                )
-                .icon(icon)
-                .subtitle(prefix)
-            })
-            .collect()
+        let page = self.selected_row / AiState::AI_PAGE_SIZE;
+        let pages = self.filtered.len().div_ceil(AiState::AI_PAGE_SIZE);
+        let mut items = Vec::new();
+        if page > 0 {
+            items.push(PopoverItem::new(self.lang.pick("이전", "Previous"), ClickAction::AiPalettePage(-1))
+                .icon("chevron-up"));
+        }
+        for &action in self.filtered.iter().skip(page * AiState::AI_PAGE_SIZE).take(AiState::AI_PAGE_SIZE) {
+            match action {
+                ClickAction::AiQuickPrompt(idx) => {
+                    let prefix = AI_SLASH_COMMANDS[idx].2;
+                    let (icon, label) = quick_action(prefix, self.lang);
+                    items.push(PopoverItem::new(label, action).icon(icon).subtitle(prefix));
+                }
+                ClickAction::AiInsertSkill(idx) => {
+                    let name = &self.ai.catalog.skills[idx];
+                    let label = format!("{} · {name}", self.lang.pick("스킬", "Skill"));
+                    items.push(PopoverItem::new(label, action).icon("zap"));
+                }
+                _ => {}
+            }
+        }
+        if page + 1 < pages {
+            let label = format!("{}  {}/{pages}", self.lang.pick("다음", "Next"), page + 1);
+            items.push(PopoverItem::new(label, ClickAction::AiPalettePage(1)).icon("chevron-down"));
+        } else if let Some(label) = palette_notice(self.ai, self.lang, self.filtered.is_empty()) {
+            items.push(PopoverItem::new(label, ClickAction::ModalCard).muted(true));
+        }
+        items
     }
 
     fn placement(&self) -> PopoverPlacement {
         PopoverPlacement::Above
+    }
+
+    fn truncated_label(
+        &self, item: &PopoverItem, width: f32, font_size: f32, measurer: &mut dyn crate::ui::TextMeasurer,
+    ) -> String {
+        let ClickAction::AiInsertSkill(idx) = item.action else {
+            return fit_label(&item.label, width, font_size);
+        };
+        // The trailing part distinguishes skills sharing a long plugin prefix.
+        let name = &self.ai.catalog.skills[idx];
+        let short = name.rsplit(':').next().unwrap_or(name);
+        let prefix = self.lang.pick("스킬", "Skill");
+        let label = format!("{prefix} · {short}");
+        if measurer.measure_cursor_offset(&label, label.len(), 100_000.0, font_size * 2.0, font_size).0 <= width {
+            return label;
+        }
+        let reversed = short.chars().rev().collect::<String>();
+        let suffix: String = fit_label(&reversed, width - 4.0 * font_size, font_size)
+            .chars().rev().collect();
+        if let Some((_, tail)) = suffix.split_once(['-', '_'])
+            && tail.chars().count() * 2 >= suffix.chars().count()
+        {
+            return format!("{prefix} · …{tail}");
+        }
+        format!("{prefix} · {suffix}")
     }
 
     fn width_bounds(&self, _scale: f32) -> (f32, f32) {
@@ -181,7 +240,7 @@ impl PopoverList for CommandPalettePopover<'_> {
     }
 
     fn active_row_hint(&self) -> Option<usize> {
-        Some(self.selected_row)
+        Some(self.selected_row % AiState::AI_PAGE_SIZE + usize::from(self.selected_row >= AiState::AI_PAGE_SIZE))
     }
 }
 
@@ -816,23 +875,24 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     let effort = agy_effort.map(|(_, e)| format!("{} · {}", lang.pick("추론", "Effort"), effort_label(e, lang))).unwrap_or_default();
 
     // The middle slot stays fixed as its model button changes width.
-    use AiSelector::{Model, Permission, Provider, Skills};
+    use AiSelector::{Model, Permission, Provider, Plugins};
     let provider = backend_display_name(&domain.ai.cli_backend);
     let model = match domain.ai.cli_backend.as_str() {
         "codex" => domain.ai.codex_model.as_deref().unwrap_or(lang.pick("기본 모델", "Default")),
         "agy" => domain.ai.localized_model_label(lang),
         _ => lang.pick("기본 모델", "Default"),
     };
-    // Keep the model centered, reserving a separate hit target for each action.
+    // Reserve enough room for both labels on narrow drawers without moving the provider.
     let side_w = (input_w * 0.32).min(chip_fs * 11.0);
     let provider_w = side_w - 0.25 * chip_fs;
-    let model_w = input_w - provider_w - side_w - 2.0 * m.tight;
+    let controls_w = side_w.max((input_w * 0.42).min(100.0 * s));
+    let model_w = input_w - provider_w - controls_w - 2.0 * m.tight;
     let model_x = input_x + provider_w + m.tight;
     let access_x = model_x + model_w + m.tight;
-    let access_w = (side_w - m.tight) * 0.58;
-    let skills_x = access_x + access_w + m.tight;
-    let skills_w = input_x + input_w - skills_x;
-    for x in [model_x, access_x, skills_x] {
+    let access_w = (controls_w - m.tight) * 0.49;
+    let plugins_x = access_x + access_w + m.tight;
+    let plugins_w = input_x + input_w - plugins_x;
+    for x in [model_x, access_x, plugins_x] {
         ui_frame.surface(x - m.tight * 0.5, selector_y + m.button * 0.28,
             s, m.button * 0.44, s * 0.5, 0.0, sep_col, [0.0; 4], 0.0, 0.0);
     }
@@ -848,9 +908,9 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         ui_frame.menu_highlight(access_rect, toggle, write, focused_permission, 1.0);
         ui_frame.hitbox_px(access_x, selector_y, access_w, m.button, toggle);
     }
-    let track = if codex { (access_w * 0.31).min(23.0 * s) } else { 0.0 };
+    let track = if codex { (access_w * 0.26).min(23.0 * s) } else { 0.0 };
     let label_w = access_w - track - if codex { 3.0 * s } else { 0.0 };
-    let fs = chip_fs.min(label_w / 3.4);
+    let fs = chip_fs.min(label_w / 3.4).max(11.0 * s);
     ui_frame.texts.push(TextItem {
         spans: Vec::new(),
         text: if !codex { lang.pick("CLI 관리", "CLI") } else if write { "Write" } else { "Read" }.into(),
@@ -874,12 +934,12 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     if hover_permission || focused_permission {
         open_selector = Some((Permission, PopoverAnchor::new(access_x, selector_y, access_w, m.button)));
     }
-    let skills_action = ClickAction::AiToggleSelector(Skills);
-    let skills_open = domain.ai.selector == Some(Skills);
-    ui_frame.menu_button([skills_x, selector_y, skills_w, m.button], skills_action,
-        "Skills", chip_fs.min(skills_w / 3.1), skills_open);
-    if skills_open {
-        open_selector = Some((Skills, PopoverAnchor::new(skills_x, selector_y, skills_w, m.button)));
+    let plugins_action = ClickAction::AiToggleSelector(Plugins);
+    let plugins_open = domain.ai.selector == Some(Plugins);
+    ui_frame.menu_button([plugins_x, selector_y, plugins_w, m.button], plugins_action,
+        lang.pick("플러그인", "Plugins"), chip_fs.min(plugins_w / 4.15), plugins_open);
+    if plugins_open {
+        open_selector = Some((Plugins, PopoverAnchor::new(plugins_x, selector_y, plugins_w, m.button)));
     }
     for (x, width, label, kind) in [
         (input_x, provider_w, provider, Some(Provider)),
@@ -1886,12 +1946,13 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
 
     // 슬래시 커맨드 팔레트 팝오버 (PopoverList 상속 + 오버레이 패스)
     let cmd_t = domain.drawer.menu_progress(ClickAction::AiToggleCmdPalette);
-    let filtered_cmds = domain.ai.filtered_slash_commands();
-    if (cmd_open || cmd_t > 0.01) && !filtered_cmds.is_empty() {
-        let sel_row = domain.ai.cmd_palette_selected.min(filtered_cmds.len() - 1);
+    if cmd_open || cmd_t > 0.01 {
+        let filtered_cmds = domain.ai.palette_actions().collect::<Vec<_>>();
+        let sel_row = domain.ai.cmd_palette_selected.min(filtered_cmds.len().saturating_sub(1));
         let popover = CommandPalettePopover {
             lang,
             anchor: PopoverAnchor::new(input_x, input_y, input_w, input_h),
+            ai: &domain.ai,
             filtered: &filtered_cmds,
             selected_row: sel_row,
         };
@@ -1910,7 +1971,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             overlay_texts: ctx.overlay_texts,
             hitboxes,
         };
-        popover.render(&mut pop_ctx);
+        popover.render_measured(&mut pop_ctx, Some(measurer));
     }
 
     if let Some((selector, anchor)) = open_selector {

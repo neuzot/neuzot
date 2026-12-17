@@ -19,6 +19,7 @@ pub struct AudioNode {
     pub id: u32,
     pub name: String,
     pub volume: f32, // 0.0 ..= 1.5
+    level_known: bool,
     pub muted: bool,
     pub is_default: bool,
 }
@@ -232,6 +233,7 @@ fn run_capture(program: &str, args: &[&str]) -> Option<String> {
 // Only replace the last audio snapshot when the service answers.
 fn update_audio(
     tx: &channel::Sender<ControlEvent>,
+    id: u32,
     command: &[&str],
     lang: crate::config::UiLanguage,
 ) {
@@ -247,6 +249,17 @@ fn update_audio(
     }
     if let Some(raw) = status {
         let (sinks, sources) = parse_wpctl_status(&raw);
+        if changed {
+            use crate::osd::{OsdKind, VolumeInfo, report};
+            for (kind, nodes) in [(OsdKind::Sink, &sinks), (OsdKind::Source, &sources)] {
+                if let Some(node) = nodes.iter().find(|node| node.id == id) {
+                    report(VolumeInfo {
+                        kind, level: node.volume, muted: node.muted, unavailable: !node.level_known,
+                    });
+                    break;
+                }
+            }
+        }
         let _ = tx.send(ControlEvent::Audio(sinks, sources));
     }
 }
@@ -283,10 +296,10 @@ fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender
                 } else {
                     format!("{}%-", -delta_pct)
                 };
-                update_audio(&event_tx, &["set-volume", "-l", "1.25", &id.to_string(), &step], lang);
+                update_audio(&event_tx, id, &["set-volume", "-l", "1.25", &id.to_string(), &step], lang);
             }
             ControlRequest::ToggleAudioMute(id) => {
-                update_audio(&event_tx, &["set-mute", &id.to_string(), "toggle"], lang);
+                update_audio(&event_tx, id, &["set-mute", &id.to_string(), "toggle"], lang);
             }
             ControlRequest::ToggleWifiRadio(enable) => {
                 let arg = if enable { "on" } else { "off" };
@@ -640,7 +653,7 @@ pub fn parse_wpctl_status(raw: &str) -> (Vec<AudioNode>, Vec<AudioNode>) {
         };
 
         let mut name_part = after_dot.trim();
-        let mut volume = 1.0f32;
+        let mut volume = None;
         let mut muted = false;
 
         if let Some(vol_idx) = name_part.rfind("[vol:") {
@@ -652,9 +665,11 @@ pub fn parse_wpctl_status(raw: &str) -> (Vec<AudioNode>, Vec<AudioNode>) {
                     .trim_start()
                     .split(|c: char| c.is_whitespace() || c == ']')
                     .next()
-                    .unwrap_or("1.0");
-                if let Ok(v) = num_str.parse::<f32>() {
-                    volume = v.clamp(0.0, 1.5);
+                    .unwrap_or_default();
+                if let Ok(v) = num_str.parse::<f32>()
+                    && v.is_finite() && v >= 0.0
+                {
+                    volume = Some(v.min(1.5));
                 }
             }
         }
@@ -662,7 +677,9 @@ pub fn parse_wpctl_status(raw: &str) -> (Vec<AudioNode>, Vec<AudioNode>) {
         let node = AudioNode {
             id,
             name: name_part.split_whitespace().collect::<Vec<_>>().join(" "),
-            volume,
+            // Preserve the existing panel fallback, but never announce it as a measurement.
+            volume: volume.unwrap_or(1.0),
+            level_known: volume.is_some(),
             muted,
             is_default,
         };
@@ -820,6 +837,16 @@ mod tests {
         note.app_name.clear();
         assert!(!note.matches_app("", None));
         assert!(!note.matches_app("MailClient", Some(mail)));
+    }
+
+    #[test]
+    fn missing_or_invalid_audio_samples_are_not_confirmed_levels() {
+        let (sinks, sources) = parse_wpctl_status(
+            "Audio\nSinks:\n1. No data\n2. Bad [vol: NaN]\nSources:\n3. Mic [vol: 0.50 MUTED]",
+        );
+        assert_eq!(sinks.len(), 2);
+        assert!(sinks.iter().all(|node| !node.level_known));
+        assert!(sources[0].level_known && sources[0].muted);
     }
 
     #[test]

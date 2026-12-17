@@ -7,6 +7,9 @@ use crate::services::process::{
     CommandSpec, ProviderEnv, kill_pid, spawn_streaming_command_with_io,
 };
 
+mod catalog;
+pub use catalog::{AiCatalog, installed_catalog};
+
 pub const DEFAULT_BACKEND_ID: &str = "gemini";
 
 pub const AI_BACKENDS: [(&str, &str); 4] = [
@@ -139,6 +142,7 @@ pub struct ChatMessage {
 #[derive(Debug, Clone)]
 pub enum AiEvent {
     AgyModels(Vec<AgyModel>),
+    Catalog { request: u64, catalog: AiCatalog },
     ChatChunk { gen_id: u64, text: String },
     ChatStderr { gen_id: u64, text: String },
     ChatDone { gen_id: u64, ok: bool, err: Option<String> },
@@ -368,55 +372,6 @@ fn codex_home() -> PathBuf {
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| crate::paths::home_dir().join(".codex"))
-}
-
-/// List installed skill directories, without reading or executing their instructions.
-fn skill_names(roots: &[PathBuf]) -> Vec<String> {
-    let mut names = std::collections::BTreeSet::new();
-    for root in roots {
-        let Ok(entries) = std::fs::read_dir(root) else { continue };
-        for entry in entries.flatten() {
-            let Ok(name) = entry.file_name().into_string() else { continue };
-            if !name.starts_with('.') && !name.chars().any(char::is_control)
-                && entry.path().join("SKILL.md").is_file()
-            {
-                names.insert(name);
-            }
-        }
-    }
-    names.into_iter().collect()
-}
-
-pub fn installed_skills(backend: &str) -> Vec<String> {
-    let home = crate::paths::home_dir();
-    let mut roots = Vec::new();
-    match backend {
-        "codex" => {
-            let skills = codex_home().join("skills");
-            roots.extend([skills.join(".system"), skills, home.join(".agents/skills")]);
-        }
-        "agy" => {
-            let isolated = crate::paths::data_home().join("rice-shell/agy-home");
-            roots.extend([
-                isolated.join(".gemini/antigravity-cli/builtin/skills"),
-                isolated.join(".gemini/antigravity-cli/skills"),
-                isolated.join(".gemini/antigravity/skills"),
-                isolated.join(".agents/skills"),
-            ]);
-        }
-        "claude" => roots.push(home.join(".claude/skills")),
-        "gemini" => roots.extend([home.join(".gemini/skills"), home.join(".agents/skills")]),
-        _ => return Vec::new(),
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        let local = match backend {
-            "claude" => ".claude/skills",
-            "gemini" => ".gemini/skills",
-            _ => ".agents/skills",
-        };
-        roots.push(cwd.join(local));
-    }
-    skill_names(&roots)
 }
 
 pub fn codex_models() -> Vec<String> {

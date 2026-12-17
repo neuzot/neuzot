@@ -70,7 +70,7 @@ pub(crate) struct WaylandHandles {
 
 use neuzot_shell_common::keyboard::evdev_to_ascii;
 
-// The drawer, Locus and OSD may all be on different outputs.
+// The drawer and Locus may be on different outputs.
 pub(crate) fn layer_scale(layer: Option<&LayerSurface>) -> i32 {
     layer
         .and_then(|l| {
@@ -101,9 +101,7 @@ impl CompositorHandler for AppState {
         new_factor: i32,
     ) {
         let scale = new_factor.max(1);
-        if self.runtime.osd.matches_surface(surface) {
-            self.runtime.osd.resize_scale(scale);
-        } else if self.runtime.locus_surface.matches_surface(surface) {
+        if self.runtime.locus_surface.matches_surface(surface) {
             self.runtime.locus_surface.resize_scale(scale);
         } else if self.runtime.wl.matches_drawer(surface) {
             self.domain.drawer.scale = scale;
@@ -174,10 +172,6 @@ impl OutputHandler for AppState {
 
 impl LayerShellHandler for AppState {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
-        if self.runtime.osd.matches_surface(layer.wl_surface()) {
-            self.runtime.osd.request_close();
-            return;
-        }
         if self
             .runtime
             .locus_surface
@@ -205,17 +199,6 @@ impl LayerShellHandler for AppState {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        if self.runtime.osd.matches_surface(layer.wl_surface()) {
-            self.runtime.osd.configure(
-                &self.runtime.wl.conn,
-                layer,
-                configure,
-                layer_scale(Some(layer)),
-                &self.domain.theme.theme,
-                self.domain.theme.ui_config.language,
-            );
-            return;
-        }
         if self
             .runtime
             .locus_surface
@@ -861,9 +844,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     {
                         let text = state.domain.kbd.term_snapshot.extract_selection(a, b);
                         if !text.is_empty() {
-                            copy_to_clipboard(&text);
+                            state.copy_with_feedback(text, "✓".into());
                             state.domain.kbd.clear_term_selection();
-                            state.dispatch(AppCommand::Toast(state.domain.theme.ui_config.language.pick("복사됨", "Copied").to_string()));
                             state.domain.drawer.dirty = true;
                         }
                         return;
@@ -972,10 +954,16 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     state.disarm_submit();
                 }
                 if state.domain.drawer.active_tab == TabId::Ai {
-                    use crate::state::ai_state::AiSelector::{Model, Permission, Provider, Skills};
+                    use crate::state::ai_state::AiSelector::{Model, Permission, Provider, Plugins};
                     if state.runtime.wl.ctrl_down && key == 50 {
                         state.dispatch(AppCommand::Click(ClickAction::AiToggleSelector(Model)));
                         state.domain.ai.selector_row = state.domain.ai.selector.map(|_| 0);
+                        return;
+                    }
+                    if matches!(key, 104 | 109) && state.domain.ai.is_cmd_palette_visible() {
+                        state.dispatch(AppCommand::Click(ClickAction::AiPalettePage(
+                            if key == 104 { -1 } else { 1 },
+                        )));
                         return;
                     }
                     if let Some(selector) = state.domain.ai.selector {
@@ -984,16 +972,16 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         match key {
                             105 | 106 => {
                                 let next = match (selector, key) {
-                                    (Model, 105) | (Skills, 106) => Provider,
-                                    (Permission, 106) | (Provider, 105) => Skills,
-                                    (Model, 106) | (Skills, 105) => Permission,
+                                    (Model, 105) | (Plugins, 106) => Provider,
+                                    (Permission, 106) | (Provider, 105) => Plugins,
+                                    (Model, 106) | (Plugins, 105) => Permission,
                                     _ => Model,
                                 };
                                 state.dispatch(AppCommand::Click(ClickAction::AiToggleSelector(next)));
                                 state.domain.ai.selector_row = Some(0);
                             }
-                            104 | 109 if selector == Skills => {
-                                state.dispatch(AppCommand::Click(ClickAction::AiSkillsPage(
+                            104 | 109 if selector == Plugins => {
+                                state.dispatch(AppCommand::Click(ClickAction::AiPluginsPage(
                                     if key == 104 { -1 } else { 1 }
                                 )));
                             }
@@ -1170,13 +1158,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     15 => {
                         if state.domain.drawer.active_tab == TabId::Ai
                             && state.domain.ai.is_cmd_palette_visible()
+                            && let Some(action) = state.domain.ai.selected_palette_action()
                         {
-                            let filtered = state.domain.ai.filtered_slash_commands();
-                            if !filtered.is_empty() {
-                                let pick = filtered
-                                    [state.domain.ai.cmd_palette_selected.min(filtered.len() - 1)];
-                                state.dispatch(AppCommand::Click(ClickAction::AiQuickPrompt(pick)));
-                            }
+                            state.dispatch(AppCommand::Click(action));
                         }
                     }
                     103 | 108 if state.domain.drawer.active_tab == TabId::Memo
@@ -1219,16 +1203,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                             state.domain.drawer.dirty = true;
                         }
                         TabId::Ai if state.domain.ai.is_cmd_palette_visible() => {
-                            let len = state.domain.ai.filtered_slash_commands().len();
-                            if len > 0 {
-                                state.domain.ai.cmd_palette_selected =
-                                    if state.domain.ai.cmd_palette_selected == 0 {
-                                        len - 1
-                                    } else {
-                                        state.domain.ai.cmd_palette_selected - 1
-                                    };
-                                state.domain.drawer.dirty = true;
-                            }
+                            state.domain.ai.move_in_palette(-1);
+                            state.domain.drawer.dirty = true;
                         }
                         TabId::Ai | TabId::Translate | TabId::Files | TabId::Memo => {
                             state.move_cursor_vertical(-1, state.runtime.wl.shift_down);
@@ -1256,12 +1232,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                             state.domain.drawer.dirty = true;
                         }
                         TabId::Ai if state.domain.ai.is_cmd_palette_visible() => {
-                            let len = state.domain.ai.filtered_slash_commands().len();
-                            if len > 0 {
-                                state.domain.ai.cmd_palette_selected =
-                                    (state.domain.ai.cmd_palette_selected + 1) % len;
-                                state.domain.drawer.dirty = true;
-                            }
+                            state.domain.ai.move_in_palette(1);
+                            state.domain.drawer.dirty = true;
                         }
                         TabId::Ai | TabId::Translate | TabId::Files | TabId::Memo => {
                             state.move_cursor_vertical(1, state.runtime.wl.shift_down);
@@ -1338,11 +1310,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                             if state.domain.ai.is_cmd_palette_visible()
                                 && !state.runtime.wl.ctrl_down =>
                         {
-                            let filtered = state.domain.ai.filtered_slash_commands();
-                            if !filtered.is_empty() {
-                                let pick = filtered
-                                    [state.domain.ai.cmd_palette_selected.min(filtered.len() - 1)];
-                                state.dispatch(AppCommand::Click(ClickAction::AiQuickPrompt(pick)));
+                            if let Some(action) = state.domain.ai.selected_palette_action() {
+                                state.dispatch(AppCommand::Click(action));
                             }
                         }
                         TabId::Ai | TabId::Translate => {
@@ -1771,12 +1740,17 @@ impl PointerHandler for AppState {
                             continue;
                         }
                         if self.domain.drawer.active_tab == TabId::Ai
-                            && self.domain.ai.selector == Some(crate::state::ai_state::AiSelector::Skills)
-                            && !self.domain.drawer.menu_open
-                            && !self.domain.drawer.info_modal_open
+                            && !self.domain.drawer.menu_open && !self.domain.drawer.info_modal_open
                         {
-                            self.dispatch(AppCommand::Click(ClickAction::AiSkillsPage(delta.signum() as isize)));
-                            continue;
+                            let page = delta.signum() as isize;
+                            if self.domain.ai.selector == Some(crate::state::ai_state::AiSelector::Plugins) {
+                                self.dispatch(AppCommand::Click(ClickAction::AiPluginsPage(page)));
+                                continue;
+                            }
+                            if self.domain.ai.is_cmd_palette_visible() {
+                                self.dispatch(AppCommand::Click(ClickAction::AiPalettePage(page)));
+                                continue;
+                            }
                         }
                         if self.domain.drawer.surface_mode == SurfaceMode::Drawer
                             && self.domain.route_editor_wheel(x, y, delta, self.runtime.wl.ime_preedit.len())
@@ -1872,6 +1846,15 @@ impl PointerHandler for AppState {
                         }
                         continue;
                     }
+                    if has_hitbox.is_none()
+                        && (self.domain.drawer.info_modal_open
+                            || self.domain.ai.selector.is_some()
+                            || (self.domain.drawer.active_tab == TabId::Ai && self.domain.ai.is_cmd_palette_visible())
+                            || self.domain.ai.effort_menu_open)
+                    {
+                        self.dispatch(AppCommand::DismissOverlays);
+                        continue;
+                    }
                     if self.domain.drawer.in_sidebar(px) && !self.domain.drawer.info_modal_open {
                         match has_hitbox {
                             Some(ClickAction::MapFocus(id)) => {
@@ -1881,14 +1864,6 @@ impl PointerHandler for AppState {
                             Some(action) => self.dispatch(AppCommand::Click(action)),
                             None => {}
                         }
-                        continue;
-                    }
-                    if has_hitbox.is_none()
-                        && (self.domain.drawer.info_modal_open
-                            || self.domain.ai.selector.is_some()
-                            || self.domain.ai.effort_menu_open)
-                    {
-                        self.dispatch(AppCommand::DismissOverlays);
                         continue;
                     }
                     if has_hitbox.is_none()
@@ -2052,9 +2027,8 @@ impl PointerHandler for AppState {
                             if let Some((a, b)) = self.domain.kbd.normalized_term_sel() {
                                 let text = self.domain.kbd.term_snapshot.extract_selection(a, b);
                                 if !text.is_empty() {
-                                    copy_to_clipboard(&text);
+                                    self.copy_with_feedback(text, "✓".into());
                                     self.domain.kbd.clear_term_selection();
-                                    self.dispatch(AppCommand::Toast(self.domain.theme.ui_config.language.pick("복사됨", "Copied").to_string()));
                                     self.domain.drawer.dirty = true;
                                 }
                             } else {

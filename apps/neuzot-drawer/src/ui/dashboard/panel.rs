@@ -308,18 +308,13 @@ impl Panel<'_> {
     }
 }
 
-pub(crate) fn draw(
+pub(super) fn draw(
     f: &mut UiFrame<'_>,
-    areas_px: &mut Areas,
     control: &ControlState,
     lang: UiLanguage,
     [x, y, w, h]: [f32; 4],
     ui: f32,
 ) {
-    if control.dashboard_page == Page::Status {
-        draw_status(f, areas_px, &control.status, lang, [x, y, w, h], ui);
-        return;
-    }
     let u = (f.scale * ui)
         .min(w / 300.)
         .min(h / 390.)

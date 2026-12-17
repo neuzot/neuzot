@@ -2586,11 +2586,16 @@ dependencies = [
 name = "neuzot-notify"
 version = "0.1.0"
 dependencies = [
- "neuzot-proto",
+ "cosmic-text",
+ "neuzot-shell-common",
  "neuzot-ui",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
+ "tiny-skia",
  "tokio",
+ "wayland-client",
+ "wayland-protocols-wlr",
  "zbus",
 ]
 
@@ -2642,6 +2647,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smithay-client-toolkit 0.21.1",
+ "toml_edit",
  "zbus",
  "zeroize",
 ]

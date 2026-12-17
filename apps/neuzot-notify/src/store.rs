@@ -133,6 +133,20 @@ fn history_preserves_desktop_entry_and_reads_legacy_records() {
 }
 
 #[test]
+fn history_keeps_original_and_replacement_in_arrival_order() {
+    let mut bytes = Vec::new();
+    for summary in ["original", "replacement"] {
+        let item = NotificationRecord::new(7, "Mail".into(), summary.into(), String::new(), 1);
+        serde_json::to_writer(&mut bytes, &item).unwrap();
+        bytes.push(b'\n');
+    }
+    let records = HistoryStore::read_history(bytes.as_slice());
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].summary, "original");
+    assert_eq!(records[1].summary, "replacement");
+}
+
+#[test]
 fn history_skips_damaged_lines_and_keeps_newest_valid_entries() {
     let mut bytes = Vec::new();
     for id in 0..=MAX_MEMORY_ITEMS as u32 {

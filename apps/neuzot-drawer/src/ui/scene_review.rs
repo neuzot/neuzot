@@ -295,7 +295,7 @@ fn ai_selectors_have_distinct_targets_and_menus() {
             ClickAction::AiToggleSelector(Provider),
             ClickAction::AiToggleSelector(Model),
             ClickAction::AiSelectSandbox(d.ai.sandbox.toggled()),
-            ClickAction::AiToggleSelector(crate::state::ai_state::AiSelector::Skills),
+            ClickAction::AiToggleSelector(crate::state::ai_state::AiSelector::Plugins),
         ]
         .map(|action| scene.hitboxes.iter().find(|h| h.action == action).unwrap());
         assert!(targets.iter().all(|h| h.w > 0.0 && h.y == targets[0].y));
@@ -1472,5 +1472,76 @@ fn pointer_controls_fit_and_only_expose_supported_actions() {
         assert!(scene.texts.iter().any(|item| item.text == lang.pick("탭하여 클릭", "Tap to click")));
         assert!(scene.hitboxes.iter().filter(|hit| matches!(hit.action, ClickAction::SettingsPointer(_)))
             .all(|hit| hit.x >= 0. && hit.x + hit.w <= 360.1 && hit.y + hit.h <= 720.1));
+    }
+}
+
+#[test]
+fn ai_plugins_and_skills_have_separate_localized_popovers() {
+    use crate::config::UiLanguage;
+    use crate::state::ai_state::AiSelector::Plugins;
+    use crate::ui::ai_tab::selector_items;
+    use neuzot_ui::accessibility::{Frame, Rect};
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Ai;
+    d.ai.cli_backend = "codex".into();
+    for lang in [UiLanguage::Ko, UiLanguage::En] {
+        d.theme.ui_config.language = lang;
+        d.ai.catalog.plugins.clear();
+        let empty = selector_items(&d.ai, Plugins, lang);
+        assert_eq!(empty[0].label, lang.pick("설치된 플러그인이 없습니다", "No installed plugins"));
+        d.drawer.width = 440;
+        d.drawer.height = 720;
+        d.ai.close_popups();
+        d.ai.catalog.skills.clear();
+        d.ai.input.insert_text("/missing");
+        d.ai.toggle_cmd_palette();
+        let no_matches = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        assert!(d.ai.is_cmd_palette_visible() && d.ai.selected_palette_action().is_none());
+        let mut frame = Frame::window("palette", Rect::ZERO);
+        crate::accessibility::build(&d, &no_matches, &mut frame);
+        let notice = frame.node(frame.id("ai.palette.status").unwrap());
+        assert_eq!(notice.label(), Some(lang.pick("일치하는 명령이나 스킬이 없습니다", "No matching commands or skills")));
+        d.ai.input = rice_input::InputBuffer::new();
+        d.ai.catalog.plugins = (0..10).map(|i| format!("plugin-{i}")).collect();
+        d.ai.catalog.skills = (0..12).map(|i| format!("skill-{i}")).collect();
+        d.ai.catalog.skills[1] = format!("templates:{}-distinct-tail", "long-name-".repeat(10));
+        for width in [320, 360, 400, 440, 480, 600, 900, 1400] {
+            for scale in [1, 2] {
+                d.drawer.width = width;
+                d.drawer.height = 560;
+                d.drawer.scale = scale;
+                d.drawer.sidebar_open = width != 320;
+                d.ai.close_popups();
+                d.ai.selector = Some(Plugins);
+                d.ai.plugins_page = 0;
+                let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                assert!(scene.texts.iter().any(|t| t.text == lang.pick("플러그인", "Plugins")
+                    && t.font_size >= 11.0 * scale as f32));
+                assert!(scene.overlay_texts.iter().any(|t| t.text == "plugin-0"));
+                assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::AiPluginsPage(1)));
+                assert!(!scene.overlay_texts.iter().any(|t| t.text.contains("skill-")));
+                d.ai.plugins_page = 1;
+                let last = selector_items(&d.ai, Plugins, lang);
+                assert_eq!(last[0].action, ClickAction::AiPluginsPage(-1));
+                assert_eq!(last.last().unwrap().label, "plugin-9");
+                d.ai.toggle_cmd_palette();
+                let palette = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                assert!(palette.hitboxes.iter().any(|h| h.action == ClickAction::AiInsertSkill(0)));
+                assert!(palette.hitboxes.iter().any(|h| h.action == ClickAction::AiQuickPrompt(0)));
+                assert!(palette.hitboxes.iter().any(|h| h.action == ClickAction::AiPalettePage(1)));
+                assert!(palette.overlay_texts.iter().any(|t|
+                    t.text.contains('…') && t.text.ends_with("distinct-tail")));
+                assert!(!palette.overlay_texts.iter().any(|t| t.text.contains("plugin-")));
+                let mut frame = Frame::window("palette", Rect::ZERO);
+                crate::accessibility::build(&d, &palette, &mut frame);
+                let full_name = format!("{} · {}", lang.pick("스킬", "Skill"), d.ai.catalog.skills[1]);
+                let skill = frame.id(&format!("AiInsertSkill(1).{full_name}")).unwrap();
+                assert_eq!(frame.node(skill).label(), Some(full_name.as_str()));
+                for hit in scene.hitboxes.iter().chain(&palette.hitboxes) {
+                    assert!(hit.x >= -0.1 && hit.y >= -0.1 && hit.x + hit.w <= width as f32 + 0.1
+                        && hit.y + hit.h <= 560.1, "{width}x{scale} {:?}", hit.action);
+                }
+            }
+        }
     }
 }

@@ -53,11 +53,7 @@ pub enum IpcCommand {
     ThemeDefault,
     ThemeDark,
     ThemeLight,
-    VolumeUp,
-    VolumeDown,
-    VolumeMute,
-    VolumeMicMute,
-    VolumeShow,
+    AdjustLevel(crate::osd::LevelAction),
     Toast(String),
     Quit(mpsc::SyncSender<bool>),
 }
@@ -105,16 +101,14 @@ pub enum ParsedIpcLine {
     ThemeDefault,
     ThemeDark,
     ThemeLight,
-    VolumeUp,
-    VolumeDown,
-    VolumeMute,
-    VolumeMicMute,
-    VolumeShow,
+    AdjustLevel(crate::osd::LevelAction),
     Toast(String),
     Quit,
 }
 
 pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
+    use crate::osd::LevelAction;
+    use ParsedIpcLine::AdjustLevel;
     let trimmed = raw.trim();
     let cmd = trimmed.to_ascii_lowercase();
     if let Some(at) = cmd.strip_prefix("drawer gesture-target ") {
@@ -202,14 +196,17 @@ pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
         "theme default" => Some(ParsedIpcLine::ThemeDefault),
         "theme dark" => Some(ParsedIpcLine::ThemeDark),
         "theme light" => Some(ParsedIpcLine::ThemeLight),
-        "volume up" | "vol up" => Some(ParsedIpcLine::VolumeUp),
-        "volume down" | "vol down" => Some(ParsedIpcLine::VolumeDown),
-        "volume mute" | "vol mute" => Some(ParsedIpcLine::VolumeMute),
-        "volume mic-mute" | "vol mic-mute" | "volume micmute" => {
-            Some(ParsedIpcLine::VolumeMicMute)
+        "volume up" | "vol up" => Some(AdjustLevel(LevelAction::VolumeUp)),
+        "volume down" | "vol down" => Some(AdjustLevel(LevelAction::VolumeDown)),
+        "volume mute" | "vol mute" => Some(AdjustLevel(LevelAction::Mute)),
+        "volume mic-mute" | "vol mic-mute" | "volume micmute" | "vol micmute" => {
+            Some(AdjustLevel(LevelAction::MicMute))
         }
-        "volume show" | "osd volume" => Some(ParsedIpcLine::VolumeShow),
-        "osd copy" | "copy toast" => Some(ParsedIpcLine::Toast("Copied!".to_string())),
+        "volume show" | "vol show" | "osd volume" => Some(AdjustLevel(LevelAction::VolumeShow)),
+        "brightness up" => Some(AdjustLevel(LevelAction::BrightnessUp)),
+        "brightness down" => Some(AdjustLevel(LevelAction::BrightnessDown)),
+        "brightness show" | "osd brightness" => Some(AdjustLevel(LevelAction::BrightnessShow)),
+        "osd copy" | "copy toast" => Some(ParsedIpcLine::Toast("✓".to_string())),
         "quit" => Some(ParsedIpcLine::Quit),
         _ if cmd.starts_with("toast ") => {
             let raw_msg = trimmed.get(6..).unwrap_or("Copied!").trim();
@@ -467,20 +464,8 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
                     ParsedIpcLine::ThemeLight => {
                         let _ = tx.send(IpcCommand::ThemeLight);
                     }
-                    ParsedIpcLine::VolumeUp => {
-                        let _ = tx.send(IpcCommand::VolumeUp);
-                    }
-                    ParsedIpcLine::VolumeDown => {
-                        let _ = tx.send(IpcCommand::VolumeDown);
-                    }
-                    ParsedIpcLine::VolumeMute => {
-                        let _ = tx.send(IpcCommand::VolumeMute);
-                    }
-                    ParsedIpcLine::VolumeMicMute => {
-                        let _ = tx.send(IpcCommand::VolumeMicMute);
-                    }
-                    ParsedIpcLine::VolumeShow => {
-                        let _ = tx.send(IpcCommand::VolumeShow);
+                    ParsedIpcLine::AdjustLevel(action) => {
+                        let _ = tx.send(IpcCommand::AdjustLevel(action));
                     }
                     ParsedIpcLine::Toast(msg) => {
                         let _ = tx.send(IpcCommand::Toast(msg));
@@ -569,7 +554,8 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
     if msg_body.len() >= MAX_IPC_LINE_BYTES as usize || msg_body.contains('\n') {
         return Err("invalid drawer command length or separator".into());
     }
-    match parse_ipc_line(&msg_body).ok_or("invalid drawer command")? {
+    let parsed = parse_ipc_line(&msg_body).ok_or("invalid drawer command")?;
+    match parsed {
         ParsedIpcLine::QueryTextPty(_) => return Err("socket only".into()),
         ParsedIpcLine::QueryGestureTarget(_) => {
             println!("{}", request_reply(&msg_body)?.as_deref().unwrap_or("blocked"));
@@ -632,6 +618,18 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
     let mut stream = match sock.connect() {
         Ok(s) => s,
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
+            // A running drawer (including an older version) owns the request once
+            // connected. Only a missing listener permits direct, headless handling.
+            match parsed {
+                ParsedIpcLine::Toast(text) => {
+                    return crate::osd::toast(&text).map_err(|e| format!("OSD send failed: {e}"));
+                }
+                ParsedIpcLine::AdjustLevel(action) => {
+                    crate::services::volume::standalone(action);
+                    return Ok(());
+                }
+                _ => {}
+            }
             let exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("neuzot-drawer"));
             Command::new(&exe)
                 .stdin(Stdio::null())
@@ -782,7 +780,25 @@ mod tests {
         assert_eq!(parse_ipc_line("translate popup"), Some(ParsedIpcLine::TranslatePopup));
         assert_eq!(parse_ipc_line("translate popup-close"), Some(ParsedIpcLine::TranslatePopupClose));
         assert_eq!(parse_ipc_line("theme dark"), Some(ParsedIpcLine::ThemeDark));
-        assert_eq!(parse_ipc_line("vol mic-mute"), Some(ParsedIpcLine::VolumeMicMute));
+        use crate::osd::LevelAction;
+        for (line, action) in [
+            ("volume up", LevelAction::VolumeUp),
+            ("vol down", LevelAction::VolumeDown),
+            ("volume mute", LevelAction::Mute),
+            ("vol mic-mute", LevelAction::MicMute),
+            ("volume micmute", LevelAction::MicMute),
+            ("volume show", LevelAction::VolumeShow),
+            ("osd volume", LevelAction::VolumeShow),
+            ("brightness up", LevelAction::BrightnessUp),
+            ("brightness down", LevelAction::BrightnessDown),
+            ("brightness show", LevelAction::BrightnessShow),
+            ("osd brightness", LevelAction::BrightnessShow),
+        ] {
+            assert_eq!(parse_ipc_line(line), Some(ParsedIpcLine::AdjustLevel(action)));
+        }
+        for line in ["osd copy\n", "copy toast\n", "toast ✓\n"] {
+            assert_eq!(read_command(line.as_bytes()), Some(ParsedIpcLine::Toast("✓".into())));
+        }
         assert_eq!(
             parse_ipc_line("toast Hello World\n"),
             Some(ParsedIpcLine::Toast("Hello World".to_string()))

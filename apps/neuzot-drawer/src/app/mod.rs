@@ -5,7 +5,7 @@ pub mod ipc_dispatch;
 mod pointer;
 pub mod reducer;
 
-use crate::osd::VolumeAction;
+use crate::osd::LevelAction;
 use crate::services::ai_backend::ChatMessage;
 use crate::services::translate_provider::TranslateRequest;
 use crate::state::TabId;
@@ -71,7 +71,7 @@ pub enum AppCommand {
     ScrollWheel { delta: i32 },
     SubmitActiveInput,
     DismissOverlays,
-    Volume(VolumeAction),
+    AdjustLevel(LevelAction),
     Toast(String),
     Quit,
 }
@@ -114,7 +114,7 @@ pub enum SideEffect {
     SaveAppConfig,
     KeyHub(crate::state::keyhub::Action, String),
     LoadAgyModels,
-    ListSkills,
+    LoadAiCatalog,
     ResetZoomToSystem,
     SaveGlossary,
     SavePopupConfig,
@@ -164,6 +164,6 @@ pub enum SideEffect {
     TermSelectSession(usize),
     TermCloseSession(usize),
     OpenMangoConfigEditor,
-    TriggerOsdVolume(VolumeAction),
+    AdjustLevel(LevelAction),
     TriggerOsdToast(String),
 }

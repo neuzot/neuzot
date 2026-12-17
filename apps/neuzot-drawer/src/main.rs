@@ -633,7 +633,7 @@ fn main() {
         let cmd_args = &args[1..];
         if cmd_args.is_empty() {
             eprintln!(
-                "Usage: neuzot-drawer ipc <drawer toggle|tab ai|tab dashboard|tab translate|tab apps|tab files|tab term|tab system|tab memo|theme toggle|quit>"
+                "Usage: neuzot-drawer ipc <drawer toggle|tab ai|tab dashboard|tab translate|tab apps|tab files|tab term|tab system|tab memo|theme toggle|toast TEXT|osd copy|volume up/down/mute/mic-mute/show|brightness up/down/show|quit>"
             );
             std::process::exit(1);
         }
@@ -667,9 +667,8 @@ fn dispatch_timeout(
     animating: bool,
     retry_frame: bool,
     visible: bool,
-    osd: Option<Duration>,
 ) -> Option<Duration> {
-    let next = if animating {
+    if animating {
         Some(Duration::from_millis(8))
     } else if retry_frame {
         Some(Duration::from_millis(32))
@@ -677,18 +676,16 @@ fn dispatch_timeout(
         Some(Duration::from_millis(200))
     } else {
         None
-    };
-    next.into_iter().chain(osd).min()
+    }
 }
 
 #[test]
-fn idle_overlay_still_wakes_for_redraw_and_expiry() {
+fn idle_drawer_only_wakes_for_visible_content_or_redraw() {
     let ms = |n| Some(Duration::from_millis(n));
-    assert_eq!(dispatch_timeout(false, false, false, None), None);
-    assert_eq!(dispatch_timeout(false, false, true, None), ms(200));
-    assert_eq!(dispatch_timeout(false, true, false, None), ms(32));
-    assert_eq!(dispatch_timeout(true, true, true, None), ms(8));
-    assert_eq!(dispatch_timeout(false, true, false, ms(3)), ms(3));
+    assert_eq!(dispatch_timeout(false, false, false), None);
+    assert_eq!(dispatch_timeout(false, false, true), ms(200));
+    assert_eq!(dispatch_timeout(false, true, false), ms(32));
+    assert_eq!(dispatch_timeout(true, true, true), ms(8));
 }
 
 fn run_daemon() {
@@ -820,7 +817,8 @@ fn run_daemon() {
             accessibility: None,
             inspector: Default::default(),
             renderer: None,
-            osd: osd::VolumeOsd::new(services::volume::Worker::spawn(volume_tx)),
+            levels: services::volume::Worker::spawn(volume_tx),
+            level_id: 0,
             locus_surface: locus_controller::LocusSurface::new(),
             wl,
             pending_drawer_close: false,
@@ -850,6 +848,7 @@ fn run_daemon() {
 
     let mut event_loop: EventLoop<AppState> =
         EventLoop::try_new().expect("Failed to create calloop EventLoop");
+    state.execute_effects(vec![app::SideEffect::LoadAiCatalog]);
     if state.domain.ai.cli_backend == "agy" {
         state.execute_effects(vec![app::SideEffect::LoadAgyModels]);
     }
@@ -1039,6 +1038,11 @@ fn run_daemon() {
         .insert_source(ai_rx, |event, _, state| {
             if let channel::Event::Msg(ev) = event {
                 match ev {
+                    AiEvent::Catalog { request, catalog } => {
+                        if state.domain.ai.finish_catalog_load(request, catalog) {
+                            state.domain.drawer.dirty = true;
+                        }
+                    }
                     AiEvent::AgyModels(models) => {
                         state.domain.ai.agy_loading = false;
                         state.domain.ai.agy_models = models;
@@ -1083,12 +1087,8 @@ fn run_daemon() {
                             return;
                         }
                         if !state.domain.ai.can_add_attachment() {
-                            state.runtime.osd.trigger_toast(
+                            state.show_toast(
                                 state.domain.theme.ui_config.language.pick("첨부 파일은 최대 4개까지 가능합니다", "Attach up to four files"),
-                                &state.runtime.wl.compositor_state,
-                                &state.runtime.wl.layer_shell,
-                                &state.runtime.wl.qh,
-                                &state.runtime.wl.conn,
                             );
                         } else {
                             match crate::services::ai_backend::load_file_attachment(&path) {
@@ -1100,13 +1100,7 @@ fn run_daemon() {
                                     }
                                 }
                                 Err(e) => {
-                                    state.runtime.osd.trigger_toast(
-                                        &e,
-                                        &state.runtime.wl.compositor_state,
-                                        &state.runtime.wl.layer_shell,
-                                        &state.runtime.wl.qh,
-                                        &state.runtime.wl.conn,
-                                    );
+                                    state.show_toast(&e);
                                 }
                             }
                         }
@@ -1170,7 +1164,6 @@ fn run_daemon() {
     state.show_drawer(None);
 
     let mut was_animating = false;
-    let mut was_osd_animating = false;
     let mut next_sidebar_refresh = None;
     let mut next_metrics = None;
     while !state.domain.drawer.should_quit {
@@ -1210,16 +1203,14 @@ fn run_daemon() {
                 state.runtime.locus_surface.dirty,
                 &state.runtime.locus_surface.renderer,
             ),
-            (state.runtime.osd.dirty, &state.runtime.osd.renderer),
         ]
         .iter()
         .any(|(dirty, r)| *dirty && r.as_ref().is_some_and(|r| r.needs_frame_retry()));
         let frame_wait = state.runtime.wl.drawer_pacing.remaining(std::time::Instant::now());
         let timeout = dispatch_timeout(
-            (was_animating && frame_wait.is_none()) || was_osd_animating,
+            was_animating && frame_wait.is_none(),
             retry_frame,
             state.domain.drawer.surface_mode != SurfaceMode::None || state.domain.locus.is_open,
-            state.runtime.osd.remaining_timeout(),
         )
         .into_iter()
         .chain(frame_wait.filter(|_| state.domain.drawer.dirty || was_animating))
@@ -1240,10 +1231,6 @@ fn run_daemon() {
         }
         if state.runtime.locus_surface.pending_close {
             state.close_locus();
-        }
-        if state.runtime.osd.pending_close {
-            state.runtime.osd.pending_close = false;
-            state.runtime.osd.close(&state.runtime.wl.conn);
         }
         if state.runtime.pending_drawer_close {
             state.runtime.pending_drawer_close = false;
@@ -1303,7 +1290,6 @@ fn run_daemon() {
                 state.runtime.locus_surface.dirty = true;
             }
         }
-        was_osd_animating = state.runtime.osd.step(&state.runtime.wl.conn);
         // Configure events still draw the new size immediately.
         if state.domain.drawer.dirty
             && state.runtime.wl.drawer_pacing.remaining(std::time::Instant::now()).is_none()
@@ -1313,17 +1299,9 @@ fn run_daemon() {
         if state.runtime.locus_surface.dirty {
             state.render_locus();
         }
-        if state.runtime.osd.dirty {
-            state.runtime.osd.draw(
-                &state.domain.theme.theme,
-                state.domain.theme.ui_config.language,
-                wayland::layer_scale(state.runtime.osd.layer_surface.as_ref()),
-            );
-        }
     }
     state.close_locus();
     state.close_drawer();
-    state.runtime.osd.close(&state.runtime.wl.conn);
     kill_pid(&state.domain.ai.pid);
     kill_pid(&state.domain.translate.pid);
 }

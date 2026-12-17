@@ -1,8 +1,9 @@
 use std::sync::{Arc, atomic::AtomicU32};
 use std::time::Instant;
 
-use crate::services::ai_backend::{AgyModel, AiEffort, ChatMessage};
+use crate::services::ai_backend::{AgyModel, AiCatalog, AiEffort, ChatMessage};
 use crate::services::ai_history::{AiSessionRecord, upsert_session};
+use crate::ui::ClickAction;
 use crate::ui::markdown::{MdBlock, parse_markdown};
 
 /// diffs.com/words 스타일 토큰 페이드인 지속 시간 (ms)
@@ -189,7 +190,7 @@ pub enum AiSelector {
     Provider,
     Model,
     Permission,
-    Skills,
+    Plugins,
 }
 
 pub(crate) struct PendingTerminalCopy {
@@ -206,8 +207,10 @@ pub struct AiState {
     pub codex_models: Vec<String>,
     pub codex_model: Option<String>,
     pub selector_row: Option<usize>,
-    pub skills: Vec<String>,
-    pub skills_page: usize,
+    pub catalog: AiCatalog,
+    pub catalog_loading: bool,
+    catalog_request: u64,
+    pub plugins_page: usize,
     pub conversation_model: Option<String>,
     pub agy_models: Vec<AgyModel>,
     pub agy_loading: bool,
@@ -233,6 +236,7 @@ pub struct AiState {
     pub input: rice_input::InputBuffer,
     pub cmd_palette_open: bool,
     dismissed_slash: Option<String>,
+    palette_query: String,
     pub cmd_palette_selected: usize,
     pub attachments: Vec<AiAttachment>,
     pub sessions: Vec<AiSessionRecord>,
@@ -244,7 +248,40 @@ pub struct AiState {
 }
 
 impl AiState {
-    pub const SKILLS_PER_PAGE: usize = 7;
+    pub const AI_PAGE_SIZE: usize = 7;
+
+    pub fn begin_catalog_load(&mut self) -> Option<u64> {
+        if self.catalog_loading {
+            return None;
+        }
+        self.catalog_loading = true;
+        self.catalog_request = self.catalog_request.wrapping_add(1);
+        Some(self.catalog_request)
+    }
+
+    pub fn invalidate_catalog(&mut self) {
+        self.catalog = AiCatalog::default();
+        self.catalog_loading = false;
+        self.plugins_page = 0;
+        self.cmd_palette_selected = 0;
+    }
+
+    pub fn finish_catalog_load(&mut self, request: u64, catalog: AiCatalog) -> bool {
+        if !self.catalog_loading || request != self.catalog_request {
+            return false;
+        }
+        self.catalog_loading = false;
+        if self.catalog != catalog {
+            self.catalog = catalog;
+            self.plugins_page = 0;
+            self.cmd_palette_selected = 0;
+            if self.selector == Some(AiSelector::Plugins) {
+                self.selector_row = None;
+            }
+        }
+        true
+    }
+
     pub fn from_config() -> Self {
         let config = crate::config::load_app_config().ai;
         let mut ai = Self::new(config.backend);
@@ -262,8 +299,10 @@ impl AiState {
             codex_models: Vec::new(),
             codex_model: None,
             selector_row: None,
-            skills: Vec::new(),
-            skills_page: 0,
+            catalog: AiCatalog::default(),
+            catalog_loading: false,
+            catalog_request: 0,
+            plugins_page: 0,
             conversation_model: None,
             agy_models: Vec::new(),
             agy_loading: false,
@@ -289,6 +328,7 @@ impl AiState {
             input: rice_input::InputBuffer::new(),
             cmd_palette_open: false,
             dismissed_slash: None,
+            palette_query: String::new(),
             cmd_palette_selected: 0,
             attachments: Vec::new(),
             sessions: Vec::new(),
@@ -543,8 +583,8 @@ impl AiState {
     pub fn is_cmd_palette_visible(&self) -> bool {
         self.dashboard_return.is_none() && !self.history_open && self.selector.is_none() && !self.effort_menu_open
             && (self.cmd_palette_open
-                || (self.slash_query() && self.dismissed_slash.as_ref() != Some(&self.input.text)))
-            && !self.filtered_slash_commands().is_empty()
+                || (self.slash_query() && self.dismissed_slash.as_ref() != Some(&self.input.text)
+                    && self.palette_actions().next().is_some()))
     }
 
     pub fn toggle_cmd_palette(&mut self) {
@@ -556,28 +596,98 @@ impl AiState {
     }
 
     pub fn refresh_slash_query(&mut self) {
+        let query = if self.slash_query() { self.input.text.as_str() } else { "" };
+        if self.palette_query != query {
+            self.palette_query.clear();
+            self.palette_query.push_str(query);
+            self.cmd_palette_selected = 0;
+        }
         if self.dismissed_slash.as_ref().is_some_and(|q| q != &self.input.text) {
             self.dismissed_slash = None;
         }
     }
 
-    pub fn filtered_slash_commands(&self) -> Vec<usize> {
-        let q = if self.slash_query() {
-            self.input.text.to_lowercase()
+    /// Both the keyboard and the popup resolve the same filtered list.
+    pub fn palette_actions(&self) -> impl Iterator<Item = ClickAction> + '_ {
+        use crate::config::UiLanguage::{En, Ko};
+        use crate::ui::ai_tab::quick_action;
+        let query = if self.slash_query() {
+            self.input.text[1..].to_lowercase()
         } else {
             String::new()
         };
-        AI_SLASH_COMMANDS
+        let q = query.clone();
+        let commands = AI_SLASH_COMMANDS
             .iter()
             .enumerate()
-            .filter(|(_, (_, label, prefix, _))| {
+            .filter(move |(_, (_, label, prefix, _))| {
                 q.is_empty()
-                    || q == "/"
-                    || prefix.to_lowercase().starts_with(&q)
-                    || label.to_lowercase().contains(q.trim_start_matches('/'))
+                    || prefix[1..].starts_with(&q)
+                    || label.to_lowercase().contains(&q)
+                    || quick_action(prefix, Ko).1.contains(&q)
+                    || quick_action(prefix, En).1.to_lowercase().contains(&q)
             })
-            .map(|(i, _)| i)
-            .collect()
+            .map(|(i, _)| ClickAction::AiQuickPrompt(i));
+        let skills = self.catalog.skills.iter().enumerate()
+            .filter(move |(_, name)| query.is_empty() || name.to_lowercase().contains(&query))
+            .map(|(i, _)| ClickAction::AiInsertSkill(i));
+        commands.chain(skills)
+    }
+
+    pub fn selected_palette_action(&self) -> Option<ClickAction> {
+        self.palette_actions().take(self.cmd_palette_selected + 1).last()
+    }
+
+    pub fn move_in_palette(&mut self, delta: isize) {
+        let len = self.palette_actions().count();
+        if len != 0 {
+            let current = self.cmd_palette_selected.min(len - 1);
+            self.cmd_palette_selected = (current as isize + delta).rem_euclid(len as isize) as usize;
+        }
+    }
+
+    pub fn page_palette(&mut self, delta: isize) {
+        let last = self.palette_actions().count().saturating_sub(1) / Self::AI_PAGE_SIZE;
+        let page = (self.cmd_palette_selected / Self::AI_PAGE_SIZE).min(last);
+        let next = page.saturating_add_signed(delta).min(last);
+        if next != page {
+            self.cmd_palette_selected = next * Self::AI_PAGE_SIZE;
+        }
+    }
+
+    pub fn insert_skill(&mut self, idx: usize, lang: crate::config::UiLanguage) {
+        let Some(name) = self.catalog.skills.get(idx) else { return };
+        let token = match self.cli_backend.as_str() {
+            "codex" => format!("${name} "),
+            "claude" | "agy" if !AI_SLASH_COMMANDS.iter().any(|cmd| &cmd.2[1..] == name) => {
+                format!("/{name} ")
+            }
+            _ => match lang {
+                crate::config::UiLanguage::Ko => format!("{name} 스킬을 사용해 주세요. "),
+                crate::config::UiLanguage::En => format!("Use the {name} skill. "),
+            }
+        };
+        // Preserve an existing quick command at the start so it still expands on send.
+        let text = &self.input.text;
+        let offset = text.split_once(' ').filter(|(prefix, _)| {
+            AI_SLASH_COMMANDS.iter().any(|cmd| cmd.2 == *prefix)
+        }).map_or(0, |(first, _)| first.len() + 1);
+        let end = if self.slash_query() && self.palette_actions().any(|a| a == ClickAction::AiInsertSkill(idx)) {
+            text.len()
+        } else {
+            offset
+        };
+        self.replace_prompt_range(offset..end, &token);
+    }
+
+    fn replace_prompt_range(&mut self, range: std::ops::Range<usize>, token: &str) {
+        self.input.push_undo();
+        self.input.text.replace_range(range, token);
+        self.input.cursor = self.input.text.len();
+        self.input.sel_anchor = None;
+        self.manual_scroll_at = None;
+        self.dismissed_slash = None;
+        self.close_popups();
     }
 
     pub fn can_add_attachment(&self) -> bool {
@@ -682,7 +792,7 @@ impl AiState {
         let Some(&(_, _, prefix, _)) = AI_SLASH_COMMANDS.get(idx) else { return; };
         let text = &self.input.text;
         // Complete a partial command, or replace only a known command prefix.
-        let end = if self.slash_query() && !self.filtered_slash_commands().is_empty() {
+        let end = if self.slash_query() && self.palette_actions().any(|a| a == ClickAction::AiQuickPrompt(idx)) {
             text.len()
         } else if let Some((first, _)) = text.split_once(' ')
             && AI_SLASH_COMMANDS.iter().any(|cmd| cmd.2 == first)
@@ -691,13 +801,7 @@ impl AiState {
         } else {
             0
         };
-        self.input.push_undo();
-        self.input.text.replace_range(..end, &format!("{prefix} "));
-        self.input.cursor = self.input.text.len();
-        self.input.sel_anchor = None;
-        self.manual_scroll_at = None;
-        self.dismissed_slash = None;
-        self.close_popups();
+        self.replace_prompt_range(0..end, &format!("{prefix} "));
     }
 
     pub fn cancel_streaming(&mut self) {

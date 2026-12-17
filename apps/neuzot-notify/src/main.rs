@@ -1,3 +1,4 @@
+mod display;
 mod service;
 mod sink;
 mod store;
@@ -8,7 +9,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use zbus::Connection;
 
 use service::{NeuzotNotifyControl, NotificationsService, SharedState};
-use sink::DrawerToastSink;
+use tokio::sync::watch;
 use store::NotificationRecord;
 
 const BUS_NAME: &str = "org.freedesktop.Notifications";
@@ -35,8 +36,8 @@ async fn main() -> ExitCode {
 }
 
 async fn serve_daemon() -> zbus::Result<()> {
-    let sink = Arc::new(DrawerToastSink::new());
-    let shared = Arc::new(SharedState::new(sink));
+    let (notifications, pending) = watch::channel(None);
+    let shared = Arc::new(SharedState::new(notifications));
 
     let _conn = zbus::connection::Builder::session()?
         .name(BUS_NAME)?
@@ -47,7 +48,10 @@ async fn serve_daemon() -> zbus::Result<()> {
 
     eprintln!("[neuzot-notify] serving {BUS_NAME} at {OBJECT_PATH}");
     let mut sigterm = signal(SignalKind::terminate())?;
+    let (frames, rx) = watch::channel(None);
+    display::start(rx);
     tokio::select! {
+        _ = sink::present(pending, frames) => {}
         _ = tokio::signal::ctrl_c() => {}
         _ = sigterm.recv() => {}
     }
@@ -55,6 +59,9 @@ async fn serve_daemon() -> zbus::Result<()> {
 }
 
 async fn run_cli(cmd: &str, rest: &[String]) -> Result<(), String> {
+    if cmd == "osd" {
+        return sink::send_osd(rest);
+    }
     let conn = Connection::session()
         .await
         .map_err(|e| format!("session bus connect failed: {e}"))?;
@@ -96,7 +103,7 @@ async fn run_cli(cmd: &str, rest: &[String]) -> Result<(), String> {
             }
             other => return Err(format!("usage: neuzot-notify dnd [on|off|status], got: {other}")),
         },
-        other => return Err(format!("unknown command: {other} (try: history, clear, dnd)")),
+        other => return Err(format!("unknown command: {other} (try: history, clear, dnd, osd)")),
     }
     Ok(())
 }

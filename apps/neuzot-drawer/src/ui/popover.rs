@@ -374,6 +374,12 @@ pub trait PopoverList {
         None
     }
 
+    fn truncated_label(
+        &self, item: &PopoverItem, width: f32, font_size: f32, _measurer: &mut dyn TextMeasurer,
+    ) -> String {
+        fit_label(&item.label, width, font_size)
+    }
+
     /// Template method: solves placement, draws the Liquid Glass overlay card,
     /// icons, labels, subtitles, hover/selection highlights, and registers hitboxes.
     fn render(&self, ctx: &mut PopoverRenderCtx<'_>) -> Option<PopoverRect> {
@@ -383,7 +389,7 @@ pub trait PopoverList {
     fn render_measured(
         &self,
         ctx: &mut PopoverRenderCtx<'_>,
-        measurer: Option<&mut dyn TextMeasurer>,
+        mut measurer: Option<&mut dyn TextMeasurer>,
     ) -> Option<PopoverRect> {
         let raw_t = ctx.progress.clamp(0.0, 1.0);
         if raw_t <= 0.01 {
@@ -411,12 +417,14 @@ pub trait PopoverList {
         } else {
             inset
         };
-        let content_w = if let Some(measurer) = measurer {
-            let widest = items.iter().map(|item| {
+        let mut advances = Vec::new();
+        let content_w = if let Some(measurer) = measurer.as_deref_mut() {
+            advances.extend(items.iter().map(|item| {
                 measurer.measure_cursor_offset(
                     &item.label, item.label.len(), 100_000.0, row_h, font_size,
                 ).0
-            }).fold(0.0_f32, f32::max);
+            }));
+            let widest = advances.iter().copied().fold(0.0_f32, f32::max);
             widest.ceil() + 2.0 * pad + inset + right_reserve
         } else {
             estimate_content_width(&items, font_size, s)
@@ -474,7 +482,9 @@ pub trait PopoverList {
 
         let any_icon = items.iter().any(|it| it.icon.is_some());
         let any_accent_dot = !any_icon && items.iter().any(|it| it.accent);
-        let pointer_on_row = items.iter().any(|item| Some(item.action) == ctx.hovered_action);
+        let pointer_on_row = items.iter().any(|item| {
+            item.action != ClickAction::ModalCard && Some(item.action) == ctx.hovered_action
+        });
         let active_hint = self.active_row_hint().filter(|_| !pointer_on_row);
         let clip = Some([pop_y + 2.0 * s, pop_y + cur_h - 2.0 * s]);
         let icon_sz = (font_size * 1.12).clamp(12.0 * s, 16.0 * s);
@@ -488,9 +498,9 @@ pub trait PopoverList {
             let iw = (pop_w - pad * 2.0).max(20.0 * s);
 
             let focused = active_hint == Some(idx);
-            if item.action != ClickAction::ModalCard {
+            if item.action != ClickAction::ModalCard || (focused && !item.muted) {
                 frame.menu_highlight(
-                [ix, iy + s, iw, row_h - 2.0 * s],
+                    [ix, iy + s, iw, row_h - 2.0 * s],
                     item.action, item.selected, focused, ease,
                 );
             }
@@ -578,7 +588,13 @@ pub trait PopoverList {
             } else {
                 frame.texts.push(TextItem {
                     spans: Vec::new(),
-                    text: item.label.clone(),
+                    text: if let Some(m) = measurer.as_deref_mut()
+                        && advances[idx] > avail_text_w
+                    {
+                        self.truncated_label(item, avail_text_w, font_size, m)
+                    } else {
+                        item.label.clone()
+                    },
                     left: text_x,
                     top: iy + (row_h - font_size * 1.25) * 0.5,
                     width: avail_text_w,

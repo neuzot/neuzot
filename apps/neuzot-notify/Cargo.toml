@@ -2,12 +2,17 @@
 name = "neuzot-notify"
 version = "0.1.0"
 edition = "2024"
-description = "Neuzot 0S native org.freedesktop.Notifications daemon with Liquid Glass toast sink and history"
+description = "Neuzot 0S notification daemon with independent Wayland banners, OSD and history"
 
 [dependencies]
-neuzot-proto = { path = "../../crates/neuzot-proto" }
+cosmic-text = "0.19"
+neuzot-shell-common = { path = "../../crates/neuzot-shell-common" }
 neuzot-ui = { path = "../../crates/neuzot-ui" }
+rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }

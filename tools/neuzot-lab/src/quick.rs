@@ -3,6 +3,7 @@ mod drawer_stress;
 mod frame;
 pub(crate) mod keyhub_gui;
 pub(crate) mod native_ime;
+pub(crate) mod notify_osd;
 pub(crate) mod session_recovery;
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
@@ -56,6 +57,10 @@ fn window(title: &str, socket: &str, x11: Option<&str>) -> Result<(Process, u64)
     } else {
         cmd.env_remove("DISPLAY").env("GDK_BACKEND", "wayland");
     }
+    mapped_window(cmd, title)
+}
+
+fn mapped_window(mut cmd: Command, title: &str) -> Result<(Process, u64)> {
     let mut client = Process(cmd.spawn()?);
     let id = wait(title, || {
         ensure!(
@@ -99,6 +104,8 @@ pub enum Check {
     DrawerStress,
     #[command(long_flag = "keyhub-gui")]
     KeyhubGui,
+    #[command(long_flag = "notify-osd")]
+    NotifyOsd,
     #[command(long_flag = "native-ime")]
     NativeIme,
     #[command(long_flag = "session-recovery")]
@@ -137,6 +144,10 @@ pub fn clients(check: Check) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("missing Wayland socket"))?;
     ensure!(ipc(&["focused"])?.is_null(), "unexpected initial focus");
     let marker = match check {
+        Check::NotifyOsd => {
+            notify_osd::run(socket)?;
+            notify_osd::PASS
+        }
         Check::NativeIme => {
             native_ime::run(socket)?;
             native_ime::PASS

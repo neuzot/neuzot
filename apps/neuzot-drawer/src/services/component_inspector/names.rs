@@ -32,6 +32,7 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
     let colors = lang.pick("설정 › 사용자 색상", "Settings › Custom colors");
     let ai = lang.pick("AI › 대화", "AI › Chat");
     let selectors = lang.pick("AI › 선택 메뉴", "AI › Selectors");
+    let palette = lang.pick("AI › 명령 팔레트", "AI › Command palette");
     let history = lang.pick("AI › 대화 기록", "AI › Chat history");
     let auth = lang.pick("AI › 인증", "AI › Sign-in");
     let translate = TabId::Translate.label(lang);
@@ -235,19 +236,19 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
                 "Permissions",
                 "AiToggleSelector::Permission",
             ),
-            AiSelector::Skills => name(selectors, "스킬", "Skills", "AiToggleSelector::Skills"),
+            AiSelector::Plugins => name(selectors, "플러그인", "Plugins", "AiToggleSelector::Plugins"),
         },
-        AiSkillsPage(delta) if delta < 0 => name(
+        AiPluginsPage(delta) if delta < 0 => name(
             selectors,
-            "이전 스킬 페이지",
-            "Previous skills page",
-            "AiSkillsPage",
+            "이전 플러그인 페이지",
+            "Previous plugins page",
+            "AiPluginsPage",
         ),
-        AiSkillsPage(_) => name(
+        AiPluginsPage(_) => name(
             selectors,
-            "다음 스킬 페이지",
-            "Next skills page",
-            "AiSkillsPage",
+            "다음 플러그인 페이지",
+            "Next plugins page",
+            "AiPluginsPage",
         ),
         AiSelectModel(_) => name(selectors, "모델 항목", "Model option", "AiSelectModel"),
         AiSelectSandbox(sandbox) => Name::new(
@@ -284,7 +285,12 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
                 }),
             "AiSelectBackend",
         ),
-        AiToggleCmdPalette => name(ai, "명령 팔레트", "Command palette", "AiToggleCmdPalette"),
+        AiToggleCmdPalette => name(ai, "명령과 스킬", "Commands and skills", "AiToggleCmdPalette"),
+        AiPalettePage(delta) if delta < 0 => {
+            name(palette, "이전 명령과 스킬", "Previous commands and skills", "AiPalettePage")
+        }
+        AiPalettePage(_) => name(palette, "다음 명령과 스킬", "Next commands and skills", "AiPalettePage"),
+        AiInsertSkill(_) => name(palette, "스킬 삽입", "Insert skill", "AiInsertSkill"),
         AiAttachFile => name(ai, "파일 첨부", "Attach file", "AiAttachFile"),
         AiRemoveAttachment(_) => name(ai, "첨부 제거", "Remove attachment", "AiRemoveAttachment"),
         AiClear => name(ai, "새 대화", "New chat", "AiClear"),
@@ -293,7 +299,7 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
         AiDeleteSession(_) => name(history, "대화 삭제", "Delete chat", "AiDeleteSession"),
         AiSendOrStop => name(ai, "전송·중지", "Send or stop", "AiSendOrStop"),
         AiQuickPrompt(i) => Name::new(
-            lang.pick("AI › 명령 팔레트", "AI › Command palette"),
+            palette,
             AI_SLASH_COMMANDS
                 .get(i)
                 .map_or(lang.pick("빠른 명령", "Quick command"), |cmd| {

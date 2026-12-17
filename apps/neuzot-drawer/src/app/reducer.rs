@@ -373,21 +373,26 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
             submit_active_input(state, &mut effects);
         }
         AppCommand::DismissOverlays => {
+            let palette = state.drawer.active_tab == TabId::Ai && state.ai.is_cmd_palette_visible();
             if state.drawer.menu_open
                 || state.drawer.info_modal_open
+                || palette
                 || state.ai.selector.is_some()
                 || state.ai.effort_menu_open
                 || state.kbd.kbd_menu_open
             {
                 dismiss_sidebar_menu(state, true, &mut effects);
                 state.drawer.info_modal_open = false;
+                if palette {
+                    state.ai.toggle_cmd_palette();
+                }
                 state.ai.selector = None;
                 state.ai.effort_menu_open = false;
                 state.kbd.kbd_menu_open = false;
                 effects.push(SideEffect::Redraw);
             }
         }
-        AppCommand::Volume(act) => effects.push(SideEffect::TriggerOsdVolume(act)),
+        AppCommand::AdjustLevel(act) => effects.push(SideEffect::AdjustLevel(act)),
         AppCommand::Toast(msg) => effects.push(SideEffect::TriggerOsdToast(msg)),
         AppCommand::Quit => effects.push(SideEffect::Quit),
     }
@@ -663,7 +668,11 @@ pub(crate) fn apply_backend(state: &mut DomainState, backend: &str, effects: &mu
     if backend == "agy" {
         effects.push(SideEffect::LoadAgyModels);
     }
-    state.ai.cli_backend = backend.to_owned();
+    if backend != state.ai.cli_backend {
+        state.ai.cli_backend = backend.to_owned();
+        state.ai.invalidate_catalog();
+        effects.push(SideEffect::LoadAiCatalog);
+    }
 }
 
 fn dismiss_sidebar_menu(state: &mut DomainState, restore: bool, effects: &mut Vec<SideEffect>) {
@@ -701,11 +710,21 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         dismiss_sidebar_menu(state, restore, effects);
         closed_overlay = true;
     }
+    if state.drawer.active_tab == TabId::Ai && state.ai.is_cmd_palette_visible()
+        && !matches!(action,
+            ClickAction::AiToggleCmdPalette | ClickAction::AiPalettePage(_)
+                | ClickAction::AiQuickPrompt(_) | ClickAction::AiInsertSkill(_) | ClickAction::ModalCard
+        )
+    {
+        state.ai.toggle_cmd_palette();
+        closed_overlay = true;
+    }
     if state.ai.selector.is_some()
         && !matches!(
             action,
             ClickAction::AiToggleSelector(_)
-                | ClickAction::AiSkillsPage(_)
+                | ClickAction::AiPluginsPage(_)
+                | ClickAction::ModalCard
                 | ClickAction::AiSelectSandbox(_)
                 | ClickAction::AiSelectModel(_)
                 | ClickAction::AiSelectBackend(_)
@@ -961,9 +980,9 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         ClickAction::AiToggleSelector(selector) => {
             state.ai.selector_row = None;
             state.ai.selector = (state.ai.selector != Some(selector)).then_some(selector);
-            if state.ai.selector == Some(crate::state::ai_state::AiSelector::Skills) {
-                state.ai.skills_page = 0;
-                effects.push(SideEffect::ListSkills);
+            if state.ai.selector == Some(crate::state::ai_state::AiSelector::Plugins) {
+                state.ai.plugins_page = 0;
+                effects.push(SideEffect::LoadAiCatalog);
             }
             if state.ai.cli_backend == "agy" && state.ai.agy_models.is_empty()
                 && state.ai.selector == Some(crate::state::ai_state::AiSelector::Model)
@@ -974,9 +993,9 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.ai.cmd_palette_open = false;
             effects.push(SideEffect::Redraw);
         }
-        ClickAction::AiSkillsPage(delta) => {
-            let pages = state.ai.skills.len().div_ceil(crate::state::ai_state::AiState::SKILLS_PER_PAGE);
-            state.ai.skills_page = state.ai.skills_page.saturating_add_signed(delta).min(pages.saturating_sub(1));
+        ClickAction::AiPluginsPage(delta) => {
+            let pages = state.ai.catalog.plugins.len().div_ceil(crate::state::ai_state::AiState::AI_PAGE_SIZE);
+            state.ai.plugins_page = state.ai.plugins_page.saturating_add_signed(delta).min(pages.saturating_sub(1));
             state.ai.selector_row = None;
             effects.push(SideEffect::Redraw);
         }
@@ -1027,6 +1046,9 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         }
         ClickAction::AiToggleCmdPalette => {
             state.ai.toggle_cmd_palette();
+            if state.ai.cmd_palette_open {
+                effects.push(SideEffect::LoadAiCatalog);
+            }
             effects.push(SideEffect::Redraw);
         }
         ClickAction::AiAttachFile => {
@@ -1080,6 +1102,15 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         ClickAction::AiSendOrStop => {
             state.ai.scroll = 0;
             submit_active_input(state, effects);
+        }
+        ClickAction::AiPalettePage(delta) => {
+            state.ai.page_palette(delta);
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::AiInsertSkill(idx) => {
+            state.ai.insert_skill(idx, state.theme.ui_config.language);
+            effects.push(SideEffect::ResetImeInput);
+            effects.push(SideEffect::Redraw);
         }
         ClickAction::AiQuickPrompt(idx) => {
             state.ai.apply_quick_prompt(idx);
@@ -2396,6 +2427,105 @@ mod tests {
     }
 
     #[test]
+    fn plugin_list_and_skill_palette_follow_the_active_backend() {
+        use crate::services::ai_backend::AiCatalog;
+        use crate::state::ai_state::AiSelector::Plugins;
+        let mut st = mock_domain();
+        st.drawer.active_tab = TabId::Ai;
+        st.ai.cli_backend = "codex".into();
+        st.ai.input.insert_text("보존할 초안");
+        let open = AppCommand::Click(ClickAction::AiToggleSelector(Plugins));
+        assert!(reduce(&mut st, open).contains(&SideEffect::LoadAiCatalog));
+        let request = st.ai.begin_catalog_load().unwrap();
+        assert!(st.ai.begin_catalog_load().is_none());
+        let catalog = AiCatalog {
+            plugins: (0..16).map(|i| format!("plugin-{i}")).collect(),
+            skills: vec!["editor:check".into()],
+        };
+        assert!(st.ai.finish_catalog_load(request, catalog.clone()));
+        let page = |st: &mut DomainState, delta| {
+            reduce(st, AppCommand::Click(ClickAction::AiPluginsPage(delta)));
+            st.ai.plugins_page
+        };
+        assert_eq!(page(&mut st, -1), 0);
+        assert_eq!(page(&mut st, 1), 1);
+        assert_eq!(page(&mut st, 10), 2);
+        reduce(&mut st, AppCommand::Click(ClickAction::ModalCard));
+        assert_eq!(st.ai.selector, Some(Plugins));
+        let late = st.ai.begin_catalog_load().unwrap();
+        let effects = reduce(&mut st, AppCommand::Click(ClickAction::AiSelectBackend(1)));
+        assert!(effects.contains(&SideEffect::LoadAiCatalog));
+        assert_eq!(st.ai.plugins_page, 0);
+        assert_eq!(st.ai.catalog, AiCatalog::default());
+        let current = st.ai.begin_catalog_load().unwrap();
+        assert!(!st.ai.finish_catalog_load(late, catalog));
+        assert!(st.ai.finish_catalog_load(current, AiCatalog::default()));
+        assert_eq!(st.ai.input.text, "보존할 초안");
+    }
+
+    #[test]
+    fn editing_a_slash_search_resets_paging_and_outside_click_keeps_the_draft() {
+        let mut st = mock_domain();
+        st.drawer.active_tab = TabId::Ai;
+        st.ai.catalog.skills = (0..20).map(|n| format!("editor:check-{n}")).collect();
+        st.ai.input.insert_text("/");
+        st.ai.refresh_slash_query();
+        st.ai.page_palette(2);
+        assert_ne!(st.ai.cmd_palette_selected, 0);
+        st.ai.input.insert_text("check");
+        st.ai.refresh_slash_query();
+        assert_eq!(st.ai.selected_palette_action(), Some(ClickAction::AiInsertSkill(0)));
+        reduce(&mut st, AppCommand::DismissOverlays);
+        assert!(!st.ai.is_cmd_palette_visible());
+        assert_eq!(st.ai.input.text, "/check");
+        st.ai.input.text = "/검토".into();
+        st.ai.input.cursor = st.ai.input.text.len();
+        st.ai.refresh_slash_query();
+        assert_eq!(st.ai.selected_palette_action(), Some(ClickAction::AiQuickPrompt(1)));
+        reduce(&mut st, AppCommand::Click(ClickAction::OpenDashboard));
+        assert!(!st.ai.is_cmd_palette_visible());
+        reduce(&mut st, AppCommand::Click(ClickAction::CloseDashboard));
+        assert!(!st.ai.is_cmd_palette_visible());
+        assert_eq!(st.ai.input.text, "/검토");
+    }
+
+    #[test]
+    fn palette_filters_pages_and_inserts_skills_without_sending() {
+        use crate::state::ai_state::{AiAttachment, AiState, AttachmentKind};
+        let mut st = mock_domain();
+        st.drawer.active_tab = TabId::Ai;
+        st.ai.cli_backend = "codex".into();
+        st.ai.catalog.skills = (0..17).map(|n| format!("test:check-{n}")).collect();
+        st.ai.input.insert_text("/review 한글 초안");
+        st.ai.push_attachment(AiAttachment {
+            kind: AttachmentKind::FullText, label: "text".into(), content: "body".into(),
+        });
+        let open = AppCommand::Click(ClickAction::AiToggleCmdPalette);
+        assert!(reduce(&mut st, open).contains(&SideEffect::LoadAiCatalog));
+        assert_eq!(st.ai.selected_palette_action(), Some(ClickAction::AiQuickPrompt(0)));
+        reduce(&mut st, AppCommand::Click(ClickAction::AiPalettePage(1)));
+        assert_eq!(st.ai.cmd_palette_selected, AiState::AI_PAGE_SIZE);
+        st.ai.move_in_palette(-1);
+        let action = st.ai.selected_palette_action().unwrap();
+        assert_eq!(action, ClickAction::AiInsertSkill(2));
+        let effects = reduce(&mut st, AppCommand::Click(action));
+        assert_eq!(st.ai.input.text, "/review $test:check-2 한글 초안");
+        assert!(!st.ai.is_cmd_palette_visible() && st.ai.messages.is_empty());
+        assert_eq!(st.ai.attachments.len(), 1);
+        assert!(!effects.iter().any(|fx| matches!(fx, SideEffect::SpawnAiChat { .. })));
+        assert!(st.ai.input.undo());
+        assert_eq!(st.ai.input.text, "/review 한글 초안");
+        st.ai.input.text = "/CHECK-16".into();
+        assert!(st.ai.is_cmd_palette_visible());
+        let action = st.ai.selected_palette_action().unwrap();
+        assert_eq!(action, ClickAction::AiInsertSkill(16));
+        reduce(&mut st, AppCommand::Click(action));
+        assert_eq!(st.ai.input.text, "$test:check-16 ");
+        assert_eq!(st.ai.input.cursor, st.ai.input.text.len());
+        assert_eq!(st.ai.attachments.len(), 1);
+    }
+
+    #[test]
     fn command_palette_dismisses_without_deleting_and_preserves_prompt_body() {
         let mut st = mock_domain();
         st.drawer.sidebar_open = true;
@@ -3114,8 +3244,8 @@ mod tests {
         assert_eq!(st.drawer.copied_code_block, Some((0, 1)));
 
         st.ai.input.text = "/rev".into();
-        let filtered = st.ai.filtered_slash_commands();
-        assert_eq!(filtered, vec![1]);
+        let filtered = st.ai.palette_actions().collect::<Vec<_>>();
+        assert_eq!(filtered, vec![ClickAction::AiQuickPrompt(1)]);
     }
 
     #[test]

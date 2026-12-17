@@ -1,30 +1,38 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
+use tokio::task::AbortHandle;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::OwnedValue;
 use zbus::{Connection, interface};
 
-use crate::sink::NotificationSink;
+use crate::sink::{Content, Frame, Notification, format_toast_line};
 use crate::store::{HistoryStore, NotificationRecord};
 
 const DEFAULT_TIMEOUT_MS: i32 = 5000;
 const CLOSE_REASON_EXPIRED: u32 = 1;
 const CLOSE_REASON_CLOSED: u32 = 3;
 
+#[derive(Default)]
+struct Active {
+    token: Arc<()>,
+    timer: Option<AbortHandle>,
+    critical: bool,
+}
+
 pub struct SharedState {
-    active: Mutex<HashMap<u32, Arc<()>>>,
+    active: Mutex<HashMap<u32, Active>>,
     next_id: AtomicU32,
     dnd: AtomicBool,
     history: Mutex<HistoryStore>,
-    sink: Arc<dyn NotificationSink>,
+    sink: watch::Sender<Notification>,
 }
 
 impl SharedState {
-    pub fn new(sink: Arc<dyn NotificationSink>) -> Self {
+    pub fn new(sink: watch::Sender<Notification>) -> Self {
         Self {
             active: Mutex::default(),
             next_id: AtomicU32::new(1),
@@ -45,8 +53,48 @@ impl NotificationsService {
     }
 }
 
-fn expire_current(active: &mut HashMap<u32, Arc<()>>, id: u32, token: &Arc<()>) -> bool {
-    if active.get(&id).is_some_and(|t| Arc::ptr_eq(t, token)) {
+fn hide(sink: &watch::Sender<Notification>, id: u32) {
+    sink.send_if_modified(|current| {
+        if current.as_ref().is_some_and(|(shown, _)| *shown == id) {
+            *current = None;
+            return true;
+        }
+        false
+    });
+}
+
+fn publish(
+    sink: &watch::Sender<Notification>,
+    record: &NotificationRecord,
+    dnd: bool,
+    until: Instant,
+) {
+    if dnd && record.urgency < 2 {
+        // A suppressed replacement also invalidates the previous banner with this ID.
+        hide(sink, record.id);
+        return;
+    }
+    let text = format_toast_line(record, neuzot_ui::UiLanguage::current());
+    // An existing notify-send caller and the selection watcher can both send ✓.
+    let content = if text == "✓" {
+        Content::Copy
+    } else {
+        Content::Notification(text)
+    };
+    sink.send_replace(Some((record.id, Frame { content, until })));
+}
+
+fn cancel(active: Option<Active>) {
+    if let Some(timer) = active.and_then(|entry| entry.timer) {
+        timer.abort();
+    }
+}
+
+fn expire_current(active: &mut HashMap<u32, Active>, id: u32, token: &Arc<()>) -> bool {
+    if active
+        .get(&id)
+        .is_some_and(|t| Arc::ptr_eq(&t.token, token))
+    {
         active.remove(&id);
         return true;
     }
@@ -54,10 +102,70 @@ fn expire_current(active: &mut HashMap<u32, Arc<()>>, id: u32, token: &Arc<()>) 
 }
 
 #[test]
+fn dnd_suppresses_normal_banners_and_invalidates_replaced_critical_ones() {
+    let (tx, rx) = watch::channel(None);
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut record = NotificationRecord::new(1, "Mail".into(), "New".into(), "".into(), 1);
+    publish(&tx, &record, true, until);
+    assert!(rx.borrow().is_none());
+    record.urgency = 2;
+    publish(&tx, &record, true, until);
+    assert_eq!(
+        *rx.borrow(),
+        Some((
+            1,
+            Frame {
+                content: Content::Notification("[!] New".into()),
+                until
+            }
+        ))
+    );
+    record.urgency = 1;
+    publish(&tx, &record, true, until);
+    assert!(rx.borrow().is_none());
+    record.summary = "✓".into();
+    publish(&tx, &record, false, until);
+    assert_eq!(
+        *rx.borrow(),
+        Some((
+            1,
+            Frame {
+                content: Content::Copy,
+                until
+            }
+        ))
+    );
+}
+
+#[test]
+fn closing_an_older_notification_preserves_the_latest_frame() {
+    let frame = Frame {
+        content: Content::Notification("latest".into()),
+        until: Instant::now(),
+    };
+    let (tx, rx) = watch::channel(Some((2, frame.clone())));
+    hide(&tx, 1);
+    assert_eq!(*rx.borrow(), Some((2, frame)));
+    hide(&tx, 2);
+    assert!(rx.borrow().is_none());
+}
+
+#[tokio::test]
+async fn replacing_an_entry_aborts_its_sleeping_timer() {
+    let timer = tokio::spawn(std::future::pending::<()>());
+    cancel(Some(Active {
+        timer: Some(timer.abort_handle()),
+        ..Active::default()
+    }));
+    assert!(timer.await.unwrap_err().is_cancelled());
+}
+
+#[test]
 fn only_current_timer_can_close_once() {
     let old = Arc::new(());
-    let new = Arc::new(());
-    let mut active = HashMap::from([(1, new.clone())]);
+    let entry = Active::default();
+    let new = entry.token.clone();
+    let mut active = HashMap::from([(1, entry)]);
     assert!(!expire_current(&mut active, 1, &old));
     assert!(expire_current(&mut active, 1, &new));
     assert!(!expire_current(&mut active, 1, &new));
@@ -120,42 +228,52 @@ impl NotificationsService {
         hints: HashMap<String, OwnedValue>,
         expire_timeout: i32,
     ) -> u32 {
-        let token = Arc::new(());
+        let mut history = self.state.history.lock().await;
         let mut active = self.state.active.lock().await;
         let id = if active.contains_key(&replaces_id) {
             replaces_id
         } else {
             self.state.next_id.fetch_add(1, Ordering::Relaxed)
         };
-        active.insert(id, token.clone());
-        drop(active);
+        cancel(active.remove(&id));
         let urgency = extract_urgency(&hints);
+        let mut entry = Active {
+            critical: urgency >= 2,
+            ..Active::default()
+        };
         let mut record = NotificationRecord::new(id, app_name, summary, body, urgency);
         record.desktop_entry = extract_desktop_entry(&hints);
-
-        {
-            let mut store = self.state.history.lock().await;
-            store.push(record.clone());
-        }
-
-        if !self.state.dnd.load(Ordering::Relaxed) || urgency >= 2 {
-            self.state.sink.show(&record).await;
-        }
 
         let timeout_ms = if expire_timeout < 0 {
             DEFAULT_TIMEOUT_MS
         } else {
             expire_timeout
         };
+        let now = Instant::now();
+        let until = now + Duration::from_millis(timeout_ms as u64);
+        // A persistent record stays active after its transient banner disappears.
+        let banner_until = if timeout_ms == 0 {
+            now + Duration::from_millis(DEFAULT_TIMEOUT_MS as u64)
+        } else {
+            until
+        };
+        publish(
+            &self.state.sink,
+            &record,
+            self.state.dnd.load(Ordering::Relaxed),
+            banner_until,
+        );
         if timeout_ms > 0 {
+            let token = entry.token.clone();
             let state = self.state.clone();
             let conn = conn.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(timeout_ms as u64)).await;
+            let timer = tokio::spawn(async move {
+                tokio::time::sleep_until(until.into()).await;
                 let mut active = state.active.lock().await;
                 if !expire_current(&mut active, id, &token) {
                     return;
                 }
+                hide(&state.sink, id);
                 drop(active);
                 if let Ok(iface) = conn
                     .object_server()
@@ -170,8 +288,11 @@ impl NotificationsService {
                     .await;
                 }
             });
+            entry.timer = Some(timer.abort_handle());
         }
-
+        active.insert(id, entry);
+        drop(active);
+        history.push(record);
         id
     }
 
@@ -180,9 +301,13 @@ impl NotificationsService {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
         id: u32,
     ) {
-        if self.state.active.lock().await.remove(&id).is_none() {
+        let mut active = self.state.active.lock().await;
+        let Some(entry) = active.remove(&id) else {
             return;
-        }
+        };
+        cancel(Some(entry));
+        hide(&self.state.sink, id);
+        drop(active);
         let _ = Self::notification_closed(&emitter, id, CLOSE_REASON_CLOSED).await;
     }
 
@@ -222,11 +347,22 @@ impl NeuzotNotifyControl {
 
     async fn clear_history(&self) -> zbus::fdo::Result<()> {
         let mut store = self.state.history.lock().await;
-        store.clear().map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
+        store
+            .clear()
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
     }
 
     async fn set_dnd(&self, enabled: bool) {
+        // Serialize with Notify so a banner hidden behind an OSD cannot resurface after DND.
+        let active = self.state.active.lock().await;
         self.state.dnd.store(enabled, Ordering::Relaxed);
+        let shown = self.state.sink.borrow().as_ref().map(|(id, _)| *id);
+        if enabled
+            && let Some(id) = shown
+            && active.get(&id).is_some_and(|entry| !entry.critical)
+        {
+            hide(&self.state.sink, id);
+        }
     }
 
     async fn get_dnd(&self) -> bool {

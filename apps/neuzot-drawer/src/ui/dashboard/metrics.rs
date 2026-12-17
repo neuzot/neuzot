@@ -179,7 +179,7 @@ pub(crate) fn accessible(control: &ControlState, lang: UiLanguage) -> Vec<Row> {
         return activity::accessible(control, lang);
     }
     if page == Page::Status {
-        return rows(&control.status, lang);
+        return status_rows(control, lang, false);
     }
     let Some(report) = current(control) else {
         return vec![heading(lang.pick("집계 중", "Loading"), String::new())];

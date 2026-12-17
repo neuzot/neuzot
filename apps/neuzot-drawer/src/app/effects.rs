@@ -119,12 +119,8 @@ impl AppState {
             }
             ClipboardRequestKind::InjectAiAuth => {
                 if clean.is_empty() {
-                    self.runtime.osd.trigger_toast(
+                    self.show_toast(
                         self.domain.theme.ui_config.language.pick("클립보드가 비어 있습니다", "Clipboard is empty"),
-                        &self.runtime.wl.compositor_state,
-                        &self.runtime.wl.layer_shell,
-                        &self.runtime.wl.qh,
-                        &self.runtime.wl.conn,
                     );
                 } else {
                     let sent = self
@@ -134,21 +130,13 @@ impl AppState {
                         .is_some_and(|tx| tx.send(format!("{clean}\n")).is_ok());
                     if sent {
                         self.domain.ai.mark_auth_code_sent();
-                        self.runtime.osd.trigger_toast(
+                        self.show_toast(
                             self.domain.theme.ui_config.language.pick("✓ 클립보드 인증 코드 전송됨", "✓ Code sent from clipboard"),
-                            &self.runtime.wl.compositor_state,
-                            &self.runtime.wl.layer_shell,
-                            &self.runtime.wl.qh,
-                            &self.runtime.wl.conn,
                         );
                     } else {
                         self.domain.ai.mark_auth_process_exited();
-                        self.runtime.osd.trigger_toast(
+                        self.show_toast(
                             self.domain.theme.ui_config.language.pick("실행 중인 AI 세션이 없습니다 · 터미널 로그인을 사용하세요", "No AI session. Sign in from the terminal."),
-                            &self.runtime.wl.compositor_state,
-                            &self.runtime.wl.layer_shell,
-                            &self.runtime.wl.qh,
-                            &self.runtime.wl.conn,
                         );
                     }
                 }
@@ -223,6 +211,7 @@ impl AppState {
                         | ClickAction::MemoRetry
                         | ClickAction::SetSystemSubTab(_)
                         | ClickAction::AiQuickPrompt(_)
+                        | ClickAction::AiInsertSkill(_)
                 )
         );
         if (changing_editor || opening_terminal)
@@ -295,8 +284,15 @@ impl AppState {
                 SideEffect::SaveAiSessions => {
                     crate::services::ai_history::save_ai_sessions(&self.domain.ai.sessions);
                 }
-                SideEffect::ListSkills => {
-                    self.domain.ai.skills = ai_backend::installed_skills(&self.domain.ai.cli_backend);
+                SideEffect::LoadAiCatalog => {
+                    if let Some(request) = self.domain.ai.begin_catalog_load() {
+                        let backend = self.domain.ai.cli_backend.clone();
+                        let tx = self.runtime.ai_tx.clone();
+                        std::thread::spawn(move || {
+                            let catalog = ai_backend::installed_catalog(&backend);
+                            let _ = tx.send(ai_backend::AiEvent::Catalog { request, catalog });
+                        });
+                    }
                 }
                 SideEffect::KeyHub(action, id) => {
                     let tx = self.runtime.hub_tx.clone();
@@ -415,21 +411,13 @@ impl AppState {
                         .is_some_and(|tx| tx.send(format!("{clean}\n")).is_ok());
                     if sent {
                         self.domain.ai.mark_auth_code_sent();
-                        self.runtime.osd.trigger_toast(
+                        self.show_toast(
                             self.domain.theme.ui_config.language.pick("✓ 인증 코드 전송됨", "✓ Code sent"),
-                            &self.runtime.wl.compositor_state,
-                            &self.runtime.wl.layer_shell,
-                            &self.runtime.wl.qh,
-                            &self.runtime.wl.conn,
                         );
                     } else {
                         self.domain.ai.mark_auth_process_exited();
-                        self.runtime.osd.trigger_toast(
+                        self.show_toast(
                             self.domain.theme.ui_config.language.pick("실행 중인 AI 세션이 없습니다 · 터미널 로그인을 사용하세요", "No AI session. Sign in from the terminal."),
-                            &self.runtime.wl.compositor_state,
-                            &self.runtime.wl.layer_shell,
-                            &self.runtime.wl.qh,
-                            &self.runtime.wl.conn,
                         );
                     }
                 }
@@ -602,31 +590,41 @@ impl AppState {
                         )),
                     );
                 }
-                SideEffect::TriggerOsdVolume(act) => {
-                    if let Err(update) = self.runtime.osd.request_volume(act) {
+                SideEffect::AdjustLevel(act) => {
+                    let id = self.runtime.level_id.wrapping_add(1);
+                    self.runtime.level_id = id;
+                    if let Err(update) = self.runtime.levels.queue(id, act) {
                         self.show_volume(update);
                     }
                 }
-                SideEffect::TriggerOsdToast(msg) => self.runtime.osd.trigger_toast(
-                    &msg,
-                    &self.runtime.wl.compositor_state,
-                    &self.runtime.wl.layer_shell,
-                    &self.runtime.wl.qh,
-                    &self.runtime.wl.conn,
-                ),
+                SideEffect::TriggerOsdToast(msg) => self.show_toast(&msg),
             }
         }
     }
 
+    pub(crate) fn show_toast(&mut self, text: &str) {
+        // A pending device probe must not overwrite a newer message.
+        self.runtime.level_id = self.runtime.level_id.wrapping_add(1);
+        let _ = crate::osd::toast(text);
+    }
+
+    pub(crate) fn copy_with_feedback(&self, text: String, success: String) {
+        let tx = self.runtime.ipc_tx.clone();
+        let lang = self.domain.theme.ui_config.language;
+        copy_to_clipboard_with_status(text, move |ok| {
+            let message = if ok {
+                success
+            } else {
+                lang.pick("복사하지 못했습니다", "Could not copy to clipboard").into()
+            };
+            let _ = tx.send(crate::ipc::IpcCommand::Toast(message));
+        });
+    }
+
     pub(crate) fn show_volume(&mut self, update: crate::services::volume::Update) {
-        let wl = &self.runtime.wl;
-        self.runtime.osd.show_volume(
-            update,
-            &wl.compositor_state,
-            &wl.layer_shell,
-            &wl.qh,
-            &wl.conn,
-        );
+        if update.id == self.runtime.level_id {
+            crate::osd::report(update.info);
+        }
     }
 
     pub(crate) fn hot_reload_theme_configs(&mut self) -> bool {

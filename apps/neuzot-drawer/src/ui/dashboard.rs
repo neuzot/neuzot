@@ -5,12 +5,11 @@ mod panel;
 mod plots;
 use crate::{
     renderer::IconItem,
-    services::agent_metrics::{ASTRA, Metric, NEON, Report, pigment},
+    services::agent_metrics::{ASTRA, AgyUsage, Metric, NEON, Report, pigment},
     state::control_state::{ControlState, DashboardPage as Page},
 };
 pub(crate) use activity::task_label;
 pub(crate) use metrics::{accessible, page_title, period};
-pub(super) use panel::draw;
 
 pub(super) fn draw_page(
     f: &mut UiFrame<'_>,
@@ -21,10 +20,19 @@ pub(super) fn draw_page(
     ui: f32,
     measurer: &mut dyn super::TextMeasurer,
 ) {
-    if control.dashboard_page == Page::Activity {
-        activity::draw(f, control, lang, rect, ui, measurer);
-    } else {
-        draw(f, areas_px, control, lang, rect, ui);
+    match control.dashboard_page {
+        Page::Activity => activity::draw(f, control, lang, rect, ui, measurer),
+        Page::Status => draw_status(f, areas_px, control, lang, rect, ui, |text, width, size| {
+            let span = crate::renderer::TextSpan {
+                text: text.into(),
+                bold: true,
+                italic: false,
+                mono: false,
+                color: None,
+            };
+            measurer.measure_rich_text_height(&[span], width, size, 1.25) <= size * 1.25 + 0.1
+        }),
+        _ => panel::draw(f, control, lang, rect, ui),
     }
 }
 
@@ -199,11 +207,8 @@ fn heading(name: &str, value: String) -> Row {
     }
 }
 
-pub(crate) fn rows(data: &Status, lang: UiLanguage) -> Vec<Row> {
-    status_rows(data, lang, false)
-}
-
-fn status_rows(data: &Status, lang: UiLanguage, short: bool) -> Vec<Row> {
+fn status_rows(control: &ControlState, lang: UiLanguage, short: bool) -> Vec<Row> {
+    let data = &control.status;
     let total = if data.git.is_empty() {
         "—".into()
     } else {
@@ -260,6 +265,35 @@ fn status_rows(data: &Status, lang: UiLanguage, short: bool) -> Vec<Row> {
             ..row(key, format!("{left}%"))
         });
     }
+    let pending = AgyUsage {
+        loading: true,
+        ..AgyUsage::default()
+    };
+    let agy = control.report.as_ref().map_or(&pending, |r| &r.agy);
+    let missing = if agy.loading { "…" } else { "—" };
+    let model = agy.model.as_deref().unwrap_or_else(|| {
+        if agy.loading {
+            lang.pick("조회 중…", "Loading…")
+        } else {
+            "—"
+        }
+    });
+    rows.push(heading("AGY", model.into()));
+    rows.push(row(
+        lang.pick("잔여량", "Remaining"),
+        lang.pick("5시간  /  주간", "5h  /  Week").into(),
+    ));
+    let percent = |n: Option<u8>| n.map_or_else(|| missing.to_owned(), |n| format!("{n}%"));
+    for (name, limits) in [("Gemini", &agy.gemini), ("Claude/GPT", &agy.third_party)] {
+        rows.push(row(
+            name,
+            format!(
+                "{}  /  {}",
+                percent(limits.five_hours),
+                percent(limits.weekly)
+            ),
+        ));
+    }
     rows.push(heading(
         lang.pick("최근 활동", "Activity"),
         lang.pick("마지막 기록", "Last record").into(),
@@ -276,13 +310,15 @@ fn status_rows(data: &Status, lang: UiLanguage, short: bool) -> Vec<Row> {
 fn draw_status(
     f: &mut UiFrame<'_>,
     areas_px: &mut Areas,
-    data: &Status,
+    control: &ControlState,
     lang: UiLanguage,
     [x, y, w, h]: [f32; 4],
     ui: f32,
+    mut fits: impl FnMut(&str, f32, f32) -> bool,
 ) {
     let scale = f.scale;
-    let mut rows = status_rows(data, lang, w < 300. * scale);
+    let data = &control.status;
+    let mut rows = status_rows(control, lang, w < 300. * scale);
     let unit = (scale * ui).min(w / 310.).max(scale * 0.85);
     let head = (38. * unit).min(h * 0.16);
     let back = (76. * unit).min(w * 0.32);
@@ -310,7 +346,9 @@ fn draw_status(
         12. * unit,
         false,
     );
-    let capacity = ((h - head) / (12.5 * scale) - 1.).floor().max(0.) as usize;
+    // Reserve each section's divider gap and the existing bottom inset.
+    let gaps = rows.iter().filter(|r| r.header).count() as f32 * 0.3 + 0.1;
+    let capacity = ((h - head) / (12.5 * scale) - gaps).floor().max(0.) as usize;
     let non_git = rows.len() - data.git.len();
     let visible = capacity.saturating_sub(non_git).min(data.git.len());
     if visible < data.git.len() {
@@ -318,12 +356,17 @@ fn draw_status(
         let more = data.git.len() - visible;
         rows[0].key = format!("Git · +{more}{}", lang.pick("개", " more"));
     }
-    let line = ((h - head) / (rows.len() as f32 + 1.)).clamp(12.5 * scale, 45. * unit);
+    let line = ((h - head) / (rows.len() as f32 + gaps)).clamp(12.5 * scale, 45. * unit);
     let size = (13. * unit).min(line * 0.64).max(10. * scale);
     let mut top = y + head;
     for (index, item) in rows.into_iter().enumerate() {
         if item.header {
             top += line * 0.3;
+        }
+        if top + line > y + h + 0.1 {
+            break;
+        }
+        if item.header {
             f.surface(
                 x,
                 top,
@@ -336,9 +379,6 @@ fn draw_status(
                 0.,
                 0.,
             );
-        }
-        if top + line > y + h + 0.1 {
-            break;
         }
         let pad = 8. * unit;
         let value_size = if index <= visible {
@@ -363,6 +403,22 @@ fn draw_status(
             true,
             TextAlign::Left,
         );
+        // Check the bold heading against the actual glyphs. Narrow model IDs
+        // can fit in full even when the character budget would abbreviate them.
+        if item.header && index > visible {
+            let label = f.texts.last_mut().unwrap();
+            if fits(&item.value, label.width, label.font_size) {
+                label.text = item.value;
+            } else {
+                while label.text != "…" && !fits(&label.text, label.width, label.font_size) {
+                    if label.text.ends_with('…') {
+                        label.text.pop();
+                    }
+                    label.text.pop();
+                    label.text.push('…');
+                }
+            }
+        }
         if let Some(p) = item.percent {
             let width = w * 0.60 - pad;
             for (len, color) in [
@@ -414,7 +470,6 @@ mod tests {
                     let mut frame = UiFrame::new(scale, &theme, None);
                     panel::draw(
                         &mut frame,
-                        &mut Areas::new(),
                         &control,
                         lang,
                         [0., 0., w * scale, h * scale],
@@ -471,14 +526,7 @@ mod tests {
                 }
                 let mut f = UiFrame::new(1., &theme, None);
                 let series = [panel::tint(&f, ASTRA, 0.96), panel::tint(&f, NEON, 0.96)];
-                draw(
-                    &mut f,
-                    &mut Areas::new(),
-                    &control,
-                    UiLanguage::Ko,
-                    [0., 0., 800., 730.],
-                    1.,
-                );
+                panel::draw(&mut f, &control, UiLanguage::Ko, [0., 0., 800., 730.], 1.);
                 let has_fill = |color| f.capsules.iter().any(|c| c.bg_color == color);
                 assert!(has_fill(theme.bg_elevated));
                 assert!(has_fill(theme.bg_surface_high));
@@ -494,7 +542,15 @@ mod tests {
     fn narrow_dashboard_keeps_actions_and_localized_metrics() {
         use crate::theme::{Theme, ThemeMode};
         let theme = Theme::from_mode(ThemeMode::Dark);
-        let mut status = Status::default();
+        let mut control = ControlState::new();
+        control.dashboard_page = Page::Status;
+        let mut report = crate::services::agent_metrics::sample_report();
+        report.agy.model = Some("W".repeat(48));
+        report.agy.gemini.five_hours = Some(100);
+        report.agy.gemini.weekly = Some(63);
+        report.agy.third_party.five_hours = Some(0);
+        control.report = Some(Box::new(report));
+        let status = &mut control.status;
         status.codex.context = Some((25000, 100000));
         status.codex.limits.push((300, 80, 999));
         status.activity.push(("Codex", 3));
@@ -517,7 +573,7 @@ mod tests {
                 thumbnail(
                     &mut f,
                     &mut areas,
-                    &status,
+                    &control.status,
                     lang,
                     [0., 0., 72. * scale, 40. * scale],
                     scale,
@@ -537,10 +593,11 @@ mod tests {
                 draw_status(
                     &mut f,
                     &mut areas,
-                    &status,
+                    &control,
                     lang,
                     [0., 40. * scale, 240. * scale, 320. * scale],
                     1.,
+                    |text, width, size| text.chars().count() as f32 * size <= width,
                 );
                 assert_eq!(areas.iter().filter(|(a, _)| matches!(a, Area::GitStatusRow)).count(), 7);
                 assert!(f.texts.iter().any(|t| t.text == lang.pick("홈", "Home")));
@@ -558,6 +615,19 @@ mod tests {
                 );
                 assert!(f.texts.iter().any(|t| t.text.starts_with("25%")));
                 assert!(f.texts.iter().any(|t| t.text == "80%"));
+                assert!(f.texts.iter().any(|t| t.text == "AGY"));
+                assert!(f.texts.iter().any(|t| t.text == lang.pick("5시간  /  주간", "5h  /  Week")));
+                assert!(f.texts.iter().any(|t| t.text == "100%  /  63%"));
+                assert!(f.texts.iter().any(|t| t.text == "Claude/GPT"));
+                assert!(f.texts.iter().any(|t| t.text == "0%  /  —"));
+                let model = f.texts.iter().find(|t| t.text.starts_with("WW")).unwrap();
+                assert!(model.text.ends_with('…'));
+                assert!(model.text.chars().count() as f32 * model.font_size <= model.width);
+                let full = accessible(&control, lang);
+                assert!(full.iter().any(|r| r.key == "AGY" && r.value == "W".repeat(48)));
+                assert!(full.iter().any(|r| r.key == "Gemini" && r.value == "100%  /  63%"));
+                assert!(f.texts.iter().any(|t| t.text == lang.pick("최근 활동", "Activity")));
+                assert!(f.texts.iter().all(|t| t.top + t.height <= 360. * scale + 0.1));
                 assert!(
                     f.texts
                         .iter()
@@ -570,9 +640,9 @@ mod tests {
     #[test]
     fn git_rows_keep_local_changes_and_upstream_counts_independent() {
         for lang in [UiLanguage::Ko, UiLanguage::En] {
-            let mut status = Status::default();
-            assert_eq!(rows(&status, lang)[0].value, "—");
-            status.git = vec![
+            let mut control = ControlState::new();
+            assert_eq!(status_rows(&control, lang, false)[0].value, "—");
+            control.status.git = vec![
                 Repository {
                     name: None,
                     changes: Some(2),
@@ -589,7 +659,7 @@ mod tests {
                     tracking: Tracking::Tracked { ahead: 0, behind: 1 },
                 },
             ];
-            let data = rows(&status, lang);
+            let data = status_rows(&control, lang, false);
             assert_eq!(data[0].value, lang.pick("미커밋6 ↑미푸시3 ↓미수신1", "Δ6 files ↑3 ahead ↓1 behind"));
             assert_eq!(data[1].key, lang.pick("홈", "Home"));
             assert_eq!(data[2].key, "offline");
@@ -600,10 +670,10 @@ mod tests {
             assert_eq!(data[3].key, "同步");
             assert_eq!(data[3].value, lang.pick("변경 없음 · ↑0 ↓1", "Clean · ↑0 ↓1"));
             assert!(!data.iter().any(|row| row.percent.is_some()));
-            status.git[2].tracking = Tracking::Unknown;
-            assert!(rows(&status, lang)[3].value.ends_with("↑? ↓?"));
-            status.git[2].changes = None;
-            assert_eq!(rows(&status, lang)[3].value, lang.pick("확인 불가", "Unknown"));
+            control.status.git[2].tracking = Tracking::Unknown;
+            assert!(status_rows(&control, lang, false)[3].value.ends_with("↑? ↓?"));
+            control.status.git[2].changes = None;
+            assert_eq!(status_rows(&control, lang, false)[3].value, lang.pick("확인 불가", "Unknown"));
         }
     }
 
@@ -611,7 +681,8 @@ mod tests {
     fn many_projects_leave_space_for_limits_and_activity() {
         use crate::theme::{Theme, ThemeMode};
         let theme = Theme::from_mode(ThemeMode::Light);
-        let status = Status {
+        let mut control = ControlState::new();
+        control.status = Status {
             git: (0..100)
                 .map(|i| Repository {
                     name: Some(format!("repo-{i}")),
@@ -626,14 +697,18 @@ mod tests {
         draw_status(
             &mut frame,
             &mut Areas::new(),
-            &status,
+            &control,
             UiLanguage::En,
             [0., 0., 320., 320.],
             1.,
+            |_, _, _| true,
         );
         assert!(frame.texts.iter().any(|t| t.text.contains("↑100 ahead ↓0 behind")));
         assert!(frame.texts.iter().any(|t| t.text.contains("more")));
         assert!(frame.texts.iter().any(|t| t.text == "Week left"));
+        assert!(frame.texts.iter().any(|t| t.text == "Loading…"));
+        assert!(frame.texts.iter().any(|t| t.text == "…  /  …"));
+        assert!(frame.texts.iter().any(|t| t.text == "Claude/GPT"));
         assert!(frame.texts.iter().any(|t| t.text == "Recent"));
         assert!(frame.texts.iter().all(|t| t.top + t.height <= 320.1));
     }

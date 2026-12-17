@@ -1,5 +1,5 @@
-//! On-demand snapshots of local agent usage. Reading logs, opening SQLite and
-//! drawing textures are confined to the dashboard worker.
+//! On-demand dashboard snapshots. The AGY quota probe runs independently of
+//! the worker that reads local history and prepares chart textures.
 pub mod activity;
 mod agy;
 mod codex;
@@ -7,6 +7,7 @@ mod plots;
 mod pricing;
 mod summary;
 
+pub use agy::limits::AgyUsage;
 pub use plots::{Metric, Pictures, load_portraits, pigment, portrait};
 use std::{
     collections::HashMap,
@@ -114,10 +115,12 @@ struct Session {
 pub struct Monitor {
     sessions: [HashMap<PathBuf, Session>; 2],
     prices: pricing::Prices,
+    agy: agy::limits::Probe,
 }
 
 impl Monitor {
     pub fn sample(&mut self, home: &Path, query: Query) -> Report {
+        self.agy.refresh(home);
         let codex = super::sidebar_status::codex_sessions(home);
         let t3 = std::env::var_os("T3CODE_HOME")
             .filter(|s| !s.is_empty())
@@ -127,13 +130,15 @@ impl Monitor {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        self.collect(
+        let mut report = self.collect(
             &codex,
             &home.join(super::sidebar_status::AGY_DIR),
             &t3.join("userdata/usage-model-rates.json"),
             query,
             now,
-        )
+        );
+        report.agy = self.agy.snapshot();
+        report
     }
 
     fn collect(

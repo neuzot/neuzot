@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset NEUZOT_TEST_CHILD
-if [[ $# != 1 || ( $1 != --quick && $1 != --drawer-stress && $1 != --keyhub-gui && $1 != --native-ime && $1 != --session-recovery ) ]]; then
-    echo "usage: $0 [--quick|--drawer-stress|--keyhub-gui|--native-ime|--session-recovery]. See tools/lab suites" >&2
+if [[ $# != 1 || ( $1 != --quick && $1 != --drawer-stress && $1 != --keyhub-gui && $1 != --notify-osd && $1 != --native-ime && $1 != --session-recovery ) ]]; then
+    echo "usage: $0 [--quick|--drawer-stress|--keyhub-gui|--notify-osd|--native-ime|--session-recovery]. See tools/lab suites" >&2
     exit 2
 fi
 if [[ ${NEUZOT_LAB:-} != 1 ]]; then
@@ -15,6 +15,7 @@ echo "GUI artifacts: $NEUZOT_SMOKE_DIR"
 exec > >(tee "$NEUZOT_SMOKE_DIR/run.log") 2>&1
 trap 'echo "$?" > "$NEUZOT_SMOKE_DIR/exit-code"' EXIT
 packages=(-p neuzot-comp)
+runner=(/opt/lab)
 args=(clients)
 screen=1280x800x24
 if [[ $1 == --native-ime ]]; then
@@ -25,6 +26,16 @@ elif [[ $1 == --drawer-stress ]]; then
     packages+=(-p neuzot-drawer -p neuzot-lock)
     args+=(--drawer-stress)
     screen=5120x2160x24
+elif [[ $1 == --notify-osd ]]; then
+    packages+=(-p neuzot-notify -p neuzot-drawer)
+    runner=(dbus-run-session -- /opt/lab)
+    args+=(--notify-osd)
+    addon=apps/neuzot-notify/integration
+    mkdir -p "$HOME/.local/share/fcitx5/addon"
+    cp "$addon/neuzotosd.conf" "$HOME/.local/share/fcitx5/addon/"
+    export FCITX_ADDON_DIRS="$(pkg-config --variable=libdir Fcitx5Core)/fcitx5:$NEUZOT_SMOKE_DIR"
+    c++ -fuse-ld=bfd -std=c++20 -shared -fPIC "$addon/neuzotosd.cpp" \
+        -o "$NEUZOT_SMOKE_DIR/libneuzotosd.so" $(pkg-config --cflags --libs Fcitx5Core)
 elif [[ $1 == --keyhub-gui ]]; then
     # Require both current targets even if the checkout's build cache has old binaries.
     packages+=(-p neuzot-keyhub --bin neuzot-comp --bin neuzot-keyhub --bin neuzot-keyhub-prompt)
@@ -36,4 +47,4 @@ XDG_RUNTIME_DIR="$runtime" NEUZOT_COMP_SOCK="$runtime/test.sock" \
     NEUZOT_DISABLE_CLIPBOARD_ADAPTER=1 GTK_A11Y=none GSK_RENDERER=cairo \
     DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/no-bus" LIBGL_ALWAYS_SOFTWARE=1 \
     LD_LIBRARY_PATH="$HOME/.cache/neuzot-test/xvfb/lib64" __GLX_VENDOR_LIBRARY_NAME=mesa \
-    xvfb-run -a -e "$NEUZOT_SMOKE_DIR/xvfb.log" -s "-screen 0 $screen" /opt/lab "${args[@]}"
+    xvfb-run -a -e "$NEUZOT_SMOKE_DIR/xvfb.log" -s "-screen 0 $screen" "${runner[@]}" "${args[@]}"

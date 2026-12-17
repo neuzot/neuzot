@@ -3,7 +3,7 @@
 //! Keeping this separate from `DomainState` makes the reducer boundary
 //! explicit: `reduce` only ever receives `&mut DomainState`. `AppState`
 //! dereferences to `ShellRuntime` so existing call sites keep using
-//! `state.wl` / `state.osd` without leaking runtime handles into the domain
+//! `state.wl` without leaking runtime handles into the domain
 //! model. Declaration order is significant: GPU surfaces must be dropped
 //! before the Wayland handles they were created from.
 
@@ -17,7 +17,6 @@ use smithay_client_toolkit::reexports::calloop::channel;
 use crate::app::ClipboardRequestKind;
 use crate::ipc::IpcCommand;
 use crate::locus_controller::LocusSurface;
-use crate::osd::VolumeOsd;
 use crate::renderer::GlassRenderer;
 use crate::services::ai_backend::AiEvent;
 use crate::services::clipboard_store::ClipboardHistoryHandle;
@@ -31,7 +30,6 @@ pub(crate) struct ShellRuntime {
     pub(crate) accessibility: Option<neuzot_ui::accessibility::Window<crate::accessibility::Target>>,
     pub(crate) inspector: crate::services::component_inspector::ComponentInspector,
     pub(crate) renderer: Option<GlassRenderer>,
-    pub(crate) osd: VolumeOsd,
     pub(crate) locus_surface: LocusSurface,
     pub(crate) wl: WaylandHandles,
     pub(crate) pending_drawer_close: bool,
@@ -43,6 +41,8 @@ pub(crate) struct ShellRuntime {
     pub(crate) ai_stdin_tx: Option<mpsc::Sender<String>>,
     pub(crate) ipc_tx: channel::Sender<IpcCommand>,
     pub(crate) store_client: StoreClientHandle,
+    pub(crate) levels: crate::services::volume::Worker,
+    pub(crate) level_id: u64,
     pub(crate) pointer_status_tx: channel::Sender<neuzot_proto::PointerCapabilities>,
     pub(crate) job_runs_tx: mpsc::Sender<crate::services::job_runs::Request>,
     pub(crate) files_tx: mpsc::Sender<crate::services::files::Request>,

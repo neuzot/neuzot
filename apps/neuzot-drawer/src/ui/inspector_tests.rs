@@ -32,6 +32,29 @@ mod inspector {
     }
 
     #[test]
+    fn plugin_and_skill_controls_have_localized_names_without_catalog_data() {
+        use crate::state::ai_state::AiSelector::Plugins;
+        let mut d = test_domain();
+        let mut i = ComponentInspector::default();
+        d.drawer.height = 800;
+        d.ai.catalog.skills = vec!["private:internal".into()];
+        for lang in [Ko, En] {
+            d.theme.ui_config.language = lang;
+            d.ai.close_popups();
+            present(&mut d, &mut i);
+            let button = center(&d, AiToggleSelector(Plugins));
+            let name = reference(&mut i, &mut d, button);
+            assert!(name.ends_with(lang.pick("플러그인 [AiToggleSelector::Plugins]", "Plugins [AiToggleSelector::Plugins]")));
+            d.ai.toggle_cmd_palette();
+            present(&mut d, &mut i);
+            let skill = center(&d, AiInsertSkill(0));
+            let name = reference(&mut i, &mut d, skill);
+            assert!(name.ends_with(lang.pick("스킬 삽입 [AiInsertSkill]", "Insert skill [AiInsertSkill]")));
+            assert!(!name.contains("private") && d.ai.input.text.is_empty());
+        }
+    }
+
+    #[test]
     fn minimap_inset_row_and_marker_are_distinct_and_private() {
         let mut d = test_domain();
         d.drawer.sidebar_open = true;

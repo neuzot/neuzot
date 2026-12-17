@@ -45,7 +45,7 @@ fn selector_name(d: &DomainState, selector: AiSelector) -> String {
             format!("{} · {label}", lang.pick("모델", "Model"))
         }
         AiSelector::Permission => lang.pick("작업공간 쓰기", "Workspace write access").into(),
-        AiSelector::Skills => "Skills".into(),
+        AiSelector::Plugins => lang.pick("플러그인", "Plugins").into(),
     }
 }
 
@@ -214,11 +214,11 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             AppsSetViewMode(mode) => mode.label(lang),
             SettingsFiles(pref) => pref.label(lang),
             AiToggleSelector(kind) => return Some(selector_name(d, kind)),
-            AiSkillsPage(n) => {
+            AiPluginsPage(n) => {
                 if n < 0 {
-                    lang.pick("이전 스킬", "Previous skills")
+                    lang.pick("이전 플러그인", "Previous plugins")
                 } else {
-                    lang.pick("다음 스킬", "Next skills")
+                    lang.pick("다음 플러그인", "Next plugins")
                 }
             }
             AiSelectSandbox(_) => lang.pick("작업공간 쓰기", "Workspace write access"),
@@ -235,7 +235,10 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
                 ));
             }
             AiSelectEffort(i) => AiEffort::ALL.get(i)?.display_name(),
-            AiToggleCmdPalette => lang.pick("명령 팔레트", "Command palette"),
+            AiToggleCmdPalette => lang.pick("명령과 스킬", "Commands and skills"),
+            AiPalettePage(n) if n < 0 => lang.pick("이전 명령과 스킬", "Previous commands and skills"),
+            AiPalettePage(_) => lang.pick("다음 명령과 스킬", "Next commands and skills"),
+            AiInsertSkill(i) => return Some(format!("{} · {}", lang.pick("스킬", "Skill"), ai.catalog.skills.get(i)?)),
             AiAttachFile => lang.pick("파일 첨부", "Attach file"),
             AiRemoveAttachment(i) => {
                 let attachment = ai.attachments.get(i)?;
@@ -711,6 +714,11 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
     }
     let mut menu = None;
     let mut menu_index = 0;
+    let selected_command = if tab == TabId::Ai && d.ai.is_cmd_palette_visible() {
+        d.ai.selected_palette_action()
+    } else {
+        None
+    };
     for hit in &scene.hitboxes {
         use ClickAction::*;
         let a = hit.action;
@@ -732,8 +740,18 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
                 let mut n = Node::new(Role::Label);
                 n.set_value(item.label.clone());
                 n.set_bounds(bounds(hit));
-                f.add(parent, &format!("menu.info.{menu_index}"), n, None);
+                let id = f.add(parent, &format!("menu.info.{menu_index}"), n, None);
+                if d.ai.selector_row == Some(menu_index) {
+                    f.focus(id);
+                }
                 menu_index += 1;
+            } else if let Some(parent) = menu
+                && tab == TabId::Ai && !drawer.menu_open
+                && let Some(notice) = crate::ui::ai_tab::palette_notice(&d.ai, lang, selected_command.is_none())
+            {
+                let mut n = named(Role::Status, notice);
+                n.set_bounds(bounds(hit));
+                f.add(parent, "ai.palette.status", n, None);
             }
             continue;
         }
@@ -756,8 +774,10 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
                 AiSelectBackend(_)
                     | AiSelectModel(_)
                     | AiSelectEffort(_)
-                    | AiSkillsPage(_)
+                    | AiPluginsPage(_)
                     | AiQuickPrompt(_)
+                    | AiInsertSkill(_)
+                    | AiPalettePage(_)
                     | SelectKeyboard(_)
                     | ToggleSidebar
                     | OpenWindows
@@ -777,7 +797,7 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
             MemoOpen(i) => format!("memo.row.{:?}", d.memo.notes[i].id()),
             AiSelectSandbox(_) => "ai.write".into(),
             AiToggleSelector(kind) => format!("ai.{kind:?}"),
-            AiSelectModel(_) | LaunchApp(_) | AiLoadSession(_) | AiDeleteSession(_) => {
+            AiSelectModel(_) | AiInsertSkill(_) | LaunchApp(_) | AiLoadSession(_) | AiDeleteSession(_) => {
                 format!("{a:?}.{name}")
             }
             _ => format!("{a:?}"),
@@ -796,6 +816,7 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
         if menu == Some(parent) {
             if (drawer.menu_open && drawer.hovered_action == Some(a))
                 || (d.ai.selector_row == Some(menu_index) && d.ai.selector.is_some())
+                || selected_command == Some(a)
             {
                 f.focus(id);
             }

@@ -1,7 +1,6 @@
 use crate::AppState;
 use crate::app::{AppCommand, reducer};
 use crate::ipc::IpcCommand;
-use crate::osd::VolumeAction;
 use crate::services::wm_adapter::{
     AutoWmAdapter, DrawerFocusState, SmartFocusAction, WmAdapter, plan_smart_focus,
 };
@@ -123,11 +122,7 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
         IpcCommand::ThemeDefault => state.dispatch(AppCommand::SetThemeMode(ThemeMode::Default)),
         IpcCommand::ThemeDark => state.dispatch(AppCommand::SetThemeMode(ThemeMode::Dark)),
         IpcCommand::ThemeLight => state.dispatch(AppCommand::SetThemeMode(ThemeMode::Light)),
-        IpcCommand::VolumeUp => state.dispatch(AppCommand::Volume(VolumeAction::Up)),
-        IpcCommand::VolumeDown => state.dispatch(AppCommand::Volume(VolumeAction::Down)),
-        IpcCommand::VolumeMute => state.dispatch(AppCommand::Volume(VolumeAction::Mute)),
-        IpcCommand::VolumeMicMute => state.dispatch(AppCommand::Volume(VolumeAction::MicMute)),
-        IpcCommand::VolumeShow => state.dispatch(AppCommand::Volume(VolumeAction::Show)),
+        IpcCommand::AdjustLevel(action) => state.dispatch(AppCommand::AdjustLevel(action)),
         IpcCommand::Toast(msg) => state.dispatch(AppCommand::Toast(msg)),
         IpcCommand::Quit(reply) => {
             state.dispatch(AppCommand::Quit);

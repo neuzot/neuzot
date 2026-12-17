@@ -5,6 +5,7 @@ use prost::Message;
 use rusqlite::{Connection, OpenFlags, Result};
 use std::{collections::HashMap, path::Path, time::Duration};
 
+pub(super) mod limits;
 pub(super) mod turns;
 
 // Narrow projections of the protobuf records. Unknown fields (including the

@@ -1,4 +1,4 @@
-use super::{History, Pictures, Query, pricing::Prices};
+use super::{AgyUsage, History, Pictures, Query, pricing::Prices};
 use chrono::NaiveDate;
 use std::collections::HashMap;
 
@@ -32,6 +32,7 @@ pub struct Report {
     pub query: Query,
     pub partial: bool,
     pub agents: [Agent; 2],
+    pub agy: AgyUsage,
     pub trend: Vec<u64>,
     pub rate: [f64; 61],
     pub models: Vec<Model>,
@@ -76,6 +77,7 @@ impl Report {
             query,
             partial: false,
             agents: Default::default(),
+            agy: AgyUsage::default(),
             trend: vec![0; if query.week { 56 } else { 24 }],
             rate: [0.; 61],
             models: vec![],

@@ -308,11 +308,7 @@ impl AppState {
 
     fn job_log_error(&mut self) {
         let lang = self.domain.theme.ui_config.language;
-        self.runtime.osd.trigger_toast(
-            lang.pick("작업 로그를 열 수 없습니다", "Could not open the job log"),
-            &self.runtime.wl.compositor_state, &self.runtime.wl.layer_shell,
-            &self.runtime.wl.qh, &self.runtime.wl.conn,
-        );
+        self.show_toast(lang.pick("작업 로그를 열 수 없습니다", "Could not open the job log"));
     }
 
     pub(crate) fn handle_store_event(&mut self, ev: StoreEvent) {
@@ -564,38 +560,19 @@ impl AppState {
                     "⚡ {} · {} · {}", self.domain.theme.ui_config.language.pick("흐름 실행", "Flow activated"),
                     flow.name, flow.space_name
                 );
-                self.runtime.osd.trigger_toast(
-                    &toast,
-                    &self.runtime.wl.compositor_state,
-                    &self.runtime.wl.layer_shell,
-                    &self.runtime.wl.qh,
-                    &self.runtime.wl.conn,
-                );
+                self.show_toast(&toast);
             }
             LocusItem::ClipEntry(clip) => {
-                crate::services::process::copy_to_clipboard(&clip.content);
                 self.runtime.clipboard_history.record_copy(&clip.content);
+                self.copy_with_feedback(clip.content, "✓".into());
                 self.close_locus();
-                self.runtime.osd.trigger_toast(
-                    self.domain.theme.ui_config.language.pick("📋 클립보드에 복사됨", "Copied to clipboard"),
-                    &self.runtime.wl.compositor_state,
-                    &self.runtime.wl.layer_shell,
-                    &self.runtime.wl.qh,
-                    &self.runtime.wl.conn,
-                );
             }
             LocusItem::Snippet(snip) => {
-                crate::services::process::copy_to_clipboard(&snip.content);
                 self.runtime.clipboard_history.record_copy(&snip.content);
+                let lang = self.domain.theme.ui_config.language;
+                let toast = format!("✂ {} · {}", lang.pick("스니펫 복사됨", "Snippet copied"), snip.name);
+                self.copy_with_feedback(snip.content, toast);
                 self.close_locus();
-                let toast = format!("✂ {} · {}", self.domain.theme.ui_config.language.pick("스니펫 복사됨", "Snippet copied"), snip.name);
-                self.runtime.osd.trigger_toast(
-                    &toast,
-                    &self.runtime.wl.compositor_state,
-                    &self.runtime.wl.layer_shell,
-                    &self.runtime.wl.qh,
-                    &self.runtime.wl.conn,
-                );
             }
             LocusItem::Object(obj) => {
                 self.runtime
