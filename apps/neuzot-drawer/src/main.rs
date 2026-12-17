@@ -312,6 +312,7 @@ impl AppState {
         // by the matching wl_keyboard::Enter event.
         if !focused {
             self.domain.files.leave();
+            self.domain.ai.pending_terminal_copy = None;
             self.domain.drawer.drawer_focused = false;
         }
         if let Some(ref layer) = self.runtime.wl.layer_surface {
@@ -340,6 +341,7 @@ impl AppState {
 
     pub(crate) fn close_drawer(&mut self) {
         self.domain.files.leave();
+        self.domain.ai.pending_terminal_copy = None;
         self.domain.ai.dashboard_return = None;
         self.domain.control.visible = false;
         self.domain.control.return_to = None;
@@ -719,6 +721,7 @@ fn run_daemon() {
     let (control_tx, control_rx) = channel::channel::<ControlEvent>();
     let control_client = ControlClientHandle::spawn(control_tx);
     let (term_tx, term_rx) = channel::channel::<services::term_pty::TermEvent>();
+    let (terminal_copy_tx, terminal_copy_rx) = channel::channel::<(u64, bool)>();
     let persisted = load_persisted_drawer_state();
     let files_config = config::load_app_config().apps;
     let initial_view = state::apps_state::AppsViewMode::from(files_config.view_mode);
@@ -827,6 +830,7 @@ fn run_daemon() {
             files_tx,
             preview_tx,
             ai_tx,
+            terminal_copy_tx,
             ai_stdin_tx: None,
             ipc_tx,
             store_client,
@@ -915,6 +919,13 @@ fn run_daemon() {
             }
         })
         .expect("Failed to insert volume_rx");
+    loop_handle
+        .insert_source(terminal_copy_rx, |event, _, state| {
+            if let channel::Event::Msg((id, ok)) = event {
+                state.dispatch(app::AppCommand::TerminalCopyDone { id, ok });
+            }
+        })
+        .expect("Failed to insert terminal_copy_rx");
     loop_handle
         .insert_source(term_rx, |event, _, state| {
             if let channel::Event::Msg(term_event) = event {

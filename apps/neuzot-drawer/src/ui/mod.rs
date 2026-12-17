@@ -131,6 +131,7 @@ pub enum ClickAction {
     AiAuthDismiss,
     CopyAiMessage(usize),
     CopyCodeBlock(usize, usize),
+    CopyToTerminal(usize, usize),
     TranslateToggleMode,
     TranslateCycleTarget,
     TranslateCycleTone,

@@ -29,6 +29,7 @@ pub enum MdBlock {
     CodeBlock {
         lang: String,
         code: String,
+        closed: bool,
     },
     BlockQuote {
         spans: Vec<MdSpan>,
@@ -56,6 +57,30 @@ pub fn spans_plain_text(spans: &[MdSpan]) -> String {
     out
 }
 
+/// Only offer an explicit copy for a single shell line. Never strip a prompt,
+/// rewrite whitespace on that line, or include a trailing newline.
+pub(crate) fn terminal_command<'a>(lang: &str, code: &'a str) -> Option<&'a str> {
+    if !["sh", "bash", "zsh", "shell", "fish"].iter().any(|l| lang.eq_ignore_ascii_case(l))
+        || code.chars().any(|c| {
+            (c.is_control() && c != '\n')
+                || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}')
+        })
+    {
+        return None;
+    }
+    let mut lines = code.split('\n').filter(|line| !line.trim().is_empty());
+    let line = lines.next()?;
+    let first = line.split_whitespace().next()?;
+    if lines.next().is_some()
+        || first.starts_with('#')
+        || matches!(first, "$" | "%" | ">" | "❯" | "➜")
+        || (first.contains('@') && first.ends_with(['$', '#', '%']))
+    {
+        return None;
+    }
+    Some(line)
+}
+
 pub fn parse_markdown(raw: &str) -> Vec<MdBlock> {
     parse_markdown_streaming(raw, false)
 }
@@ -74,8 +99,10 @@ pub fn parse_markdown_streaming(raw: &str, streaming: bool) -> Vec<MdBlock> {
             let lang = lang.trim().to_string();
             i += 1;
             let mut code_lines = Vec::new();
+            let mut closed = false;
             while i < lines.len() {
                 if lines[i].trim().starts_with("```") {
+                    closed = lines[i].trim() == "```";
                     i += 1;
                     break;
                 }
@@ -85,6 +112,7 @@ pub fn parse_markdown_streaming(raw: &str, streaming: bool) -> Vec<MdBlock> {
             blocks.push(MdBlock::CodeBlock {
                 lang,
                 code: code_lines.join("\n"),
+                closed,
             });
             continue;
         }
@@ -899,7 +927,7 @@ pub(crate) fn measure_markdown_height(
                 let h = measurer.measure_rich_text_height(&ts, text_w, fs, 1.25);
                 h + 4.0 * s
             }
-            MdBlock::CodeBlock { lang: _, code } => {
+            MdBlock::CodeBlock { code, .. } => {
                 let code_fs = (out_fs * 0.90).max(10.0 * s);
                 let pad = 8.0 * s;
                 let lang_h = 20.0 * s;
@@ -1018,7 +1046,7 @@ pub(crate) fn render_markdown_blocks(
     clip_top: f32,
     clip_bottom: f32,
     card_idx: usize,
-    msg_idx: Option<usize>,
+    message: Option<(usize, crate::config::UiLanguage)>,
     copied_code_block: Option<(usize, usize)>,
     anim_copy_t: f32,
     hovered_action: Option<ClickAction>,
@@ -1102,7 +1130,7 @@ pub(crate) fn render_markdown_blocks(
                 }
                 y += h + 4.0 * s;
             }
-            MdBlock::CodeBlock { lang, code } => {
+            MdBlock::CodeBlock { lang, code, closed } => {
                 let code_fs = (out_fs * 0.90).max(10.0 * s);
                 let pad = 8.0 * s;
                 let lang_h = 20.0 * s;
@@ -1134,23 +1162,14 @@ pub(crate) fn render_markdown_blocks(
                         } else {
                             lang.as_str()
                         };
-                        texts.push(TextItem {
-                            text: lang_disp.to_string(),
-                            spans: Vec::new(),
-                            left: body_left + pad,
-                            top: y + pad - 1.0 * s,
-                            width: (inner_w - 28.0 * s).max(24.0 * s),
-                            height: lang_h,
-                            font_size: (out_fs * 0.78).max(9.0 * s),
-                            color: theme.text_secondary,
-                            bold: true,
-                            align: TextAlign::Left,
-                            clip_y: Some([clip_top, clip_bottom]),
-                        });
-                        if let Some(m_idx) = msg_idx {
-                            let cp_sz = (lang_h + 2.0 * s).clamp(18.0 * s, 24.0 * s);
-                            let cp_x = body_left + body_w - pad - cp_sz;
-                            let cp_y = y + pad - 2.0 * s;
+                        let mut lang_w = (inner_w - 28.0 * s).max(24.0 * s);
+                        let mut lang_fs = (out_fs * 0.78).max(9.0 * s);
+                        if let Some((m_idx, ui_lang)) = message {
+                            let offer = *closed && terminal_command(lang, code).is_some();
+                            let cp_sz = if offer { 24.0 * s } else { 22.0 * s };
+                            let inset = if offer && inner_w < 100.0 * s { 3.0 * s } else { pad };
+                            let cp_x = body_left + body_w - inset - cp_sz;
+                            let cp_y = y + pad + lang_h - cp_sz;
                             if cp_y >= clip_top && cp_y + cp_sz <= clip_bottom {
                                 let is_copied = copied_code_block == Some((m_idx, idx));
                                 let cp_t = if is_copied {
@@ -1160,6 +1179,32 @@ pub(crate) fn render_markdown_blocks(
                                 };
                                 let mut cp_ui = UiFrame::new(s, theme, hovered_action)
                                     .with_hover_t(anim_hover_t);
+                                if offer {
+                                    let right = cp_x - 4.0 * s;
+                                    let room = right - body_left - 3.0 * s;
+                                    let (label, width) = if room >= 108.0 * s {
+                                        (ui_lang.pick("복사 → 터미널", "Copy → Terminal"), 108.0 * s)
+                                    } else {
+                                        (ui_lang.pick("복사→터미널", "Copy→Term"), 72.0 * s)
+                                    };
+                                    if room >= width {
+                                        let left = right - width;
+                                        lang_w = left - body_left - pad - 4.0 * s;
+                                        lang_fs = lang_fs.clamp(10.0 * s, 15.0 * s);
+                                        cp_ui.button_styled(
+                                            super::ButtonStyle::Secondary,
+                                            [left, cp_y, width, cp_sz, 6.0 * s],
+                                            label,
+                                            (11.0 * s, theme.text_accent),
+                                            super::ButtonFlags {
+                                                active: false,
+                                                force_hover: false,
+                                                bold: false,
+                                            },
+                                            ClickAction::CopyToTerminal(m_idx, idx),
+                                        );
+                                    }
+                                }
                                 cp_ui.animated_copy_button(
                                     cp_x,
                                     cp_y,
@@ -1172,6 +1217,25 @@ pub(crate) fn render_markdown_blocks(
                                 texts.extend(cp_ui.texts);
                                 hitboxes.extend(cp_ui.hitboxes);
                             }
+                        }
+                        if lang_w >= 24.0 * s {
+                            texts.push(TextItem {
+                                text: if lang_w < inner_w - 28.0 * s {
+                                    super::popover::fit_label(lang_disp, lang_w, lang_fs)
+                                } else {
+                                    lang_disp.to_owned()
+                                },
+                                spans: Vec::new(),
+                                left: body_left + pad,
+                                top: y + pad - s,
+                                width: lang_w,
+                                height: lang_h,
+                                font_size: lang_fs,
+                                color: theme.text_secondary,
+                                bold: true,
+                                align: TextAlign::Left,
+                                clip_y: Some([clip_top, clip_bottom]),
+                            });
                         }
                     }
                     let code_top = y + pad + lang_h;
@@ -1558,6 +1622,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn terminal_copy_accepts_only_one_explicit_shell_line() {
+        for lang in ["sh", "Bash", "ZSH", "shell", "FiSh"] {
+            assert_eq!(terminal_command(lang, " \n  echo 한글  \n\n"), Some("  echo 한글  "));
+        }
+        for lang in ["", "console", "shell-session", "bash extra", "python"] {
+            assert_eq!(terminal_command(lang, "pwd"), None);
+        }
+        for code in [
+            "", "  \n ", "  # note", "$ pwd", " % pwd", "❯ pwd", "me@host:~$ pwd", "a\nb", "a\n\nb",
+            "pwd\r\n", "\t\npwd", "pwd\x1b", "pwd\0", "pwd\u{85}", "pwd\u{2028}",
+            "pwd\u{2029}", "pwd\u{202e}", "\u{2066}pwd", "pwd\u{061c}",
+        ] {
+            assert_eq!(terminal_command("sh", code), None, "{code:?}");
+        }
+        assert!(matches!(&parse_markdown("```sh\npwd")[0], MdBlock::CodeBlock { closed: false, .. }));
+    }
+
+    #[test]
     fn parse_markdown_handles_blocks_and_inline_styles() {
         let md = "# Title\n\nHello **bold** and `code` with [link](https://x)\n\n```rust\nfn f() {}\n```\n- item 1\n---";
         let blocks = parse_markdown(md);
@@ -1566,7 +1648,7 @@ mod tests {
             matches!(&blocks[1], MdBlock::Paragraph { spans } if spans.iter().any(|s| s.bold && s.text == "bold") && spans.iter().any(|s| s.code && s.text == "code") && spans.iter().any(|s| s.is_link && s.text == "link"))
         );
         assert!(
-            matches!(&blocks[2], MdBlock::CodeBlock { lang, code } if lang == "rust" && code == "fn f() {}")
+            matches!(&blocks[2], MdBlock::CodeBlock { lang, code, closed: true } if lang == "rust" && code == "fn f() {}")
         );
         assert!(matches!(&blocks[3], MdBlock::ListItem { marker, .. } if marker == "•"));
         assert!(matches!(&blocks[4], MdBlock::Rule));

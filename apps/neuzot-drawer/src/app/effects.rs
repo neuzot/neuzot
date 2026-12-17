@@ -11,7 +11,7 @@ use crate::services::{
     drawer_persistence::{
         PersistedDrawerState, detect_system_font_size, save_persisted_drawer_state,
     },
-    process::{copy_to_clipboard, kill_pid, launch_detached},
+    process::{copy_to_clipboard, copy_to_clipboard_with_status, kill_pid, launch_detached},
     qmk_service::load_kbd_keymap,
     translate_provider::spawn_translate,
     translate_store::save_glossary,
@@ -191,7 +191,12 @@ impl AppState {
 
     pub(crate) fn dispatch(&mut self, cmd: AppCommand) {
         // Commit into the current editor before the reducer changes its owner.
-        if matches!(
+        let opening_terminal = matches!(
+            cmd,
+            AppCommand::TerminalCopyDone { id, ok: true }
+                if reducer::terminal_copy_current(&self.domain, id)
+        );
+        let changing_editor = matches!(
             cmd,
             AppCommand::Quit
                 | AppCommand::Click(ClickAction::MenuQuit)
@@ -218,7 +223,9 @@ impl AppState {
                         | ClickAction::SetSystemSubTab(_)
                         | ClickAction::AiQuickPrompt(_)
                 )
-        ) && self.domain.preserve_drawer_preedit(&self.runtime.wl.ime_preedit)
+        );
+        if (changing_editor || opening_terminal)
+            && self.domain.preserve_drawer_preedit(&self.runtime.wl.ime_preedit)
         {
             self.reset_ime_input();
         }
@@ -472,6 +479,12 @@ impl AppState {
                 }
                 SideEffect::KillTranslateProcess => kill_pid(&self.domain.translate.pid),
                 SideEffect::CopyToClipboard(text) => copy_to_clipboard(&text),
+                SideEffect::CopyForTerminal { id, text } => {
+                    let tx = self.runtime.terminal_copy_tx.clone();
+                    copy_to_clipboard_with_status(text, move |ok| {
+                        let _ = tx.send((id, ok));
+                    });
+                }
                 SideEffect::PickFileForAi => {
                     let gen_id = self.domain.ai.gen_id;
                     let tx = self.runtime.ai_tx.clone();

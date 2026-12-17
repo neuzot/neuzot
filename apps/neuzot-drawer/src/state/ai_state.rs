@@ -192,6 +192,12 @@ pub enum AiSelector {
     Skills,
 }
 
+pub(crate) struct PendingTerminalCopy {
+    pub id: u64,
+    pub generation: u64,
+    pub session: Option<String>,
+}
+
 pub struct AiState {
     // Unsent files never enter the persisted conversation history.
     drafts: std::collections::HashMap<Option<String>, Draft>,
@@ -216,6 +222,8 @@ pub struct AiState {
     pub error: String,
     pub generating: bool,
     pub gen_id: u64,
+    pub(crate) terminal_copy_serial: u64,
+    pub(crate) pending_terminal_copy: Option<PendingTerminalCopy>,
     pub pid: Arc<AtomicU32>,
     pub auth_prompt: Option<AiAuthPrompt>,
     pub scroll: usize,
@@ -270,6 +278,8 @@ impl AiState {
             error: String::new(),
             generating: false,
             gen_id: 0,
+            terminal_copy_serial: 0,
+            pending_terminal_copy: None,
             pid: Arc::new(AtomicU32::new(0)),
             auth_prompt: None,
             scroll: 0,
@@ -646,6 +656,7 @@ impl AiState {
     }
 
     pub fn clear_conversation(&mut self) {
+        self.pending_terminal_copy = None;
         self.input = rice_input::InputBuffer::new();
         self.dismissed_slash = None;
         self.input_scroll = 0.0;

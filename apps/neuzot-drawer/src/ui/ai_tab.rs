@@ -1790,7 +1790,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                         clip_top,
                         clip_bottom,
                         card_idx,
-                        c.msg_idx,
+                        c.msg_idx.map(|idx| (idx, lang)),
                         copied_cb,
                         domain.drawer.anim_copy_t,
                         domain.drawer.hovered_action,

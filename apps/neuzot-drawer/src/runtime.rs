@@ -39,6 +39,7 @@ pub(crate) struct ShellRuntime {
     pub(crate) drawer_watch_active: Arc<AtomicBool>,
     pub(crate) hub_tx: channel::Sender<crate::state::keyhub::Reply>,
     pub(crate) ai_tx: channel::Sender<AiEvent>,
+    pub(crate) terminal_copy_tx: channel::Sender<(u64, bool)>,
     pub(crate) ai_stdin_tx: Option<mpsc::Sender<String>>,
     pub(crate) ipc_tx: channel::Sender<IpcCommand>,
     pub(crate) store_client: StoreClientHandle,

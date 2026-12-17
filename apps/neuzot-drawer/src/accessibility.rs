@@ -269,6 +269,10 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
                 Ko => format!("코드 블록 {} 복사", i + 1),
                 En => format!("Copy code block {}", i + 1),
             }),
+            CopyToTerminal(_, i) => return Some(match lang {
+                Ko => format!("코드 블록 {} 명령 복사 후 터미널로 이동", i + 1),
+                En => format!("Copy command from code block {} and switch to Terminal", i + 1),
+            }),
             TranslateToggleMode => {
                 return Some(format!("{} · {}", lang.pick("번역 모드", "Translation mode"), lang.pick(t.force_mode.drawer_label(), t.force_mode.short_label())));
             }

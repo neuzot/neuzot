@@ -494,6 +494,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     state.runtime.wl.alt_down = false;
                     state.domain.preserve_drawer_preedit(&state.runtime.wl.ime_preedit);
                     state.domain.files.leave();
+                    state.domain.ai.pending_terminal_copy = None;
                     state.domain.drawer.drawer_focused = false;
                     if state.domain.drawer.menu_open {
                         state.dispatch(AppCommand::DismissOverlays);
@@ -527,6 +528,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                 }
                 if state.domain.drawer.surface_mode == SurfaceMode::None {
                     return;
+                }
+                // Typing again in the draft supersedes a delayed tab switch.
+                if !matches!(key, 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126) {
+                    state.domain.ai.pending_terminal_copy = None;
                 }
                 let menu_key = key == 139 || (key == 68 && state.runtime.wl.shift_down
                     && !state.runtime.wl.ctrl_down && !state.runtime.wl.alt_down

@@ -151,6 +151,42 @@ fn drawer_scene_review() {
 }
 
 #[test]
+fn shell_copy_targets_fit_the_narrow_ai_header() {
+    use crate::config::UiLanguage;
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Ai;
+    d.drawer.sidebar_open = false;
+    d.drawer.width = 320;
+    d.drawer.height = 800;
+    d.ai.messages.push(crate::services::ai_backend::ChatMessage {
+        model: None,
+        is_user: false,
+        content: "```bash\npwd\n```".into(),
+    });
+    for lang in [UiLanguage::Ko, UiLanguage::En] {
+        d.theme.ui_config.language = lang;
+        for (pad, label) in [
+            (14., lang.pick("복사 → 터미널", "Copy → Terminal")),
+            (48., lang.pick("복사→터미널", "Copy→Term")),
+        ] {
+            d.theme.ui_config.inner_pad = pad;
+            d.theme.ui_config.output_padding = pad;
+            for scale in [1, 2] {
+                d.drawer.scale = scale;
+                let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                let hit = |action| scene.hitboxes.iter().find(|h| h.action == action).unwrap();
+                let copy = hit(ClickAction::CopyCodeBlock(0, 0));
+                let jump = hit(ClickAction::CopyToTerminal(0, 0));
+                assert!(jump.x >= 0. && jump.x + jump.w < copy.x && copy.x + copy.w <= 320.);
+                assert_eq!(jump.y, copy.y);
+                assert!(scene.texts.iter().any(|t| t.text == label));
+                assert!(scene.texts.iter().any(|t| t.text == "pwd"));
+            }
+        }
+    }
+}
+
+#[test]
 fn ai_send_anchor_survives_first_message_and_attachment() {
     let mut d = test_domain();
     d.drawer.active_tab = TabId::Ai;
