@@ -148,6 +148,7 @@ pub enum SideEffect {
     },
     KillTranslateProcess,
     CopyToClipboard(String),
+    Quota(crate::services::quota::Command),
     CopyGitText(u64, String),
     CopyForTerminal { id: u64, text: String },
     PickFileForAi,

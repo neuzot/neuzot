@@ -77,6 +77,7 @@ pub enum DashboardPage {
     #[default]
     Overview,
     Chart(Metric),
+    Limits,
     Status,
     Activity,
 }
@@ -139,6 +140,7 @@ pub struct ControlState {
     pub status: crate::services::sidebar_status::Status,
     pub git: Option<super::git_files::GitView>,
     pub report: Option<Box<Report>>,
+    pub quotas: crate::services::quota::Snapshot,
     pub dashboard_page: DashboardPage,
     pub dashboard_week: bool,
     pub dashboard_offset: usize,
@@ -172,6 +174,7 @@ impl ControlState {
             status: Default::default(),
             git: None,
             report: None,
+            quotas: Default::default(),
             dashboard_page: DashboardPage::default(),
             dashboard_week: false,
             dashboard_offset: 0,

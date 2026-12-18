@@ -932,6 +932,14 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.control.dashboard_offset = 0;
             effects.push(SideEffect::Redraw);
         }
+        ClickAction::Quota(command) => {
+            if state.ai.dashboard_return.is_some()
+                && state.control.dashboard_page == DashboardPage::Limits
+                && state.control.git.is_none()
+            {
+                effects.push(SideEffect::Quota(command));
+            }
+        }
         ClickAction::DashboardPeriod(week) => {
             state.control.dashboard_week = week;
             state.control.dashboard_offset = 0;
@@ -2307,6 +2315,21 @@ mod tests {
         assert!(!state.control.update_activity(epoch, sample_feed([1])));
         reduce(&mut state, AppCommand::Click(ClickAction::OpenDashboard));
         assert_eq!(state.control.dashboard_page, DashboardPage::Overview);
+    }
+
+    #[test]
+    fn quota_controls_dispatch_only_from_the_limits_page() {
+        use crate::services::quota::Command;
+        let mut state = mock_domain();
+        state.drawer.surface_mode = SurfaceMode::Drawer;
+        let send = || AppCommand::Click(ClickAction::Quota(Command::Connect));
+        let connect = SideEffect::Quota(Command::Connect);
+        reduce(&mut state, AppCommand::Click(ClickAction::OpenDashboard));
+        assert!(!reduce(&mut state, send()).contains(&connect));
+        reduce(&mut state, AppCommand::Click(ClickAction::DashboardPage(DashboardPage::Limits)));
+        assert!(reduce(&mut state, send()).contains(&connect));
+        reduce(&mut state, AppCommand::Click(ClickAction::CloseDashboard));
+        assert!(!reduce(&mut state, send()).contains(&connect));
     }
 
     #[test]

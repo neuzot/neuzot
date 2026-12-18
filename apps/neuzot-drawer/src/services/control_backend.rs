@@ -142,6 +142,7 @@ pub enum ControlRequest {
 
 #[derive(Debug, Clone)]
 pub enum ControlEvent {
+    Quota(Box<super::quota::Snapshot>),
     Metrics(Box<agent_metrics::Report>),
     Git(Weak<()>, Box<Answer>),
     GitCopied(u64, bool),
@@ -187,6 +188,10 @@ pub struct ControlClientHandle {
 
 impl ControlClientHandle {
     pub fn spawn(event_tx: channel::Sender<ControlEvent>) -> Self {
+        let quotas = event_tx.clone();
+        super::quota::start(crate::paths::home_dir(), move |snapshot| {
+            quotas.send(ControlEvent::Quota(Box::new(snapshot))).is_ok()
+        });
         let (req_tx, req_rx) = mpsc::channel::<ControlRequest>();
         // A first dashboard scan must never queue ahead of audio or notifications.
         let (metrics_tx, metrics_rx) = mpsc::sync_channel(1);
@@ -196,6 +201,7 @@ impl ControlClientHandle {
             .spawn(move || {
                 agent_metrics::load_portraits();
                 let mut monitor = agent_metrics::Monitor::default();
+                let mut last_agy = None;
                 // Only the open activity view owns a strong reference to its excerpts.
                 let mut last = Weak::new();
                 while let Ok(query) = metrics_rx.recv() {
@@ -210,7 +216,15 @@ impl ControlClientHandle {
                         }
                     };
                     let event = match query {
-                        DashboardQuery::Metrics(query) => ControlEvent::Metrics(Box::new(monitor.sample(&home, query))),
+                        DashboardQuery::Metrics(query) => {
+                            let report = monitor.sample(&home, query);
+                            if let Some(stamp) = report.agents[agent_metrics::NEON].latest
+                                && last_agy.replace(stamp).is_some_and(|prev| stamp > prev)
+                            {
+                                super::quota::usage_changed();
+                            }
+                            ControlEvent::Metrics(Box::new(report))
+                        }
                         DashboardQuery::Activity(epoch) => {
                             let feed = Arc::new(agent_metrics::activity::Feed::read(&home, last.upgrade().as_deref()));
                             last = Arc::downgrade(&feed);

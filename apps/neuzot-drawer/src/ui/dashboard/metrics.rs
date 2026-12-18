@@ -20,7 +20,8 @@ pub(crate) fn period(week: bool, lang: UiLanguage) -> &'static str {
 pub(crate) fn page_title(page: Page, lang: UiLanguage) -> &'static str {
     match page {
         Page::Overview => lang.pick("개요", "Overview"),
-        Page::Status => lang.pick("Git 및 한도", "Git & limits"),
+        Page::Status => "Git",
+        Page::Limits => lang.pick("한도", "Limits"),
         Page::Activity => lang.pick("최근 활동", "Recent activity"),
         Page::Chart(m) => title(m, lang),
     }
@@ -30,7 +31,7 @@ pub(super) fn title(metric: Metric, lang: UiLanguage) -> &'static str {
     match metric {
         Metric::Tokens => lang.pick("토큰 사용량", "Tokens"),
         Metric::Rate => lang.pick("실시간 처리량", "Throughput"),
-        Metric::Cost => lang.pick("모델별 비용", "Model cost"),
+        Metric::Cost => lang.pick("API 추정 비용", "Est. API cost"),
         Metric::Share => lang.pick("모델 사용 비율", "Model share"),
         Metric::Runs => lang.pick("실행 이력", "Agent runs"),
         Metric::Hours => lang.pick("시간대별 활동", "Activity"),
@@ -42,6 +43,7 @@ pub(super) fn unit(m: Metric, r: &Report, lang: UiLanguage) -> &'static str {
         Metric::Tokens if r.query.week => lang.pick("3시간당 토큰", "Tokens / 3h"),
         Metric::Tokens => lang.pick("시간당 토큰", "Tokens / h"),
         Metric::Rate => lang.pick("출력 · 60초 평균", "Output · 60s mean"),
+        Metric::Cost if r.partial => lang.pick("기록 불완전", "Incomplete records"),
         Metric::Cost if r.models.iter().any(|m| m.cost.is_none()) => {
             lang.pick("일부 단가 없음", "Missing rates")
         }
@@ -64,8 +66,8 @@ pub(super) fn short(n: u64) -> String {
 pub(super) fn usd(cost: Option<f64>) -> String {
     match cost {
         None => "—".into(),
-        Some(v) if v > 0. && v < 0.01 => "<$0.01".into(),
-        Some(v) => format!("${v:.2}"),
+        Some(v) if v > 0. && v < 0.01 => "<US$0.01".into(),
+        Some(v) => format!("US${v:.2}"),
     }
 }
 
@@ -124,6 +126,7 @@ pub(super) fn detail_rows(
     let count = match m {
         Metric::Tokens => r.trend.len(),
         Metric::Rate => r.rate.len(),
+        Metric::Cost if !r.models.is_empty() => cost::ranges(r)[2].end,
         Metric::Cost | Metric::Share => r.models.len(),
         Metric::Runs => r.runs.len(),
         Metric::Hours => 24,
@@ -146,18 +149,13 @@ pub(super) fn detail_rows(
                 format!("{:.2} t/s", r.rate[count - 1 - i]),
             )
         }
-        Metric::Cost | Metric::Share => {
+        Metric::Cost => cost::detail(r, i, lang),
+        Metric::Share => {
             let v = &r.models[i];
-            let amount = if m == Metric::Cost {
-                if v.cost.is_some() {
-                    usd(v.cost)
-                } else {
-                    lang.pick("단가 없음", "Unpriced").into()
-                }
-            } else {
-                format!("{} · {}", share(v.tokens, r.tokens()), short(v.tokens))
-            };
-            row(model_name(&v.name, lang), amount)
+            row(
+                model_name(&v.name, lang),
+                format!("{} · {}", share(v.tokens, r.tokens()), short(v.tokens)),
+            )
         }
         Metric::Runs => {
             let v = &r.runs[i];
@@ -177,6 +175,9 @@ pub(crate) fn accessible(control: &ControlState, lang: UiLanguage) -> Vec<Row> {
     let page = control.dashboard_page;
     if page == Page::Activity {
         return activity::accessible(control, lang);
+    }
+    if page == Page::Limits {
+        return limits::accessible(control, lang);
     }
     if page == Page::Status {
         return status_rows(control, lang, false);
@@ -202,7 +203,19 @@ pub(crate) fn accessible(control: &ControlState, lang: UiLanguage) -> Vec<Row> {
             format!("{} · {}", value(m, report, lang), unit(m, report, lang)),
         ));
     }
-    if let Page::Chart(m) = page {
+    if page == Page::Chart(Metric::Cost) {
+        for (lane, a) in report.agents.iter().enumerate() {
+            items.push(row(
+                cost::PROVIDERS[lane],
+                if report.partial || a.cost.is_none() {
+                    lang.pick("미확인", "Unknown").into()
+                } else {
+                    usd(a.cost)
+                },
+            ));
+        }
+        items.extend(detail_rows(Metric::Cost, report, lang));
+    } else if let Page::Chart(m) = page {
         items.extend(
             detail_rows(m, report, lang)
                 .skip(control.dashboard_offset)

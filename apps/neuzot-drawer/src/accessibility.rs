@@ -114,10 +114,17 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             CloseDashboard if d.control.activity.detail.is_some() => lang.pick("활동 목록으로 돌아가기", "Back to activity"),
             CloseDashboard if d.control.dashboard_page == crate::state::control_state::DashboardPage::Activity =>
                 lang.pick("최근 활동 닫기", "Close recent activity"),
+            Quota(command) => crate::ui::dashboard::quota_label(command, lang),
+            DashboardPage(crate::state::control_state::DashboardPage::Limits) =>
+                return Some(crate::ui::dashboard::quota_summary(&d.control, lang)),
             DashboardPage(page) => crate::ui::dashboard::page_title(page, lang),
             DashboardPeriod(week) => crate::ui::dashboard::period(week, lang),
-            DashboardOffset(n) if n > d.control.dashboard_offset => lang.pick("다음 기록", "Next records"),
-            DashboardOffset(_) => lang.pick("이전 기록", "Previous records"),
+            DashboardOffset(n) => crate::ui::dashboard::cost_offset_label(&d.control, n, lang)
+                .unwrap_or_else(|| if n > d.control.dashboard_offset {
+                    lang.pick("다음 기록", "Next records")
+                } else {
+                    lang.pick("이전 기록", "Previous records")
+                }),
             CloseDashboard => lang.pick("대시보드 닫기", "Close dashboard"),
             SidebarNotification(key) | ControlNotification(key) => {
                 let note = d.control.notification(key)?;
@@ -498,6 +505,10 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
         SetSystemSubTab(tab) => select(d.kbd.system_tab == tab),
         SidebarPage(page) => select(d.control.sidebar_page == page),
         DashboardPage(page) => select(d.control.dashboard_page == page),
+        Quota(crate::services::quota::Command::Alerts(_)) => {
+            n.set_role(Role::Switch);
+            n.set_toggled(d.control.quotas.alerts.into());
+        }
         Git(crate::state::git_files::Action::Filter(filter)) => {
             select(d.control.git.as_ref().is_some_and(|v| v.filter == filter))
         }

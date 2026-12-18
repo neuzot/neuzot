@@ -1,5 +1,9 @@
 //! Sidebar shortcuts lead to recent tasks and the separate statistics dashboard.
 mod activity;
+mod cost;
+pub(crate) use cost::cost_offset_label;
+mod limits;
+pub(crate) use limits::{quota_label, quota_summary};
 mod git_files;
 use crate::state::git_files::Action as GitAction;
 mod metrics;
@@ -7,7 +11,7 @@ mod panel;
 mod plots;
 use crate::{
     renderer::IconItem,
-    services::agent_metrics::{ASTRA, AgyUsage, Metric, NEON, Report, pigment},
+    services::agent_metrics::{ASTRA, Metric, NEON, Report, pigment},
     state::control_state::{ControlState, DashboardPage as Page},
 };
 pub(crate) use activity::task_label;
@@ -26,6 +30,7 @@ pub(super) fn draw_page(
         return git_files::draw(f, control, lang, rect, ui, measurer);
     }
     match control.dashboard_page {
+        Page::Limits => limits::draw(f, control, lang, rect, ui),
         Page::Activity => activity::draw(f, control, lang, rect, ui, measurer),
         Page::Status => draw_status(f, areas_px, control, lang, rect, ui, |text, width, size| {
             let span = crate::renderer::TextSpan {
@@ -281,50 +286,10 @@ fn status_rows(control: &ControlState, lang: UiLanguage, short: bool) -> Vec<Row
     } else {
         rows.push(row(lang.pick("컨텍스트 사용", "Context used"), "—".into()));
     }
-    for minutes in [300, 10080] {
-        let key = if minutes == 300 {
-            lang.pick("5시간 잔여", "5h left")
-        } else {
-            lang.pick("주간 잔여", "Week left")
-        };
-        let Some(&(_, left, _)) = c.limits.iter().find(|v| v.0 == minutes) else {
-            rows.push(row(key, "—".into()));
-            continue;
-        };
-        rows.push(Row {
-            percent: Some(left),
-            ..row(key, format!("{left}%"))
-        });
-    }
-    let pending = AgyUsage {
-        loading: true,
-        ..AgyUsage::default()
-    };
-    let agy = control.report.as_ref().map_or(&pending, |r| &r.agy);
-    let missing = if agy.loading { "…" } else { "—" };
-    let model = agy.model.as_deref().unwrap_or_else(|| {
-        if agy.loading {
-            lang.pick("조회 중…", "Loading…")
-        } else {
-            "—"
-        }
-    });
-    rows.push(heading("AGY", model.into()));
-    rows.push(row(
-        lang.pick("잔여량", "Remaining"),
-        lang.pick("5시간  /  주간", "5h  /  Week").into(),
+    rows.push(heading(
+        "AGY",
+        control.quotas.agy_model.clone().unwrap_or_else(|| "—".into()),
     ));
-    let percent = |n: Option<u8>| n.map_or_else(|| missing.to_owned(), |n| format!("{n}%"));
-    for (name, limits) in [("Gemini", &agy.gemini), ("Claude/GPT", &agy.third_party)] {
-        rows.push(row(
-            name,
-            format!(
-                "{}  /  {}",
-                percent(limits.five_hours),
-                percent(limits.weekly)
-            ),
-        ));
-    }
     rows.push(heading(
         lang.pick("최근 활동", "Activity"),
         lang.pick("마지막 기록", "Last record").into(),
@@ -559,7 +524,13 @@ mod tests {
                         .map(|icon| &icon.source)
                         .collect::<std::collections::HashSet<_>>()
                         .len();
-                    assert_eq!(textures, if page == Page::Overview { 8 } else { 3 });
+                    // Cost draws the hourly series directly, without a raster chart.
+                    let expected = match page {
+                        Page::Overview => 8,
+                        Page::Chart(Metric::Cost) => 2,
+                        _ => 3,
+                    };
+                    assert_eq!(textures, expected, "{page:?} {w}x{h}");
                 }
             }
         }
@@ -599,15 +570,9 @@ mod tests {
         let theme = Theme::from_mode(ThemeMode::Dark);
         let mut control = ControlState::new();
         control.dashboard_page = Page::Status;
-        let mut report = crate::services::agent_metrics::sample_report();
-        report.agy.model = Some("W".repeat(48));
-        report.agy.gemini.five_hours = Some(100);
-        report.agy.gemini.weekly = Some(63);
-        report.agy.third_party.five_hours = Some(0);
-        control.report = Some(Box::new(report));
+        control.quotas.agy_model = Some("W".repeat(48));
         let status = &mut control.status;
         status.codex.context = Some((25000, 100000));
-        status.codex.limits.push((300, 80, 999));
         status.activity.push(("Codex", 3));
         status.git.push(Repository {
             name: None,
@@ -665,24 +630,14 @@ mod tests {
                         .iter()
                         .any(|h| h.action == ClickAction::CloseDashboard)
                 );
-                assert!(
-                    f.texts
-                        .iter()
-                        .any(|t| t.text == lang.pick("5시간 잔여", "5h left"))
-                );
                 assert!(f.texts.iter().any(|t| t.text.starts_with("25%")));
-                assert!(f.texts.iter().any(|t| t.text == "80%"));
                 assert!(f.texts.iter().any(|t| t.text == "AGY"));
-                assert!(f.texts.iter().any(|t| t.text == lang.pick("5시간  /  주간", "5h  /  Week")));
-                assert!(f.texts.iter().any(|t| t.text == "100%  /  63%"));
-                assert!(f.texts.iter().any(|t| t.text == "Claude/GPT"));
-                assert!(f.texts.iter().any(|t| t.text == "0%  /  —"));
                 let model = f.texts.iter().find(|t| t.text.starts_with("WW")).unwrap();
                 assert!(model.text.ends_with('…'));
                 assert!(model.text.chars().count() as f32 * model.font_size <= model.width);
                 let full = accessible(&control, lang);
                 assert!(full.iter().any(|r| r.key == "AGY" && r.value == "W".repeat(48)));
-                assert!(full.iter().any(|r| r.key == "Gemini" && r.value == "100%  /  63%"));
+                assert!(!full.iter().any(|r| r.key == "Gemini"));
                 assert!(f.texts.iter().any(|t| t.text == lang.pick("최근 활동", "Activity")));
                 assert!(f.texts.iter().all(|t| t.top + t.height <= 360. * scale + 0.1));
                 assert!(
@@ -738,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    fn many_projects_leave_space_for_limits_and_activity() {
+    fn many_projects_leave_space_for_context_and_activity() {
         use crate::theme::{Theme, ThemeMode};
         let theme = Theme::from_mode(ThemeMode::Light);
         let mut control = ControlState::new();
@@ -767,10 +722,8 @@ mod tests {
         assert!(frame.texts.iter().any(|t| t.text.contains("↑100 ahead")));
         assert!(frame.texts.iter().any(|t| t.text == "↓0 behind"));
         assert!(frame.texts.iter().any(|t| t.text.contains("more")));
-        assert!(frame.texts.iter().any(|t| t.text == "Week left"));
-        assert!(frame.texts.iter().any(|t| t.text == "Loading…"));
-        assert!(frame.texts.iter().any(|t| t.text == "…  /  …"));
-        assert!(frame.texts.iter().any(|t| t.text == "Claude/GPT"));
+        assert!(frame.texts.iter().any(|t| t.text == "Context used"));
+        assert!(!frame.texts.iter().any(|t| t.text == "Week left"));
         assert!(frame.texts.iter().any(|t| t.text == "Recent"));
         assert!(frame.texts.iter().all(|t| t.top + t.height <= 320.1));
     }

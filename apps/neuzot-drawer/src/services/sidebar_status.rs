@@ -22,7 +22,6 @@ pub struct Status {
 pub struct Codex {
     pub model: Option<String>,
     pub context: Option<(u64, u64)>,
-    pub limits: Vec<(u64, u8, u64)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -139,7 +138,6 @@ fn usage(path: &Path) -> Option<Codex> {
 
 fn parse_usage(data: &[u8]) -> Codex {
     let mut stats = Codex::default();
-    let mut current_turn = true;
     for line in data.rsplit(|b| *b == b'\n') {
         let Ok(line) = std::str::from_utf8(line) else {
             continue;
@@ -151,11 +149,7 @@ fn parse_usage(data: &[u8]) -> Codex {
             continue;
         };
         let p = &event["payload"];
-        if !current_turn && !stats.limits.is_empty() {
-            break;
-        }
-        if current_turn && event["type"] == "turn_context" {
-            current_turn = false;
+        if event["type"] == "turn_context" {
             stats.model = p["model"]
                 .as_str()
                 .filter(|m| {
@@ -164,35 +158,17 @@ fn parse_usage(data: &[u8]) -> Codex {
                             .all(|b| b.is_ascii_alphanumeric() || b"-_./:".contains(&b))
                 })
                 .map(str::to_owned);
-            continue;
+            break;
         }
         if event["type"] != "event_msg" || p["type"] != "token_count" {
             continue;
         }
         let info = &p["info"];
-        if current_turn && stats.context.is_none() {
+        if stats.context.is_none() {
             stats.context = info["last_token_usage"]["total_tokens"]
                 .as_u64()
                 .zip(info["model_context_window"].as_u64())
                 .filter(|(_, n)| *n > 0);
-        }
-        let rates = &p["rate_limits"];
-        if stats.limits.is_empty() && rates["limit_id"] == "codex" {
-            for key in ["primary", "secondary"] {
-                let v = &rates[key];
-                if let (Some(minutes), Some(used), Some(reset)) = (
-                    v["window_minutes"].as_u64(),
-                    v["used_percent"].as_f64(),
-                    v["resets_at"].as_u64(),
-                ) && matches!(minutes, 300 | 10080)
-                {
-                    stats.limits.push((
-                        minutes,
-                        (100. - used).clamp(0., 100.).round() as u8,
-                        reset,
-                    ));
-                }
-            }
         }
     }
     stats
@@ -240,7 +216,6 @@ impl Monitor {
                 self.session = Some((path, stamp, data.clone()));
                 status.codex = data;
             }
-            status.codex.limits.retain(|(_, _, reset)| *reset > now);
         }
         for (name, base) in EVENT_DIRS {
             if let Some((_, stamp)) = latest(entries(&home.join(base)).map(|p| p.join("events.jsonl"))) {
@@ -281,13 +256,12 @@ mod tests {
     }
 
     #[test]
-    fn new_turn_retains_quota_without_previous_context() {
+    fn new_turn_does_not_inherit_previous_context() {
         let stats = parse_usage(br#"{"type":"turn_context","payload":{"model":"old"}}
 {"type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":100,"last_token_usage":{"total_tokens":24}},"rate_limits":{"limit_id":"codex","primary":{"window_minutes":300,"used_percent":18,"resets_at":123}}}}
 {"type":"turn_context","payload":{"model":"new"}}"#);
         assert_eq!(stats.model.as_deref(), Some("new"));
         assert_eq!(stats.context, None);
-        assert_eq!(stats.limits, [(300, 82, 123)]);
     }
 
     #[test]
@@ -302,7 +276,6 @@ mod tests {
             Codex {
                 model: Some("test-model".into()),
                 context: Some((24, 100)),
-                limits: vec![(300, 82, 123)]
             }
         );
         assert_eq!(

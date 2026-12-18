@@ -105,6 +105,7 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
             "Task row",
             "ActivityTask",
         ),
+        Quota(command) => Name::new(stats, dashboard::quota_label(command, lang), "Quota"),
         DashboardPage(page) => Name::new(stats, dashboard::page_title(page, lang), "DashboardPage"),
         DashboardPeriod(week) => Name::new(stats, dashboard::period(week, lang), "DashboardPeriod"),
         DashboardOffset(_) => name(stats, "기록 페이지", "Records page", "DashboardOffset"),

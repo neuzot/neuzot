@@ -51,16 +51,22 @@ impl Prices {
             .or_else(|| self.document.get(format!("gemini/{base}")))
     }
 
+    #[cfg(test)]
     pub fn estimate(&self, model: &str, counts: Counts) -> Option<f64> {
+        Some(self.estimate_parts(model, counts)?.iter().sum())
+    }
+
+    /// Input, cache read, cache write and output all use the original context tier.
+    pub fn estimate_parts(&self, model: &str, counts: Counts) -> Option<[f64; 4]> {
         let table = self.model(model)?;
         let context = counts.input + counts.read + counts.write;
-        let mut cost = 0.;
-        for (key, amount) in [
+        let mut cost = [0.; 4];
+        for (component, (key, amount)) in cost.iter_mut().zip([
             ("input_cost_per_token", counts.input),
             ("cache_read_input_token_cost", counts.read),
             ("cache_creation_input_token_cost", counts.write),
             ("output_cost_per_token", counts.output),
-        ] {
+        ]) {
             if amount == 0 {
                 continue;
             }
@@ -72,9 +78,9 @@ impl Prices {
                     price = Some(tier);
                 }
             }
-            cost += price?.as_f64().filter(|p| *p >= 0.)? * amount as f64;
+            *component = price?.as_f64().filter(|p| *p >= 0.)? * amount as f64;
         }
-        cost.is_finite().then_some(cost)
+        cost.iter().sum::<f64>().is_finite().then_some(cost)
     }
 }
 

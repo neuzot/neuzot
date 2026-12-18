@@ -76,6 +76,7 @@ pub enum ClickAction {
     OpenActivity,
     ActivityTask(u64),
     DashboardPage(crate::state::control_state::DashboardPage),
+    Quota(crate::services::quota::Command),
     DashboardPeriod(bool),
     DashboardOffset(usize),
     CloseDashboard,

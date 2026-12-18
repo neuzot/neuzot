@@ -6,6 +6,7 @@ pub mod clipboard_store;
 pub mod component_inspector;
 pub mod control_backend;
 pub mod sidebar_status;
+pub mod quota;
 pub mod drawer_persistence;
 pub mod file_preview;
 pub(crate) mod diagram;

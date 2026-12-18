@@ -974,6 +974,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         2..=7 => ClickAction::DashboardPage(crate::state::control_state::DashboardPage::Chart(
                             crate::services::agent_metrics::Metric::ALL[(key - 2) as usize],
                         )),
+                        8 => ClickAction::DashboardPage(crate::state::control_state::DashboardPage::Limits),
                         11 | 14 => ClickAction::DashboardPage(Default::default()),
                         17 => ClickAction::DashboardPeriod(!state.domain.control.dashboard_week),
                         _ => return,

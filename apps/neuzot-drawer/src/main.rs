@@ -1070,11 +1070,16 @@ fn run_daemon() {
     let mut was_animating = false;
     let mut next_sidebar_refresh = None;
     let mut next_metrics = None;
+    let mut dashboard_open = false;
     while !state.domain.drawer.should_quit {
         if state.domain.ai.dashboard_return.is_some() && !state.domain.drawer.compact
             && state.domain.drawer.surface_mode == SurfaceMode::Drawer {
             let now = std::time::Instant::now();
             use services::control_backend::DashboardQuery;
+            if !dashboard_open {
+                dashboard_open = true;
+                services::quota::command(services::quota::Command::Refresh);
+            }
             let control = &state.domain.control;
             let query = if control.dashboard_page == state::control_state::DashboardPage::Activity {
                 DashboardQuery::Activity(control.activity.epoch)
@@ -1093,6 +1098,7 @@ fn run_daemon() {
             }
         } else {
             next_metrics = None;
+            dashboard_open = false;
         }
         if (state.domain.drawer.sidebar_open || state.domain.ai.dashboard_return.is_some()) && state.domain.drawer.surface_mode == SurfaceMode::Drawer {
             let now = std::time::Instant::now();

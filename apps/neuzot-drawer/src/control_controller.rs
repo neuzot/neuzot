@@ -48,6 +48,12 @@ impl AppState {
 
     pub(crate) fn handle_control_event(&mut self, ev: ControlEvent) {
         match ev {
+            ControlEvent::Quota(snapshot) => {
+                self.domain.control.quotas = *snapshot;
+                if self.domain.ai.dashboard_return.is_some() {
+                    self.domain.drawer.dirty = true;
+                }
+            }
             ControlEvent::Git(token, answer) => {
                 let control = &mut self.domain.control;
                 if let Some(view) = &mut control.git {

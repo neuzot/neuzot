@@ -371,9 +371,13 @@ pub(super) fn draw(
     }
     let body = [left, top + hero, width, height - hero];
     match control.dashboard_page {
-        Page::Overview => view.overview(f, body),
+        Page::Overview => {
+            let [left, top, width, height] = body;
+            let used = limits::summary(f, control, lang, body, u);
+            view.overview(f, [left, top + used, width, height - used]);
+        }
         Page::Chart(m) => view.detail(f, m, body),
-        Page::Status | Page::Activity => unreachable!(),
+        Page::Status | Page::Activity | Page::Limits => unreachable!(),
     }
     if foot > 0. {
         view.footer(f, [x, top + height + gap + nav, w, foot]);

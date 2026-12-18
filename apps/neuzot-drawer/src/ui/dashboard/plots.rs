@@ -367,7 +367,12 @@ impl Panel<'_> {
     pub(super) fn detail(&self, f: &mut UiFrame<'_>, m: Metric, [x, y, w, h]: [f32; 4]) {
         let Self { u, lang, control } = *self;
         let graph = (h * 0.49).min(296. * u);
-        self.graph(f, m, [x, y, w, graph], true);
+        let cost_report = current(control).filter(|r| m == Metric::Cost && !r.models.is_empty());
+        if let Some(r) = cost_report {
+            self.cost_summary(f, r, [x, y, w, graph]);
+        } else {
+            self.graph(f, m, [x, y, w, graph], true);
+        }
         let Some(report) = current(control) else {
             return;
         };
@@ -388,10 +393,15 @@ impl Panel<'_> {
             return;
         }
         let count = (((h - graph - 38. * u) / (28. * u)).floor() as usize).clamp(1, 12);
-        let start = (control.dashboard_offset.min(total - 1) / count) * count;
-        let stop = (start + count).min(total);
+        let offset = control.dashboard_offset.min(total - 1);
+        let section = cost_report
+            .and_then(|r| cost::ranges(r).into_iter().find(|s| s.contains(&offset)))
+            .unwrap_or(0..total);
+        let page = (offset - section.start) / count;
+        let start = section.start + page * count;
+        let stop = (start + count).min(section.end);
         let line = ((h - graph - 38. * u) / count as f32).clamp(0., 37. * u);
-        let pages = total > count;
+        let pages = section.len() > count;
         let mut label = match m {
             Metric::Tokens => format!("{}  {}", report.tokens(), lang.pick("토큰", "tokens")),
             Metric::Rate => lang.pick("출력 토큰/초", "Output tokens/s").into(),
@@ -410,18 +420,20 @@ impl Panel<'_> {
         if pages && w < 335. * u {
             label = title(m, lang).into()
         }
-        aligned_label(
-            f,
-            [x + pad, top, w - pad - controls, 36. * u],
-            &label,
-            11. * u,
-            true,
-            TextAlign::Left,
-        );
+        if cost_report.is_none() {
+            aligned_label(
+                f,
+                [x + pad, top, w - pad - controls, 36. * u],
+                &label,
+                11. * u,
+                true,
+                TextAlign::Left,
+            );
+        }
         if pages {
             let right = x + w - pad;
             let b = 28. * u;
-            if start > 0 {
+            if start > section.start {
                 icon_button(
                     f,
                     [right - 4. * b, top + 4. * u, b, b],
@@ -434,12 +446,12 @@ impl Panel<'_> {
             aligned_label(
                 f,
                 [right - 3. * b, top, b * 2., 36. * u],
-                &format!("{}/{}", start / count + 1, total.div_ceil(count)),
+                &format!("{}/{}", page + 1, section.len().div_ceil(count)),
                 10. * u,
                 false,
                 TextAlign::Center,
             );
-            if stop < total {
+            if stop < section.end {
                 icon_button(
                     f,
                     [right - b, top + 4. * u, b, b],
@@ -450,13 +462,22 @@ impl Panel<'_> {
                 );
             }
         }
+        if let Some(r) = cost_report {
+            let right = if pages { 124. * u } else { pad };
+            self.cost_tabs(
+                f,
+                r,
+                [x + 4. * u, top + 3. * u, w - right - 4. * u, 30. * u],
+                offset,
+            );
+        }
         for (index, item) in data.enumerate().take(stop).skip(start) {
             let row_y = top + 36. * u + (index - start) as f32 * line;
             if line < 13. * u {
                 break;
             }
             let color = match m {
-                Metric::Cost | Metric::Share => Some(report.models[index].color),
+                Metric::Cost | Metric::Share => report.models.get(index).map(|m| m.color),
                 Metric::Runs => Some(report.runs[index].lane),
                 _ => None,
             };
@@ -470,14 +491,14 @@ impl Panel<'_> {
                 left += 11. * u;
             }
             let value_width = match m {
-                Metric::Cost => 76. * u,
+                Metric::Cost => 85. * u,
                 Metric::Share => 105. * u,
                 _ => (w * 0.38).min(145. * u),
             };
             let divider = x + w - pad - value_width;
             let size = if w >= 340. * u { 12. } else { 10. };
             let key_rect = [left, row_y, divider - left, line];
-            if matches!(m, Metric::Cost | Metric::Share) {
+            if matches!(m, Metric::Cost | Metric::Share) && index < report.models.len() {
                 self.model_label(f, key_rect, &item.key, size);
             } else {
                 aligned_label(f, key_rect, &item.key, size * u, false, TextAlign::Left);

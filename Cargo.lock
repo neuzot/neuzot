@@ -2537,6 +2537,7 @@ dependencies = [
 name = "neuzot-drawer"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "bytemuck",
  "chrono",
  "glyphon",
@@ -2557,8 +2558,10 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "rusqlite",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
+ "sha2",
  "smithay-client-toolkit 0.21.1",
  "unicode-segmentation",
  "vt100",

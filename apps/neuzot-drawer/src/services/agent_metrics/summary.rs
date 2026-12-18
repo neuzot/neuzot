@@ -1,4 +1,4 @@
-use super::{AgyUsage, History, Pictures, Query, pricing::Prices};
+use super::{History, Pictures, Query, pricing::Prices};
 use chrono::NaiveDate;
 use std::collections::HashMap;
 
@@ -9,6 +9,7 @@ pub struct Agent {
     pub latest: Option<u64>,
     pub tokens: u64,
     pub runs: usize,
+    pub cost: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -32,7 +33,9 @@ pub struct Report {
     pub query: Query,
     pub partial: bool,
     pub agents: [Agent; 2],
-    pub agy: AgyUsage,
+    pub cost_trend: Vec<[Option<f64>; 2]>,
+    pub type_tokens: [u64; 4],
+    pub type_costs: Option<[f64; 4]>,
     pub trend: Vec<u64>,
     pub rate: [f64; 61],
     pub models: Vec<Model>,
@@ -77,7 +80,9 @@ impl Report {
             query,
             partial: false,
             agents: Default::default(),
-            agy: AgyUsage::default(),
+            cost_trend: vec![[Some(0.); 2]; if query.week { 56 } else { 24 }],
+            type_tokens: [0; 4],
+            type_costs: Some([0.; 4]),
             trend: vec![0; if query.week { 56 } else { 24 }],
             rate: [0.; 61],
             models: vec![],
@@ -118,9 +123,31 @@ impl Report {
                 continue;
             }
             let tokens = e.counts.total();
+            let parts = prices.estimate_parts(&e.model, e.counts);
+            let amount = parts.map(|p| p.iter().sum::<f64>());
+            agent.cost = if agent.tokens == 0 {
+                amount
+            } else {
+                add(agent.cost, amount)
+            };
             agent.tokens += tokens;
+            for (total, value) in self.type_tokens.iter_mut().zip([
+                e.counts.input,
+                e.counts.read,
+                e.counts.write,
+                e.counts.output,
+            ]) {
+                *total += value;
+            }
+            self.type_costs = self.type_costs.zip(parts).map(|(mut totals, parts)| {
+                for (v, c) in totals.iter_mut().zip(parts) {
+                    *v += c;
+                }
+                totals
+            });
             let i = self.trend.len() - 1 - (age * self.trend.len() as u64 / span) as usize;
             self.trend[i] += tokens;
+            self.cost_trend[i][lane] = add(self.cost_trend[i][lane], amount);
             // A new rate sample every five seconds, always over (t - 60s, t].
             if age < 360 {
                 for (i, rate) in self.rate.iter_mut().rev().enumerate() {
@@ -142,10 +169,7 @@ impl Report {
                 self.models.last_mut().unwrap()
             };
             model.tokens += tokens;
-            model.cost = model
-                .cost
-                .zip(prices.estimate(&e.model, e.counts))
-                .map(|(a, b)| a + b);
+            model.cost = add(model.cost, amount);
         }
         for run in &history.runs {
             if run.start > self.now || run.end <= self.now.saturating_sub(span) {
@@ -199,7 +223,20 @@ impl Report {
     }
 
     pub fn cost(&self) -> Option<f64> {
-        let mut estimates = self.models.iter().filter_map(|m| m.cost);
-        Some(estimates.next()? + estimates.sum::<f64>())
+        if self.partial || self.models.is_empty() {
+            return None;
+        }
+        self.models
+            .iter()
+            .map(|m| m.cost)
+            .sum::<Option<f64>>()
+            .filter(|v| v.is_finite())
     }
+}
+
+fn add(total: Option<f64>, amount: Option<f64>) -> Option<f64> {
+    total
+        .zip(amount)
+        .map(|(a, b)| a + b)
+        .filter(|n| n.is_finite())
 }

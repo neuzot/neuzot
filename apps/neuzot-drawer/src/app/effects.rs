@@ -483,6 +483,9 @@ impl AppState {
                 }
                 SideEffect::KillTranslateProcess => kill_pid(&self.domain.translate.pid),
                 SideEffect::CopyToClipboard(text) => copy_to_clipboard(&text),
+                SideEffect::Quota(command) => {
+                    crate::services::quota::command(command);
+                }
                 SideEffect::CopyGitText(id, text) => {
                     let tx = self.runtime.control_client.events.clone();
                     copy_to_clipboard_with_status(text, move |ok| {

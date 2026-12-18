@@ -157,3 +157,43 @@ fn missing_files_are_not_a_zero_bill_or_activity() {
     assert!(report.pictures.charts.iter().all(Option::is_none));
     assert!(report.heat.iter().flatten().all(Option::is_none));
 }
+
+#[test]
+fn local_cost_separates_providers_and_prices_each_event_before_bucketing() {
+    let fixture = fixture();
+    let rates = fixture.0.join("rates.json");
+    fs::write(&rates,r#"{"document":{"shared":{"input_cost_per_token":1,"cache_read_input_token_cost":0.5,"cache_creation_input_token_cost":2,"output_cost_per_token":3,"output_cost_per_token_above_128k_tokens":5}}}"#).unwrap();
+    let mut prices = pricing::Prices::default();
+    prices.refresh(&rates);
+    let now = 1_790_000_000;
+    let mut r = Report::new(now, Query::default());
+    let mut seen = HashMap::new();
+    let history = |name: &str, age: u64, input: u64| History {
+        events: vec![Event {
+            at: now - age,
+            model: name.into(),
+            counts: Counts {
+                input,
+                read: 4,
+                write: 3,
+                output: 2,
+            },
+        }],
+        ..Default::default()
+    };
+    r.include(ASTRA, &history("shared", 3599, 10), &prices, &mut seen);
+    r.include(NEON, &history("shared", 3600, 128000), &prices, &mut seen);
+    assert_eq!(r.agents[ASTRA].cost, Some(24.));
+    assert_eq!(r.agents[NEON].cost, Some(128018.));
+    assert_eq!(r.cost_trend[23], [Some(24.), Some(0.)]);
+    assert_eq!(r.cost_trend[22], [Some(0.), Some(128018.)]);
+    assert_eq!(r.type_tokens, [128010, 8, 6, 4]);
+    assert_eq!(r.type_costs, Some([128010., 4., 12., 16.]));
+    assert_eq!(r.cost(), Some(128042.));
+    r.include(NEON, &history("unpriced", 1, 10), &prices, &mut seen);
+    assert_eq!(r.agents[ASTRA].cost, Some(24.));
+    assert_eq!(r.agents[NEON].cost, None);
+    assert_eq!(r.cost_trend[23], [Some(24.), None]);
+    assert_eq!(r.type_costs, None);
+    assert_eq!(r.cost(), None);
+}
