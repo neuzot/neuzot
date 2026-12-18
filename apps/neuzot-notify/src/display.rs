@@ -9,8 +9,8 @@ use cosmic_text::{
     Align, Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, FontSystem, Metrics, Shaping, SwashCache,
 };
 use neuzot_shell_common::{
-    paths,
-    theme::{ThemeMode, parse_css_color, saved_appearance},
+    desktop::{self, Appearance},
+    theme::{appearance_tokens, initial_appearance},
 };
 use neuzot_ui::{Color, ThemeTokens, UiLanguage};
 use rustix::fs::{MemfdFlags, memfd_create};
@@ -52,6 +52,8 @@ fn latest(rx: &mut Frames) -> Option<Frame> {
 }
 
 async fn worker(mut rx: Frames) {
+    let (tx, mut themes) = watch::channel(initial_appearance());
+    let _theme = desktop::subscribe(move |value| tx.send(value).is_ok());
     let mut fonts = FontSystem::new();
     while rx.has_changed().is_ok() {
         if latest(&mut rx).is_none() {
@@ -62,7 +64,7 @@ async fn worker(mut rx: Frames) {
         }
         let mut delay = Duration::from_millis(100);
         loop {
-            match present(&mut rx, &mut fonts).await {
+            match present(&mut rx, &mut fonts, &mut themes).await {
                 Ok(()) => break,
                 Err(error) if delay == Duration::from_millis(100) => {
                     eprintln!("[neuzot-notify] display unavailable: {error}");
@@ -286,14 +288,16 @@ fn current(rx: &Frames, until: Instant) -> bool {
     matches!(rx.has_changed(), Ok(false)) && until > Instant::now()
 }
 
-async fn present(rx: &mut Frames, fonts: &mut FontSystem) -> Result<()> {
+async fn present(
+    rx: &mut Frames,
+    fonts: &mut FontSystem,
+    themes: &mut watch::Receiver<Appearance>,
+) -> Result<()> {
     // Dropping this connection removes the layer on expiry, cancellation or any I/O error.
     let mut client = timeout(Duration::from_millis(750), Client::open()).await??;
     while let Some(frame) = latest(rx) {
         let scale = client.state.scale.unwrap_or(1);
-        let saved =
-            std::fs::read_to_string(paths::rice_state_file("drawer.state")).unwrap_or_default();
-        let theme = appearance(&saved);
+        let theme = appearance_tokens(*themes.borrow_and_update());
         let pixels = render(fonts, &frame.content, UiLanguage::current(), scale, &theme);
         client.show(&pixels, rx, frame.until)?;
         loop {
@@ -304,6 +308,11 @@ async fn present(rx: &mut Frames, fonts: &mut FontSystem) -> Result<()> {
                     break;
                 }
                 _ = sleep_until(frame.until.into()) => return Ok(()),
+                changed = themes.changed() => {
+                    // Repaint the same frame without resetting its expiry or its ID.
+                    if changed.is_err() { return Ok(()); }
+                    break;
+                }
                 event = dispatch(&mut client.queue, &client.socket, &mut client.state) => {
                     event?;
                     if client.state.scale.unwrap_or(1) != scale {
@@ -340,22 +349,6 @@ fn paint(color: Color) -> Paint<'static> {
     let mut paint = Paint::default();
     paint.set_color(tiny_skia::Color::from_rgba(color.r, color.g, color.b, color.a).unwrap());
     paint
-}
-
-fn appearance(saved: &str) -> ThemeTokens {
-    let fields: Vec<_> = saved.split_whitespace().collect();
-    let (mode, accent) = saved_appearance(&fields);
-    let mut theme = if mode == ThemeMode::Light {
-        ThemeTokens::liquid_glass_light()
-    } else {
-        ThemeTokens::liquid_glass_dark()
-    };
-    if let Some(hex) = accent.filter(|hex| hex.is_ascii())
-        && let Some((r, g, b, _)) = parse_css_color(&hex)
-    {
-        theme.accent = Color::from_hex(u32::from_be_bytes([0, r, g, b]), 1.0);
-    }
-    theme
 }
 
 fn render(
@@ -467,17 +460,16 @@ mod tests {
     use UiLanguage::{En, Ko};
 
     #[test]
-    fn respects_saved_light_mode_and_accent_without_a_running_drawer() {
-        let theme = appearance("14 440 0 light #127ab0 right");
+    fn resolved_theme_uses_the_supplied_accent() {
+        let theme = appearance_tokens(Appearance {
+            light: true,
+            accent: [0x12, 0x7a, 0xb0],
+        });
         assert_eq!(
             theme.text_primary,
             ThemeTokens::liquid_glass_light().text_primary
         );
         assert_eq!(theme.accent, Color::from_hex(0x127ab0, 1.0));
-        assert_eq!(
-            appearance("").accent,
-            ThemeTokens::liquid_glass_dark().accent
-        );
     }
 
     #[test]

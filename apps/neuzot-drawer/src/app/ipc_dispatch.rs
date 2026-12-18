@@ -9,6 +9,30 @@ use crate::theme::ThemeMode;
 /// Routes incoming Unix-socket IPC commands into pure reducer queries/commands and effects.
 pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
     match cmd {
+        #[cfg(debug_assertions)]
+        IpcCommand::LabDesktop(reply) => {
+            // Only non-sensitive values consumed by the actual views, never titles or inputs.
+            let domain = &state.domain;
+            let windows: Vec<_> = domain.comp.windows.iter().map(|w| {
+                (w.id, w.workspace, w.is_visible, w.is_focused, w.x, w.y, w.width, w.height)
+            }).collect();
+            let audio = |nodes: &[neuzot_proto::desktop::AudioNode]| {
+                nodes.iter().map(|n| (n.id, n.volume, n.muted, n.is_default)).collect::<Vec<_>>()
+            };
+            let devices = &domain.control.devices;
+            let value = serde_json::json!({
+                "workspace": domain.comp.active_workspace,
+                "layout": domain.comp.layout,
+                "windows": windows,
+                "appearance": domain.theme.theme.appearance(),
+                "drawer": [domain.drawer.font_size, domain.drawer.drawer_width, domain.drawer.side.as_str()],
+                "sinks": audio(&devices.sinks),
+                "sources": audio(&devices.sources),
+                "brightness": devices.brightness,
+                "control": domain.control_active(),
+            });
+            let _ = reply.send(value.to_string());
+        }
         IpcCommand::GestureTarget(at, reply_tx) => {
             let mode = reducer::query_drawer_state(&state.domain);
             let target = state.runtime.wl.drawer_pointer.target(at, mode);

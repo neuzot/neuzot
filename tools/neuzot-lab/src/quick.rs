@@ -1,4 +1,5 @@
 use crate::output;
+pub(crate) mod desktop_state;
 mod drawer_stress;
 mod frame;
 pub(crate) mod keyhub_gui;
@@ -102,6 +103,8 @@ pub enum Check {
     Quick,
     #[command(long_flag = "drawer-stress")]
     DrawerStress,
+    #[command(long_flag = "desktop-state")]
+    DesktopState,
     #[command(long_flag = "keyhub-gui")]
     KeyhubGui,
     #[command(long_flag = "notify-osd")]
@@ -144,6 +147,10 @@ pub fn clients(check: Check) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("missing Wayland socket"))?;
     ensure!(ipc(&["focused"])?.is_null(), "unexpected initial focus");
     let marker = match check {
+        Check::DesktopState => {
+            desktop_state::run(socket)?;
+            desktop_state::PASS
+        }
         Check::NotifyOsd => {
             notify_osd::run(socket)?;
             notify_osd::PASS

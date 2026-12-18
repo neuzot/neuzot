@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use crate::services::agent_metrics::{Metric, Report, activity::{Feed, Task}};
 use std::sync::Arc;
-use crate::services::control_backend::{AudioNode, ControlSnapshot, NotificationItem};
+use crate::services::control_backend::{ControlSnapshot, NotificationItem};
+use neuzot_proto::desktop::{AudioNode, Devices};
 
 use super::{TabId, kbd_state::SystemSubTab};
 
@@ -127,6 +128,7 @@ impl ActivityView {
 
 pub struct ControlState {
     notification_revision: u64,
+    has_shared_devices: bool,
     pub return_to: Option<ReturnTo>,
     pub visible: bool,
     pub sidebar_page: SidebarPage,
@@ -142,6 +144,7 @@ pub struct ControlState {
     pub dashboard_offset: usize,
     pub activity: ActivityView,
     pub section: ControlSection,
+    pub devices: Devices,
     pub snapshot: ControlSnapshot,
     pub selected: usize,
     pub loading: bool,
@@ -158,6 +161,7 @@ impl ControlState {
     pub fn new() -> Self {
         Self {
             notification_revision: 0,
+            has_shared_devices: false,
             return_to: None,
             visible: false,
             sidebar_page: SidebarPage::default(),
@@ -173,6 +177,7 @@ impl ControlState {
             dashboard_offset: 0,
             activity: ActivityView::default(),
             section: ControlSection::Audio,
+            devices: Devices::default(),
             snapshot: ControlSnapshot::default(),
             selected: 0,
             loading: false,
@@ -221,6 +226,43 @@ impl ControlState {
         self.clamp_selection();
     }
 
+    pub fn observe_devices(&mut self, devices: Devices) -> bool {
+        self.has_shared_devices = true;
+        self.replace_devices(devices)
+    }
+
+    pub fn needs_device_probe(&self) -> bool {
+        !self.has_shared_devices
+    }
+
+    // Local reads bootstrap the panel without the Store. Once subscribed, only
+    // shared values may replace it, even when a local read finishes later.
+    pub fn seed_devices(&mut self, devices: Devices) -> bool {
+        self.needs_device_probe() && self.replace_devices(devices)
+    }
+
+    pub fn seed_audio(&mut self, sinks: Vec<AudioNode>, sources: Vec<AudioNode>) -> bool {
+        self.seed_devices(Devices { sinks, sources, brightness: self.devices.brightness })
+    }
+
+    fn replace_devices(&mut self, devices: Devices) -> bool {
+        if self.devices == devices {
+            return false;
+        }
+        if self.section == ControlSection::Audio {
+            let previous = self.selected_audio_node();
+            let following_default = self.selected < self.devices.sinks.len()
+                && previous.is_some_and(|node| node.is_default);
+            self.selected = previous
+                .filter(|_| !following_default)
+                .and_then(|old| devices.sinks.iter().chain(&devices.sources).position(|node| node.id == old.id))
+                .or_else(|| devices.sinks.iter().position(|node| node.is_default))
+                .unwrap_or(0);
+        }
+        self.devices = devices;
+        true
+    }
+
     fn track_notifications(&mut self, notes: &[NotificationItem]) {
         if self.snapshot.notifications == notes { return; }
         if self.visible && self.section == ControlSection::Notifications {
@@ -233,7 +275,11 @@ impl ControlState {
 
     pub fn set_section(&mut self, section: ControlSection) {
         self.section = section;
-        self.selected = 0;
+        self.selected = if section == ControlSection::Audio {
+            self.devices.sinks.iter().position(|node| node.is_default).unwrap_or(0)
+        } else {
+            0
+        };
     }
 
     pub fn set_flash(&mut self, msg: impl Into<String>) {
@@ -250,11 +296,11 @@ impl ControlState {
     }
 
     pub fn default_sink(&self) -> Option<&AudioNode> {
-        self.snapshot
+        self.devices
             .sinks
             .iter()
             .find(|s| s.is_default)
-            .or_else(|| self.snapshot.sinks.first())
+            .or_else(|| self.devices.sinks.first())
     }
 
     pub fn item_label(&self, i: usize, lang: crate::config::UiLanguage) -> Option<String> {
@@ -262,11 +308,11 @@ impl ControlState {
         let mark = |active: bool| if active { "✓ " } else { "" };
         Some(match self.section {
             ControlSection::Audio => {
-                let (node, kind) = if i < snap.sinks.len() {
-                    (&snap.sinks[i], lang.pick("출력", "Output"))
+                let (node, kind) = if i < self.devices.sinks.len() {
+                    (&self.devices.sinks[i], lang.pick("출력", "Output"))
                 } else {
                     (
-                        snap.sources.get(i - snap.sinks.len())?,
+                        self.devices.sources.get(i - self.devices.sinks.len())?,
                         lang.pick("입력", "Input"),
                     )
                 };
@@ -286,7 +332,7 @@ impl ControlState {
 
     pub fn item_count(&self) -> usize {
         match self.section {
-            ControlSection::Audio => self.snapshot.sinks.len() + self.snapshot.sources.len(),
+            ControlSection::Audio => self.devices.sinks.len() + self.devices.sources.len(),
             ControlSection::Network => self.snapshot.net_devices.len(),
             ControlSection::Bluetooth => self.snapshot.bluetooth.devices.len(),
             ControlSection::Display => self
@@ -322,12 +368,75 @@ impl ControlState {
         if self.section != ControlSection::Audio {
             return None;
         }
-        if self.selected < self.snapshot.sinks.len() {
-            self.snapshot.sinks.get(self.selected)
+        if self.selected < self.devices.sinks.len() {
+            self.devices.sinks.get(self.selected)
         } else {
-            self.snapshot
+            self.devices
                 .sources
-                .get(self.selected - self.snapshot.sinks.len())
+                .get(self.selected - self.devices.sinks.len())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sink(id: u32, is_default: bool) -> AudioNode {
+        AudioNode { id, name: format!("Sink {id}"), volume: Some(0.), muted: false, is_default }
+    }
+
+    #[test]
+    fn shared_devices_survive_late_probes_and_control_refresh() {
+        let mut state = ControlState::new();
+        let local = Devices { sinks: vec![sink(1, true)], ..Default::default() };
+        assert!(state.seed_devices(local.clone()));
+        let shared = Devices { brightness: Some(0), sinks: vec![sink(2, true)], ..Default::default() };
+        assert!(state.observe_devices(shared.clone()));
+        assert!(!state.seed_audio(local.sinks.clone(), Vec::new()));
+        assert!(!state.observe_devices(shared.clone()));
+        assert!(!state.seed_devices(local));
+        state.update_snapshot(ControlSnapshot::default());
+        assert_eq!(state.devices, shared);
+        assert!(state.observe_devices(Devices::default()));
+        assert!(state.selected_audio_node().is_none());
+        assert_eq!(state.devices.brightness, None);
+    }
+
+    #[test]
+    fn an_empty_initial_observation_rejects_a_late_probe() {
+        let mut state = ControlState::new();
+        assert!(!state.observe_devices(Devices::default()));
+        assert!(!state.seed_devices(Devices { brightness: Some(80), ..Default::default() }));
+        assert_eq!(state.devices.brightness, None);
+    }
+
+    #[test]
+    fn a_change_to_the_default_output_follows_the_hardware_shortcut_target() {
+        let mut state = ControlState::new();
+        for default in [1u32, 2] {
+            state.observe_devices(Devices {
+                sinks: vec![sink(1, default == 1), sink(2, default == 2)],
+                ..Default::default()
+            });
+            assert_eq!(state.selected_audio_node().unwrap().id, default);
+        }
+    }
+
+    #[test]
+    fn selected_output_survives_reordering_and_audio_confirmation_keeps_brightness() {
+        let mut state = ControlState::new();
+        state.seed_devices(Devices {
+            sinks: vec![sink(1, false), sink(2, true)],
+            brightness: Some(70),
+            ..Default::default()
+        });
+        assert_eq!(state.selected_audio_node().unwrap().id, 2);
+        state.move_selection(-1);
+        state.seed_audio(vec![sink(2, true), sink(1, false)], Vec::new());
+        assert_eq!(state.selected_audio_node().unwrap().id, 1);
+        assert_eq!(state.devices.brightness, Some(70));
+        state.seed_audio(vec![sink(2, true)], Vec::new());
+        assert_eq!(state.selected_audio_node().unwrap().id, 2);
     }
 }

@@ -116,11 +116,10 @@ pub fn format_persisted_drawer_state(state: &PersistedDrawerState) -> String {
 
 pub fn save_persisted_drawer_state(state: &PersistedDrawerState) {
     let path = paths::rice_state_file("drawer.state");
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     let content = format_persisted_drawer_state(state);
-    let _ = std::fs::write(&path, content);
+    if let Err(error) = crate::state::theme_state::write_settings(&path, content.as_bytes()) {
+        eprintln!("[drawer] could not save settings: {error}");
+    }
 }
 
 #[cfg(test)]

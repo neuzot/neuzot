@@ -141,12 +141,15 @@ impl XwmHandler for NeuzotCompState {
             warn!(%err, "Failed to map X11 window");
             return;
         }
-        info!(title = %window.title(), class = %window.class(), "Mapped XWayland window");
+        info!("Mapped XWayland window");
         let win = Window::new_x11_window(window);
         self.add_window(win);
     }
 
     fn property_notify(&mut self, _xwm: XwmId, window: X11Surface, property: WmWindowProperty) {
+        if matches!(property, WmWindowProperty::Title | WmWindowProperty::Class) {
+            self.desktop.changed();
+        }
         if property == WmWindowProperty::Class {
             if let Some(id) = self.find_window_id_by_x11(&window) {
                 self.retry_session_placement(id);
@@ -195,6 +198,7 @@ impl XwmHandler for NeuzotCompState {
             geo.size.h = h as i32;
         }
         let _ = window.configure(geo);
+        self.desktop.changed();
     }
 
     fn configure_notify(
@@ -213,6 +217,8 @@ impl XwmHandler for NeuzotCompState {
             if let Some(win) = found {
                 self.space.map_element(win, geometry.loc, false);
             }
+        } else {
+            self.desktop.changed();
         }
     }
 

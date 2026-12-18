@@ -1,10 +1,8 @@
 use serde::Deserialize;
 use serde_json::Value;
-use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::thread;
 use std::time::Duration;
 
 /// Returns the `neuzot-comp` Unix domain socket path.
@@ -116,19 +114,7 @@ pub fn find_monitor_rect(cx: i32, cy: i32, mon_name: Option<&str>) -> Option<(i3
     Some((target.x, target.y, target.width, target.height))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
-pub struct OpenWindow {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-    pub is_focused: bool,
-    pub id: u64,
-    pub app_id: String,
-    pub title: String,
-    pub workspace: usize,
-    pub is_visible: bool,
-}
+pub use neuzot_proto::desktop::OpenWindow;
 
 #[derive(Debug, Clone)]
 pub struct CompState {
@@ -151,78 +137,6 @@ impl Default for CompState {
             layout: "floating".to_string(),
         }
     }
-}
-
-#[derive(Debug, Clone)]
-pub enum CompEvent {
-    WindowsChanged(Vec<OpenWindow>),
-    WorkspaceChanged {
-        active_workspace: usize,
-        layout: String,
-    },
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-struct Workspace {
-    workspace: usize,
-    layout: String,
-}
-
-fn desktop_snapshot(data: &Value) -> Option<(Workspace, Option<Vec<OpenWindow>>)> {
-    let workspace = Workspace::deserialize(data).ok()?;
-    if !(1..=9).contains(&workspace.workspace) || workspace.layout.is_empty() {
-        return None;
-    }
-    let windows = data
-        .get("clients")
-        .and_then(Value::as_array)
-        .and_then(|clients| {
-            let mut items: Vec<_> = clients
-                .iter()
-                .filter_map(|entry| OpenWindow::deserialize(entry).ok())
-                .collect();
-            if items.is_empty() && !clients.is_empty() {
-                return None;
-            }
-            items.sort_by_key(|w| (!w.is_visible, w.workspace));
-            Some(items)
-        });
-    Some((workspace, windows))
-}
-
-pub fn spawn_watcher(tx: Sender<CompEvent>) {
-    thread::spawn(move || {
-        let mut last_windows = None;
-        let mut last_state = None;
-        loop {
-            let Some((state, windows)) = query_comp_json("clients")
-                .as_ref()
-                .and_then(desktop_snapshot)
-            else {
-                thread::sleep(Duration::from_secs(2));
-                continue;
-            };
-            if let Some(windows) = windows
-                && last_windows.as_ref() != Some(&windows)
-            {
-                last_windows = Some(windows.clone());
-                if tx.send(CompEvent::WindowsChanged(windows)).is_err() {
-                    return;
-                }
-            }
-            if last_state.as_ref() != Some(&state) {
-                let event = CompEvent::WorkspaceChanged {
-                    active_workspace: state.workspace,
-                    layout: state.layout.clone(),
-                };
-                last_state = Some(state);
-                if tx.send(event).is_err() {
-                    return;
-                }
-            }
-            thread::sleep(Duration::from_millis(250));
-        }
-    });
 }
 
 pub fn switch_workspace(workspace: usize) {
@@ -268,6 +182,7 @@ pub fn cycle_layout() {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
+    use std::thread;
 
     #[test]
     fn monitor_name_then_position_then_active_output() {
@@ -284,50 +199,6 @@ mod tests {
         assert_eq!(monitor_at(&monitors, 0, 5, None).unwrap().x, 0);
         assert_eq!(monitor_at(&monitors, -999, 5, None).unwrap().name, "right");
         assert!(monitor_at(&serde_json::json!({}), 0, 0, None).is_none());
-    }
-
-    #[test]
-    fn clients_snapshot_includes_workspace_and_layout_even_when_empty() {
-        let (state, windows) = desktop_snapshot(&serde_json::json!({
-            "workspace": 3, "layout": "floating", "clients": []
-        }))
-        .unwrap();
-        assert_eq!(state.workspace, 3);
-        assert_eq!(state.layout, "floating");
-        assert!(windows.unwrap().is_empty());
-        assert!(desktop_snapshot(&serde_json::json!({"clients": []})).is_none());
-        assert!(
-            desktop_snapshot(&serde_json::json!({
-                "workspace": 0, "layout": "tile", "clients": []
-            }))
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn bad_client_or_missing_list_does_not_block_workspace_updates() {
-        let (workspace, windows) = desktop_snapshot(&serde_json::json!({
-            "workspace": 2, "layout": "tile", "clients": [null, {
-                "x": 0, "y": 0, "width": 5, "height": 5, "is_focused": false, "id": 3,
-                "app_id": "a", "title": "valid", "workspace": 2, "is_visible": true
-            }]
-        }))
-        .unwrap();
-        assert_eq!(workspace.workspace, 2);
-        let windows = windows.unwrap();
-        assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0].id, 3);
-        let (workspace, windows) = desktop_snapshot(&serde_json::json!({
-            "workspace": 4, "layout": "tile"
-        }))
-        .unwrap();
-        assert_eq!(workspace.workspace, 4);
-        assert!(windows.is_none());
-        let (_, windows) = desktop_snapshot(&serde_json::json!({
-            "workspace": 4, "layout": "tile", "clients": [null]
-        }))
-        .unwrap();
-        assert!(windows.is_none());
     }
 
     #[test]

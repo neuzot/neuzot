@@ -1,6 +1,8 @@
 //! Shared shell preferences, compositor client and translation services.
 pub mod comp_ipc;
 pub mod config;
+pub mod desktop;
+pub mod devices;
 pub mod drawer_socket;
 pub mod keyboard;
 pub mod keyhub;

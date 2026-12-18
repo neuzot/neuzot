@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use smithay::{
     backend::{
@@ -42,7 +42,7 @@ use crate::{
     blur::DualKawaseBlur,
     fx::SceneFxShaders,
     ipc,
-    state::{ClientState, NeuzotCompState},
+    state::NeuzotCompState,
     xwayland,
 };
 
@@ -148,6 +148,10 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
     let mut previous_wheel = None;
     loop {
         state.poll_settings_reload();
+        // A new client can request a desktop watch before its first frame.
+        while let Some(stream) = listener.accept()? {
+            state.insert_wayland_client(stream)?;
+        }
         ipc_server.poll(&mut state);
         let _ = xwayland_loop.dispatch(Some(Duration::ZERO), &mut state);
 
@@ -279,12 +283,6 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             state.finish_session();
             info!("Exiting neuzot-comp (winit)");
             return Ok(());
-        }
-
-        while let Some(stream) = listener.accept()? {
-            display
-                .handle()
-                .insert_client(stream, Arc::new(ClientState::default()))?;
         }
 
         state.remove_dead_windows();

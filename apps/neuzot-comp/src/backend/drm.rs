@@ -2,7 +2,6 @@ mod pointer_settings;
 
 use std::{
     collections::HashMap,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -64,7 +63,7 @@ use crate::{
         CompAction, RunOptions,
     },
     ipc,
-    state::{ClientState, NeuzotCompState},
+    state::NeuzotCompState,
     xwayland,
 };
 
@@ -953,20 +952,15 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
 
             rt.state.poll_settings_reload();
             rt.pointer_devices.set(rt.state.settings.pointer);
+            while let Ok(Some(stream)) = rt.listener.accept() {
+                if let Err(err) = rt.state.insert_wayland_client(stream) {
+                    warn!(%err, "Failed to insert Wayland client");
+                }
+            }
             rt.ipc_server.poll(&mut rt.state);
             let _ = rt
                 .xwayland_loop
                 .dispatch(Some(Duration::ZERO), &mut rt.state);
-
-            while let Ok(Some(stream)) = rt.listener.accept() {
-                if let Err(err) = rt
-                    .display
-                    .handle()
-                    .insert_client(stream, Arc::new(ClientState::default()))
-                {
-                    warn!(%err, "Failed to insert Wayland client");
-                }
-            }
 
             rt.state.remove_dead_windows();
             rt.state.popups.cleanup();

@@ -86,11 +86,14 @@ pub(crate) use resize::ResizeAxis;
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    pub(crate) desktop: crate::ipc::ClientLease,
 }
 
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {
+        self.desktop.disconnect();
+    }
 }
 
 #[derive(Clone)]
@@ -273,6 +276,7 @@ pub struct NeuzotCompState {
     pub overview: bool,
     pub locked: bool,
     pub lock_watchers: crate::ipc::LockWatchers,
+    pub(crate) desktop: crate::ipc::Desktop,
     pub(crate) drawer_focus: Option<WlSurface>,
     pub(crate) pending_browser: Option<(u64, neuzot_proto::browser::BrowserCommand, Instant)>,
     pub lock_surface: Option<LockSurface>,
@@ -344,10 +348,12 @@ fn prune_workspaces<T>(
     grab: &mut Option<InteractiveGrab>,
     id: impl Fn(&T) -> u64,
     keep: impl Fn(&T) -> bool,
-) -> bool {
+) -> (bool, bool) {
+    let mut changed_any = false;
     let mut changed_active = false;
     for (ws, (entries, focus)) in workspaces.iter_mut().zip(focused).enumerate() {
         let changed = retain_focused(entries, focus, &keep);
+        changed_any |= changed;
         changed_active |= ws == active && changed;
     }
     if let Some(
@@ -358,7 +364,7 @@ fn prune_workspaces<T>(
             *grab = None;
         }
     }
-    changed_active
+    (changed_any, changed_active)
 }
 
 /// Map spatial neighbors back to workspace indices, skipping non-tiled slots.
@@ -523,6 +529,7 @@ impl NeuzotCompState {
             overview: false,
             locked: false,
             lock_watchers: Default::default(),
+            desktop: Default::default(),
             drawer_focus: None,
             pending_browser: None,
             lock_surface: None,
@@ -873,6 +880,8 @@ impl NeuzotCompState {
             .or_else(|| (!remaining.is_empty()).then(|| from.min(remaining.len() - 1)));
         if source == self.active_ws || target == self.active_ws {
             self.retile();
+        } else {
+            self.desktop.changed();
         }
         true
     }
@@ -933,7 +942,7 @@ impl NeuzotCompState {
     }
 
     fn prune_windows(&mut self, removed: Option<u64>) {
-        self.layout_pending |= prune_workspaces(
+        let (changed, active) = prune_workspaces(
             &mut self.workspaces,
             &mut self.focused_idx,
             self.active_ws,
@@ -941,6 +950,10 @@ impl NeuzotCompState {
             |e| e.id,
             |e| Some(e.id) != removed && e.window.alive(),
         );
+        self.layout_pending |= active;
+        if changed {
+            self.desktop.changed();
+        }
     }
 
     pub(crate) fn mirror_selection(&mut self, ty: SelectionTarget, types: Option<Vec<String>>) {
@@ -960,6 +973,7 @@ impl NeuzotCompState {
         self.dispatch_clipboard();
         self.finish_destroyed_windows();
         self.poll_session();
+        self.flush_desktop();
     }
 
     fn finish_destroyed_windows(&mut self) {
@@ -1189,6 +1203,7 @@ impl NeuzotCompState {
         let Some(grab) = self.active_grab.clone() else {
             return false;
         };
+        self.desktop.changed();
         let ws = self.active_ws;
         let zone = self.non_exclusive_zone();
         match grab {
@@ -1310,6 +1325,7 @@ impl NeuzotCompState {
     }
 
     fn configure_workspace(&mut self, ws: usize, requested: Option<u64>) {
+        self.desktop.changed();
         let zone = self.non_exclusive_zone();
         if ws == self.active_ws {
             self.layout_zone = Some(zone);
@@ -1869,11 +1885,11 @@ mod tests {
                 |id| !ids.contains(id),
             )
         };
-        assert!(!remove(&[4], &mut grab));
+        assert_eq!(remove(&[4], &mut grab), (true, false));
         assert!(grab.is_some());
-        assert!(remove(&[1, 2], &mut grab));
+        assert_eq!(remove(&[1, 2], &mut grab), (true, true));
         assert!(grab.is_none());
-        assert!(!remove(&[2], &mut grab));
+        assert_eq!(remove(&[2], &mut grab), (false, false));
         assert_eq!(windows, [vec![3], vec![]]);
         assert_eq!(focus, [Some(0), None]);
     }

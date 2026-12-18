@@ -146,6 +146,7 @@ impl Form<'_> {
             "LC_CTYPE",
             "XDG_RUNTIME_DIR",
             "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
             "XDG_DATA_HOME",
             "XDG_DATA_DIRS",
             "WAYLAND_DISPLAY",

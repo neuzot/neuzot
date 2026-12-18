@@ -191,6 +191,12 @@ impl CompositorHandler for NeuzotCompState {
         self.map_deferred_toplevel(surface);
         if let Some(window) = self.find_window_by_surface(surface) {
             window.on_commit();
+            // A client may acknowledge a new size after the layout was published.
+            let size = window.geometry().size;
+            let previous = window.user_data().get_or_insert(|| std::cell::Cell::new(None));
+            if previous.replace(Some(size)) != Some(size) {
+                self.desktop.changed();
+            }
             let initial_configure_sent = with_states(surface, |states| {
                 states
                     .data_map
@@ -319,8 +325,13 @@ impl XdgShellHandler for NeuzotCompState {
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
         if let Some(id) = self.find_window_id_by_surface(surface.wl_surface()) {
+            self.desktop.changed();
             self.retry_session_placement(id);
         }
+    }
+
+    fn title_changed(&mut self, _surface: ToplevelSurface) {
+        self.desktop.changed();
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {

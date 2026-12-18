@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset NEUZOT_TEST_CHILD
-if [[ $# != 1 || ( $1 != --quick && $1 != --drawer-stress && $1 != --keyhub-gui && $1 != --notify-osd && $1 != --native-ime && $1 != --session-recovery ) ]]; then
-    echo "usage: $0 [--quick|--drawer-stress|--keyhub-gui|--notify-osd|--native-ime|--session-recovery]. See tools/lab suites" >&2
+if [[ $# != 1 || ( $1 != --quick && $1 != --desktop-state && $1 != --drawer-stress && $1 != --keyhub-gui && $1 != --notify-osd && $1 != --native-ime && $1 != --session-recovery ) ]]; then
+    echo "usage: $0 [--quick|--desktop-state|--drawer-stress|--keyhub-gui|--notify-osd|--native-ime|--session-recovery]. See tools/lab suites" >&2
     exit 2
 fi
 if [[ ${NEUZOT_LAB:-} != 1 ]]; then
@@ -18,7 +18,13 @@ packages=(-p neuzot-comp)
 runner=(/opt/lab)
 args=(clients)
 screen=1280x800x24
-if [[ $1 == --native-ime ]]; then
+disable_clipboard=1
+if [[ $1 == --desktop-state ]]; then
+    packages+=(-p neuzot-drawer -p neuzot-store -p neuzot-notify -p neuzot-keyhub)
+    runner=(dbus-run-session -- /opt/lab)
+    args+=(--desktop-state)
+    disable_clipboard=0
+elif [[ $1 == --native-ime ]]; then
     args+=(--native-ime)
 elif [[ $1 == --session-recovery ]]; then
     args+=(--session-recovery)
@@ -44,7 +50,7 @@ fi
 cargo build --locked "${packages[@]}"
 runtime=$(mktemp -d)
 XDG_RUNTIME_DIR="$runtime" NEUZOT_COMP_SOCK="$runtime/test.sock" \
-    NEUZOT_DISABLE_CLIPBOARD_ADAPTER=1 GTK_A11Y=none GSK_RENDERER=cairo \
+    NEUZOT_DISABLE_CLIPBOARD_ADAPTER="$disable_clipboard" GTK_A11Y=none GSK_RENDERER=cairo \
     DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/no-bus" LIBGL_ALWAYS_SOFTWARE=1 \
     LD_LIBRARY_PATH="$HOME/.cache/neuzot-test/xvfb/lib64" __GLX_VENDOR_LIBRARY_NAME=mesa \
     xvfb-run -a -e "$NEUZOT_SMOKE_DIR/xvfb.log" -s "-screen 0 $screen" "${runner[@]}" "${args[@]}"

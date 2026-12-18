@@ -360,6 +360,10 @@ impl AppState {
                 SideEffect::SaveGlossary => save_glossary(&self.domain.translate.glossary),
                 SideEffect::SavePopupConfig => self.domain.translate.popup_cfg.save(),
                 SideEffect::ReloadTheme(mode) => self.domain.theme.reload(mode),
+                SideEffect::ApplyAppearance(value) => {
+                    self.domain.theme.observe(value);
+                    self.domain.drawer.dirty = true;
+                }
                 SideEffect::DisableCustomColors => {
                     if self.domain.theme.disable_custom_colors_for_system_theme() {
                         self.domain.theme.ui_config_mtime =

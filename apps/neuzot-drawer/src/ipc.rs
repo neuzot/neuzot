@@ -28,6 +28,8 @@ pub enum IpcCommand {
     GestureTarget(u128, mpsc::SyncSender<&'static str>),
     LocusState(mpsc::SyncSender<&'static str>),
     TextPty(bool, mpsc::SyncSender<String>),
+    #[cfg(debug_assertions)]
+    LabDesktop(mpsc::SyncSender<String>),
     DrawerState(mpsc::SyncSender<&'static str>),
     SmartFocus(FocusDir, mpsc::SyncSender<bool>),
     SmartClose(mpsc::SyncSender<bool>),
@@ -63,6 +65,8 @@ pub enum IpcCommand {
 pub enum ParsedIpcLine {
     QueryGestureTarget(u128),
     QueryTextPty(bool),
+    #[cfg(debug_assertions)]
+    QueryLabDesktop,
     QueryDrawerState,
     QueryLocusState,
     QueryDrawerSide,
@@ -116,6 +120,10 @@ pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
     }
     if matches!(cmd.as_str(), "text-pty status" | "text-pty read") {
         return Some(ParsedIpcLine::QueryTextPty(cmd.ends_with("read")));
+    }
+    #[cfg(debug_assertions)]
+    if cmd == "lab desktop" && env::var("NEUZOT_LAB").as_deref() == Ok("1") {
+        return Some(ParsedIpcLine::QueryLabDesktop);
     }
     if cmd == "drawer state" {
         return Some(ParsedIpcLine::QueryDrawerState);
@@ -345,6 +353,12 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
                             let _ = writeln!(stream, "{result}");
                         }
                     }
+                    #[cfg(debug_assertions)]
+                    ParsedIpcLine::QueryLabDesktop => {
+                        if let Some(value) = query_ipc(&tx, IpcCommand::LabDesktop) {
+                            let _ = writeln!(stream, "{value}");
+                        }
+                    }
                     ParsedIpcLine::QueryDrawerState => {
                         if let Some(state_str) = drawer_state_reply(&tx, QUERY_TIMEOUT) {
                             let _ = writeln!(stream, "{state_str}");
@@ -557,6 +571,8 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
     }
     let parsed = parse_ipc_line(&msg_body).ok_or("invalid drawer command")?;
     match parsed {
+        #[cfg(debug_assertions)]
+        ParsedIpcLine::QueryLabDesktop => return Err("socket only".into()),
         ParsedIpcLine::QueryTextPty(_) => return Err("socket only".into()),
         ParsedIpcLine::QueryGestureTarget(_) => {
             println!("{}", request_reply(&msg_body)?.as_deref().unwrap_or("blocked"));

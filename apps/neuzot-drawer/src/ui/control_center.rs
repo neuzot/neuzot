@@ -5,6 +5,25 @@ use crate::state::control_state::{ControlSection, ControlState};
 use crate::ui::{ButtonFlags, ButtonStyle, ClickAction as Action, UiFrame, popover::fit_label};
 use neuzot_ui::shell::ShellMetrics;
 
+fn audio_label(volume: Option<f32>, muted: bool, lang: UiLanguage) -> String {
+    let Some(level) = volume else {
+        return lang.pick("음량 확인 불가", "Volume unavailable").into();
+    };
+    let percent = (level * 100.).round() as u8;
+    if muted {
+        format!("{percent}% · {}", lang.pick("음소거", "Muted"))
+    } else {
+        format!("{percent}%")
+    }
+}
+
+fn brightness_label(brightness: Option<u8>, lang: UiLanguage) -> String {
+    match brightness {
+        Some(percent) => format!("{} {percent}%", lang.pick("밝기", "Brightness")),
+        None => lang.pick("밝기 확인 불가", "Brightness unavailable").into(),
+    }
+}
+
 struct Panel<'a, 'b> {
     frame: &'a mut UiFrame<'b>,
     x: f32,
@@ -136,16 +155,17 @@ pub(crate) fn draw(
                 .or_else(|| control.default_sink())
             {
                 p.line(&node.name, true);
-                let vol = format!("{:.0}%", node.volume * 100.);
-                let mute = if node.muted {
+                let mute = if node.volume.is_none() {
+                    lang.pick("음소거 전환", "Toggle mute")
+                } else if node.muted {
                     lang.pick("음소거 해제", "Unmute")
                 } else {
                     lang.pick("음소거", "Mute")
                 };
-                p.line(&vol, false);
+                p.line(&audio_label(node.volume, node.muted, lang), false);
                 p.buttons(&[
                     ("−", Action::ControlAudioVol(node.id, -5), false),
-                    (mute, Action::ControlAudioMute(node.id), node.muted),
+                    (mute, Action::ControlAudioMute(node.id), node.volume.is_some() && node.muted),
                     ("+", Action::ControlAudioVol(node.id, 5), false),
                 ]);
             }
@@ -177,6 +197,13 @@ pub(crate) fn draw(
         Display => {
             if let Some(out) = snap.displays.first() {
                 p.line(&format!("{}  {}", out.name, out.model), true);
+            }
+            p.line(&brightness_label(control.devices.brightness, lang), false);
+            if control.devices.brightness.is_some() {
+                p.buttons(&[
+                    ("−", Action::ControlBrightnessDown, false),
+                    ("+", Action::ControlBrightnessUp, false),
+                ]);
             }
             lang.pick("표시 모드 없음", "No display modes")
         }
@@ -226,7 +253,7 @@ pub(crate) fn draw(
     let start = (selected / capacity) * capacity;
     if count == 0 {
         p.line(
-            if control.loading {
+            if control.loading && (control.section != Audio || control.needs_device_probe()) {
                 lang.pick("불러오는 중…", "Loading…")
             } else {
                 empty
@@ -290,4 +317,22 @@ pub(crate) fn draw(
         Action::ControlRefresh,
         false,
     )]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_and_unavailable_levels_have_distinct_labels() {
+        assert_eq!(audio_label(Some(0.), false, UiLanguage::Ko), "0%");
+        assert_eq!(audio_label(Some(0.), true, UiLanguage::En), "0% · Muted");
+        assert_eq!(audio_label(Some(1.25), true, UiLanguage::Ko), "125% · 음소거");
+        assert_eq!(audio_label(None, false, UiLanguage::Ko), "음량 확인 불가");
+        assert_eq!(audio_label(None, true, UiLanguage::En), "Volume unavailable");
+        assert_eq!(brightness_label(Some(0), UiLanguage::Ko), "밝기 0%");
+        assert_eq!(brightness_label(Some(100), UiLanguage::En), "Brightness 100%");
+        assert_eq!(brightness_label(None, UiLanguage::Ko), "밝기 확인 불가");
+        assert_eq!(brightness_label(None, UiLanguage::En), "Brightness unavailable");
+    }
 }

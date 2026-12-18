@@ -42,7 +42,8 @@ use crate::app::ClipboardRequestKind;
 use crate::apps::{load_app_frecency, load_desktop_apps};
 use crate::cheatsheet::load_keybinds;
 use crate::ipc::IpcCommand;
-use crate::comp_ipc::{CompEvent, CompState};
+use crate::comp_ipc::CompState;
+use neuzot_shell_common::desktop;
 use crate::runtime::ShellRuntime;
 use crate::services::{
     ai_backend::AiEvent,
@@ -746,50 +747,25 @@ fn run_daemon() {
         }
     }).expect("Failed to insert app catalog events");
 
-    let (comp_tx, comp_rx) = channel::channel::<CompEvent>();
-    comp_ipc::spawn_watcher(comp_tx);
+    let (desktop_tx, desktop_rx) = channel::channel::<app::AppCommand>();
+    let theme_tx = desktop_tx.clone();
+    let _appearance = desktop::subscribe(move |value| {
+        theme_tx.send(app::AppCommand::Appearance(value)).is_ok()
+    });
+    let workspace_tx = desktop_tx.clone();
+    let _workspace = desktop::subscribe(move |value| {
+        workspace_tx.send(app::AppCommand::Workspace(value)).is_ok()
+    });
+    let _devices = desktop::subscribe(move |value| {
+        desktop_tx.send(app::AppCommand::Devices(value)).is_ok()
+    });
     loop_handle
-        .insert_source(comp_rx, |event, _, state| {
-            if let channel::Event::Msg(ev) = event {
-                match ev {
-                    CompEvent::WindowsChanged(windows) => {
-                        if state.domain.comp.moving.is_some_and(|id| {
-                            !windows.iter().any(|w| w.id == id && w.is_focused)
-                        }) {
-                            state.domain.comp.moving = None;
-                        }
-                        state.domain.comp.windows = windows;
-                        state.domain.drawer.dirty = true;
-                    }
-                    CompEvent::WorkspaceChanged {
-                        active_workspace,
-                        layout,
-                    } => {
-                        let prev_workspace = state.domain.comp.active_workspace;
-                        state.domain.comp.active_workspace = active_workspace;
-                        state.domain.comp.layout = layout;
-                        if prev_workspace != active_workspace
-                            && let Some(sp) = state.domain.locus.space_for_workspace(active_workspace)
-                            && !sp
-                                .name
-                                .eq_ignore_ascii_case(&state.domain.locus.active_space)
-                        {
-                            let new_space = sp.name.clone();
-                            state.domain.locus.active_space = new_space.clone();
-                            state.runtime.store_client.send(
-                                crate::services::store_client::StoreRequest::SetActiveSpace(
-                                    new_space,
-                                ),
-                            );
-                        }
-                        if state.domain.drawer.surface_mode != SurfaceMode::None {
-                            state.domain.drawer.dirty = true;
-                        }
-                    }
-                }
+        .insert_source(desktop_rx, |event, _, state| {
+            if let channel::Event::Msg(cmd) = event {
+                state.dispatch(cmd);
             }
         })
-        .expect("Failed to insert comp_rx");
+        .expect("Failed to insert desktop events");
 
     loop_handle
         .insert_source(volume_rx, |event, _, state| {

@@ -435,6 +435,18 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
         }
         ControlAudioVol(..) => name(audio, "음량 높이기", "Volume up", "ControlAudioVol"),
         ControlAudioMute(_) => name(audio, "음소거 전환", "Toggle mute", "ControlAudioMute"),
+        ControlBrightnessUp => name(
+            control,
+            "밝기 높이기",
+            "Brightness up",
+            "ControlBrightnessUp",
+        ),
+        ControlBrightnessDown => name(
+            control,
+            "밝기 낮추기",
+            "Brightness down",
+            "ControlBrightnessDown",
+        ),
         ControlToggleWifi => name(control, "와이파이", "Wi-Fi", "ControlToggleWifi"),
         ControlToggleBtPower => name(control, "블루투스", "Bluetooth", "ControlToggleBtPower"),
         ControlNotification(_) => name(alerts, "알림 항목", "Notification", "ControlNotification"),

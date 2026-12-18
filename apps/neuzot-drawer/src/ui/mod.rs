@@ -202,6 +202,8 @@ pub enum ClickAction {
     ControlActivateItem(usize),
     ControlAudioVol(u32, i32),
     ControlAudioMute(u32),
+    ControlBrightnessUp,
+    ControlBrightnessDown,
     ControlToggleWifi,
     ControlToggleBtPower,
     ControlToggleDnd,

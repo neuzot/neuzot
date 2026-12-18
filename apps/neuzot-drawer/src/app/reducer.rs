@@ -398,6 +398,38 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                 effects.push(SideEffect::Redraw);
             }
         }
+        AppCommand::Workspace(view) => {
+            // One compositor commit, including focus and geometry. A mirrored
+            // workspace name is local UI state, never a SetActiveSpace action.
+            let comp = &mut state.comp;
+            if comp.moving.is_some_and(|id| {
+                !view.clients.iter().any(|w| w.id == id && w.is_focused)
+            }) {
+                comp.moving = None;
+            }
+            if view.workspace != comp.active_workspace
+                && let Some(space) = state.locus.space_for_workspace(view.workspace)
+                && !space.name.eq_ignore_ascii_case(&state.locus.active_space)
+            {
+                state.locus.active_space = space.name.clone();
+            }
+            comp.active_workspace = view.workspace;
+            comp.layout = view.layout;
+            comp.windows = view.clients;
+            state.drawer.dirty = true;
+        }
+        AppCommand::Devices(value) => {
+            if state.control.observe_devices(value)
+                && (state.control_active() || state.drawer.sidebar_open)
+            {
+                state.drawer.dirty = true;
+            }
+        }
+        AppCommand::Appearance(value) => {
+            if state.theme.theme.appearance() != value {
+                effects.push(SideEffect::ApplyAppearance(value));
+            }
+        }
         AppCommand::AdjustLevel(act) => effects.push(SideEffect::AdjustLevel(act)),
         AppCommand::Toast(msg) => effects.push(SideEffect::TriggerOsdToast(msg)),
         AppCommand::Quit => effects.push(SideEffect::Quit),
@@ -1617,6 +1649,16 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         | ClickAction::LocusCreateSpaceCancel) => {
             effects.push(SideEffect::LocusClick(act));
         }
+        ClickAction::ControlBrightnessUp => {
+            if state.control.devices.brightness.is_some() {
+                effects.push(SideEffect::AdjustLevel(crate::osd::LevelAction::BrightnessUp));
+            }
+        }
+        ClickAction::ControlBrightnessDown => {
+            if state.control.devices.brightness.is_some() {
+                effects.push(SideEffect::AdjustLevel(crate::osd::LevelAction::BrightnessDown));
+            }
+        }
         act @ (ClickAction::ControlRefresh
         | ClickAction::ControlToggleDnd
         | ClickAction::ControlClearNotifications
@@ -2089,6 +2131,35 @@ mod tests {
     }
 
     #[test]
+    fn observing_desktop_state_never_replays_an_action() {
+        use neuzot_proto::desktop::{Devices, OpenWindow, Workspace};
+        let mut st = mock_domain();
+        st.comp.moving = Some(1);
+        st.ai.input.text = "unchanged".into();
+        let view = Workspace {
+            workspace: 3,
+            layout: "tile".into(),
+            clients: vec![OpenWindow {
+                id: 9,
+                is_focused: true,
+                workspace: 3,
+                ..Default::default()
+            }],
+        };
+        for _ in 0..2 {
+            let devices = Devices { brightness: Some(0), ..Default::default() };
+            assert!(reduce(&mut st, AppCommand::Workspace(view.clone())).is_empty());
+            assert!(reduce(&mut st, AppCommand::Devices(devices)).is_empty());
+            assert_eq!(st.comp.moving, None);
+            assert_eq!(st.comp.active_workspace, 3);
+            assert_eq!(st.comp.layout, "tile");
+            assert_eq!(st.comp.windows, view.clients);
+            assert_eq!(st.control.devices.brightness, Some(0));
+            assert_eq!(st.ai.input.text, "unchanged");
+        }
+    }
+
+    #[test]
     fn display_language_does_not_change_drafts_or_translation_language() {
         use crate::config::UiLanguage;
         let mut st = mock_domain();
@@ -2130,7 +2201,22 @@ mod tests {
         assert!(copy.iter().any(|e| matches!(e, SideEffect::CopyGitText(_, path) if path == "/repo/한글.txt")));
         assert!(state.control.git.as_ref().unwrap().preview.is_none());
         reduce(&mut state, click(GitAction::File(rev, 0)));
-        assert!(state.control.git.as_ref().unwrap().preview.is_some());
+        let patch = "+한글\tv\r\n";
+        {
+            let preview = state.control.git.as_mut().unwrap().preview.as_mut().unwrap();
+            preview.diff = Some(crate::services::sidebar_status::git::Diff::Text(patch.into()));
+            let mut text = preview.text.borrow_mut();
+            text.layout("한글.txt\n\n", patch, [0., 0., 160., 50.], 12.);
+            text.select_patch();
+        }
+        reduce(&mut state, AppCommand::Workspace(neuzot_proto::desktop::Workspace {
+            workspace: 2, layout: "tile".into(), clients: Vec::new(),
+        }));
+        reduce(&mut state, AppCommand::Devices(neuzot_proto::desktop::Devices {
+            brightness: Some(0), ..Default::default()
+        }));
+        let copy = reduce(&mut state, click(GitAction::CopySelection));
+        assert!(copy.iter().any(|e| matches!(e, SideEffect::CopyGitText(_, text) if text == patch)));
         assert!(reduce_smart_close(&mut state).0);
         assert!(state.control.git.as_ref().unwrap().preview.is_none());
         assert!(reduce_smart_close(&mut state).0);

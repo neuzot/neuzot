@@ -46,10 +46,11 @@ pub fn try_save_pointer_settings(settings: &CompSettings) -> std::io::Result<()>
     let path = comp_settings_path().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::NotFound, "compositor config directory unavailable")
     })?;
-    write_pointer_settings(&path, settings)
+    let content = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
+    write_settings(&path, &content)
 }
 
-fn write_pointer_settings(path: &std::path::Path, settings: &CompSettings) -> std::io::Result<()> {
+pub(crate) fn write_settings(path: &std::path::Path, content: &[u8]) -> std::io::Result<()> {
     use std::io::{self, Write};
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -67,10 +68,9 @@ fn write_pointer_settings(path: &std::path::Path, settings: &CompSettings) -> st
         Err(error) => return Err(error),
     };
     let parent = path.parent().ok_or_else(|| io::Error::other("missing config parent"))?;
-    let content = serde_json::to_vec_pretty(settings).map_err(io::Error::other)?;
     fs::create_dir_all(parent)?;
     let staged = parent.join(format!(
-        ".neuzot-pointer-{}-{}.tmp",
+        ".neuzot-settings-{}-{}.tmp",
         std::process::id(),
         SEQUENCE.fetch_add(1, Ordering::Relaxed),
     ));
@@ -80,7 +80,7 @@ fn write_pointer_settings(path: &std::path::Path, settings: &CompSettings) -> st
         .mode(0o600)
         .open(&staged)?;
     let result = (|| {
-        file.write_all(&content)?;
+        file.write_all(content)?;
         if let Ok(existing) = fs::metadata(path) {
             file.set_permissions(existing.permissions())?;
         }
@@ -161,6 +161,17 @@ impl ThemeState {
         } else {
             self.last_dark_mode
         }
+    }
+
+    /// A Store observation never persists settings or runs a system command.
+    pub fn observe(&mut self, value: neuzot_proto::desktop::Appearance) {
+        let (mode, accent) = crate::theme::shell_preference();
+        if mode != ThemeMode::Default && (mode == ThemeMode::Light) != value.light {
+            // A newer fixed preference was saved after the Store sampled this frame.
+            return;
+        }
+        self.accent_override = accent;
+        self.theme.apply_appearance(mode, value, &self.ui_config.colors);
     }
 
     pub fn reload(&mut self, mode: ThemeMode) {

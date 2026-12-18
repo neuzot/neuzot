@@ -385,6 +385,7 @@ fn evidence(stage: &str, out: &Path, log: &str) -> bool {
         return quick::native_ime::evidence(&dir, log);
     }
     let marker = match stage {
+        "desktop-state" => return quick::desktop_state::evidence(&dir, log),
         "quick" => "PASS quick Wayland",
         "drawer-stress" => "PASS drawer IPC stress",
         _ => return false,

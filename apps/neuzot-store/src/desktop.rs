@@ -1,0 +1,287 @@
+//! In-memory desktop topics have no database dependency. The Store never
+//! executes a window/device command, nor does it persist or log these values.
+use std::io;
+use std::os::fd::OwnedFd;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use neuzot_proto::desktop::{Appearance, DEVICES, Devices, Snapshot, THEME, WORKSPACE, Workspace};
+use neuzot_shell_common::{
+    config,
+    desktop::{FRAME_LIMIT, read_frame},
+    paths, theme,
+};
+use serde::Serialize;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::sync::watch;
+use tokio::time::timeout;
+use zbus::{fdo, zvariant::OwnedFd as BusFd};
+
+type Slot<T> = Option<Snapshot<T>>;
+
+fn publish<T: PartialEq>(slot: &watch::Sender<Slot<T>>, value: T) {
+    slot.send_if_modified(|old| {
+        if old.as_ref().is_some_and(|last| last.value == value) {
+            return false;
+        }
+        let revision = old.as_ref().map_or(1, |last| last.revision + 1);
+        *old = Some(Snapshot { revision, value });
+        true
+    });
+}
+
+// Each observer serializes its own read-only probes. A hint arriving during a
+// probe stays queued, and a burst of hints requires at most one follow-up.
+struct Observer<T> {
+    values: Arc<Mutex<watch::Sender<Slot<T>>>>,
+    refresh: mpsc::SyncSender<()>,
+}
+
+impl<T: PartialEq + Send + Sync + 'static> Observer<T> {
+    fn new(interval: Duration, mut probe: impl FnMut(bool) -> Option<T> + Send + 'static) -> Self {
+        let values = Arc::new(Mutex::new(watch::channel(None).0));
+        let (refresh, hints) = mpsc::sync_channel(1);
+        let active = values.clone();
+        std::thread::spawn(move || {
+            loop {
+                let idle = active.lock().unwrap().receiver_count() == 0;
+                let forced = if idle {
+                    if hints.recv().is_err() {
+                        break;
+                    }
+                    true
+                } else {
+                    match hints.recv_timeout(interval) {
+                        Ok(()) => true,
+                        Err(mpsc::RecvTimeoutError::Timeout) => false,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                };
+                // Do not hold the lock across either hardware or settings I/O.
+                let slot = active.lock().unwrap().clone();
+                if slot.receiver_count() > 0
+                    && let Some(value) = probe(forced)
+                {
+                    publish(&slot, value);
+                }
+            }
+        });
+        Self { values, refresh }
+    }
+
+    fn subscribe(&self) -> watch::Receiver<Slot<T>> {
+        let mut active = self.values.lock().unwrap();
+        if active.receiver_count() == 0 {
+            // Sampling pauses when nobody is listening. Start with an empty
+            // slot so a one-shot query cannot see a pre-idle result. A probe
+            // still in progress can only publish into the abandoned slot.
+            *active = watch::channel(None).0;
+        }
+        let rx = active.subscribe();
+        let _ = self.refresh.try_send(());
+        rx
+    }
+}
+
+fn appearance() -> Observer<Appearance> {
+    let config = paths::config_home();
+    let inputs = [
+        paths::rice_state_file("drawer.state"),
+        config::ui_config_path(),
+        theme::colors_css_path(),
+        config.join("gtk-3.0/settings.ini"),
+        config.join("dconf/user"),
+        config.join("zed/settings.json"),
+        config.join("zed/themes"),
+    ];
+    let mut last = None;
+    let mut checked = Instant::now();
+    Observer::new(Duration::from_millis(500), move |forced| {
+        let stamp = inputs
+            .each_ref()
+            .map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+        // Also recover changes from non-file-backed GSettings providers. Do not
+        // spawn gsettings on every tick, or run it on the bus dispatch thread.
+        if !forced && last == Some(stamp) && checked.elapsed() < Duration::from_secs(60) {
+            return None;
+        }
+        last = Some(stamp);
+        checked = Instant::now();
+        Some(theme::observe_appearance())
+    })
+}
+
+pub struct Desktop {
+    appearance: Observer<Appearance>,
+    devices: Observer<Devices>,
+}
+
+impl Desktop {
+    pub fn new() -> Self {
+        Self {
+            appearance: appearance(),
+            devices: Observer::new(Duration::from_secs(2), |_| {
+                Some(neuzot_shell_common::devices::observe())
+            }),
+        }
+    }
+
+    pub fn refresh_devices(&self) {
+        let _ = self.devices.refresh.try_send(());
+    }
+
+    pub fn subscribe(&self, topic: &str, mut sources: Vec<BusFd>) -> fdo::Result<BusFd> {
+        let failed = |err: io::Error| fdo::Error::Failed(err.to_string());
+        let (writer, client) = UnixStream::pair().map_err(failed)?;
+        match (topic, sources.len()) {
+            (THEME, 0) => {
+                tokio::spawn(serve(writer, self.appearance.subscribe()));
+            }
+            (DEVICES, 0) => {
+                tokio::spawn(serve(writer, self.devices.subscribe()));
+            }
+            (WORKSPACE, 1) => {
+                // A fresh private slot, never a lookup by caller-provided session ID.
+                let source =
+                    std::os::unix::net::UnixStream::from(OwnedFd::from(sources.pop().unwrap()));
+                source.peer_addr().map_err(failed)?;
+                source.set_nonblocking(true).map_err(failed)?;
+                let source = UnixStream::from_std(source).map_err(failed)?;
+                tokio::spawn(workspace(source, writer));
+            }
+            _ => {
+                return Err(fdo::Error::InvalidArgs(
+                    "invalid desktop topic or source".into(),
+                ));
+            }
+        }
+        Ok(OwnedFd::from(client.into_std().map_err(failed)?).into())
+    }
+}
+
+async fn workspace(source: UnixStream, writer: UnixStream) {
+    let (slot, rx) = watch::channel(None);
+    let mut reader = BufReader::new(source);
+    // Either endpoint closing tears down this entire session subscription.
+    tokio::select! {
+        _ = serve(writer, rx) => {}
+        _ = async {
+            while let Ok(mut view) = read_frame::<Workspace>(&mut reader).await {
+                if !(1..=9).contains(&view.workspace) || view.layout.is_empty() { break; }
+                view.clients.sort_by_key(|w| (!w.is_visible, w.workspace));
+                publish(&slot, view);
+            }
+        } => {}
+    }
+}
+
+async fn serve<T: Serialize>(
+    mut socket: UnixStream,
+    mut values: watch::Receiver<Slot<T>>,
+) -> io::Result<()> {
+    let mut byte = [0];
+    loop {
+        // Mark precisely the serialized value as seen. A concurrent publish
+        // (including one during the initial write) makes changed() ready.
+        let next = values
+            .borrow_and_update()
+            .as_ref()
+            .map(serde_json::to_vec)
+            .transpose()?;
+        if let Some(mut bytes) = next {
+            if bytes.len() >= FRAME_LIMIT {
+                return Ok(());
+            }
+            bytes.push(b'\n');
+            timeout(Duration::from_secs(2), socket.write_all(&bytes)).await??;
+        }
+        tokio::select! {
+            _ = socket.read(&mut byte) => return Ok(()),
+            changed = values.changed() => if changed.is_err() { return Ok(()); },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn subscribe_before_first_read_and_coalesce_without_losing_last_change() {
+        let (values, rx) = watch::channel(None);
+        let (writer, reader) = UnixStream::pair().unwrap();
+        let mut reader = BufReader::new(reader);
+        // A change lands after registration and before the first query.
+        publish(&values, 1);
+        publish(&values, 2);
+        let server = tokio::spawn(serve(writer, rx));
+        let first: Snapshot<i32> = read_frame(&mut reader).await.unwrap();
+        assert_eq!((first.revision, first.value), (2, 2));
+        publish(&values, 2);
+        publish(&values, 3);
+        publish(&values, 4);
+        let last: Snapshot<i32> = read_frame(&mut reader).await.unwrap();
+        assert_eq!((last.revision, last.value), (4, 4));
+        drop(reader);
+        timeout(Duration::from_secs(1), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(values.receiver_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn update_while_the_initial_frame_is_in_flight_is_delivered() {
+        let (values, rx) = watch::channel(None);
+        let (writer, reader) = UnixStream::pair().unwrap();
+        let mut reader = BufReader::new(reader);
+        publish(&values, "a".repeat(1024 * 1024));
+        let server = tokio::spawn(serve(writer, rx));
+        // Observe the first byte without consuming it. The subscriber is
+        // registered, but it has not yet read the initial snapshot.
+        use tokio::io::AsyncBufReadExt;
+        timeout(Duration::from_secs(2), async {
+            assert!(!reader.fill_buf().await.unwrap().is_empty());
+            publish(&values, String::from("latest"));
+            let first: Snapshot<String> = read_frame(&mut reader).await.unwrap();
+            let second: Snapshot<String> = read_frame(&mut reader).await.unwrap();
+            assert_eq!(first.revision, 1);
+            assert_eq!(second.value, "latest");
+            drop(reader);
+            server.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn first_query_after_an_idle_period_cannot_return_an_abandoned_sample() {
+        let mut count = 0;
+        let observer = Observer::new(Duration::from_secs(60), move |_| {
+            count += 1;
+            Some(count)
+        });
+        for expected in [1, 2] {
+            let mut rx = observer.subscribe();
+            timeout(Duration::from_secs(2), rx.changed())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(rx.borrow_and_update().as_ref().unwrap().value, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_requires_its_own_source() {
+        let desktop = Desktop::new();
+        assert!(desktop.subscribe(WORKSPACE, vec![]).is_err());
+        let (source, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert!(
+            desktop
+                .subscribe(THEME, vec![OwnedFd::from(source).into()])
+                .is_err()
+        );
+    }
+}

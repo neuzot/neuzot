@@ -24,7 +24,12 @@ use std::{
 };
 
 use eframe::egui;
+use neuzot_shell_common::{
+    desktop::{self, Appearance},
+    theme::initial_appearance,
+};
 use neuzot_ui::UiLanguage;
+use tokio::sync::watch;
 
 use clipboard::{PastePayload, PasteResponse, spawn_read_only_paste};
 use ipc::PeerSession;
@@ -35,6 +40,7 @@ use theme::PromptPalette;
 struct PromptApp {
     state: PromptState,
     palette: PromptPalette,
+    themes: watch::Receiver<Appearance>,
     peer_closed: Arc<AtomicBool>,
     result_slot: Arc<Mutex<Option<Outcome>>>,
     paste_tx: mpsc::Sender<PasteResponse>,
@@ -46,6 +52,7 @@ impl PromptApp {
     fn new(
         state: PromptState,
         palette: PromptPalette,
+        themes: watch::Receiver<Appearance>,
         peer_closed: Arc<AtomicBool>,
         result_slot: Arc<Mutex<Option<Outcome>>>,
     ) -> Self {
@@ -53,6 +60,7 @@ impl PromptApp {
         Self {
             state,
             palette,
+            themes,
             peer_closed,
             result_slot,
             paste_tx,
@@ -73,6 +81,10 @@ impl PromptApp {
 
 impl eframe::App for PromptApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.themes.has_changed().unwrap_or(false) {
+            self.palette = PromptPalette::resolved(*self.themes.borrow_and_update());
+            self.palette.apply(ctx);
+        }
         let focused_widget = ctx.memory(|m| m.focused());
 
         while let Ok(resp) = self.paste_rx.try_recv() {
@@ -161,9 +173,20 @@ fn run() -> ExitCode {
     let state = PromptState::new(request);
     let initial_size = state.form.initial_window_size();
     let window_title = state.title.clone();
-    let palette = PromptPalette::load();
-
     let ctx_slot: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
+    let ctx_for_theme = Arc::clone(&ctx_slot);
+    let (tx, mut themes) = watch::channel(initial_appearance());
+    let _theme = desktop::subscribe(move |value| {
+        if tx.send(value).is_err() {
+            return false;
+        }
+        if let Ok(slot) = ctx_for_theme.lock()
+            && let Some(ctx) = slot.as_ref()
+        {
+            ctx.request_repaint();
+        }
+        true
+    });
     let ctx_for_hangup = Arc::clone(&ctx_slot);
     if session
         .start_watching(move || {
@@ -197,16 +220,18 @@ fn run() -> ExitCode {
         &window_title,
         options,
         Box::new(move |cc| {
-            palette.apply(&cc.egui_ctx);
             if let Ok(mut slot) = ctx_for_app.lock() {
                 *slot = Some(cc.egui_ctx.clone());
             }
             if peer_closed.load(Ordering::SeqCst) {
                 cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            let palette = PromptPalette::resolved(*themes.borrow_and_update());
+            palette.apply(&cc.egui_ctx);
             Ok(Box::new(PromptApp::new(
                 state,
                 palette,
+                themes,
                 peer_closed,
                 result_for_app,
             )))

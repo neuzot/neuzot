@@ -15,6 +15,9 @@ use crate::{
     state::{ManagedWindow, NeuzotCompState, ResizeAxis},
 };
 
+mod desktop;
+pub(crate) use desktop::{ClientLease, Desktop};
+
 pub fn default_ipc_socket_path() -> PathBuf {
     if let Ok(p) = std::env::var("NEUZOT_COMP_SOCK") {
         if !p.is_empty() {
@@ -249,6 +252,10 @@ impl IpcServer {
                     state.lock_watchers.subscribe(stream, state.locked);
                     return None;
                 }
+                if let Some(display) = line.strip_prefix("watch-desktop ") {
+                    state.watch_desktop(display, stream);
+                    return None;
+                }
                 Some(match parse_ipc_command(line) {
                     Ok(cmd) => execute_ipc_command(cmd, state),
                     Err(err) => serde_json::json!({"ok":false,"error":err}).to_string(),
@@ -409,7 +416,22 @@ fn workspace_wrap_and_skip_empty() {
     assert!(parse_ipc_command("move-tile bogus").is_err());
 }
 
+#[cfg(debug_assertions)]
+static CLIENTS_REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(debug_assertions)]
+static CONTROL_REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn execute_ipc_command(cmd: IpcCommand, state: &mut NeuzotCompState) -> String {
+    #[cfg(debug_assertions)]
+    if !matches!(
+        cmd,
+        IpcCommand::Status | IpcCommand::SessionStatus | IpcCommand::Monitors
+            | IpcCommand::Clients | IpcCommand::Focused | IpcCommand::DialTarget(_)
+            | IpcCommand::Cursor | IpcCommand::TextTarget(_)
+    ) {
+        CONTROL_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     match cmd {
         IpcCommand::Status => format_status_json(state),
         IpcCommand::SessionStart => match state.start_session() {
@@ -418,7 +440,11 @@ pub fn execute_ipc_command(cmd: IpcCommand, state: &mut NeuzotCompState) -> Stri
         },
         IpcCommand::SessionStatus => state.session_status().to_string(),
         IpcCommand::Monitors => format_monitors_json(state),
-        IpcCommand::Clients => format_clients_json(state),
+        IpcCommand::Clients => {
+            #[cfg(debug_assertions)]
+            CLIENTS_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            format_clients_json(state)
+        }
         IpcCommand::DialTarget(at) => match state.dial_target(at) {
             Ok(Some(entry)) => client_json(state, state.active_ws, entry).to_string(),
             Ok(None) => "null".into(),
@@ -537,7 +563,7 @@ pub fn execute_ipc_command(cmd: IpcCommand, state: &mut NeuzotCompState) -> Stri
 pub fn format_status_json(state: &NeuzotCompState) -> String {
     let zone = state.non_exclusive_zone();
     let x11 = state.x11_display.map(|d| format!(":{d}"));
-    serde_json::json!({
+    let status = serde_json::json!({
         "ok": true,
         "socket": state.socket_name,
         "workspace": state.active_ws + 1,
@@ -553,8 +579,17 @@ pub fn format_status_json(state: &NeuzotCompState) -> String {
         "native_wallpaper": true,
         "native_drawer_focus": true,
         "pointer_capabilities": state.pointer_capabilities,
-    })
-    .to_string()
+    });
+    #[cfg(debug_assertions)]
+    if std::env::var("NEUZOT_LAB").as_deref() == Ok("1") {
+        let mut status = status;
+        use std::sync::atomic::Ordering::Relaxed;
+        status["lab_clients_requests"] = CLIENTS_REQUESTS.load(Relaxed).into();
+        status["lab_control_requests"] = CONTROL_REQUESTS.load(Relaxed).into();
+        status["lab_desktop_snapshots"] = state.desktop.snapshots.into();
+        return status.to_string();
+    }
+    status.to_string()
 }
 
 pub fn format_monitors_json(state: &NeuzotCompState) -> String {
@@ -595,30 +630,39 @@ pub fn format_monitors_json(state: &NeuzotCompState) -> String {
     serde_json::json!({ "monitors": monitors }).to_string()
 }
 
-fn client_json(state: &NeuzotCompState, ws_idx: usize, entry: &ManagedWindow) -> serde_json::Value {
+fn open_window(
+    state: &NeuzotCompState,
+    ws_idx: usize,
+    entry: &ManagedWindow,
+) -> neuzot_proto::desktop::OpenWindow {
     let (app_id, title) = state.window_app_id_and_title(&entry.window);
     let geo = state
         .space
         .element_geometry(&entry.window)
         .filter(|r| r.size.w > 0 && r.size.h > 0)
         .unwrap_or(entry.last_geo);
-    serde_json::json!({
-        "id": entry.id,
-        "app_id": app_id,
-        "title": title,
-        "monitor": state.output.name(),
-        "x": geo.loc.x,
-        "y": geo.loc.y,
-        "width": geo.size.w,
-        "height": geo.size.h,
-        "workspace": ws_idx + 1,
-        "is_focused": state.focused_entry().is_some_and(|w| w.id == entry.id),
-        "is_visible": ws_idx == state.active_ws,
-        "is_minimized": false,
-        "is_floating": entry.floating,
-        "is_fullscreen": entry.fullscreen,
-        "is_maximized": entry.maximized,
-    })
+    neuzot_proto::desktop::OpenWindow {
+        id: entry.id,
+        app_id,
+        title,
+        x: geo.loc.x,
+        y: geo.loc.y,
+        width: geo.size.w,
+        height: geo.size.h,
+        workspace: ws_idx + 1,
+        is_focused: state.focused_entry().is_some_and(|w| w.id == entry.id),
+        is_visible: ws_idx == state.active_ws,
+    }
+}
+
+fn client_json(state: &NeuzotCompState, ws_idx: usize, entry: &ManagedWindow) -> serde_json::Value {
+    let mut client = serde_json::json!(open_window(state, ws_idx, entry));
+    client["monitor"] = state.output.name().into();
+    client["is_minimized"] = false.into();
+    client["is_floating"] = entry.floating.into();
+    client["is_fullscreen"] = entry.fullscreen.into();
+    client["is_maximized"] = entry.maximized.into();
+    client
 }
 
 pub fn format_clients_json(state: &NeuzotCompState) -> String {

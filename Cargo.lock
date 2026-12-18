@@ -2647,6 +2647,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smithay-client-toolkit 0.21.1",
+ "tokio",
  "toml_edit",
  "zbus",
  "zeroize",
@@ -2658,6 +2659,7 @@ version = "0.1.0"
 dependencies = [
  "fuser",
  "neuzot-proto",
+ "neuzot-shell-common",
  "rusqlite",
  "serde",
  "serde_json",

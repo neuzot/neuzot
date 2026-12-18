@@ -1,8 +1,5 @@
 use eframe::egui::{self, Color32, CornerRadius, Stroke, Visuals};
-use neuzot_shell_common::{
-    paths,
-    theme::{ThemeMode, saved_appearance},
-};
+use neuzot_shell_common::{desktop::Appearance, theme::appearance_tokens};
 use neuzot_ui::{Color, ThemeTokens};
 
 pub struct PromptPalette {
@@ -11,14 +8,14 @@ pub struct PromptPalette {
 }
 
 impl PromptPalette {
-    pub fn load() -> Self {
-        let raw =
-            std::fs::read_to_string(paths::rice_state_file("drawer.state")).unwrap_or_default();
-        let fields: Vec<&str> = raw.split_whitespace().collect();
-        let (mode, _) = saved_appearance(&fields);
-        Self::from_mode(mode == ThemeMode::Light)
+    pub fn resolved(value: Appearance) -> Self {
+        Self {
+            tokens: appearance_tokens(value),
+            is_light: value.light,
+        }
     }
 
+    #[cfg(test)]
     pub fn from_mode(is_light: bool) -> Self {
         let tokens = if is_light {
             ThemeTokens::liquid_glass_light()

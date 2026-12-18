@@ -1,4 +1,5 @@
 pub mod browser;
+pub mod desktop;
 pub mod drawer;
 use serde::{Deserialize, Serialize};
 

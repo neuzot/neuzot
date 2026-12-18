@@ -1,12 +1,13 @@
 use std::sync::Arc;
 use tokio::sync::Mutex;
-use zbus::{fdo, interface};
+use zbus::{fdo, interface, zvariant::OwnedFd};
 
 use crate::db::{MissingDestination, StoreDb};
 
 pub struct NeuzotStoreService {
     db: Arc<Mutex<StoreDb>>,
     save_queue: Mutex<()>,
+    desktop: crate::desktop::Desktop,
 }
 
 impl NeuzotStoreService {
@@ -14,12 +15,21 @@ impl NeuzotStoreService {
         Self {
             db,
             save_queue: Mutex::new(()),
+            desktop: crate::desktop::Desktop::new(),
         }
     }
 }
 
 #[interface(name = "org.neuzot.Store")]
 impl NeuzotStoreService {
+    async fn subscribe_desktop(&self, topic: &str, sources: Vec<OwnedFd>) -> fdo::Result<OwnedFd> {
+        self.desktop.subscribe(topic, sources)
+    }
+
+    async fn refresh_desktop_devices(&self) {
+        self.desktop.refresh_devices();
+    }
+
     async fn list_spaces(&self) -> String {
         let db = self.db.lock().await;
         match db.list_spaces() {
@@ -172,6 +182,50 @@ impl NeuzotStoreService {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn desktop_query_matches_the_first_subscribed_value() {
+        use neuzot_proto::{BUS_STORE, PATH_STORE};
+        use neuzot_shell_common::desktop::{self, Appearance};
+
+        // Give the public session client its own bus without modifying the
+        // environment of other tests or inheriting any user settings.
+        const CHILD: &str = "NEUZOT_PRIVATE_VIEW_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let run = std::process::Command::new("dbus-run-session")
+                .arg("--")
+                .arg(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(std::thread::current().name().unwrap())
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", "/dev/null")
+                .env("GSETTINGS_BACKEND", "memory")
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(run.success());
+            return;
+        }
+        assert_eq!(std::env::var("HOME").as_deref(), Ok("/dev/null"));
+        let db = Arc::new(Mutex::new(StoreDb::open_in_memory().unwrap()));
+        let _server = zbus::connection::Builder::session()
+            .unwrap()
+            .name(BUS_STORE)
+            .unwrap()
+            .serve_at(PATH_STORE, NeuzotStoreService::new(Arc::clone(&db)))
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        // Neither path can depend on the persistent Store database.
+        let _held = db.lock().await;
+        let queried = desktop::query::<Appearance>().await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let _view = desktop::subscribe(move |value: Appearance| tx.try_send(value).is_ok());
+        let received = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
+        assert_eq!(received, Some(queried));
+    }
 
     #[test]
     fn blocked_probe_releases_db_and_cannot_enqueue_after_timeout() {

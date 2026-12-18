@@ -1,4 +1,5 @@
 mod clipboard;
+mod desktop;
 use neuzot_store::{db, model};
 mod fuse_fs;
 mod service;

@@ -328,6 +328,7 @@ impl NeuzotCompState {
                 self.switch_workspace(snapshot.active_workspace - 1);
             }
             self.layout_mode = snapshot.layout;
+            self.desktop.changed();
             self.column_ratios = std::array::from_fn(|i| snapshot.workspaces[i].column_ratio);
             self.scroll_offsets = std::array::from_fn(|i| snapshot.workspaces[i].scroll_offset);
             if !self.active_windows().is_empty() {

@@ -1,4 +1,5 @@
 use glyphon::Color as TextColor;
+use neuzot_proto::desktop::Appearance;
 
 pub const ACCENT_PRESETS: [(&str, u8, u8, u8); 5] = [
     ("#9ab392", 0x9A, 0xB3, 0x92), // Olive
@@ -51,8 +52,16 @@ impl ThemeMode {
 
 /// 시스템 설정(gsettings / GTK settings.ini)에서 다크/라이트 모드를 승계합니다.
 pub fn detect_system_theme_mode() -> ThemeMode {
-    if let Ok(out) = std::process::Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+    if let Ok(out) = std::process::Command::new("timeout")
+        .args([
+            "-k",
+            "0.1s",
+            "0.5s",
+            "gsettings",
+            "get",
+            "org.gnome.desktop.interface",
+            "color-scheme",
+        ])
         .output()
         && out.status.success()
     {
@@ -60,8 +69,15 @@ pub fn detect_system_theme_mode() -> ThemeMode {
         if s.contains("prefer-dark") {
             return ThemeMode::Dark;
         }
+        if s.contains("prefer-light") {
+            return ThemeMode::Light;
+        }
     }
 
+    gtk_theme_mode()
+}
+
+fn gtk_theme_mode() -> ThemeMode {
     let gtk_ini = crate::paths::config_home().join("gtk-3.0/settings.ini");
     if let Ok(raw) = std::fs::read_to_string(gtk_ini) {
         let lower = raw.to_ascii_lowercase();
@@ -132,25 +148,74 @@ impl neuzot_ui::glass::GlassSurfaceTheme for Theme {
 }
 
 impl Theme {
+    pub fn appearance(&self) -> Appearance {
+        // The renderer stores linear channels. text_accent can be customized independently.
+        let channel = |v: f32| {
+            let s = if v <= 0.0031308 {
+                12.92 * v
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            };
+            (s * 255.0).round() as u8
+        };
+        let [r, g, b, _] = self.accent;
+        Appearance {
+            light: self.is_light > 0.5,
+            accent: [r, g, b].map(channel),
+        }
+    }
+
+    pub fn apply_appearance(
+        &mut self,
+        mode: ThemeMode,
+        value: Appearance,
+        colors: &crate::config::UiColors,
+    ) {
+        let mut next = Self::from_mode(if value.light {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        });
+        if mode == ThemeMode::Default {
+            next.apply_system_palette();
+            next.icon_theme.clone_from(&self.icon_theme);
+            next.icon_size = self.icon_size;
+            next.apply_colors(colors);
+        }
+        let [r, g, b] = value.accent;
+        next.accent = srgb_hex_to_linear(r, g, b, next.accent[3]);
+        if mode != ThemeMode::Default || !colors.use_custom_colors {
+            next.text_accent = TextColor::rgb(r, g, b);
+        }
+        *self = next;
+    }
+
+    fn apply_system_palette(&mut self) {
+        self.mode = ThemeMode::Default;
+        apply_zed_theme_colors(self);
+        apply_kitty_prompt_colors(self);
+        apply_system_colors_css(self);
+    }
+
     pub fn from_mode_with_accent(mode: ThemeMode, accent: Option<&str>) -> Self {
-        let mut t = Self::from_mode(mode);
+        Self::from_mode(mode).with_accent(accent)
+    }
+
+    fn with_accent(mut self, accent: Option<&str>) -> Self {
         if let Some(hex) = accent
             && let Some((r, g, b, _)) = parse_hex_rgba(hex)
         {
-            t.accent = srgb_hex_to_linear(r, g, b, 1.0);
-            t.text_accent = TextColor::rgb(r, g, b);
+            self.accent = srgb_hex_to_linear(r, g, b, 1.0);
+            self.text_accent = TextColor::rgb(r, g, b);
         }
-        t
+        self
     }
 
     pub fn from_mode(mode: ThemeMode) -> Self {
         match mode {
             ThemeMode::Default => {
                 let mut base = Self::from_mode(detect_system_theme_mode());
-                base.mode = ThemeMode::Default;
-                apply_zed_theme_colors(&mut base);
-                apply_kitty_prompt_colors(&mut base);
-                apply_system_colors_css(&mut base);
+                base.apply_system_palette();
                 base.icon_theme = detect_system_icon_theme();
                 base.icon_size = detect_system_icon_size();
                 base
@@ -224,7 +289,7 @@ pub fn srgb_hex_to_linear(r: u8, g: u8, b: u8, alpha: f32) -> [f32; 4] {
 
 fn parse_hex_rgb(s: &str) -> Option<(u8, u8, u8)> {
     let hex = s.trim().trim_end_matches(';').strip_prefix('#')?;
-    if hex.len() < 6 {
+    if !hex.is_ascii() || hex.len() < 6 {
         return None;
     }
     let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -418,7 +483,7 @@ fn apply_kitty_prompt_colors(theme: &mut Theme) {
 
 fn parse_hex_rgba(s: &str) -> Option<(u8, u8, u8, f32)> {
     let hex = s.trim().strip_prefix('#')?;
-    if hex.len() < 6 {
+    if !hex.is_ascii() || hex.len() < 6 {
         return None;
     }
     let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -666,11 +731,48 @@ impl Theme {
     }
 }
 
-pub fn load_shell_theme() -> Theme {
+pub fn appearance_tokens(value: Appearance) -> neuzot_ui::ThemeTokens {
+    let mut tokens = if value.light {
+        neuzot_ui::ThemeTokens::liquid_glass_light()
+    } else {
+        neuzot_ui::ThemeTokens::liquid_glass_dark()
+    };
+    let [r, g, b] = value.accent;
+    tokens.accent = neuzot_ui::Color::from_hex(u32::from_be_bytes([0, r, g, b]), 1.0);
+    tokens
+}
+
+pub fn shell_preference() -> (ThemeMode, Option<String>) {
     let raw =
         std::fs::read_to_string(crate::paths::rice_state_file("drawer.state")).unwrap_or_default();
-    let fields = raw.split_whitespace().collect::<Vec<_>>();
-    let (mode, accent) = saved_appearance(&fields);
+    saved_appearance(&raw.split_whitespace().collect::<Vec<_>>())
+}
+
+// A palette does not need icon settings. Only the Store probes GSettings.
+// A prompt or a notification can paint its first frame without starting a
+// subprocess or waiting for the bus.
+fn resolved_appearance(system_mode: fn() -> ThemeMode) -> Appearance {
+    let (mode, accent) = shell_preference();
+    if mode != ThemeMode::Default {
+        return Theme::from_mode_with_accent(mode, accent.as_deref()).appearance();
+    }
+    let mut theme = Theme::from_mode(system_mode());
+    theme.apply_system_palette();
+    let mut theme = theme.with_accent(accent.as_deref());
+    theme.apply_colors(&crate::config::load_ui_config().0.colors);
+    theme.appearance()
+}
+
+pub fn initial_appearance() -> Appearance {
+    resolved_appearance(gtk_theme_mode)
+}
+
+pub fn observe_appearance() -> Appearance {
+    resolved_appearance(detect_system_theme_mode)
+}
+
+pub fn load_shell_theme() -> Theme {
+    let (mode, accent) = shell_preference();
     let mut theme = Theme::from_mode_with_accent(mode, accent.as_deref());
     theme.apply_colors(&crate::config::load_ui_config().0.colors);
     theme
@@ -687,4 +789,35 @@ pub fn saved_appearance(parts: &[&str]) -> (ThemeMode, Option<String>) {
         .filter(|s| *s != "none" && s.starts_with('#'))
         .map(str::to_string);
     (theme_mode, accent_override)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn applied_accent_round_trips_through_both_renderers() {
+        let mut theme = Theme::from_mode(ThemeMode::Light);
+        for v in 0..=255 {
+            theme.accent = srgb_hex_to_linear(v, 0x7a, 0xb0, 1.0);
+            let value = theme.appearance();
+            assert_eq!(
+                value,
+                Appearance {
+                    light: true,
+                    accent: [v, 0x7a, 0xb0]
+                }
+            );
+            assert_eq!(
+                appearance_tokens(value).accent,
+                neuzot_ui::Color::from_hex(u32::from_be_bytes([0, v, 0x7a, 0xb0]), 1.0)
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_color_never_splits_a_utf8_character() {
+        assert_eq!(parse_hex_rgba("#가나다"), None);
+        assert_eq!(parse_css_color("#a가나다"), None);
+    }
 }

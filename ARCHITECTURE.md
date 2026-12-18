@@ -5,7 +5,7 @@
 Neuzot is a Wayland desktop built as a Rust workspace. [Cargo.toml](Cargo.toml) lists the workspace members. The [component guide](meta.md) covers the desktop services and the [OS image guide](os/README.md) covers the bootable system.
 
 - `apps/neuzot-comp` is the Smithay compositor. `apps/neuzot-drawer` provides the desktop shell and launcher. The other apps run as separate processes.
-- `crates/neuzot-ui` owns the shared theme, glass shaders, layout, motion and icons. `crates/neuzot-input` handles text selection, editing and IME preedit. `crates/neuzot-shell-common` provides shared preferences and compositor clients.
+- `crates/neuzot-ui` owns the shared theme, glass shaders, layout, motion and icons. `crates/neuzot-input` handles text selection, editing and IME preedit. `crates/neuzot-shell-common` provides shared preferences, compositor clients and the [desktop state client](crates/neuzot-proto/DESKTOP_API.md).
 - [UX.md](UX.md) describes shell behavior and localization. [LAB.md](LAB.md) documents isolated testing and the evidence available for each check.
 
 ## Clean-Cut Isolation Principles

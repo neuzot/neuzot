@@ -1,7 +1,7 @@
 //! Serialize audio and brightness keys away from the Wayland loop. Never retry a mutation.
 use crate::osd::{LevelAction, OsdKind, VolumeInfo};
+use neuzot_shell_common::devices::{Tool, brightness_percent};
 use smithay_client_toolkit::reexports::calloop::channel;
-use std::process::{Command, Stdio};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -48,7 +48,7 @@ impl Worker {
                 let info = if expired(action, queued.elapsed()) {
                     unavailable(action)
                 } else {
-                    apply(action, capture).unwrap_or_else(|| unavailable(action))
+                    execute(action)
                 };
                 if events.send(Update { id, info }).is_err() {
                     break;
@@ -103,31 +103,6 @@ fn unavailable(action: LevelAction) -> VolumeInfo {
     }
 }
 
-pub(super) fn wpctl(args: &[&str]) -> Option<String> {
-    capture("wpctl", args)
-}
-
-fn capture(program: &str, args: &[&str]) -> Option<String> {
-    // The same coreutils timeout utility is used by the Bluetooth probes.
-    let timeout = if program == "brightnessctl" {
-        "1.5s"
-    } else {
-        "0.5s"
-    };
-    let output = Command::new("timeout")
-        .args(["-k", "0.1s", timeout, program])
-        .args(args)
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
 fn read_level(kind: OsdKind, line: &str) -> Option<VolumeInfo> {
     let mut parts = line.strip_prefix("Volume:")?.split_whitespace();
     let level = parts.next()?.parse::<f32>().ok()?;
@@ -143,25 +118,20 @@ fn read_level(kind: OsdKind, line: &str) -> Option<VolumeInfo> {
 }
 
 pub fn standalone(action: LevelAction) {
-    crate::osd::report(apply(action, capture).unwrap_or_else(|| unavailable(action)));
+    crate::osd::report(execute(action));
 }
 
-fn brightness_percent(raw: &str) -> Option<u8> {
-    let mut fields = raw.lines().next()?.split(',');
-    if fields.nth(1)? != "backlight" {
-        return None;
+fn execute(action: LevelAction) -> VolumeInfo {
+    let info = apply(action, Tool::run).unwrap_or_else(|| unavailable(action));
+    if !matches!(action, LevelAction::VolumeShow | LevelAction::BrightnessShow) {
+        neuzot_shell_common::desktop::refresh_devices();
     }
-    fields
-        .nth(1)?
-        .strip_suffix('%')?
-        .parse()
-        .ok()
-        .filter(|v| *v <= 100)
+    info
 }
 
 fn apply(
     action: LevelAction,
-    mut run: impl FnMut(&str, &[&str]) -> Option<String>,
+    mut run: impl FnMut(Tool, &[&str]) -> Option<String>,
 ) -> Option<VolumeInfo> {
     let kind = unavailable(action).kind;
     let target = if kind == OsdKind::Source {
@@ -173,17 +143,17 @@ fn apply(
         LevelAction::VolumeUp => {
             // The control panel permits amplification. A capped increase must
             // neither lower an amplified output nor enable amplification itself.
-            let current = read_level(kind, &run("wpctl", &["get-volume", target])?)?;
+            let current = read_level(kind, &run(Tool::Wpctl, &["get-volume", target])?)?;
             if current.level >= 1.0 {
                 return Some(current);
             }
-            run("wpctl", &["set-volume", "-l", "1.0", target, "5%+"])?;
+            run(Tool::Wpctl, &["set-volume", "-l", "1.0", target, "5%+"])?;
         }
         LevelAction::VolumeDown => {
-            run("wpctl", &["set-volume", target, "5%-"])?;
+            run(Tool::Wpctl, &["set-volume", target, "5%-"])?;
         }
         LevelAction::Mute | LevelAction::MicMute => {
-            run("wpctl", &["set-mute", target, "toggle"])?;
+            run(Tool::Wpctl, &["set-mute", target, "toggle"])?;
         }
         LevelAction::BrightnessUp | LevelAction::BrightnessDown | LevelAction::BrightnessShow => {
             if action != LevelAction::BrightnessShow {
@@ -192,9 +162,9 @@ fn apply(
                 } else {
                     "5%-"
                 };
-                run("brightnessctl", &["-c", "backlight", "set", step])?;
+                run(Tool::Brightnessctl, &["-c", "backlight", "set", step])?;
             }
-            let raw = run("brightnessctl", &["-c", "backlight", "-m", "info"])?;
+            let raw = run(Tool::Brightnessctl, &["-c", "backlight", "-m", "info"])?;
             return Some(VolumeInfo {
                 kind,
                 level: f32::from(brightness_percent(&raw)?) / 100.0,
@@ -204,7 +174,7 @@ fn apply(
         }
         LevelAction::VolumeShow => {}
     }
-    read_level(kind, &run("wpctl", &["get-volume", target])?)
+    read_level(kind, &run(Tool::Wpctl, &["get-volume", target])?)
 }
 
 #[cfg(test)]
@@ -247,7 +217,7 @@ mod tests {
         ] {
             let mut expected = step;
             let info = apply(action, |program, args| {
-                assert_eq!(program, "brightnessctl");
+                assert_eq!(program, Tool::Brightnessctl);
                 if let Some(value) = expected.take() {
                     assert_eq!(args, ["-c", "backlight", "set", value]);
                     Some(String::new())
@@ -260,8 +230,6 @@ mod tests {
             assert_eq!(info.kind, OsdKind::Brightness);
             assert_eq!(info.level, 0.42);
         }
-        assert_eq!(brightness_percent("intel,backlight,420,101%,1000"), None);
-        assert_eq!(brightness_percent("kbd,leds,1,50%,2"), None);
         let mut calls = 0;
         assert!(
             apply(LevelAction::BrightnessUp, |_, _| {
@@ -274,10 +242,49 @@ mod tests {
     }
 
     #[test]
+    fn audio_commands_write_once_and_report_the_measured_result() {
+        for (action, expected) in [
+            (LevelAction::VolumeUp, Some("set-volume")),
+            (LevelAction::VolumeDown, Some("set-volume")),
+            (LevelAction::Mute, Some("set-mute")),
+            (LevelAction::MicMute, Some("set-mute")),
+            (LevelAction::VolumeShow, None),
+        ] {
+            let mut writes = Vec::new();
+            let info = apply(action, |program, args| {
+                assert_eq!(program, Tool::Wpctl);
+                if args[0] == "get-volume" {
+                    Some("Volume: 0.00 [MUTED]".into())
+                } else {
+                    writes.push(args[0].to_owned());
+                    Some(String::new())
+                }
+            }).unwrap();
+            assert_eq!(writes, expected.into_iter().collect::<Vec<_>>());
+            assert_eq!(info.level, 0.);
+            assert!(info.muted && !info.unavailable);
+        }
+    }
+
+    #[test]
+    fn a_failed_read_after_a_write_never_retries_the_change() {
+        let mut writes = 0;
+        let result = apply(LevelAction::Mute, |_, args| {
+            if args[0] == "get-volume" {
+                return None;
+            }
+            writes += 1;
+            Some(String::new())
+        });
+        assert!(result.is_none());
+        assert_eq!(writes, 1);
+    }
+
+    #[test]
     fn no_mutation_on_amplified_or_invalid_output() {
         for sample in ["Volume: 1.10", "Volume: NaN", "Volume: -2", "error"] {
             let result = apply(LevelAction::VolumeUp, |program, args| {
-                assert_eq!(program, "wpctl");
+                assert_eq!(program, Tool::Wpctl);
                 assert_eq!(args, ["get-volume", "@DEFAULT_AUDIO_SINK@"]);
                 Some(sample.into())
             });
@@ -293,7 +300,7 @@ mod tests {
         let mut calls = 0;
         assert!(
             apply(LevelAction::Mute, |program, args| {
-                assert_eq!(program, "wpctl");
+                assert_eq!(program, Tool::Wpctl);
                 assert_eq!(args, ["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
                 calls += 1;
                 None
@@ -306,7 +313,7 @@ mod tests {
     #[test]
     fn mic_feedback_uses_source_and_confirmed_state() {
         let info = apply(LevelAction::MicMute, |program, args| {
-            assert_eq!(program, "wpctl");
+            assert_eq!(program, Tool::Wpctl);
             assert_eq!(args[1], "@DEFAULT_AUDIO_SOURCE@");
             Some(
                 if args[0] == "get-volume" {

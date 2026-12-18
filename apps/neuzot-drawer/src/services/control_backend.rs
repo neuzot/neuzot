@@ -6,7 +6,8 @@
 //! event loop never stalls.
 
 use super::agent_metrics;
-use super::volume::wpctl;
+use neuzot_proto::desktop::{AudioNode, Devices};
+use neuzot_shell_common::devices::{Tool::Wpctl, parse_wpctl_status};
 use std::path::Path;
 use crate::state::git_files::{Answer, Job, Request};
 use std::process::{Command, Stdio};
@@ -14,16 +15,6 @@ use std::sync::{Arc, Weak, mpsc};
 use std::thread;
 
 use smithay_client_toolkit::reexports::calloop::channel;
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct AudioNode {
-    pub id: u32,
-    pub name: String,
-    pub volume: f32, // 0.0 ..= 1.5
-    level_known: bool,
-    pub muted: bool,
-    pub is_default: bool,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkDevice {
@@ -123,8 +114,6 @@ pub struct MediaSnapshot {
 
 #[derive(Debug, Clone, Default)]
 pub struct ControlSnapshot {
-    pub sinks: Vec<AudioNode>,
-    pub sources: Vec<AudioNode>,
     pub net_devices: Vec<NetworkDevice>,
     pub wifi_enabled: Option<bool>,
     pub bluetooth: BluetoothSnapshot,
@@ -138,6 +127,7 @@ pub struct ControlSnapshot {
 pub enum ControlRequest {
     RefreshSidebar,
     RefreshAll,
+    ProbeDevices,
     SetDefaultAudio(u32),
     AdjustAudioVolume { id: u32, delta_pct: i32 },
     ToggleAudioMute(u32),
@@ -158,6 +148,7 @@ pub enum ControlEvent {
     Activity(u64, Arc<agent_metrics::activity::Feed>),
     Sidebar(Vec<NotificationItem>, Option<MediaSnapshot>, Box<super::sidebar_status::Status>),
     Snapshot(Box<ControlSnapshot>),
+    InitialDevices(Devices),
     Audio(Vec<AudioNode>, Vec<AudioNode>),
     Feedback { message: String, refresh: bool },
 }
@@ -267,17 +258,43 @@ fn run_capture(program: &str, args: &[&str]) -> Option<String> {
     }
 }
 
-// A volume step should not rescan Bluetooth, displays, media or networks.
-// Only replace the last audio snapshot when the service answers.
+fn audio_feedback(id: u32, sinks: &[AudioNode], sources: &[AudioNode]) -> Option<crate::osd::VolumeInfo> {
+    use crate::osd::{OsdKind, VolumeInfo};
+    for (kind, nodes) in [(OsdKind::Sink, sinks), (OsdKind::Source, sources)] {
+        if let Some(node) = nodes.iter().find(|node| node.id == id) {
+            return Some(VolumeInfo {
+                kind,
+                level: node.volume.unwrap_or_default(),
+                muted: node.muted,
+                unavailable: node.volume.is_none(),
+            });
+        }
+    }
+    None
+}
+
+fn read_audio(tx: &channel::Sender<ControlEvent>, osd_target: Option<u32>) -> bool {
+    let Some(raw) = Wpctl.run(&["status"]) else {
+        return false;
+    };
+    let (sinks, sources) = parse_wpctl_status(&raw);
+    let feedback = osd_target.and_then(|id| audio_feedback(id, &sinks, &sources));
+    if let Some(info) = feedback {
+        crate::osd::report(info);
+    }
+    let _ = tx.send(ControlEvent::Audio(sinks, sources));
+    osd_target.is_none() || feedback.is_some()
+}
+
 fn update_audio(
     tx: &channel::Sender<ControlEvent>,
     id: u32,
     command: &[&str],
     lang: crate::config::UiLanguage,
 ) {
-    let changed = wpctl(command).is_some();
-    let status = wpctl(&["status"]);
-    if !changed || status.is_none() {
+    let changed = Wpctl.run(command).is_some();
+    let confirmed = read_audio(tx, changed.then_some(id));
+    if !changed || !confirmed {
         let message = if !changed {
             lang.pick("오디오 설정 변경 실패", "Audio change failed")
         } else {
@@ -285,21 +302,7 @@ fn update_audio(
         };
         let _ = tx.send(ControlEvent::Feedback { message: message.into(), refresh: false });
     }
-    if let Some(raw) = status {
-        let (sinks, sources) = parse_wpctl_status(&raw);
-        if changed {
-            use crate::osd::{OsdKind, VolumeInfo, report};
-            for (kind, nodes) in [(OsdKind::Sink, &sinks), (OsdKind::Source, &sources)] {
-                if let Some(node) = nodes.iter().find(|node| node.id == id) {
-                    report(VolumeInfo {
-                        kind, level: node.volume, muted: node.muted, unavailable: !node.level_known,
-                    });
-                    break;
-                }
-            }
-        }
-        let _ = tx.send(ControlEvent::Audio(sinks, sources));
-    }
+    neuzot_shell_common::desktop::refresh_devices();
 }
 
 fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender<ControlEvent>) {
@@ -317,15 +320,21 @@ fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender
                 let snap = collect_snapshot();
                 let _ = event_tx.send(ControlEvent::Snapshot(Box::new(snap)));
             }
+            ControlRequest::ProbeDevices => {
+                let devices = neuzot_shell_common::devices::observe();
+                let _ = event_tx.send(ControlEvent::InitialDevices(devices));
+            }
             ControlRequest::SetDefaultAudio(id) => {
-                let ok = wpctl(&["set-default", &id.to_string()]).is_some();
+                let ok = Wpctl.run(&["set-default", &id.to_string()]).is_some();
+                read_audio(&event_tx, None);
+                neuzot_shell_common::desktop::refresh_devices();
                 let _ = event_tx.send(ControlEvent::Feedback {
                     message: if ok {
                         format!("{} (#{id})", lang.pick("기본 오디오 장치 변경", "Default audio device changed"))
                     } else {
                         lang.pick("오디오 장치 변경 실패", "Failed to switch audio device").to_string()
                     },
-                    refresh: true,
+                    refresh: false,
                 });
             }
             ControlRequest::AdjustAudioVolume { id, delta_pct } => {
@@ -539,10 +548,6 @@ fn probe_media() -> Option<MediaSnapshot> {
 }
 
 fn collect_snapshot() -> ControlSnapshot {
-    let (sinks, sources) = wpctl(&["status"])
-        .map(|raw| parse_wpctl_status(&raw))
-        .unwrap_or_default();
-
     let net_devices = run_capture(
         "nmcli",
         &[
@@ -573,8 +578,6 @@ fn collect_snapshot() -> ControlSnapshot {
     let media = probe_media();
 
     ControlSnapshot {
-        sinks,
-        sources,
         net_devices,
         wifi_enabled,
         bluetooth,
@@ -632,103 +635,6 @@ fn probe_bluetooth() -> BluetoothSnapshot {
         powered,
         devices,
     }
-}
-
-pub fn parse_wpctl_status(raw: &str) -> (Vec<AudioNode>, Vec<AudioNode>) {
-    let mut sinks = Vec::new();
-    let mut sources = Vec::new();
-    let mut in_audio = false;
-    let mut section = 0u8; // 1 = sinks, 2 = sources
-
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed == "Audio" {
-            in_audio = true;
-            section = 0;
-            continue;
-        }
-        if in_audio && (trimmed == "Video" || trimmed == "Settings") {
-            break;
-        }
-        if !in_audio {
-            continue;
-        }
-        if trimmed.contains("Sinks:") {
-            section = 1;
-            continue;
-        }
-        if trimmed.contains("Sources:") {
-            section = 2;
-            continue;
-        }
-        if trimmed.contains("Filters:")
-            || trimmed.contains("Streams:")
-            || trimmed.contains("Devices:")
-        {
-            section = 0;
-            continue;
-        }
-        if section == 0 {
-            continue;
-        }
-
-        // Strip tree drawing characters (`│`, `├`, `└`, `─`)
-        let clean = trimmed.trim_start_matches(['│', '├', '└', '─', ' ']).trim();
-        if clean.is_empty() {
-            continue;
-        }
-        let (is_default, rest) = if let Some(r) = clean.strip_prefix('*') {
-            (true, r.trim_start())
-        } else {
-            (false, clean)
-        };
-
-        let Some((id_str, after_dot)) = rest.split_once('.') else {
-            continue;
-        };
-        let Ok(id) = id_str.trim().parse::<u32>() else {
-            continue;
-        };
-
-        let mut name_part = after_dot.trim();
-        let mut volume = None;
-        let mut muted = false;
-
-        if let Some(vol_idx) = name_part.rfind("[vol:") {
-            let meta = &name_part[vol_idx..];
-            name_part = name_part[..vol_idx].trim();
-            muted = meta.contains("MUTED");
-            if let Some(after_vol) = meta.strip_prefix("[vol:") {
-                let num_str = after_vol
-                    .trim_start()
-                    .split(|c: char| c.is_whitespace() || c == ']')
-                    .next()
-                    .unwrap_or_default();
-                if let Ok(v) = num_str.parse::<f32>()
-                    && v.is_finite() && v >= 0.0
-                {
-                    volume = Some(v.min(1.5));
-                }
-            }
-        }
-
-        let node = AudioNode {
-            id,
-            name: name_part.split_whitespace().collect::<Vec<_>>().join(" "),
-            // Preserve the existing panel fallback, but never announce it as a measurement.
-            volume: volume.unwrap_or(1.0),
-            level_known: volume.is_some(),
-            muted,
-            is_default,
-        };
-        if section == 1 {
-            sinks.push(node);
-        } else if section == 2 {
-            sources.push(node);
-        }
-    }
-
-    (sinks, sources)
 }
 
 pub fn parse_nmcli_devices(raw: &str) -> Vec<NetworkDevice> {
@@ -833,6 +739,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn control_osd_uses_the_selected_node_and_distinguishes_missing_levels() {
+        use crate::osd::OsdKind;
+        let (sinks, sources) = parse_wpctl_status(
+            "Audio\nSinks:\n* 1. Main [vol: 0.70]\n2. HDMI [vol: 0.00]\nSources:\n3. Mic",
+        );
+        let output = audio_feedback(2, &sinks, &sources).unwrap();
+        assert_eq!(output.kind, OsdKind::Sink);
+        assert_eq!(output.level, 0.);
+        assert!(!output.unavailable);
+        let mic = audio_feedback(3, &sinks, &sources).unwrap();
+        assert_eq!(mic.kind, OsdKind::Source);
+        assert!(mic.unavailable);
+        assert!(audio_feedback(4, &sinks, &sources).is_none());
+    }
+
+    #[test]
     fn notification_list_accepts_old_and_new_history() {
         let raw = r#"[{"app_name":"Mail","desktop_entry":"org.example.Mail"},{"app_name":"Legacy"}]"#;
         let items: Vec<NotificationItem> = serde_json::from_str(raw).unwrap();
@@ -875,42 +797,6 @@ mod tests {
         note.app_name.clear();
         assert!(!note.matches_app("", None));
         assert!(!note.matches_app("MailClient", Some(mail)));
-    }
-
-    #[test]
-    fn missing_or_invalid_audio_samples_are_not_confirmed_levels() {
-        let (sinks, sources) = parse_wpctl_status(
-            "Audio\nSinks:\n1. No data\n2. Bad [vol: NaN]\nSources:\n3. Mic [vol: 0.50 MUTED]",
-        );
-        assert_eq!(sinks.len(), 2);
-        assert!(sinks.iter().all(|node| !node.level_known));
-        assert!(sources[0].level_known && sources[0].muted);
-    }
-
-    #[test]
-    fn parses_real_wpctl_status_output() {
-        let sample = r#"
-Audio
- ├─ Sinks:
- │      53. TU102 High Definition Audio Controller (HDMI) [vol: 0.40]
- │  *   54. 내장 오디오  아날로그 스테레오  [vol: 0.45 MUTED]
- │
- ├─ Sources:
- │  *   55. 내장 오디오  아날로그 스테레오  [vol: 1.00]
- │
- └─ Streams:
-Video
-"#;
-        let (sinks, sources) = parse_wpctl_status(sample);
-        assert_eq!(sinks.len(), 2);
-        assert_eq!(sinks[0].id, 53);
-        assert!(!sinks[0].is_default);
-        assert!((sinks[0].volume - 0.40).abs() < 0.001);
-        assert_eq!(sinks[1].id, 54);
-        assert!(sinks[1].is_default);
-        assert!(sinks[1].muted);
-        assert_eq!(sources.len(), 1);
-        assert_eq!(sources[0].id, 55);
     }
 
     #[test]

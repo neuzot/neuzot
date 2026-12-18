@@ -37,6 +37,9 @@ pub enum SystemThemeOp {
 /// Unified domain commands originating from UI clicks, keyboard/pointer events, or IPC.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppCommand {
+    Appearance(neuzot_proto::desktop::Appearance),
+    Workspace(neuzot_proto::desktop::Workspace),
+    Devices(neuzot_proto::desktop::Devices),
     Click(ClickAction),
     TerminalCopyDone { id: u64, ok: bool },
     PointerCapabilities(neuzot_proto::PointerCapabilities),
@@ -120,6 +123,7 @@ pub enum SideEffect {
     SaveGlossary,
     SavePopupConfig,
     ReloadTheme(ThemeMode),
+    ApplyAppearance(neuzot_proto::desktop::Appearance),
     DisableCustomColors,
     RefreshSystemColorScheme,
     SystemTheme(SystemThemeOp),

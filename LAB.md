@@ -2,7 +2,7 @@
 
 Run from the project root. Nothing starts at login. Kun and other clients can use the same commands.
 
-`tools/lab` launches the standalone Rust crate in `tools/neuzot-lab` through offline, locked Cargo. The lab has its own lockfile. The launcher builds into `~/.cache/neuzot-test/managed-v1/<checkout>/runner` so a different checkout cannot replace the runner between sandbox stages. The runner, sandbox probe, recovery tests and graphical checks (`quick`, `session-recovery`, `drawer-stress`, `keyhub-gui`, `native-ime`, `notify-osd`) use Rust. Historical run IDs remain readable. A source fingerprint change requires a fresh run.
+`tools/lab` launches the standalone Rust crate in `tools/neuzot-lab` through offline, locked Cargo. The lab has its own lockfile. The launcher builds into `~/.cache/neuzot-test/managed-v1/<checkout>/runner` so a different checkout cannot replace the runner between sandbox stages. The runner, sandbox probe, recovery tests and graphical checks (`quick`, `desktop-state`, `session-recovery`, `drawer-stress`, `keyhub-gui`, `native-ime`, `notify-osd`) use Rust. Historical run IDs remain readable. A source fingerprint change requires a fresh run.
 
 ## Build cache
 
@@ -30,6 +30,7 @@ tools/lab run                         # namespace, Unix socket and private bus p
 tools/lab run neuzot-comp quick --goal "Reproduce X11 focus"
 tools/lab run neuzot-comp session-recovery os --goal "Recover the desktop after clean exit and compositor loss"
 tools/lab run native-ime --goal "Verify real native Wayland Fcitx, preedit and key forwarding on synthetic text"
+tools/lab run desktop-state --goal "Check desktop subscriptions, device writes and recovery"
 tools/lab run drawer-stress --goal "Measure drawer state latency and resources across restart"
 tools/lab run notify-osd --goal "Verify isolated notifications and on-screen feedback"
 tools/lab run keyhub-gui --goal "Switch away from the native vault prompt and cancel in Korean and English"
@@ -47,6 +48,7 @@ Use the run directory basename as RUN_ID. Omitting it selects the most recently 
 | quick | Rust and Zenity, real nested compositor, native and X11 client mapping, focus, capture, close and exit. A GTK3 helper (Python 3 and libgtk-3) checks the compositor IM policy reaches X11 but not native Wayland. Does not test IME composition. |
 | native-ime | Real Fcitx with Hangul addon and GTK3 editor (PyGObject), isolated Wayland seat/private D-Bus. Two synthetic text fields, protocol traces, exact punctuation/English and shortcut delivery. Does not check XWayland or Electron. |
 | session-recovery | Private Wayland and X11 clients, GIO desktop entries, clean logout, early and late client identification, SIGKILL of a nested compositor and deliberate window closure. Checks the checkpoint, placement, focus, launch count and distinct decoded frames against both logs. Inspect `out/neuzot-gui-*/logout.png` and `crash.png`. Requires Xvfb, xdotool, Zenity, GIO and grim. |
+| desktop-state | Two nested Wayland desktops share one private bus and Store. Checks an open notification, a late KeyHub prompt, Drawer appearance and geometry, window focus and moves, and session separation. Measures compositor `clients` requests over five one-second idle intervals after a positive control. Fake wpctl and brightnessctl record writes, and an OSD socket counts feedback. Stops Store, checks direct actions and wl-copy/wl-paste, and verifies recovery without replay. Requires Xvfb, Zenity, xdotool, grim, Python 3, wl-clipboard, notify-send and gdbus. |
 | notify-osd | Uses a private bus and nested Wayland desktop. Verifies banner replacement, dismissal, on-screen feedback, keyboard focus, history and recovery. Uses the native-ime fixture and Fcitx5 development headers to build and exercise the Korean/English input mode adapter. |
 | keyhub-gui | Runs `neuzot-keyhub vault create` in fresh Korean and English profiles on private Wayland. Checks the sibling prompt process, keyboard focus after clicking another window and back, a localized title, and Esc cancellation. Requires both KeyHub binaries, Xvfb, xdotool, grim and the existing Zenity reference client. |
 | drawer-stress | Optional private Xvfb check. Simulates delayed, lost and busy replies, rejects duplicate actions and recovers a stale socket after terminating a test child. At 1280×800 and 5120×2160, checks 20 focus switches, 100 sequential reads (median, p95, max), 8 clients × 10 concurrent reads, and 12 full close/open cycles. Checks IPC while a mock microphone command waits, then verifies the real idle daemon creates a lock surface on the private 5K display without submitting credentials. Tracks RSS, FDs, threads and the exact clipboard watcher lifetime. More than two additional FDs or threads after warmup or a surviving watcher fails the check. RSS is reported for comparison because renderer allocations vary. Requires xdotool and grim. |

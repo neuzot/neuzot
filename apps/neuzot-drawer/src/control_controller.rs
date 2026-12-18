@@ -9,6 +9,9 @@ use crate::ui::ClickAction;
 impl AppState {
     pub(crate) fn refresh_control(&mut self) {
         self.domain.control.loading = true;
+        if self.domain.control.needs_device_probe() {
+            self.runtime.control_client.send(ControlRequest::ProbeDevices);
+        }
         self.runtime.control_client.send(ControlRequest::RefreshAll);
         self.domain.drawer.dirty = true;
     }
@@ -94,12 +97,13 @@ impl AppState {
                     self.domain.drawer.dirty = true;
                 }
             }
+            ControlEvent::InitialDevices(devices) => {
+                if self.domain.control.seed_devices(devices) && self.domain.control_active() {
+                    self.domain.drawer.dirty = true;
+                }
+            }
             ControlEvent::Audio(sinks, sources) => {
-                let snapshot = &mut self.domain.control.snapshot;
-                snapshot.sinks = sinks;
-                snapshot.sources = sources;
-                self.domain.control.clamp_selection();
-                if self.domain.control_active() || self.domain.drawer.sidebar_open {
+                if self.domain.control.seed_audio(sinks, sources) && self.domain.control_active() {
                     self.domain.drawer.dirty = true;
                 }
             }
@@ -116,6 +120,11 @@ impl AppState {
     }
 
     pub(crate) fn handle_control_click(&mut self, act: ClickAction) {
+        if let ClickAction::ControlAudioVol(id, _) | ClickAction::ControlAudioMute(id) = act
+            && self.domain.control.selected_audio_node().is_none_or(|node| node.id != id)
+        {
+            return;
+        }
         match act {
             ClickAction::ControlRefresh => self.refresh_control(),
             ClickAction::ControlSelectSection(idx) => {
@@ -278,6 +287,14 @@ impl AppState {
                 self.domain.control.move_selection(1);
                 self.domain.drawer.dirty = true;
             }
+            12 | 13 if self.domain.control.section == ControlSection::Display => {
+                let action = if key == 12 {
+                    ClickAction::ControlBrightnessDown
+                } else {
+                    ClickAction::ControlBrightnessUp
+                };
+                self.dispatch(crate::app::AppCommand::Click(action));
+            }
             105 | 12 => {
                 // Left or '-' -> volume down in Audio, else prev section
                 if self.domain.control.section == ControlSection::Audio {
@@ -338,7 +355,7 @@ impl AppState {
             }
             19 => {
                 // R -> refresh all
-                self.runtime.control_client.send(ControlRequest::RefreshAll);
+                self.refresh_control();
                 self.domain.control.set_flash(self.domain.theme.ui_config.language.pick("새로고침 중…", "Refreshing..."));
                 self.domain.drawer.dirty = true;
             }
