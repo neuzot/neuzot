@@ -197,3 +197,210 @@ fn local_cost_separates_providers_and_prices_each_event_before_bucketing() {
     assert_eq!(r.type_costs, None);
     assert_eq!(r.cost(), None);
 }
+
+#[test]
+fn weekly_costs_separate_groups_respect_seven_day_window_and_fail_closed() {
+    use prost::Message;
+    use rusqlite::Connection;
+    let dir = fixture();
+    let codex_dir = dir.0.join("sessions/2026/12/18");
+    let agy_dir = dir.0.join("conversations");
+    let rates = dir.0.join("rates.json");
+    fs::create_dir_all(&codex_dir).unwrap();
+    fs::create_dir_all(&agy_dir).unwrap();
+    fs::write(
+        &rates,
+        r#"{"document":{
+            "gpt-6.3-astra":{"input_cost_per_token":2,"output_cost_per_token":5},
+            "gemini/gemini-4-neon":{"input_cost_per_token":3,"output_cost_per_token":7},
+            "anthropic.claude-opus-5-5":{"input_cost_per_token":4,"output_cost_per_token":9}
+        }}"#,
+    )
+    .unwrap();
+
+    // Codex reset = 2026-12-22T00:00:00Z, now = 2026-12-18T12:00:00Z => start = 2026-12-15T00:00:00Z
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-18T12:00:00Z")
+        .unwrap()
+        .timestamp() as u64;
+    let codex_reset = chrono::DateTime::parse_from_rfc3339("2026-12-22T00:00:00Z")
+        .unwrap()
+        .timestamp() as u64;
+    let gem_reset = chrono::DateTime::parse_from_rfc3339("2026-12-20T00:00:00Z")
+        .unwrap()
+        .timestamp() as u64;
+    let third_reset = chrono::DateTime::parse_from_rfc3339("2026-12-21T00:00:00Z")
+        .unwrap()
+        .timestamp() as u64;
+
+    fs::write(
+        codex_dir.join("events.jsonl"),
+        concat!(
+            r#"{"timestamp":"2026-12-14T23:59:59Z","type":"turn_context","payload":{"model":"gpt-6.3-astra"}}"#, "\n",
+            r#"{"timestamp":"2026-12-14T23:59:59Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"output_tokens":10}}}}"#, "\n",
+            r#"{"timestamp":"2026-12-15T00:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"output_tokens":2}}}}"#, "\n",
+            r#"{"timestamp":"2026-12-18T12:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":999,"output_tokens":999}}}}"#, "\n"
+        ),
+    )
+    .unwrap();
+
+    #[derive(Clone, Message)]
+    struct Gen {
+        #[prost(message, optional, tag = "1")]
+        model: Option<Mod>,
+    }
+    #[derive(Clone, Message)]
+    struct Mod {
+        #[prost(uint32, tag = "3")]
+        id: u32,
+        #[prost(string, tag = "19")]
+        name: String,
+    }
+    #[derive(Clone, Message)]
+    struct Step {
+        #[prost(message, optional, tag = "1")]
+        created: Option<Ts>,
+        #[prost(message, optional, tag = "7")]
+        generated: Option<Ts>,
+        #[prost(message, optional, tag = "9")]
+        usage: Option<Use>,
+    }
+    #[derive(Clone, Message)]
+    struct Ts {
+        #[prost(uint64, tag = "1")]
+        seconds: u64,
+    }
+    #[derive(Clone, Message)]
+    struct Use {
+        #[prost(uint32, tag = "1")]
+        model: u32,
+        #[prost(uint64, tag = "2")]
+        input: u64,
+        #[prost(uint64, tag = "3")]
+        output: u64,
+    }
+
+    let agy_db = agy_dir.join("ok.db");
+    let db = Connection::open(&agy_db).unwrap();
+    db.execute_batch(
+        "CREATE TABLE gen_metadata (data BLOB); CREATE TABLE steps (idx INTEGER, step_type INTEGER, metadata BLOB);",
+    )
+    .unwrap();
+    for (id, name) in [(1, "gemini-4-neon"), (2, "claude-opus-5-5-medium"), (3, "gpt-6.3-astra")] {
+        let g = Gen {
+            model: Some(Mod { id, name: name.into() }),
+        };
+        db.execute("INSERT INTO gen_metadata VALUES (?)", [g.encode_to_vec()])
+            .unwrap();
+    }
+    let steps = [
+        // Gemini inside window: 5*3 + 1*7 = 22
+        (now - 3600, 1, 5, 1),
+        // Gemini older than gem_reset - 7d (2026-12-13T00:00:00Z): excluded
+        (gem_reset - 7 * DAY - 1, 1, 100, 100),
+        // Claude inside window: 2*4 + 1*9 = 17
+        (now - 100, 2, 2, 1),
+        // AGY GPT inside window (goes to group 2, never Codex group 0): 3*2 + 1*5 = 11
+        (now - 50, 3, 3, 1),
+        // Future AGY event (> now): excluded
+        (now + 10, 2, 500, 500),
+    ];
+    for (idx, (at, model, input, output)) in steps.into_iter().enumerate() {
+        let s = Step {
+            created: Some(Ts { seconds: at }),
+            generated: Some(Ts { seconds: at }),
+            usage: Some(Use { model, input, output }),
+        };
+        db.execute(
+            "INSERT INTO steps VALUES (?,15,?)",
+            rusqlite::params![idx as i64, s.encode_to_vec()],
+        )
+        .unwrap();
+    }
+    drop(db);
+
+    let mut monitor = Monitor::default();
+    let sessions_root = dir.0.join("sessions");
+    let got = monitor.weekly_costs_from(
+        &sessions_root,
+        &agy_dir,
+        &rates,
+        [Some(codex_reset), Some(gem_reset), Some(third_reset)],
+        now,
+    );
+    assert_eq!(got, [Some(30.), Some(22.), Some(28.)]);
+
+    // Expired or missing resets yield None; clean window with 0 matching events yields Some(0.0).
+    let no_match_reset = now + 1;
+    assert_eq!(
+        monitor.weekly_costs_from(
+            &sessions_root,
+            &agy_dir,
+            &rates,
+            [Some(now), None, Some(no_match_reset)],
+            now,
+        ),
+        [None, None, Some(28.)]
+    );
+    let empty_codex = dir.0.join("empty-codex");
+    fs::create_dir_all(&empty_codex).unwrap();
+    assert_eq!(
+        monitor.weekly_costs_from(
+            &empty_codex,
+            &agy_dir,
+            &rates,
+            [Some(codex_reset), Some(gem_reset), Some(third_reset)],
+            now,
+        ),
+        [Some(0.), Some(22.), Some(28.)]
+    );
+
+    // Unrecognized AGY model inside window fails closed for AGY groups without breaking Codex.
+    let db = Connection::open(&agy_db).unwrap();
+    let g = Gen {
+        model: Some(Mod { id: 4, name: "mystery-model".into() }),
+    };
+    db.execute("INSERT INTO gen_metadata VALUES (?)", [g.encode_to_vec()]).unwrap();
+    let s = Step {
+        created: Some(Ts { seconds: now - 10 }),
+        generated: Some(Ts { seconds: now - 10 }),
+        usage: Some(Use { model: 4, input: 10, output: 1 }),
+    };
+    db.execute("INSERT INTO steps VALUES (99,15,?)", [s.encode_to_vec()]).unwrap();
+    drop(db);
+    assert_eq!(
+        monitor.weekly_costs_from(
+            &sessions_root,
+            &agy_dir,
+            &rates,
+            [Some(codex_reset), Some(gem_reset), Some(third_reset)],
+            now,
+        ),
+        [Some(30.), None, None]
+    );
+
+    // Corrupt DB marks AGY partial -> None for AGY groups while Codex remains intact.
+    fs::write(agy_dir.join("bad.db"), b"corrupt").unwrap();
+    assert_eq!(
+        monitor.weekly_costs_from(
+            &sessions_root,
+            &agy_dir,
+            &rates,
+            [Some(codex_reset), Some(gem_reset), Some(third_reset)],
+            now,
+        ),
+        [Some(30.), None, None]
+    );
+
+    // Missing rate fails closed for Codex too.
+    fs::write(&rates, r#"{"document":{}}"#).unwrap();
+    assert_eq!(
+        monitor.weekly_costs_from(
+            &sessions_root,
+            &agy_dir,
+            &rates,
+            [Some(codex_reset), Some(gem_reset), Some(third_reset)],
+            now,
+        ),
+        [None, None, None]
+    );
+}

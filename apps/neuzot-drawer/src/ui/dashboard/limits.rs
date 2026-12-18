@@ -98,7 +98,11 @@ fn entries(data: &Snapshot, lang: UiLanguage, at: u64) -> impl Iterator<Item = E
         Entry {
             label: format!("{} · {}", name(i, lang), percent(left, lang)),
             time,
-            cost: cost(if pending { None } else { r.cost_usd }, lang),
+            cost: if i.is_multiple_of(2) {
+                "—".into()
+            } else {
+                cost(if pending { None } else { r.cost_usd }, lang)
+            },
         }
     })
 }
@@ -216,8 +220,8 @@ pub(super) fn accessible(control: &ControlState, lang: UiLanguage) -> Vec<Row> {
     let mut rows = vec![heading(
         page_title(Page::Limits, lang),
         lang.pick(
-            "잔여 · 초기화 예정 · 이번 회차 API 추정치",
-            "Remaining · reset time · cycle API estimate",
+            "잔여 · 초기화 예정 · 7일 API 추정치",
+            "Remaining · reset time · 7d API estimate",
         )
         .into(),
     )];
@@ -275,7 +279,7 @@ pub(super) fn draw(
     let right = left + split;
     let amount = width - split;
     let tag = lang.pick("잔여 · 초기화 예정", "Remaining · reset time");
-    let estimate = lang.pick("이번 회차 API 추정치", "Cycle API estimate");
+    let estimate = lang.pick("7일 API 추정치", "7d API estimate");
     aligned_label(
         f,
         [left, y + head, split, caption],
@@ -420,14 +424,20 @@ mod tests {
     fn pending_resets_hide_previous_cost_and_available_fraction() {
         let mut data = Snapshot::default();
         data.rows[0].remaining = Some(0.4);
-        data.rows[0].cost_usd = Some(0.);
+        data.rows[0].cost_usd = Some(9.);
         data.rows[0].reset_at = Some(100);
-        let read = |t| entries(&data, UiLanguage::Ko, t).next().unwrap();
-        assert_eq!(read(99).label, "Codex 5시간 · <1%");
-        assert_eq!(read(99).cost, "US$0.00");
-        assert_eq!(read(100).cost, "미확인");
-        assert_eq!(read(100).time, "확인 대기");
-        assert_eq!(read(100).label, "Codex 5시간 · 미확인");
+        data.rows[1].remaining = Some(12.);
+        data.rows[1].cost_usd = Some(0.);
+        data.rows[1].reset_at = Some(100);
+        let read = |t, idx| entries(&data, UiLanguage::Ko, t).nth(idx).unwrap();
+        assert_eq!(read(99, 0).label, "Codex 5시간 · <1%");
+        assert_eq!(read(99, 0).cost, "—");
+        assert_eq!(read(100, 0).cost, "—");
+        assert_eq!(read(100, 0).time, "확인 대기");
+        assert_eq!(read(100, 0).label, "Codex 5시간 · 미확인");
+        assert_eq!(read(99, 1).cost, "US$0.00");
+        assert_eq!(read(100, 1).cost, "미확인");
+        assert_eq!(read(100, 1).time, "확인 대기");
     }
     #[test]
     fn limits_are_available_without_a_report_at_both_sizes() {

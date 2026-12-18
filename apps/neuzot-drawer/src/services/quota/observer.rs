@@ -151,10 +151,17 @@ pub(super) fn run(
     state.book.view.agy_model = agy::model(&home);
     let mut last = None;
     let mut published = Vec::new();
+    let mut monitor = crate::services::agent_metrics::Monitor::default();
+    let mut weekly_costs = [None; 3];
+    let mut last_resets = [None; 3];
+    let mut cost_dirty = false;
+    let mut cost_due: Option<u64> = None;
+    let mut last_cost_at = 0;
     tx.send(Message::User(Command::Refresh));
-    while let Ok(batch) = rx.wait(state.next()) {
+    while let Ok(batch) = rx.wait([state.next(), cost_due].into_iter().flatten().min()) {
         let at = now();
         let mut refresh = false;
+        let mut cost_now = false;
         let mut paths = std::collections::HashSet::new();
         for msg in batch {
             match msg {
@@ -177,6 +184,7 @@ pub(super) fn run(
                 }
                 Message::User(Command::Refresh) => {
                     refresh = true;
+                    cost_now = true;
                     if !state.running {
                         state.requested = Some(at)
                     }
@@ -187,17 +195,27 @@ pub(super) fn run(
                         paths.insert(p);
                     }
                 }
-                Message::Identity(is_codex) => state.reset(is_codex, at),
+                Message::Identity(is_codex) => {
+                    state.reset(is_codex, at);
+                    let groups = if is_codex { 0..1 } else { 1..3 };
+                    for g in groups {
+                        weekly_costs[g] = None;
+                        last_resets[g] = None;
+                    }
+                    cost_dirty = true;
+                }
                 Message::Model => state.book.view.agy_model = agy::model(&home),
                 Message::Activity => {
                     // Only actual usage writes schedule a trailing refresh. Never run
                     // a repeating command for an idle dashboard.
+                    cost_dirty = true;
                     state
                         .requested
                         .get_or_insert((at + 2).max(state.last_request + 60));
                 }
                 Message::Result(epoch, rows) => {
                     state.running = false;
+                    cost_now = true;
                     if epoch == state.epoch {
                         for (j, pair) in rows.as_chunks::<2>().0.iter().enumerate() {
                             if state.book.observe(j + 1, [pair[0], pair[1]], at) {
@@ -207,6 +225,9 @@ pub(super) fn run(
                     }
                 }
             }
+        }
+        if !paths.is_empty() {
+            cost_dirty = true;
         }
         if refresh {
             if watcher.is_none() || last.is_some() {
@@ -235,6 +256,45 @@ pub(super) fn run(
             {
                 state.running = false
             }
+        }
+        let at = now();
+        let resets: [Option<u64>; 3] = std::array::from_fn(|g| {
+            let row = state.book.view.rows[2 * g + 1];
+            (!row.pending)
+                .then_some(row.reset_at)
+                .flatten()
+                .filter(|&t| t > at)
+        });
+        let resets_changed = resets.iter().zip(last_resets).any(|(a, b)| match (*a, b) {
+            (Some(x), Some(y)) => x.abs_diff(y) > 60,
+            (None, None) => false,
+            _ => true,
+        });
+        if cost_now
+            || resets_changed
+            || cost_due.is_some_and(|t| t <= at)
+            || (cost_dirty && at >= last_cost_at + 30)
+        {
+            weekly_costs = if resets.iter().any(Option::is_some) {
+                monitor.weekly_costs(&home, resets, at)
+            } else {
+                [None; 3]
+            };
+            last_resets = resets;
+            cost_dirty = false;
+            cost_due = None;
+            last_cost_at = at;
+        } else if cost_dirty {
+            cost_due.get_or_insert(last_cost_at + 30);
+        }
+        for (g, cost) in weekly_costs.into_iter().enumerate() {
+            state.book.view.rows[2 * g].cost_usd = None;
+            let row = &mut state.book.view.rows[2 * g + 1];
+            row.cost_usd = if row.pending || row.reset_at.is_none_or(|t| t <= at) {
+                None
+            } else {
+                cost
+            };
         }
         let view = &state.book.view;
         if last.as_ref() != Some(view) {

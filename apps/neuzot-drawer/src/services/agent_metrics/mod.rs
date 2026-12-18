@@ -117,43 +117,133 @@ pub struct Monitor {
     prices: pricing::Prices,
 }
 
+fn paths(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let t3 = std::env::var_os("T3CODE_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".AI/agents/t3"));
+    (
+        super::sidebar_status::codex_sessions(home),
+        home.join(super::sidebar_status::AGY_DIR),
+        t3.join("userdata/usage-model-rates.json"),
+    )
+}
+
+fn agy_group(model: &str) -> Option<usize> {
+    let lower = model.to_ascii_lowercase();
+    if lower == "gemini" || lower.starts_with("gemini-") || lower.starts_with("gemini/") {
+        Some(1)
+    } else if lower.starts_with("claude-")
+        || lower.starts_with("anthropic.")
+        || lower.starts_with("anthropic/")
+        || lower.starts_with("gpt-")
+        || lower.starts_with("openai/")
+        || lower.starts_with("o1")
+        || lower.starts_with("o3")
+        || lower.starts_with("o4")
+    {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+fn add_cost(total: &mut Option<f64>, amount: Option<f64>) {
+    *total = (*total)
+        .zip(amount)
+        .map(|(a, b)| a + b)
+        .filter(|n| n.is_finite());
+}
+
 impl Monitor {
     pub fn sample(&mut self, home: &Path, query: Query) -> Report {
-        let codex = super::sidebar_status::codex_sessions(home);
-        let t3 = std::env::var_os("T3CODE_HOME")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".AI/agents/t3"));
+        let (codex, agy, rates) = paths(home);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        self.collect(
-            &codex,
-            &home.join(super::sidebar_status::AGY_DIR),
-            &t3.join("userdata/usage-model-rates.json"),
-            query,
-            now,
-        )
+        self.collect(&codex, &agy, &rates, query, now)
     }
 
-    fn collect(
+    pub(crate) fn weekly_costs(
+        &mut self,
+        home: &Path,
+        resets: [Option<u64>; 3],
+        now: u64,
+    ) -> [Option<f64>; 3] {
+        let (codex, agy, rates) = paths(home);
+        self.weekly_costs_from(&codex, &agy, &rates, resets, now)
+    }
+
+    fn weekly_costs_from(
         &mut self,
         codex: &Path,
         agy: &Path,
         rates: &Path,
-        query: Query,
+        resets: [Option<u64>; 3],
         now: u64,
-    ) -> Report {
+    ) -> [Option<f64>; 3] {
+        let (available, partial) = self.sync(codex, agy, rates, now);
+        let windows: [Option<u64>; 3] = std::array::from_fn(|g| {
+            let reset = resets[g].filter(|&r| r > now)?;
+            let start = reset.saturating_sub(7 * DAY);
+            (start <= now).then_some(start)
+        });
+        let mut totals: [Option<f64>; 3] = std::array::from_fn(|g| {
+            let lane = usize::from(g > 0);
+            (windows[g].is_some() && available[lane] && !partial[lane]).then_some(0.0)
+        });
+        if let Some(start) = windows[0] {
+            for session in self.sessions[CODEX].values() {
+                for e in &session.history.events {
+                    if e.at >= start && e.at <= now {
+                        let amount = self
+                            .prices
+                            .estimate_parts(&e.model, e.counts)
+                            .map(|p| p.iter().sum::<f64>());
+                        add_cost(&mut totals[0], amount);
+                    }
+                }
+            }
+        }
+        for session in self.sessions[AGY].values() {
+            for e in &session.history.events {
+                if e.at > now {
+                    continue;
+                }
+                match agy_group(&e.model) {
+                    Some(g) => {
+                        if windows[g].is_some_and(|start| e.at >= start) {
+                            let amount = self
+                                .prices
+                                .estimate_parts(&e.model, e.counts)
+                                .map(|p| p.iter().sum::<f64>());
+                            add_cost(&mut totals[g], amount);
+                        }
+                    }
+                    None => {
+                        for g in [1, 2] {
+                            if windows[g].is_some_and(|start| e.at >= start) {
+                                totals[g] = None;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        totals
+    }
+
+    fn sync(&mut self, codex: &Path, agy: &Path, rates: &Path, now: u64) -> ([bool; 2], [bool; 2]) {
         self.prices.refresh(rates);
-        let mut report = Report::new(now, query);
-        let mut runs = HashMap::new();
+        let mut available = [false; 2];
+        let mut partial = [false; 2];
         for (lane, root) in [(CODEX, codex), (AGY, agy)] {
             let Ok(entries) = fs::read_dir(root) else {
                 self.sessions[lane].clear();
                 continue;
             };
-            report.agents[lane].available = true;
+            available[lane] = true;
             let paths: Vec<_> = if lane == CODEX {
                 super::sidebar_status::codex_logs(root).collect()
             } else {
@@ -189,11 +279,34 @@ impl Monitor {
                     read_session(lane, &path, file, wal, old)
                 };
                 let Some(session) = session else {
-                    report.partial = true;
+                    partial[lane] = true;
                     continue;
                 };
-                report.include(lane, &session.history, &self.prices, &mut runs);
                 self.sessions[lane].insert(path, session);
+            }
+        }
+        (available, partial)
+    }
+
+    fn collect(
+        &mut self,
+        codex: &Path,
+        agy: &Path,
+        rates: &Path,
+        query: Query,
+        now: u64,
+    ) -> Report {
+        let (available, partial) = self.sync(codex, agy, rates, now);
+        let mut report = Report::new(now, query);
+        report.partial = partial[CODEX] || partial[AGY];
+        let mut runs = HashMap::new();
+        for lane in [CODEX, AGY] {
+            if !available[lane] {
+                continue;
+            }
+            report.agents[lane].available = true;
+            for session in self.sessions[lane].values() {
+                report.include(lane, &session.history, &self.prices, &mut runs);
             }
         }
         report.finish();

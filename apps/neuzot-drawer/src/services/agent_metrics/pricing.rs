@@ -30,14 +30,13 @@ impl Prices {
         if let Some(entry) = self.document.get(key) {
             return Some(entry);
         }
-        if !key.starts_with("gemini-") {
-            return None;
-        }
         // AGY can append the selected reasoning level to the billing model.
         let base = [
+            "-tiered-xhigh",
             "-tiered-high",
             "-tiered-medium",
             "-tiered-low",
+            "-xhigh",
             "-high",
             "-medium",
             "-low",
@@ -45,10 +44,18 @@ impl Prices {
         .into_iter()
         .find_map(|suffix| key.strip_suffix(suffix))
         .unwrap_or(key);
-        self.document
-            .get(format!("gemini/{key}"))
-            .or_else(|| self.document.get(base))
-            .or_else(|| self.document.get(format!("gemini/{base}")))
+        if key.starts_with("gemini-") {
+            self.document
+                .get(format!("gemini/{key}"))
+                .or_else(|| self.document.get(base))
+                .or_else(|| self.document.get(format!("gemini/{base}")))
+        } else if key.starts_with("claude-") {
+            self.document
+                .get(base)
+                .or_else(|| self.document.get(format!("anthropic.{base}")))
+        } else {
+            None
+        }
     }
 
     #[cfg(test)]
@@ -94,7 +101,8 @@ mod tests {
                 "gpt-x": { "input_cost_per_token": 2, "cache_read_input_token_cost": 0.5,
                     "output_cost_per_token": 3, "output_cost_per_token_above_272k_tokens": 6 },
                 "gemini/flash": { "input_cost_per_token": 1 },
-                "gemini/gemini-x": { "input_cost_per_token": 2 }
+                "gemini/gemini-x": { "input_cost_per_token": 2 },
+                "anthropic.claude-opus-5-5": { "input_cost_per_token": 4 }
             }),
             modified: None,
         };
@@ -128,6 +136,26 @@ mod tests {
                 }
             ),
             Some(10.)
+        );
+        assert_eq!(
+            prices.estimate(
+                "gemini-x-tiered-xhigh",
+                Counts {
+                    input: 5,
+                    ..Default::default()
+                }
+            ),
+            Some(10.)
+        );
+        assert_eq!(
+            prices.estimate(
+                "claude-opus-5-5-medium",
+                Counts {
+                    input: 3,
+                    ..Default::default()
+                }
+            ),
+            Some(12.)
         );
         assert_eq!(prices.estimate("unknown", counts), None);
     }

@@ -132,15 +132,20 @@ impl Scheduled {
             Some(n) if (0.0..=100.0).contains(&n) => format!("{}%", n.round() as u8),
             _ => "미확인".into(),
         };
-        let cost = match e.cost_usd {
-            Some(n) if n > 0. && n < 0.01 => "US$0.01 미만".into(),
-            Some(n) if n.is_finite() && n >= 0. => format!("US${:.2}", n.abs()),
-            _ => "미확인".into(),
+        let description = if e.period == "주간" {
+            let cost = match e.cost_usd {
+                Some(n) if n > 0. && n < 0.01 => "US$0.01 미만".into(),
+                Some(n) if n.is_finite() && n >= 0. => format!("US${:.2}", n.abs()),
+                _ => "미확인".into(),
+            };
+            format!("잔여 {pct}\n7일 API 추정치 {cost}")
+        } else {
+            format!("잔여 {pct}")
         };
         Some(Self {
             title: format!("{} · {}", e.group, e.period),
             until: e.reset_at,
-            description: format!("잔여 {pct}\n이번 회차 API 추정치 {cost}"),
+            description,
         })
     }
 
@@ -279,7 +284,7 @@ mod tests {
         let s = event(100, 0.4);
         assert_eq!(
             s.body("id"),
-            json!({"summary":"Gemini · 5시간","description":"잔여 1% 미만\n이번 회차 API 추정치 미확인","id":"id",
+            json!({"summary":"Gemini · 5시간","description":"잔여 1% 미만","id":"id",
             "start":{"dateTime":"1970-01-01T00:01:40Z"},"end":{"dateTime":"1970-01-01T00:02:40Z"},
             "visibility":"private","transparency":"transparent","reminders":{"useDefault":false}})
         );
@@ -290,11 +295,9 @@ mod tests {
             reset_at: 100,
             cost_usd: Some(0.),
         };
-        assert!(
-            Scheduled::from_event(source.clone())
-                .unwrap()
-                .description
-                .ends_with("US$0.00")
+        assert_eq!(
+            Scheduled::from_event(source.clone()).unwrap().description,
+            "잔여 12%\n7일 API 추정치 US$0.00"
         );
         source.cost_usd = Some(0.0004);
         assert!(
@@ -302,6 +305,13 @@ mod tests {
                 .unwrap()
                 .description
                 .ends_with("US$0.01 미만")
+        );
+        source.cost_usd = None;
+        assert!(
+            Scheduled::from_event(source.clone())
+                .unwrap()
+                .description
+                .ends_with("미확인")
         );
         source.group = "private title";
         assert!(Scheduled::from_event(source).is_none());
