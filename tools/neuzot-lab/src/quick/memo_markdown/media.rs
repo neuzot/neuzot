@@ -1,6 +1,17 @@
 use super::{Process, Session, expect, keys, output, wait};
 use anyhow::{Result, ensure};
-use std::{fs, path::Path, process::Command, thread, time::Duration};
+use std::{
+    fs,
+    io::ErrorKind,
+    net::{TcpListener, TcpStream},
+    path::Path,
+    process::Command,
+    thread,
+    time::Duration,
+};
+
+const PASTED: [u8; 3] = [19, 183, 168];
+const DROPPED: [u8; 3] = [232, 111, 54];
 
 // A real Wayland client offers a local file. Only this private Gtk surface and
 // the nested Xvfb compositor receive pointer input.
@@ -125,10 +136,79 @@ fn paths(s: &Session<'_>, note: &Path) -> Result<Vec<std::path::PathBuf>> {
     Ok(paths)
 }
 
+fn count_color(pixels: &[[u8; 3]], rgb: [u8; 3]) -> usize {
+    pixels
+        .iter()
+        .filter(|p| p.iter().zip(rgb).all(|(&v, c)| v.abs_diff(c) <= 2))
+        .count()
+}
+
+fn shared_image(s: &Session<'_>, note: &Path, paste: &Path) -> Result<()> {
+    // A connection attempt stays queued even if the client has already quit.
+    // Prove the endpoint is reachable inside the lab's network namespace first.
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let addr = listener.local_addr()?;
+    let client = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+    ensure!(listener.accept()?.1 == client.local_addr()?);
+    listener.set_nonblocking(true)?;
+    let relative = paste.strip_prefix(&s.library)?.display();
+    let text = format!(
+        "# 공유 확인\n- 목록 [링크](https://example.invalid)\n> 인용문\n\n\
+         ```python\n# 주석\n```\n\n```rust\n# 주석\n```\n\n\
+         ![공유한 사진]({relative})\n![원격 이미지](http://{addr}/remote.png)\n"
+    );
+    let shared = s.library.join("공유.md");
+    fs::write(&shared, &text)?;
+    ensure!(paths(s, note)?.iter().any(|path| path == paste));
+    s.replace(note, "참조만 삭제")?;
+    fs::copy(note, s.dir.join("removed.md"))?;
+    keys(&["ctrl+f"])?;
+    s.capture("shared-list")?;
+    s.paste("공유 확인")?;
+    keys(&["Return", "ctrl+Home"])?;
+    s.capture("shared-edit")?;
+    keys(&["ctrl+e"])?;
+    s.preview_mode()?;
+    for (mode, name) in [("dark", "shared-dark"), ("light", "shared-light")] {
+        output(
+            Command::new("timeout")
+                .args(["4", super::DRAWER, "ipc", "theme", mode])
+                .env("NEUZOT_DRAWER_SOCK", &s.ipc),
+        )?;
+        s.capture(name)?;
+        let pixels = s.document_pixels(name)?;
+        ensure!(
+            count_color(&pixels, PASTED) > 8_000,
+            "{mode}: shared image missing"
+        );
+        ensure!(count_color(&pixels, DROPPED) < 100, "{mode}: stale image");
+        let background = pixels
+            .iter()
+            .filter(|p| {
+                p.iter()
+                    .all(|&v| if mode == "light" { v > 165 } else { v < 85 })
+            })
+            .count();
+        ensure!(background > 120_000, "{mode}: theme not repainted");
+    }
+    expect(&shared, &text, "shared note unchanged across themes")?;
+    ensure!(
+        matches!(listener.accept(), Err(e) if e.kind() == ErrorKind::WouldBlock),
+        "drawer tried to fetch the remote image"
+    );
+    println!(
+        "PASS memo shared image after reference deletion, dark and light, reachable HTTP endpoint with zero requests"
+    );
+    keys(&["ctrl+e", "ctrl+f", "ctrl+a", "BackSpace"])?;
+    s.paste("참조만 삭제")?;
+    keys(&["Return"])?;
+    Ok(())
+}
+
 pub(super) fn run(s: &Session<'_>, note: &Path) -> Result<()> {
-    let first = image(&s.dir.join("clipboard.png"), [19, 183, 168])?;
+    let first = image(&s.dir.join("clipboard.png"), PASTED)?;
     let file = s.dir.join("한글 드롭.png");
-    let second = image(&file, [232, 111, 54])?;
+    let second = image(&file, DROPPED)?;
     s.replace(note, "사진 ")?;
     let copy = s.clipboard("image/png", &first)?;
     keys(&["ctrl+v"])?;
@@ -162,13 +242,9 @@ pub(super) fn run(s: &Session<'_>, note: &Path) -> Result<()> {
     thread::sleep(Duration::from_millis(600));
     s.capture("reopened")?;
     let shown = s.document_pixels("reopened")?;
-    for rgb in [[19, 183, 168], [232, 111, 54]] {
+    for rgb in [PASTED, DROPPED] {
         ensure!(
-            shown
-                .iter()
-                .filter(|&&p| p.iter().zip(rgb).all(|(&v, c)| v.abs_diff(c) <= 2))
-                .count()
-                > 8_000,
+            count_color(&shown, rgb) > 8_000,
             "reopened image {rgb:?} not visible"
         );
     }
@@ -183,7 +259,7 @@ pub(super) fn run(s: &Session<'_>, note: &Path) -> Result<()> {
         "preview refuses image paste",
     )?;
     keys(&["ctrl+e"])?;
-    s.replace(note, "참조만 삭제")?;
+    shared_image(s, note, &paste)?;
     ensure!(fs::read(&images[0])? == second && fs::read(&images[1])? == first);
     println!("PASS memo image paste, file drop, reopen, reference-only deletion");
     Ok(())

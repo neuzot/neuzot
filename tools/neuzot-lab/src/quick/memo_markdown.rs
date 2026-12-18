@@ -20,28 +20,20 @@ fn marker(name: &str, hash: &str) -> String {
 }
 
 pub(crate) fn evidence(dir: &Path, log: &str) -> bool {
-    frame::verify_pair(
-        dir,
-        log,
-        PASS,
+    [
         [("edit", "edit.png"), ("preview", "preview.png")],
-        marker,
-    ) && frame::verify_pair(
-        dir,
-        log,
-        PASS,
         [("preedit", "preedit.png"), ("hangul", "hangul.png")],
-        marker,
-    ) && frame::verify_pair(
-        dir,
-        log,
-        PASS,
         [
             ("reopened", "reopened.png"),
             ("restored-preview", "restored-preview.png"),
         ],
-        marker,
-    )
+        [
+            ("shared-dark", "shared-dark.png"),
+            ("shared-light", "shared-light.png"),
+        ],
+    ]
+    .into_iter()
+    .all(|pair| frame::verify_pair(dir, log, PASS, pair, marker))
 }
 
 fn click(x: u32, y: u32) -> Result<()> {
@@ -441,7 +433,7 @@ impl Session<'_> {
                 .flatten()
                 .filter(|f| f.path().extension().is_some_and(|ext| ext == "md"))
                 .count()
-                == 1,
+                == 2,
             "new note did not share preview"
         );
         output(
