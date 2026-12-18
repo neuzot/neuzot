@@ -201,6 +201,23 @@ impl Theme {
         Self::from_mode(mode).with_accent(accent)
     }
 
+    /// Preview a saved or explicitly selected preference before the Store
+    /// confirms automatic mode. Never run a color-scheme probe on the UI loop.
+    pub fn from_local_preference(mode: ThemeMode, accent: Option<&str>) -> Self {
+        match mode {
+            ThemeMode::Default => Self::system_theme(gtk_theme_mode()).with_accent(accent),
+            _ => Self::from_mode_with_accent(mode, accent),
+        }
+    }
+
+    fn system_theme(mode: ThemeMode) -> Self {
+        let mut base = Self::from_mode(mode);
+        base.apply_system_palette();
+        base.icon_theme = detect_system_icon_theme();
+        base.icon_size = detect_system_icon_size();
+        base
+    }
+
     fn with_accent(mut self, accent: Option<&str>) -> Self {
         if let Some(hex) = accent
             && let Some((r, g, b, _)) = parse_hex_rgba(hex)
@@ -213,13 +230,7 @@ impl Theme {
 
     pub fn from_mode(mode: ThemeMode) -> Self {
         match mode {
-            ThemeMode::Default => {
-                let mut base = Self::from_mode(detect_system_theme_mode());
-                base.apply_system_palette();
-                base.icon_theme = detect_system_icon_theme();
-                base.icon_size = detect_system_icon_size();
-                base
-            }
+            ThemeMode::Default => Self::system_theme(detect_system_theme_mode()),
             ThemeMode::Dark => Self {
                 mode,
                 // Codely Dark (Blur): editor.background (#0000008C)

@@ -3,7 +3,7 @@ use crate::quick::{COMP, window};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{
-    env, fs,
+    env,
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
     path::Path,
@@ -150,19 +150,12 @@ pub(super) fn offline(socket: &str, id: u64) -> Result<()> {
     })?;
     ipc(&["move-id", &id.to_string(), "5"])?;
     ipc(&["ws", "5"])?;
-    fs::write(
-        Path::new(&env::var("HOME")?).join(".config/gtk-3.0/settings.ini"),
-        "[Settings]\ngtk-application-prefer-dark-theme=true\n",
-    )?;
     println!("PASS Store down, direct workspace changes and interprocess copy/paste");
     Ok(())
 }
 
 pub(super) fn recovered(path: &Path, id: u64, one: Process) -> Result<()> {
     scene(path, 5, &[(id, 5)], id)?;
-    expect_view(path, "recovered automatic theme", |v| {
-        v["appearance"]["light"] == false
-    })?;
     drop(one);
     scene(path, 5, &[], 0)
 }

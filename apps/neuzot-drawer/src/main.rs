@@ -488,7 +488,7 @@ impl AppState {
 
     fn hot_reload_configs(&mut self) {
         let previous = self.domain.theme.ui_config.language;
-        if self.hot_reload_theme_configs() {
+        if self.hot_reload_ui_config() {
             let lang = self.domain.theme.ui_config.language;
             if previous != lang {
                 self.domain.kbd.cheatsheet_sections = load_keybinds(lang);
@@ -621,22 +621,15 @@ fn run_daemon() {
         drawer,
         theme: {
             let (ui_config, ui_config_mtime) = config::load_ui_config();
-            let colors_css_mtime = std::fs::metadata(theme::colors_css_path())
-                .and_then(|m| m.modified())
-                .ok();
-            let system_color_scheme_dark =
-                theme::current_system_color_scheme().contains("prefer-dark");
-            let theme = theme::Theme::from_mode_with_accent(
+            let theme = theme::Theme::from_local_preference(
                 persisted.theme_mode,
                 persisted.accent_override.as_deref(),
             );
             ThemeState::new(
                 theme,
                 persisted.accent_override,
-                system_color_scheme_dark,
                 ui_config,
                 ui_config_mtime,
-                colors_css_mtime,
                 std::time::Instant::now() - Duration::from_secs(1),
             )
         },

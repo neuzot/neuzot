@@ -3,7 +3,7 @@
 use std::io;
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use neuzot_proto::desktop::{Appearance, DEVICES, Devices, Snapshot, THEME, WORKSPACE, Workspace};
 use neuzot_shell_common::{
@@ -84,13 +84,26 @@ impl<T: PartialEq + Send + Sync + 'static> Observer<T> {
     }
 }
 
-fn appearance() -> Observer<Appearance> {
+// A CSS background edit or a switch to automatic mode can leave the public
+// colors unchanged. Advance the revision so the drawer can refresh its local
+// palette. File metadata stays in the Store, outside the wire format.
+#[derive(PartialEq, Serialize)]
+#[serde(transparent)]
+struct AppearanceSample {
+    value: Appearance,
+    #[serde(skip)]
+    palette: [Option<SystemTime>; 4],
+}
+
+fn appearance() -> Observer<AppearanceSample> {
     let config = paths::config_home();
-    let inputs = [
+    let palette = [
         paths::rice_state_file("drawer.state"),
         config::ui_config_path(),
         theme::colors_css_path(),
         config.join("gtk-3.0/settings.ini"),
+    ];
+    let inputs = [
         config.join("dconf/user"),
         config.join("zed/settings.json"),
         config.join("zed/themes"),
@@ -98,9 +111,12 @@ fn appearance() -> Observer<Appearance> {
     let mut last = None;
     let mut checked = Instant::now();
     Observer::new(Duration::from_millis(500), move |forced| {
-        let stamp = inputs
-            .each_ref()
-            .map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+        let modified =
+            |p: &std::path::PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let stamp = (
+            palette.each_ref().map(modified),
+            inputs.each_ref().map(modified),
+        );
         // Also recover changes from non-file-backed GSettings providers. Do not
         // spawn gsettings on every tick, or run it on the bus dispatch thread.
         if !forced && last == Some(stamp) && checked.elapsed() < Duration::from_secs(60) {
@@ -108,12 +124,15 @@ fn appearance() -> Observer<Appearance> {
         }
         last = Some(stamp);
         checked = Instant::now();
-        Some(theme::observe_appearance())
+        Some(AppearanceSample {
+            value: theme::observe_appearance(),
+            palette: stamp.0,
+        })
     })
 }
 
 pub struct Desktop {
-    appearance: Observer<Appearance>,
+    appearance: Observer<AppearanceSample>,
     devices: Observer<Devices>,
 }
 
@@ -206,6 +225,35 @@ async fn serve<T: Serialize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palette_only_change_advances_revision_without_exposing_file_metadata() {
+        let (values, rx) = watch::channel(None);
+        let value = Appearance {
+            light: false,
+            accent: [0x17, 0xba, 0x81],
+        };
+        for stamp in [
+            None,
+            Some(SystemTime::UNIX_EPOCH),
+            Some(SystemTime::UNIX_EPOCH),
+        ] {
+            publish(
+                &values,
+                AppearanceSample {
+                    value,
+                    palette: [stamp; 4],
+                },
+            );
+        }
+        let current = rx.borrow();
+        let current = current.as_ref().unwrap();
+        assert_eq!(current.revision, 2);
+        assert_eq!(
+            serde_json::to_value(&current.value).unwrap(),
+            serde_json::to_value(value).unwrap()
+        );
+    }
 
     #[tokio::test]
     async fn subscribe_before_first_read_and_coalesce_without_losing_last_change() {

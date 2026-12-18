@@ -98,11 +98,9 @@ pub struct ThemeState {
     // The sidebar switch remembers the last dark style for this session.
     pub last_dark_mode: ThemeMode,
     pub accent_override: Option<String>,
-    pub system_color_scheme_dark: bool,
     pub ui_config: UiConfig,
     pub comp_settings: CompSettings,
     pub ui_config_mtime: Option<SystemTime>,
-    pub colors_css_mtime: Option<SystemTime>,
     pub last_hot_reload: Instant,
 }
 
@@ -110,21 +108,17 @@ impl ThemeState {
     pub fn new(
         theme: Theme,
         accent_override: Option<String>,
-        system_color_scheme_dark: bool,
         ui_config: UiConfig,
         ui_config_mtime: Option<SystemTime>,
-        colors_css_mtime: Option<SystemTime>,
         last_hot_reload: Instant,
     ) -> Self {
         let mut st = Self {
             theme,
             last_dark_mode: ThemeMode::Dark,
             accent_override,
-            system_color_scheme_dark,
             ui_config,
             comp_settings: load_comp_settings(),
             ui_config_mtime,
-            colors_css_mtime,
             last_hot_reload,
         };
         st.apply_ui_colors_override();
@@ -178,7 +172,7 @@ impl ThemeState {
         if self.theme.is_light < 0.5 {
             self.last_dark_mode = self.theme.mode;
         }
-        self.theme = Theme::from_mode_with_accent(mode, self.accent_override.as_deref());
+        self.theme = Theme::from_local_preference(mode, self.accent_override.as_deref());
         self.apply_ui_colors_override();
     }
 
@@ -206,28 +200,18 @@ impl ThemeState {
         self.ui_config_mtime != Some(mtime)
     }
 
-    pub fn colors_css_mtime_changed(&self, mtime: SystemTime) -> bool {
-        self.colors_css_mtime != Some(mtime)
-    }
-
     pub fn apply_reloaded_ui_config(&mut self, cfg: UiConfig, mtime: SystemTime) {
         let was_custom = self.ui_config.colors.use_custom_colors;
         self.ui_config_mtime = Some(mtime);
         self.ui_config = cfg;
-        if self.ui_config.colors.use_custom_colors {
-            self.apply_ui_colors_override();
-        } else if was_custom {
-            self.reload(self.theme.mode);
-        }
-    }
-
-    pub fn apply_colors_css_mtime(&mut self, mtime: SystemTime) -> bool {
-        self.colors_css_mtime = Some(mtime);
-        if self.theme.mode == ThemeMode::Default {
-            self.reload(ThemeMode::Default);
-            true
-        } else {
-            false
+        if self.ui_config.colors.use_custom_colors || was_custom {
+            // Local UI overrides may arrive before or after the Store frame.
+            // Only that frame may replace the shared mode and accent.
+            self.theme.apply_appearance(
+                self.theme.mode,
+                self.theme.appearance(),
+                &self.ui_config.colors,
+            );
         }
     }
 }
@@ -242,11 +226,9 @@ mod tests {
         let mut ui_config = UiConfig::default();
         ui_config.colors.use_custom_colors = use_custom_colors;
         let state = ThemeState::new(
-            Theme::from_mode(mode),
+            Theme::from_local_preference(mode, None),
             None,
-            true,
             ui_config,
-            None,
             None,
             base,
         );
@@ -273,19 +255,24 @@ mod tests {
     }
 
     #[test]
-    fn apply_reloaded_ui_config_updates_mtime_and_overrides_colors() {
+    fn ui_reload_preserves_shared_appearance_while_updating_local_colors() {
         let (mut state, _) = test_theme_state(ThemeMode::Default, false);
+        let confirmed = state.theme.appearance();
         let mut cfg = UiConfig::default();
         cfg.colors.use_custom_colors = true;
         cfg.colors.accent_color = "#123456".to_string();
+        cfg.colors.bg_base = "#123456".to_string();
         let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(42);
 
         state.apply_reloaded_ui_config(cfg, mtime);
 
         assert_eq!(state.ui_config_mtime, Some(mtime));
         assert_eq!(
-            state.theme.accent,
+            state.theme.bg_base,
             crate::theme::srgb_hex_to_linear(0x12, 0x34, 0x56, 1.0)
         );
+        assert_eq!(state.theme.appearance(), confirmed);
+        state.apply_reloaded_ui_config(UiConfig::default(), mtime + Duration::from_secs(1));
+        assert_eq!(state.theme.appearance(), confirmed);
     }
 }

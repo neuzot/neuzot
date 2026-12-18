@@ -46,7 +46,11 @@ seconds. No action is queued for reconnect.
 - `appearance` and `devices` take no source descriptors. Only subscribers keep
   observation active. On resuming from idle the first query waits for a fresh
   sample. Store checks theme input metadata every 500 ms and resolves it again
-  at least every 60 seconds while subscribed. Device probing runs every two
+  at least every 60 seconds while subscribed. Palette changes can advance the
+  revision even when light mode and accent stay the same. This lets the drawer
+  refresh local background and text colors without watching CSS or probing
+  the system color scheme. File metadata stays inside the Store.
+  Device probing runs every two
   seconds or on `RefreshDesktopDevices()`, a coalesced hint with no command.
   Unknown gain or brightness uses `None`. A measured zero is `Some(0)`.
 - `workspace` takes exactly one connected compositor stream. The client requests

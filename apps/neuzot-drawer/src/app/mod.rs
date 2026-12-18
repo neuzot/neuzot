@@ -125,7 +125,6 @@ pub enum SideEffect {
     ReloadTheme(ThemeMode),
     ApplyAppearance(neuzot_proto::desktop::Appearance),
     DisableCustomColors,
-    RefreshSystemColorScheme,
     SystemTheme(SystemThemeOp),
     SpawnAiChat {
         gen_id: u64,

@@ -25,6 +25,7 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
                 "layout": domain.comp.layout,
                 "windows": windows,
                 "appearance": domain.theme.theme.appearance(),
+                "background": domain.theme.theme.bg_base,
                 "drawer": [domain.drawer.font_size, domain.drawer.drawer_width, domain.drawer.side.as_str()],
                 "sinks": audio(&devices.sinks),
                 "sources": audio(&devices.sources),

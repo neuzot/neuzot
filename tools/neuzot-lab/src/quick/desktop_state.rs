@@ -85,6 +85,10 @@ pub(crate) fn evidence(dir: &Path, log: &str) -> bool {
                 "PASS 7 offline controls, 0 window commands after reconnection",
                 "PASS active workspace, layout, focus, move, rapid switches, inactive close",
                 "PASS opened notification, later KeyHub and drawer share automatic mode and accent",
+                "PASS CSS palette-only update and independent GTK mode change",
+                "PASS visible drawer keeps confirmed appearance while Store is down",
+                "PASS reconnect delivers both pending mode and accent",
+                "PASS Store sampled color-scheme, 0 drawer color-scheme probes",
                 "PASS two simultaneous Wayland desktops on one bus, foreign subscriber rejected",
                 "PASS Store down, direct workspace changes and interprocess copy/paste",
                 "PASS shortcuts, control center, external change, zero and no devices",
@@ -186,6 +190,7 @@ pub(super) fn run(socket: &str) -> Result<()> {
         "22.00 440 0 basic_dark none left\n",
     )?;
     let bin = devices::setup(runtime)?;
+    appearance::trace_probes(runtime)?;
     let service = store(&bin)?;
     let mut drawer = launch_drawer(
         socket,
@@ -211,11 +216,14 @@ pub(super) fn run(socket: &str) -> Result<()> {
         after - before == 7,
         "unexpected count of offline window controls"
     );
+    appearance::offline(&path)?;
     down()?;
     let mut service = store(&bin)?;
+    appearance::recovered(&path)?;
     workspace::recovered(&path, id, one)?;
     devices::levels(&path, 12, true, true, 77)?;
     hardware.quiet()?;
+    appearance::verify_probes(runtime)?;
     ensure!(
         counter("lab_control_requests")? == after,
         "replayed window control"

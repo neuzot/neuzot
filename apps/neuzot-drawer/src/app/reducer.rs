@@ -426,9 +426,9 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
             }
         }
         AppCommand::Appearance(value) => {
-            if state.theme.theme.appearance() != value {
-                effects.push(SideEffect::ApplyAppearance(value));
-            }
+            // A new revision can also refresh local palette details without
+            // changing the shared light flag or accent.
+            effects.push(SideEffect::ApplyAppearance(value));
         }
         AppCommand::AdjustLevel(act) => effects.push(SideEffect::AdjustLevel(act)),
         AppCommand::Toast(msg) => effects.push(SideEffect::TriggerOsdToast(msg)),
@@ -1701,7 +1701,6 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             let mode = state.theme.theme.mode;
             effects.push(SideEffect::DisableCustomColors);
             effects.push(SideEffect::SystemTheme(SystemThemeOp::ToggleColorScheme));
-            effects.push(SideEffect::RefreshSystemColorScheme);
             effects.push(SideEffect::ReloadTheme(mode));
             effects.push(SideEffect::Redraw);
         }
@@ -2100,11 +2099,9 @@ mod tests {
                 theme: Theme::from_mode(ThemeMode::Dark),
                 last_dark_mode: ThemeMode::Dark,
                 accent_override: None,
-                system_color_scheme_dark: true,
                 ui_config: UiConfig::default(),
                 comp_settings: neuzot_proto::CompSettings::default(),
                 ui_config_mtime: None,
-                colors_css_mtime: None,
                 last_hot_reload: std::time::Instant::now(),
             },
             comp: CompState::default(),

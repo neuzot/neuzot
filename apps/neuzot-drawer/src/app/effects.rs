@@ -370,10 +370,6 @@ impl AppState {
                             crate::config::save_ui_config(&self.domain.theme.ui_config);
                     }
                 }
-                SideEffect::RefreshSystemColorScheme => {
-                    self.domain.theme.system_color_scheme_dark =
-                        theme::current_system_color_scheme().contains("prefer-dark");
-                }
                 SideEffect::SystemTheme(op) => match op {
                     SystemThemeOp::ToggleColorScheme => theme::toggle_system_color_scheme(),
                     SystemThemeOp::SyncMatugen => theme::sync_matugen_theme(),
@@ -633,7 +629,7 @@ impl AppState {
         }
     }
 
-    pub(crate) fn hot_reload_theme_configs(&mut self) -> bool {
+    pub(crate) fn hot_reload_ui_config(&mut self) -> bool {
         if !self
             .domain
             .theme
@@ -641,32 +637,17 @@ impl AppState {
         {
             return false;
         }
-        let mut changed = false;
-
         let ui_path = crate::config::ui_config_path();
         if let Ok(meta) = std::fs::metadata(&ui_path)
             && let Ok(mtime) = meta.modified()
             && self.domain.theme.ui_config_mtime_changed(mtime)
+            && let Ok(raw) = std::fs::read_to_string(&ui_path)
+            && let Ok(cfg) = serde_json::from_str::<crate::config::UiConfig>(&raw)
         {
-            self.domain.theme.ui_config_mtime = Some(mtime);
-            if let Ok(raw) = std::fs::read_to_string(&ui_path)
-                && let Ok(cfg) = serde_json::from_str::<crate::config::UiConfig>(&raw)
-            {
-                self.domain.theme.apply_reloaded_ui_config(cfg, mtime);
-                changed = true;
-            }
+            self.domain.theme.apply_reloaded_ui_config(cfg, mtime);
+            return true;
         }
-
-        let css_path = theme::colors_css_path();
-        if let Ok(meta) = std::fs::metadata(&css_path)
-            && let Ok(mtime) = meta.modified()
-            && self.domain.theme.colors_css_mtime_changed(mtime)
-            && self.domain.theme.apply_colors_css_mtime(mtime)
-        {
-            changed = true;
-        }
-
-        changed
+        false
     }
 
     fn persist_drawer_state(&self) {
