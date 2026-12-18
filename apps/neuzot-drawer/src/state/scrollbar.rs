@@ -8,6 +8,7 @@ pub enum ScrollTarget {
     Apps(usize),
     Files,
     FilePreview,
+    FileColumn(u64),
     AiHistory,
     AiFeed,
     AiInput { preedit_len: usize },
@@ -92,9 +93,14 @@ impl DomainState {
                 !self.kbd.kbd_menu_open && target == ScrollTarget::System(self.kbd.system_tab)
             }
             TabId::Files if self.apps_active() => matches!(target, ScrollTarget::Apps(_)),
-            TabId::Files => self.files.editing.is_none()
-                && (target == ScrollTarget::Files
-                    || (target == ScrollTarget::FilePreview && self.files.preview.enabled)),
+            TabId::Files => {
+                self.files.editing.is_none()
+                    && (target == ScrollTarget::Files
+                        || (matches!(
+                            target,
+                            ScrollTarget::FilePreview | ScrollTarget::FileColumn(_)
+                        ) && self.files.preview.enabled))
+            }
             TabId::Ai => {
                 self.ai.dashboard_return.is_none()
                     && self.ai.selector.is_none()
@@ -188,6 +194,11 @@ impl DomainState {
                 self.apps.scroll = offset.saturating_mul(step);
             }
             ScrollTarget::Files => self.files.page.scroll_to(offset),
+            ScrollTarget::FileColumn(id) => {
+                if let Some(col) = self.files.preview.columns.get_mut(id) {
+                    col.scroll = offset.min(col.max_scroll());
+                }
+            }
             ScrollTarget::FilePreview => {
                 self.files.preview.scroll = offset.min(self.files.preview.max_scroll);
             }

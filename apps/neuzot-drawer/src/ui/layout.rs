@@ -754,7 +754,7 @@ mod tests {
         domain.drawer.width = 320;
         domain.drawer.height = 560;
         domain.theme.ui_config.inner_pad = 48.;
-        let kinds = [FullText, Excerpt, PathOnly, FullText];
+        let kinds = [FullText, Excerpt, PathOnly, FolderPath];
         for (i, kind) in kinds.into_iter().enumerate() {
             domain.ai.push_attachment(AiAttachment {
                 kind,
@@ -777,6 +777,10 @@ mod tests {
                 assert!(name.left + name.width <= scope.left && scope.left + scope.width <= hit.x);
                 let node = frame.node(frame.id(&format!("{action:?}")).unwrap());
                 assert!(node.label().unwrap().contains(&domain.ai.attachments[i].label));
+                if kind == FolderPath {
+                    let scope = lang.pick("폴더 전체 경로", "Full folder path");
+                    assert!(node.label().unwrap().contains(scope));
+                }
             }
         }
     }

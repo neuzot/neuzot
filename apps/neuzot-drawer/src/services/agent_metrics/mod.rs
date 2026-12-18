@@ -18,8 +18,10 @@ use std::{
 };
 pub use summary::{Report, local_clock, local_stamp};
 
-pub const ASTRA: usize = 0; // AGY
-pub const NEON: usize = 1; // GPT / Codex
+pub const ASTRA: usize = 0;
+pub const NEON: usize = 1;
+pub const CODEX: usize = ASTRA;
+const AGY: usize = NEON;
 pub const DAY: u64 = 86_400;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -152,13 +154,13 @@ impl Monitor {
         self.prices.refresh(rates);
         let mut report = Report::new(now, query);
         let mut runs = HashMap::new();
-        for (lane, root) in [(ASTRA, agy), (NEON, codex)] {
+        for (lane, root) in [(CODEX, codex), (AGY, agy)] {
             let Ok(entries) = fs::read_dir(root) else {
                 self.sessions[lane].clear();
                 continue;
             };
             report.agents[lane].available = true;
-            let paths: Vec<_> = if lane == NEON {
+            let paths: Vec<_> = if lane == CODEX {
                 super::sidebar_status::codex_logs(root).collect()
             } else {
                 entries
@@ -170,7 +172,7 @@ impl Monitor {
             let mut previous = std::mem::take(&mut self.sessions[lane]);
             for path in paths {
                 let Some(file) = stamp(&path) else { continue };
-                let wal = if lane == ASTRA {
+                let wal = if lane == AGY {
                     stamp(&path.with_extension("db-wal"))
                 } else {
                     None
@@ -219,7 +221,7 @@ fn read_session(
         history: History::default(),
         cursor: codex::Cursor::default(),
     };
-    if lane == ASTRA {
+    if lane == AGY {
         session.history = agy::read(path).ok()?;
     } else {
         if let Some(s) = old

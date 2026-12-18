@@ -1,6 +1,6 @@
 use super::metrics::{agent_name, short};
 use super::*;
-use crate::services::agent_metrics::local_clock;
+use crate::services::agent_metrics::{CODEX, local_clock};
 
 pub(super) struct Panel<'a> {
     pub control: &'a ControlState,
@@ -133,7 +133,7 @@ impl Panel<'_> {
         let report = current(control);
         let stats = report.map(|r| &r.agents[lane]);
         let name = agent_name(lane, lang);
-        let backend = if lane == ASTRA { "AGY" } else { "GPT" };
+        let backend = if lane == CODEX { "GPT" } else { "AGY" };
         let compact = w < 225. * u;
         let pix = h
             .min(if compact { w * 0.49 } else { w * 0.48 })

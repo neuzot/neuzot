@@ -6,7 +6,7 @@ use crate::state::files::{Action, Busy, FilesState, Location, Notice, PAGE_SIZE,
 use crate::state::scrollbar::ScrollTarget;
 use crate::state::{DomainState, TabId, drawer::SurfaceMode};
 use crate::ui::ClickAction;
-use neuzot_file_system::Change;
+use neuzot_file_system::{Change, Directory};
 use rice_input::InputBuffer;
 
 impl FilesState {
@@ -16,7 +16,7 @@ impl FilesState {
         self.busy = match work {
             Work::Read(..) => Some(Busy::Reading),
             Work::Apply(..) => Some(Busy::Changing),
-            Work::Attach(..) => Some(Busy::Attaching),
+            Work::Attach { .. } => Some(Busy::Attaching),
             Work::Open(_) | Work::Copy(_) | Work::RecentDownloads => None,
         };
         effects.push(SideEffect::FileRequest(Box::new(Request {
@@ -26,6 +26,8 @@ impl FilesState {
     }
 
     fn read(&mut self, effects: &mut Vec<SideEffect>) {
+        self.select_parent();
+        self.last_click = None;
         self.preview.invalidate();
         self.start(
             Work::Read(self.page.location.clone(), self.page.limit),
@@ -47,22 +49,32 @@ impl FilesState {
     fn begin_edit(&mut self, action: Action) {
         self.switch_input();
         self.name = InputBuffer::new();
-        if action == Action::Rename
-            && let Some(item) = self.page.current()
-        {
-            self.name.text = item.name().into_owned();
-            self.name.select_all();
+        if matches!(action, Action::Rename | Action::Trash) {
+            let (Some(dir), Some(Row::Local(item))) = (self.target_directory(), self.target())
+            else {
+                return;
+            };
+            let selected = (dir.clone(), item.clone());
+            if action == Action::Rename {
+                self.name.text = selected.1.name().into_owned();
+                self.name.select_all();
+            }
+            self.edit_item = Some(selected);
         }
         self.editing = Some(action);
     }
 
-    fn change(&self) -> Option<Change> {
+    fn change(&self) -> Option<(Directory, Change)> {
         let name = self.name.text.clone();
-        match (self.editing?, self.page.current()) {
-            (Action::NewFile, _) => Some(Change::NewFile(name)),
-            (Action::NewFolder, _) => Some(Change::NewFolder(name)),
-            (Action::Rename, Some(Row::Local(entry))) => Some(Change::Rename(entry.clone(), name)),
-            (Action::Trash, Some(Row::Local(entry))) => Some(Change::Trash(entry.clone())),
+        match (self.editing?, &self.edit_item) {
+            (Action::NewFile, _) => Some((self.page.directory.clone()?, Change::NewFile(name))),
+            (Action::NewFolder, _) => Some((self.page.directory.clone()?, Change::NewFolder(name))),
+            (Action::Rename, Some((dir, entry))) => {
+                Some((dir.clone(), Change::Rename(entry.clone(), name)))
+            }
+            (Action::Trash, Some((dir, entry))) => {
+                Some((dir.clone(), Change::Trash(entry.clone())))
+            }
             _ => None,
         }
     }
@@ -71,6 +83,7 @@ impl FilesState {
         self.switch_input();
         self.name = InputBuffer::new();
         self.editing = None;
+        self.edit_item = None;
     }
 }
 
@@ -82,6 +95,9 @@ impl DomainState {
         }
         let f = &mut self.files;
         let epoch = f.input_epoch;
+        if !matches!(action, Select(_) | SelectPreview(..)) {
+            f.last_click = None;
+        }
         effects.push(SideEffect::Redraw);
         if action == Confirm
             && f.editing == Some(Trash)
@@ -95,7 +111,15 @@ impl DomainState {
         }
         if matches!(
             action,
-            Select(_) | Activate(_) | Open | Rename | Trash | Terminal | Attach | CopyPath
+            Select(_)
+                | SelectPreview(..)
+                | Activate(_)
+                | Open
+                | Rename
+                | Trash
+                | Terminal
+                | Attach
+                | CopyPath
         ) && !f.page.filter_current(f.show_search)
         {
             return;
@@ -105,17 +129,26 @@ impl DomainState {
         }
         // Only act on visible rows of the last rendered filter. In particular a
         // wheel scroll cannot turn Delete into a command on an invisible file.
-        if matches!(action, Open | Rename | Trash | Terminal | Attach | CopyPath)
-            && let Some(index) = f.page.selected_index()
-            && (!f.page.visible(index)
-                || !self
-                    .drawer
-                    .hitboxes
-                    .iter()
-                    .any(|h| h.action == ClickAction::Files(Select(index))))
-        {
-            f.page.reveal();
-            return;
+        let rendered = |a| {
+            self.drawer
+                .hitboxes
+                .iter()
+                .any(|h| h.action == ClickAction::Files(a))
+        };
+        if matches!(action, Open | Rename | Trash | Terminal | Attach | CopyPath) {
+            if let Some(child @ SelectPreview(id, index)) = f.preview.columns.action() {
+                if !f.allowed(child) || !rendered(child) {
+                    if let Some(col) = f.preview.columns.get_mut(id) {
+                        col.reveal(index);
+                    }
+                    return;
+                }
+            } else if let Some(index) = f.page.selected_index()
+                && (!f.page.visible(index) || !rendered(Select(index)))
+            {
+                f.page.reveal();
+                return;
+            }
         }
         match action {
             Local | Store => {
@@ -133,7 +166,11 @@ impl DomainState {
                     f.navigate(parent, effects);
                 }
             }
-            Refresh | Retry => f.read(effects),
+            Refresh | Retry => {
+                let child = f.child_focus.take().or_else(|| f.child_path());
+                f.read(effects);
+                f.child_focus = child;
+            }
             More => {
                 f.page.limit = f.page.limit.saturating_add(PAGE_SIZE);
                 f.read(effects);
@@ -155,6 +192,7 @@ impl DomainState {
             }
             Select(i) | Activate(i) => {
                 if let Some(index) = f.page.filtered.iter().position(|&row| row == i) {
+                    f.select_parent();
                     f.page.selected = index;
                     if matches!(action, Activate(_)) {
                         self.files_action(Open, effects);
@@ -162,8 +200,20 @@ impl DomainState {
                 }
                 return;
             }
+            ColumnParent(id) => {
+                if rendered(action) {
+                    f.child_focus = None;
+                    f.preview.columns.return_to(id);
+                }
+            }
+            SelectPreview(id, i) => {
+                if rendered(action) {
+                    f.child_focus = None;
+                    f.preview.columns.select(id, i);
+                }
+            }
             Open => {
-                if let Some(row) = f.page.current() {
+                if let Some(row) = f.target() {
                     if let Some(to) = row.destination() {
                         f.navigate(to, effects);
                     } else if let Some(path) = row.path() {
@@ -174,7 +224,7 @@ impl DomainState {
                 }
             }
             CopyPath => {
-                if let Some(path) = f.page.current().and_then(Row::path) {
+                if let Some(path) = f.target().and_then(Row::path) {
                     f.start(Work::Copy(path.to_owned()), effects);
                 }
             }
@@ -188,13 +238,14 @@ impl DomainState {
                     f.notice = Some(Notice::AttachmentLimit);
                 } else if self.ai.is_waiting_auth_code() {
                     f.notice = Some(Notice::AttachmentFailed);
-                } else if let Some(path) = f.page.current().and_then(Row::path) {
+                } else if let Some((path, kind)) = f.target().and_then(Row::attachment) {
                     f.start(
-                        Work::Attach(
-                            path.to_owned(),
-                            self.ai.gen_id,
-                            self.ai.active_session_id.clone(),
-                        ),
+                        Work::Attach {
+                            path: path.to_owned(),
+                            kind,
+                            generation: self.ai.gen_id,
+                            session: self.ai.active_session_id.clone(),
+                        },
                         effects,
                     );
                 }
@@ -205,14 +256,14 @@ impl DomainState {
             // a non-UTF-8 filename. Do not write that lossy string back to disk.
             Confirm
                 if f.editing == Some(Rename)
-                    && f.page
-                        .current()
-                        .is_some_and(|row| row.name() == f.name.text) =>
+                    && f.edit_item
+                        .as_ref()
+                        .is_some_and(|(_, item)| item.name() == f.name.text) =>
             {
                 f.finish_edit();
             }
             Confirm => {
-                if let (Some(directory), Some(change)) = (f.page.directory.clone(), f.change()) {
+                if let Some((directory, change)) = f.change() {
                     f.start(Work::Apply(directory, change), effects);
                 }
             }
@@ -247,7 +298,7 @@ impl DomainState {
             Ok(ResultData::Feedback(path, notice)) => {
                 if !files_active
                     || f.editing.is_some()
-                    || f.page.current().and_then(Row::path) != Some(path.as_path())
+                    || f.target().and_then(Row::path) != Some(path.as_path())
                 {
                     return vec![];
                 }
@@ -263,7 +314,30 @@ impl DomainState {
                 f.page.install(dir, rows, f.focus.take().as_ref());
             }
             Ok(ResultData::Changed(path)) => {
+                let child_parent = f
+                    .edit_item
+                    .as_ref()
+                    .filter(|(dir, _)| f.page.directory.as_ref() != Some(dir))
+                    .map(|(dir, _)| dir.path().to_owned());
                 f.finish_edit();
+                if let Some(parent) = child_parent {
+                    if let Some(path) = &path {
+                        f.show_hidden |= path
+                            .file_name()
+                            .is_some_and(|s| s.as_encoded_bytes().starts_with(b"."));
+                    } else {
+                        f.notice = Some(Notice::Trashed);
+                    }
+                    f.focus = f
+                        .page
+                        .current()
+                        .and_then(Row::path)
+                        .map(|p| Location::Local(p.to_owned()));
+                    f.sync_filter("");
+                    f.read(&mut effects);
+                    f.child_focus = path.or(Some(parent));
+                    return effects;
+                }
                 if let Some(path) = path {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     if f.show_search && !name
@@ -321,13 +395,17 @@ impl AppState {
         let files = &mut self.domain.files;
         if let Some(request) = files.sync_preview(visible, &self.runtime.wl.ime_preedit) {
             if !matches!(request, PreviewRequest::Playback { .. })
-                && drawer
-                    .scroll_drag
-                    .is_some_and(|drag| drag.target == ScrollTarget::FilePreview)
+                && drawer.scroll_drag.is_some_and(|drag| {
+                    matches!(
+                        drag.target,
+                        ScrollTarget::FilePreview | ScrollTarget::FileColumn(_)
+                    )
+                })
             {
                 drawer.scroll_drag = None;
             }
             if self.runtime.preview_tx.send(request).is_err() {
+                files.child_focus = None;
                 files.preview.worker_failed();
             }
             drawer.dirty |= visible;
@@ -353,8 +431,14 @@ impl AppState {
             self.domain.drawer.dirty = true;
             return true;
         }
+        if wl.ime_preedit.is_empty() && !ctrl && !shift && !alt && f.column_key(key) {
+            self.domain.drawer.dirty = true;
+            return true;
+        }
         if f.editing.is_none() && wl.ime_preedit.is_empty() && f.preview.key(key, ctrl, shift, alt)
         {
+            f.last_click = None;
+            f.notice = None;
             self.domain.drawer.dirty = true;
             return true;
         }
@@ -389,6 +473,8 @@ impl AppState {
                 111 if !ctrl && !f.searching() && wl.ime_preedit.is_empty() => Trash,
                 28 | 96 => Open,
                 103 | 108 | 104 | 109 => {
+                    f.select_parent();
+                    f.last_click = None;
                     if key == 109 && f.page.more && f.page.selected + 1 == f.page.filtered.len() {
                         self.dispatch(AppCommand::Click(ClickAction::Files(More)));
                         return true;

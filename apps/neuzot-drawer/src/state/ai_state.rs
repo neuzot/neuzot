@@ -20,6 +20,7 @@ pub enum AttachmentKind {
     FullText,
     Excerpt,
     PathOnly,
+    FolderPath,
 }
 
 impl AttachmentKind {
@@ -28,6 +29,7 @@ impl AttachmentKind {
             Self::FullText => lang.pick("전문", "Full text"),
             Self::Excerpt => lang.pick("일부+경로", "Part + path"),
             Self::PathOnly => lang.pick("경로만", "Path only"),
+            Self::FolderPath => lang.pick("폴더 경로", "Folder path"),
         }
     }
 }

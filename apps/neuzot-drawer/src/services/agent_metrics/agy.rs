@@ -145,7 +145,9 @@ mod tests {
     use super::*;
     #[test]
     fn step_and_generation_share_a_single_usage_record() {
-        let db = Connection::open_in_memory().unwrap();
+        use crate::services::agent_metrics::{ASTRA, Monitor, NEON, Query, tests::fixture};
+        let dir = fixture();
+        let db = Connection::open(dir.0.join("session.db")).unwrap();
         db.execute_batch(
             "CREATE TABLE gen_metadata (data BLOB);
             CREATE TABLE steps (idx INTEGER, step_type INTEGER, metadata BLOB);",
@@ -192,5 +194,12 @@ mod tests {
         assert_eq!(history.events.len(), 2);
         assert_eq!(history.events[0].model, "gemini-test");
         assert_eq!(history.events[0].counts.total(), 1140);
+
+        let absent = dir.0.join("absent");
+        let report = Monitor::default().collect(&absent, &dir.0, &absent, Query::default(), 110);
+        assert!(!report.agents[ASTRA].available);
+        assert_eq!(report.agents[NEON].model, "gemini-test");
+        assert_eq!(report.agents[NEON].tokens, 2280);
+        assert_eq!(report.runs[0].lane, NEON);
     }
 }

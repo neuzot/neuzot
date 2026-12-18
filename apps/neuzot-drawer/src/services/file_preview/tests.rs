@@ -85,29 +85,75 @@ fn folder_preview_follows_visibility_and_refuses_special_files() {
         playing: false,
     };
     for show_hidden in [false, true] {
-        job.preview(dir, 1, show_hidden).unwrap();
+        job.preview(dir, Some(1), show_hidden).unwrap();
         let reply = events.try_recv().unwrap();
         assert_eq!(reply.serial, 4);
-        let Event::Loaded(Ok(Content::Folder { entries, truncated })) = reply.event else {
+        let Event::Folder {
+            directory,
+            entries,
+            truncated,
+        } = reply.event
+        else {
             panic!()
         };
         assert!(!truncated);
-        assert_eq!(entries[0], ("z-dir".into(), true));
+        assert_eq!(directory.path(), dir);
+        assert_eq!(entries[0].name(), "z-dir");
+        assert_eq!(entries[0].path().unwrap(), dir.join("z-dir"));
+        assert!(entries[0].destination().is_some());
         assert_eq!(entries.len(), 2 + usize::from(show_hidden));
         assert_eq!(
-            entries.iter().any(|(name, _)| name == ".hidden"),
+            entries.iter().any(|row| row.name() == ".hidden"),
             show_hidden
         );
     }
     symlink("/dev/null", dir.join("link")).unwrap();
     assert_eq!(
-        job.preview(&dir.join("link"), 1, false),
+        job.preview(&dir.join("link"), Some(1), false),
         Err(Error::Unsupported)
     );
     assert_eq!(
-        job.preview(&dir.join("missing"), 1, false),
+        job.preview(&dir.join("missing"), Some(1), false),
         Err(Error::Unavailable)
     );
+}
+
+#[test]
+fn columns_keep_native_paths_even_when_display_names_collide() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp = TempDir::new();
+    let paths = [b"a\xfe", b"a\xff"].map(|name| temp.0.join(OsStr::from_bytes(name)));
+    for path in &paths {
+        fs::write(path, b"test").unwrap();
+    }
+    let (tx, rx) = channel::sync_channel(1);
+    let sender = spawn(tx);
+    sender
+        .send(Request::Folder {
+            serial: 1,
+            path: temp.0.clone(),
+            show_hidden: false,
+        })
+        .unwrap();
+    let Event::Folder { entries, .. } = rx.recv().unwrap().event else {
+        panic!()
+    };
+    assert_eq!(entries[0].name(), entries[1].name());
+    assert_eq!(entries[0].path(), Some(paths[0].as_path()));
+    assert_eq!(entries[1].path(), Some(paths[1].as_path()));
+    sender
+        .send(Request::Folder {
+            serial: 2,
+            path: paths[0].clone(),
+            show_hidden: false,
+        })
+        .unwrap();
+    assert!(matches!(
+        rx.recv().unwrap().event,
+        Event::Loaded(Err(Error::Unavailable))
+    ));
 }
 
 #[test]

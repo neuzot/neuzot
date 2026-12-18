@@ -476,7 +476,7 @@ fn scroll_name(lang: UiLanguage, target: ScrollTarget) -> Name {
         System(tab) => (tab.label(lang), "ScrollBar::System"),
         Apps(_) => (lang.pick("앱 목록", "Apps"), "ScrollBar::Apps"),
         Files => (lang.pick("파일 목록", "File list"), "ScrollBar::Files"),
-        FilePreview => (
+        FilePreview | FileColumn(_) => (
             lang.pick("파일 미리보기", "File preview"),
             "ScrollBar::FilePreview",
         ),
@@ -532,6 +532,8 @@ fn file_name(lang: UiLanguage, action: files::Action) -> Name {
         TogglePlayback => (preview, "Files::TogglePlayback"),
         Clear => (lang.pick("파일 › 검색", "Files › Search"), "Files::Clear"),
         Select(_) => (list, "Files::Select"),
+        SelectPreview(..) => (preview, "Files::SelectPreview"),
+        ColumnParent(_) => (preview, "Files::ColumnParent"),
         Activate(_) => (list, "Files::Activate"),
         Open => (selected, "Files::Open"),
         CopyPath => (selected, "Files::CopyPath"),

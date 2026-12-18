@@ -902,7 +902,7 @@ fn run_daemon() {
     loop_handle
         .insert_source(preview_rx, |event, _, state| {
             if let channel::Event::Msg(reply) = event
-                && state.domain.files.preview.receive(reply)
+                && state.domain.files.receive_preview(reply)
             {
                 state.domain.drawer.dirty = true;
             }
@@ -963,7 +963,8 @@ fn run_daemon() {
                         }
                         if !state.domain.ai.can_add_attachment() {
                             state.show_toast(
-                                state.domain.theme.ui_config.language.pick("첨부 파일은 최대 4개까지 가능합니다", "Attach up to four files"),
+                                state::files::Notice::AttachmentLimit
+                                    .text(state.domain.theme.ui_config.language),
                             );
                         } else {
                             match crate::services::ai_backend::load_file_attachment(&path) {

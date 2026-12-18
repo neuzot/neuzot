@@ -112,37 +112,49 @@ impl Directory {
         &self.path
     }
 
-    /// List one level, including dotfiles so toggling visibility never requires I/O.
-    pub fn read(path: &Path) -> Result<(Self, Vec<Entry>), Error> {
-        let path = std::path::absolute(path)?;
-        let meta = fs::metadata(&path)?;
-        let mut entries = Vec::new();
-        for row in fs::read_dir(&path)? {
-            let row = row?;
-            let meta = match row.metadata() {
-                Ok(meta) => meta,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
-            };
-            let link = meta.is_symlink();
-            let target = link.then(|| fs::metadata(row.path()).ok()).flatten();
-            let resolved = target.as_ref().unwrap_or(&meta);
-            let kind = if resolved.is_dir() {
-                Kind::Folder
-            } else if resolved.is_file() {
-                Kind::File
-            } else {
-                Kind::Other
-            };
-            entries.push(Entry {
-                path: row.path(),
-                stamp: stamp(&meta),
-                kind,
-                link,
-                size: resolved.len(),
-                folded: row.file_name().to_string_lossy().to_lowercase(),
-            });
+    fn from_metadata(path: &Path, meta: &Metadata) -> Result<Self, Error> {
+        if !meta.is_dir() {
+            return Err(Error::Io(io::ErrorKind::NotADirectory));
         }
+        Ok(Self {
+            path: std::path::absolute(path)?,
+            identity: (meta.dev(), meta.ino()),
+        })
+    }
+
+    /// A bounded preview lists an open descriptor but acts on native paths.
+    pub fn from_open(path: &Path, dir: &File) -> Result<Self, Error> {
+        Self::from_metadata(path, &dir.metadata()?)
+    }
+
+    pub fn entry(&self, row: &fs::DirEntry) -> Result<Option<Entry>, Error> {
+        let meta = match row.metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let link = meta.is_symlink();
+        let target = link.then(|| fs::metadata(row.path()).ok()).flatten();
+        let resolved = target.as_ref().unwrap_or(&meta);
+        let kind = if resolved.is_dir() {
+            Kind::Folder
+        } else if resolved.is_file() {
+            Kind::File
+        } else {
+            Kind::Other
+        };
+        let name = row.file_name();
+        Ok(Some(Entry {
+            path: self.path.join(&name),
+            stamp: stamp(&meta),
+            kind,
+            link,
+            size: resolved.len(),
+            folded: name.to_string_lossy().to_lowercase(),
+        }))
+    }
+
+    pub fn sort_entries(entries: &mut [Entry]) {
         entries.sort_unstable_by(|a, b| {
             (a.kind != Kind::Folder, &a.folded, &a.path).cmp(&(
                 b.kind != Kind::Folder,
@@ -150,13 +162,19 @@ impl Directory {
                 &b.path,
             ))
         });
-        Ok((
-            Self {
-                path,
-                identity: (meta.dev(), meta.ino()),
-            },
-            entries,
-        ))
+    }
+
+    /// List one level, including dotfiles so toggling visibility never requires I/O.
+    pub fn read(path: &Path) -> Result<(Self, Vec<Entry>), Error> {
+        let dir = Self::from_metadata(path, &fs::metadata(path)?)?;
+        let mut entries = Vec::new();
+        for row in fs::read_dir(&dir.path)? {
+            if let Some(entry) = dir.entry(&row?)? {
+                entries.push(entry);
+            }
+        }
+        Self::sort_entries(&mut entries);
+        Ok((dir, entries))
     }
 
     /// Use a checked parent descriptor and kernel-enforced no-replace semantics.

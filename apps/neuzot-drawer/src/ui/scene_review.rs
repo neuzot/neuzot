@@ -1352,7 +1352,7 @@ fn file_controls_fit_both_languages_and_keep_their_accessible_names() {
                                     && (t.width - hit.w * s).abs() < 0.01));
                             }
                         }
-                        let key = format!("files.{}.{}.Attach", d.files.serial, d.files.input_epoch);
+                        let key = crate::accessibility::file_control_key(&d, Action::Attach);
                         let attach = frame.node(frame.id(&key).unwrap());
                         assert_eq!(attach.label(), Some(Action::Attach.label(lang)));
                         assert_eq!(attach.keyboard_shortcut(), Some("Ctrl+Shift+A"));
@@ -1371,6 +1371,255 @@ fn file_controls_fit_both_languages_and_keep_their_accessible_names() {
             }
         }
     }
+}
+
+fn files_with_src_selected() -> DomainState {
+    use crate::state::files::{Action, Location, Row};
+    use neuzot_file_system::Directory;
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let folder = root.join("src");
+    let (directory, entries) = Directory::read(root).unwrap();
+    let mut d = test_domain();
+    d.drawer.surface_mode = crate::state::drawer::SurfaceMode::Drawer;
+    d.drawer.active_tab = TabId::Files;
+    d.apps
+        .set_view_mode(crate::state::apps_state::AppsViewMode::Files);
+    d.drawer.anim_tab_pos = TabId::Files.index() as f32;
+    d.drawer.drawer_focused = true;
+    d.drawer.height = 800;
+    d.files.page.location = Location::Local(root.to_owned());
+    d.files.page.install(
+        Some(directory),
+        entries.into_iter().map(Row::Local).collect(),
+        Some(&Location::Local(folder)),
+    );
+    assert!(d.files.allowed(Action::Attach));
+    d
+}
+
+#[test]
+fn columns_keep_parent_context_and_route_actions_to_the_highlighted_row() {
+    use crate::accessibility::file_control_key;
+    use crate::app::SideEffect;
+    use crate::config::UiLanguage::{En, Ko};
+    use crate::services::{
+        file_preview::{Event, Reply, Request},
+        files::Work,
+    };
+    use crate::state::files::{Action, Row};
+    use neuzot_file_system::{Directory, Kind};
+    use neuzot_ui::accessibility::{Frame, Rect, Role};
+
+    fn work(d: &mut DomainState, action: Action) -> Option<Work> {
+        let mut effects = Vec::new();
+        d.files_action(action, &mut effects);
+        effects.into_iter().find_map(|effect| match effect {
+            SideEffect::FileRequest(r) => Some(r.work),
+            _ => None,
+        })
+    }
+
+    let mut d = files_with_src_selected();
+    d.files.preview.enabled = true;
+    let Some(Request::Load { serial, path, .. }) = d.files.sync_preview(true, "") else {
+        panic!()
+    };
+    let (directory, items) = Directory::read(&path).unwrap();
+    let entries = items
+        .into_iter()
+        .filter(|e| matches!(e.name().as_ref(), "app" | "main.rs" | "wayland.rs"))
+        .map(Row::Local)
+        .collect();
+    assert!(d.files.receive_preview(Reply {
+        serial,
+        event: Event::Folder {
+            directory,
+            entries,
+            truncated: false
+        }
+    }));
+    let parent = Action::Select(d.files.page.selected_index().unwrap());
+    let child = Action::SelectPreview(serial, 1);
+    let file = path.join("main.rs");
+    for (width, scale, lang) in [(360, 2, Ko), (1215, 1, En), (1215, 2, Ko)] {
+        d.drawer.width = width;
+        d.drawer.scale = scale;
+        d.theme.ui_config.language = lang;
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        let hit = |a| {
+            scene
+                .hitboxes
+                .iter()
+                .find(|h| h.action == ClickAction::Files(a))
+                .unwrap()
+        };
+        let (left, right) = (hit(parent), hit(child));
+        if width == 360 {
+            assert!(left.y + left.h <= right.y);
+        } else {
+            assert!(left.x + left.w <= right.x);
+        }
+        assert!(
+            !scene
+                .hitboxes
+                .iter()
+                .any(|h| matches!(h.action, ClickAction::Files(Action::Activate(_))))
+        );
+        d.drawer.hitboxes = scene.hitboxes;
+        let old = file_control_key(&d, Action::Attach);
+        assert_eq!(work(&mut d, child), None);
+        assert_eq!(d.files.page.current().unwrap().path(), Some(path.as_path()));
+        assert_eq!(d.files.target().unwrap().path(), Some(file.as_path()));
+        assert!(d.files.sync_preview(true, "").is_none());
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        let mut frame = Frame::window("Files", Rect::ZERO);
+        crate::accessibility::build(&d, &scene, &mut frame);
+        assert!(frame.id(&old).is_none());
+        assert!(frame.id(&file_control_key(&d, Action::Attach)).is_some());
+        for action in [parent, child] {
+            let node = frame.node(frame.id(&file_control_key(&d, action)).unwrap());
+            assert_eq!(node.role(), Role::ListBoxOption);
+            assert_eq!(node.is_selected(), Some(true));
+        }
+        assert!(d.files.column_key(108));
+        assert_eq!(d.files.target().unwrap().name(), "wayland.rs");
+        assert!(d.files.column_key(103));
+        assert_eq!(d.files.target().unwrap().path(), Some(file.as_path()));
+        assert!(d.files.column_key(105));
+        assert_eq!(d.files.target().unwrap().path(), Some(path.as_path()));
+    }
+    assert!(d.files.column_key(106));
+    let Some(Request::Folder {
+        serial: pending,
+        path: sub,
+        ..
+    }) = d.files.sync_preview(true, "")
+    else {
+        panic!()
+    };
+    assert_eq!(sub, path.join("app"));
+    assert_eq!(work(&mut d, child), None);
+    assert_eq!(d.files.sync_preview(true, ""), Some(Request::Cancel));
+    let (directory, _) = Directory::read(&sub).unwrap();
+    assert!(!d.files.receive_preview(Reply {
+        serial: pending,
+        event: Event::Folder {
+            directory,
+            entries: vec![],
+            truncated: false
+        },
+    }));
+    assert_eq!(work(&mut d, Action::Open), Some(Work::Open(file.clone())));
+    assert_eq!(
+        work(&mut d, Action::CopyPath),
+        Some(Work::Copy(file.clone()))
+    );
+    assert_eq!(work(&mut d, parent), None);
+    assert_eq!(
+        work(&mut d, Action::CopyPath),
+        Some(Work::Copy(path.clone()))
+    );
+    assert_eq!(work(&mut d, child), None);
+    assert!(
+        matches!(work(&mut d, Action::Attach), Some(Work::Attach { path, kind: Kind::File, .. }) if path == file)
+    );
+}
+
+#[test]
+fn refreshing_columns_restores_the_path_and_never_opens_an_intermediate_folder() {
+    use crate::services::{file_preview, files};
+    use crate::state::files::Action;
+    use smithay_client_toolkit::reexports::calloop::channel;
+
+    let mut d = files_with_src_selected();
+    d.files.preview.enabled = true;
+    let (sender, replies) = channel::sync_channel(1);
+    let preview = file_preview::spawn(sender);
+    let load = |d: &mut DomainState| {
+        preview
+            .send(d.files.sync_preview(true, "").unwrap())
+            .unwrap();
+        assert!(d.files.receive_preview(replies.recv().unwrap()));
+        d.drawer.hitboxes = build_drawer_scene(d, "", &mut StubTextMeasurer).hitboxes;
+    };
+    load(&mut d);
+    assert!(d.files.column_key(106));
+    let first = d.files.child_path().unwrap();
+    assert!(d.files.column_key(108));
+    load(&mut d);
+    assert!(d.files.column_key(106));
+    let picked = d.files.child_path().unwrap();
+    assert_ne!(picked.parent(), Some(first.as_path()));
+    d.files_action(Action::Refresh, &mut vec![]);
+    assert!(d.files.sync_preview(true, "").is_some());
+    let (directory, entries) =
+        neuzot_file_system::Directory::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
+            .unwrap();
+    d.finish_files(files::Reply {
+        serial: d.files.serial,
+        result: Ok(files::ResultData::Listing(
+            Some(directory),
+            entries
+                .into_iter()
+                .map(crate::state::files::Row::Local)
+                .collect(),
+        )),
+    });
+    assert!(!d.files.allowed(Action::Open));
+    load(&mut d);
+    assert!(!d.files.allowed(Action::Trash));
+    load(&mut d);
+    assert_eq!(d.files.child_path().as_ref(), Some(&picked));
+    assert!(d.files.allowed(Action::CopyPath));
+    assert!(d.files.column_key(105));
+    assert!(d.files.column_key(105));
+    assert!(d.files.column_key(106));
+    assert_eq!(d.files.child_path(), Some(first));
+    d.files.page.input.insert_text("Cargo.toml");
+    d.files.sync_filter("");
+    assert!(d.files.child_path().is_none());
+    assert_eq!(d.files.target().unwrap().name(), "Cargo.toml");
+}
+
+#[test]
+fn selected_folder_attaches_one_path_to_the_current_ai_draft() {
+    use crate::app::{AppCommand, SideEffect, reducer::reduce};
+    use crate::services::files;
+    use crate::state::files::Action;
+    use smithay_client_toolkit::reexports::calloop::channel;
+
+    let mut d = files_with_src_selected();
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    d.ai.input.insert_text("검토해 줘");
+    let action = ClickAction::Files(Action::Attach);
+    d.drawer.hitboxes = build_drawer_scene(&mut d, "", &mut StubTextMeasurer).hitboxes;
+    assert!(d.drawer.hitboxes.iter().any(|hit| hit.action == action));
+    let request = reduce(&mut d, AppCommand::Click(action))
+        .into_iter()
+        .find_map(|effect| match effect {
+            SideEffect::FileRequest(req) => Some(*req),
+            _ => None,
+        })
+        .unwrap();
+    let (tx, rx) = channel::channel();
+    files::spawn(tx).send(request).unwrap();
+    d.finish_files(rx.recv().unwrap());
+    assert_eq!(d.drawer.active_tab, TabId::Ai);
+    assert_eq!(d.ai.input.text, "검토해 줘");
+    assert_eq!(d.ai.attachments.len(), 1);
+    assert_eq!(
+        d.ai.attachments[0].kind,
+        crate::state::ai_state::AttachmentKind::FolderPath
+    );
+    assert_eq!(d.ai.attachments[0].label, "src");
+    assert_eq!(
+        d.ai.expand_prompt("검토해 줘"),
+        format!(
+            "검토해 줘\n\n[Attached: src]\n[Attached folder path: {}]",
+            folder.display()
+        )
+    );
 }
 
 #[test]

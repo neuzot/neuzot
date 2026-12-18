@@ -294,6 +294,49 @@ fn size_label(bytes: u64) -> String {
     unreachable!()
 }
 
+fn row_background(
+    frame: &mut UiFrame<'_>,
+    m: ShellMetrics,
+    [x, y, w, h]: [f32; 4],
+    selected: bool,
+    active: bool,
+    hover: f32,
+) {
+    let th = frame.theme;
+    if selected || hover > 0. {
+        frame.surface(
+            x,
+            y,
+            w,
+            h,
+            frame.radius_sm,
+            0.,
+            if selected && active {
+                th.bg_surface_high
+            } else {
+                th.bg_elevated
+            },
+            th.hairline_border,
+            if selected { 0.22 } else { 0. },
+            hover,
+        );
+    }
+    if selected && active {
+        frame.surface(
+            x,
+            y + m.gap,
+            m.focus_line,
+            h - 2. * m.gap,
+            frame.scale,
+            0.,
+            th.accent,
+            th.accent,
+            0.,
+            0.,
+        );
+    }
+}
+
 fn list(
     frame: &mut UiFrame<'_>,
     f: &mut FilesState,
@@ -371,43 +414,10 @@ fn list(
         let row = &page.rows[index];
         let y = top + (pos - page.scroll) as f32 * row_h;
         let select = Files(Action::Select(index));
-        let open = Files(Action::Activate(index));
         let selected = pos == page.selected;
-        let hover = frame
-            .hover_factor(select, false)
-            .max(frame.hover_factor(open, false));
-        if selected || hover > 0. {
-            frame.surface(
-                x,
-                y,
-                width,
-                row_h,
-                frame.radius_sm,
-                0.,
-                if selected {
-                    th.bg_surface_high
-                } else {
-                    th.bg_elevated
-                },
-                th.hairline_border,
-                if selected { 0.22 } else { 0. },
-                hover,
-            );
-        }
-        if selected {
-            frame.surface(
-                x,
-                y + m.gap,
-                m.focus_line,
-                row_h - 2. * m.gap,
-                ctx.s,
-                0.,
-                th.accent,
-                th.accent,
-                0.,
-                0.,
-            );
-        }
+        let active = f.preview.columns.active().is_none();
+        let hover = frame.hover_factor(select, false);
+        row_background(frame, m, [x, y, width, row_h], selected, active, hover);
         let (glyph, folder, detail) = match row {
             Row::Local(e) => {
                 let folder = e.kind() == Kind::Folder;
@@ -440,13 +450,13 @@ fn list(
         } else {
             0.
         };
-        let title_w = width - leading - trailing - info;
+        let title_w = width - leading - if folder { trailing } else { m.tight } - info;
         text(
             frame,
             [x + leading, y, title_w, row_h],
             &row.name(),
             name_size,
-            if selected {
+            if selected && active {
                 th.text_accent
             } else {
                 th.text_primary
@@ -463,21 +473,12 @@ fn list(
                 false,
             );
         }
+        if folder {
+            let [ix, iy, size] = m.icon_bounds([x + width - trailing, y, trailing, row_h]);
+            frame.lucide_icon("chevron-right", th.text_secondary, ix, iy, size);
+        }
         if f.busy.is_none() {
-            frame.hitbox_px(x, y, width - trailing, row_h, select);
-            if row.can_open() {
-                frame.ghost_icon_button(
-                    &m,
-                    [x + width - trailing, y, trailing, row_h],
-                    if folder {
-                        "chevron-right"
-                    } else {
-                        "external-link"
-                    },
-                    th.text_secondary,
-                    open,
-                );
-            }
+            frame.hitbox_px(x, y, width, row_h, select);
         }
     }
     frame.scroll_indicator(
@@ -499,7 +500,9 @@ fn footer(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, lang: U
         return;
     }
     let hover = match frame.hovered {
-        Some(Files(act)) if !matches!(act, Select(_) | Activate(_)) => Some(act),
+        Some(Files(act)) if !matches!(act, Select(_) | SelectPreview(..) | Activate(_)) => {
+            Some(act)
+        }
         _ => None,
     };
     let (hint, color) = if let Some(status) = f.status(lang) {
@@ -522,7 +525,7 @@ fn footer(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, lang: U
             ),
             th.text_secondary,
         )
-    } else if let Some(row) = f.page.current() {
+    } else if let Some(row) = f.target() {
         let hint = match row {
             Row::Local(e) if e.is_link() => {
                 format!("{} · {}", lang.pick("링크", "Link"), row.name())
@@ -731,11 +734,19 @@ pub(crate) fn draw_files_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>)
         let bottom = ctx.body_y + ctx.body_h - 2. * m.button - m.tight;
         let area = [ctx.body_x, top, ctx.avail_w, bottom - top];
         if f.preview.enabled
-            && let Some(split) = preview::split(area, m, ctx.s)
+            && let Some(split) = preview::split(
+                area,
+                m,
+                ctx.s,
+                f.page.current().and_then(Row::folder_path).is_some(),
+            )
         {
             list(&mut frame, f, ctx, split.list, lang);
             preview::draw(&mut frame, f, ctx, lang, split);
         } else {
+            for col in f.preview.columns.panes_mut() {
+                col.bounds = [0.; 4];
+            }
             list(&mut frame, f, ctx, area, lang);
         }
         footer(&mut frame, f, ctx, lang);

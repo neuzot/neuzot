@@ -6,12 +6,12 @@ use crate::services::{
     store_client::{LocusObject, LocusSpace},
 };
 use crate::state::{
-    ai_state::AiAttachment,
+    ai_state::{AiAttachment, AttachmentKind},
     files::{Location, Notice, Row},
 };
-use neuzot_file_system::{Change, Directory};
+use neuzot_file_system::{Change, Directory, Error, Kind};
 use smithay_client_toolkit::reexports::calloop::channel;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -20,7 +20,12 @@ pub enum Work {
     Read(Location, u32),
     RecentDownloads,
     Apply(Directory, Change),
-    Attach(PathBuf, u64, Option<String>),
+    Attach {
+        path: PathBuf,
+        kind: Kind,
+        generation: u64,
+        session: Option<String>,
+    },
     Open(PathBuf),
     Copy(PathBuf),
 }
@@ -85,9 +90,9 @@ fn store(location: &Location, limit: u32) -> Option<Vec<Row>> {
 }
 
 fn recent_downloads() -> Result<Vec<PathBuf>, neuzot_file_system::Error> {
+    use neuzot_file_system::recent_user_download_files;
     use std::env::var_os;
     use std::io::ErrorKind;
-    use neuzot_file_system::{Error, recent_user_download_files};
 
     let home = var_os("HOME").map(PathBuf::from)
         .filter(|p| p.is_absolute()).ok_or(Error::Io(ErrorKind::NotFound))?;
@@ -99,6 +104,28 @@ fn recent_downloads() -> Result<Vec<PathBuf>, neuzot_file_system::Error> {
         Err(err) => return Err(err.into()),
     };
     recent_user_download_files(&home, &raw, 5)
+}
+
+fn attachment(path: &Path, kind: Kind) -> Result<AiAttachment, Notice> {
+    match kind {
+        Kind::File => ai_backend::load_file_attachment(path).map_err(|_| Notice::AttachmentFailed),
+        Kind::Folder => {
+            if !path.is_dir() {
+                return Err(Notice::Local(Error::Changed));
+            }
+            let full = path.to_str().ok_or(Notice::InvalidPath)?;
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or(Notice::InvalidPath)?;
+            Ok(AiAttachment {
+                kind: AttachmentKind::FolderPath,
+                label: name.to_owned(),
+                content: format!("[Attached folder path: {full}]"),
+            })
+        }
+        Kind::Other => Err(Notice::AttachmentFailed),
+    }
 }
 
 fn execute(req: Request, tx: &channel::Sender<Reply>) -> Result<Option<ResultData>, Notice> {
@@ -122,11 +149,12 @@ fn execute(req: Request, tx: &channel::Sender<Reply>) -> Result<Option<ResultDat
         Work::Apply(directory, change) => {
             ResultData::Changed(directory.apply(&change).map_err(Notice::Local)?)
         }
-        Work::Attach(path, generation, session) => {
-            let item =
-                ai_backend::load_file_attachment(&path).map_err(|_| Notice::AttachmentFailed)?;
-            ResultData::Attachment(item, generation, session)
-        }
+        Work::Attach {
+            path,
+            kind,
+            generation,
+            session,
+        } => ResultData::Attachment(attachment(&path, kind)?, generation, session),
         Work::Open(path) => {
             let tx = tx.clone();
             let mut command = std::process::Command::new("xdg-open");
@@ -195,4 +223,17 @@ pub fn spawn(tx: channel::Sender<Reply>) -> mpsc::Sender<Request> {
         })
         .expect("start file worker");
     sender
+}
+
+#[test]
+fn a_folder_replaced_by_a_file_never_attaches_its_contents() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    assert!(matches!(
+        attachment(&file, Kind::Folder),
+        Err(Notice::Local(Error::Changed))
+    ));
+    assert_eq!(
+        attachment(&file, Kind::File).unwrap().kind,
+        AttachmentKind::FullText
+    );
 }

@@ -53,6 +53,8 @@ pub enum Action {
     TogglePlayback,
     Clear,
     Select(usize),
+    SelectPreview(u64, usize),
+    ColumnParent(u64),
     Activate(usize),
     Open,
     CopyPath,
@@ -73,6 +75,7 @@ impl Action {
             Local => lang.pick("로컬", "Local"),
             Store => lang.pick("저장소", "Store"),
             Up => lang.pick("상위로", "Up"),
+            ColumnParent(_) => lang.pick("이전 열로", "Previous column"),
             Home => lang.pick("홈", "Home"),
             Refresh => lang.pick("새로고침", "Refresh"),
             Retry => lang.pick("다시 시도", "Retry"),
@@ -86,7 +89,7 @@ impl Action {
             NextPage => lang.pick("다음 페이지", "Next page"),
             TogglePlayback => lang.pick("재생", "Play"),
             Clear => lang.pick("파일 검색어 지우기", "Clear file search"),
-            Select(_) => lang.pick("선택", "Select"),
+            Select(_) | SelectPreview(..) => lang.pick("선택", "Select"),
             Open | Activate(_) => lang.pick("열기", "Open"),
             CopyPath => lang.pick("경로 복사", "Copy path"),
             Terminal => lang.pick("터미널에서 열기", "Open in terminal"),
@@ -106,6 +109,7 @@ impl Action {
             Local => "Shift+Tab",
             Store => "Tab",
             Up => "Alt+↑",
+            ColumnParent(_) => "←",
             Home => "Alt+Home",
             Refresh | Retry => "F5",
             ToggleHidden => "Ctrl+H",
@@ -173,12 +177,27 @@ impl Row {
         }
     }
 
+    pub fn folder_path(&self) -> Option<&Path> {
+        match self {
+            Self::Local(e) if e.kind() == Kind::Folder => Some(e.path()),
+            _ => None,
+        }
+    }
+
     pub fn destination(&self) -> Option<Location> {
         match self {
-            Self::Local(e) if e.kind() == Kind::Folder => {
-                Some(Location::Local(e.path().to_owned()))
-            }
+            Self::Local(_) => self
+                .folder_path()
+                .map(|path| Location::Local(path.to_owned())),
             Self::Space(s) => Some(Location::Objects(s.name.clone())),
+            _ => None,
+        }
+    }
+
+    pub fn attachment(&self) -> Option<(&Path, Kind)> {
+        match self {
+            Self::Local(e) if e.kind() != Kind::Other => Some((e.path(), e.kind())),
+            Self::Object(_) => Some((self.path()?, Kind::File)),
             _ => None,
         }
     }
@@ -294,7 +313,7 @@ impl Page {
         self.reveal();
     }
 
-    pub fn sync_filter(&mut self, preedit: &str, hidden: bool, show_search: bool) {
+    pub fn sync_filter(&mut self, preedit: &str, hidden: bool, show_search: bool) -> bool {
         let hidden = self.local() && hidden;
         let filter = if show_search {
             rice_input::format_input_text(&self.input.text, self.input.cursor, preedit).0.to_lowercase()
@@ -307,7 +326,9 @@ impl Page {
             self.selected = 0;
             self.scroll = 0;
             self.refilter();
+            return true;
         }
+        false
     }
 
     pub fn filter_current(&self, show_search: bool) -> bool {
@@ -412,9 +433,9 @@ impl Notice {
             Self::CopyFailed => lang.pick("경로를 복사할 수 없습니다", "Could not copy path"),
             Self::Copied => lang.pick("경로를 복사했습니다", "Path copied"),
             Self::AttachmentFailed => {
-                lang.pick("첨부할 수 없는 파일입니다", "Could not attach file")
+                lang.pick("첨부할 수 없는 항목입니다", "Could not attach item")
             }
-            Self::AttachmentLimit => lang.pick("첨부는 최대 4개입니다", "Attach up to four files"),
+            Self::AttachmentLimit => lang.pick("첨부는 최대 4개입니다", "Attach up to four items"),
             Self::TermFailed => {
                 lang.pick("새 터미널을 열 수 없습니다", "Could not start a terminal")
             }
@@ -439,6 +460,8 @@ pub struct FilesState {
     pub show_hidden: bool,
     pub show_search: bool,
     pub editing: Option<Action>,
+    pub(crate) edit_item: Option<(Directory, Entry)>,
+    pub(crate) child_focus: Option<PathBuf>,
     pub name: InputBuffer,
     pub notice: Option<Notice>,
     pub busy: Option<Busy>,
@@ -446,7 +469,7 @@ pub struct FilesState {
     pub focus: Option<Location>,
     pub input_epoch: u64,
     pub input_scroll: f32,
-    pub last_click: Option<(usize, u32)>,
+    pub(crate) last_click: Option<(Action, u32)>,
 }
 
 impl FilesState {
@@ -459,6 +482,8 @@ impl FilesState {
             show_hidden: false,
             show_search: true,
             editing: None,
+            edit_item: None,
+            child_focus: None,
             name: InputBuffer::new(),
             notice: None,
             busy: None,
@@ -490,6 +515,7 @@ impl FilesState {
             Preference::Hidden => self.show_hidden = !self.show_hidden,
             Preference::Preview => {
                 self.preview.enabled = !self.preview.enabled;
+                self.select_parent();
                 if self.preview.enabled {
                     self.page.reveal();
                 }
@@ -506,7 +532,14 @@ impl FilesState {
     }
 
     pub fn sync_filter(&mut self, preedit: &str) {
-        self.page.sync_filter(preedit, self.show_hidden, self.show_search);
+        if self
+            .page
+            .sync_filter(preedit, self.show_hidden, self.show_search)
+        {
+            self.select_parent();
+            self.last_click = None;
+            self.notice = None;
+        }
     }
 
     pub fn input(&self) -> Option<&InputBuffer> {
@@ -545,23 +578,88 @@ impl FilesState {
         }
     }
 
-    pub fn click(&mut self, index: usize, time: u32) -> Action {
+    pub fn click(&mut self, action: Action, time: u32) -> Action {
         if self
             .last_click
             .take()
-            .is_some_and(|(i, at)| i == index && time.wrapping_sub(at) < 400)
+            .is_some_and(|(previous, at)| previous == action && time.wrapping_sub(at) < 400)
         {
-            Action::Activate(index)
+            match action {
+                Action::Select(index) => Action::Activate(index),
+                Action::SelectPreview(..) if self.preview.columns.action() == Some(action) => {
+                    Action::Open
+                }
+                _ => action,
+            }
         } else {
-            self.last_click = Some((index, time));
-            Action::Select(index)
+            self.last_click = Some((action, time));
+            action
         }
+    }
+
+    pub fn select_parent(&mut self) {
+        self.child_focus = None;
+        self.preview.columns.parent();
+    }
+
+    pub fn child_path(&self) -> Option<PathBuf> {
+        let (col, index) = self.preview.columns.active()?;
+        col.rows.get(index)?.path().map(Path::to_owned)
+    }
+
+    pub fn target(&self) -> Option<&Row> {
+        match self.preview.columns.active() {
+            Some((col, index)) => col.rows.get(index),
+            None => self.page.current(),
+        }
+    }
+
+    pub fn target_directory(&self) -> Option<&Directory> {
+        match self.preview.columns.active() {
+            Some((col, _)) => Some(&col.directory),
+            None => self.page.directory.as_ref(),
+        }
+    }
+
+    pub fn column_key(&mut self, key: u32) -> bool {
+        if !self.preview.enabled
+            || self.busy.is_some()
+            || self.editing.is_some()
+            || !self.page.filter_current(self.show_search)
+        {
+            return false;
+        }
+        if matches!(key, 105 | 106)
+            && self.searching()
+            && (self.page.input.selection_range().is_some()
+                || self.page.input.cursor < self.page.input.text.len()
+                || (key == 105 && self.preview.columns.active().is_none()))
+        {
+            return false;
+        }
+        if !self.preview.columns.key(key) {
+            return false;
+        }
+        self.child_focus = None;
+        if self.preview.columns.active().is_none() {
+            self.page.reveal();
+        }
+        self.notice = None;
+        self.last_click = None;
+        true
     }
 
     pub fn edit_detail(&self, action: Action, lang: UiLanguage) -> String {
         if matches!(action, Action::Trash | Action::Rename) {
-            self.page
-                .current()
+            if let Some((_, item)) = &self.edit_item {
+                if let Location::Local(base) = &self.page.location
+                    && let Ok(relative) = item.path().strip_prefix(base)
+                {
+                    return relative.to_string_lossy().into_owned();
+                }
+                return item.name().into_owned();
+            }
+            self.target()
                 .map(|r| r.name().into_owned())
                 .unwrap_or_default()
         } else {
@@ -570,12 +668,12 @@ impl FilesState {
     }
 
     pub fn trash_question(&self, lang: UiLanguage) -> &'static str {
-        match self.page.current() {
-            Some(Row::Local(e)) if e.is_link() => lang.pick(
+        match &self.edit_item {
+            Some((_, e)) if e.is_link() => lang.pick(
                 "링크만 휴지통으로 옮길까요?",
                 "Move only this link to trash?",
             ),
-            Some(Row::Local(e)) if e.kind() == Kind::Folder => {
+            Some((_, e)) if e.kind() == Kind::Folder => {
                 lang.pick("폴더와 내용을 모두 옮길까요?", "Trash folder and contents?")
             }
             _ => lang.pick("이 파일을 휴지통으로 옮길까요?", "Move this file to trash?"),
@@ -610,6 +708,10 @@ impl FilesState {
             Some(Busy::Reading) => Some(lang.pick("불러오는 중…", "Loading…")),
             Some(Busy::Changing) => Some(lang.pick("변경 중…", "Applying changes…")),
             Some(Busy::Attaching) => Some(lang.pick("첨부 중…", "Attaching…")),
+            None if self.child_focus.is_some() => Some(lang.pick("불러오는 중…", "Loading…")),
+            None if self.notice.is_none() && !self.preview.columns.panes().is_empty() => {
+                self.preview.message(lang)
+            }
             None => self.page.load_error.or(self.notice).map(|n| n.text(lang)),
         }
     }
@@ -640,9 +742,8 @@ impl FilesState {
     }
 
     pub fn terminal_path(&self) -> Option<&Path> {
-        match self.page.current() {
-            Some(Row::Local(e)) if e.kind() == Kind::Folder => Some(e.path()),
-            Some(row) => row.path()?.parent(),
+        match self.target() {
+            Some(row) => row.folder_path().or_else(|| row.path()?.parent()),
             None => self.page.directory.as_ref().map(Directory::path),
         }
     }
@@ -656,7 +757,7 @@ impl FilesState {
             return matches!(action, Cancel | Confirm);
         }
         let page = &self.page;
-        let selected = page.current();
+        let selected = self.target();
         let local = page.directory.is_some();
         match action {
             Local | Store | TogglePreview => true,
@@ -673,14 +774,19 @@ impl FilesState {
             }
             NewFile | NewFolder => local,
             Select(i) => page.visible(i),
+            ColumnParent(id) => self.preview.enabled && self.preview.columns.get(id).is_some(),
+            SelectPreview(id, i) => {
+                self.preview.enabled
+                    && self.preview.columns.get(id).is_some_and(|col| col.shows(i))
+                    && self.preview.columns.panes().first().is_some_and(|root| {
+                        page.current().and_then(Row::path) == Some(root.directory.path())
+                    })
+            }
+            _ if self.child_focus.is_some() => false,
             Activate(i) => page.visible(i) && page.rows.get(i).is_some_and(Row::can_open),
             Rename | Trash => local && matches!(selected, Some(Row::Local(_))),
             Terminal => self.terminal_path().is_some(),
-            Attach => {
-                matches!(selected, Some(Row::Local(e)) if e.kind() == Kind::File)
-                    || matches!(selected, Some(Row::Object(_)))
-                        && selected.and_then(Row::path).is_some()
-            }
+            Attach => selected.and_then(Row::attachment).is_some(),
             Open => selected.is_some_and(Row::can_open),
             CopyPath => selected.and_then(Row::path).is_some(),
             Cancel | Confirm => false,
@@ -704,9 +810,17 @@ impl FilesState {
         Some(match action {
             TogglePlayback if self.preview.playing => lang.pick("일시 정지", "Pause").into(),
             Select(i) => self.page.rows.get(i)?.name().into_owned(),
+            SelectPreview(id, i) => self
+                .preview
+                .columns
+                .get(id)?
+                .rows
+                .get(i)?
+                .name()
+                .into_owned(),
             Activate(i) => format!("{} · {}", Open.label(lang), self.page.rows.get(i)?.name()),
             Confirm if self.editing == Some(Trash) => {
-                format!("{} · {}", Trash.label(lang), self.page.current()?.name())
+                format!("{} · {}", Trash.label(lang), self.edit_detail(Trash, lang))
             }
             Confirm if self.editing == Some(Rename) => Rename.label(lang).into(),
             Confirm => lang.pick("만들기", "Create").into(),
@@ -850,12 +964,12 @@ mod tests {
     #[test]
     fn file_click_needs_the_same_row_and_a_short_interval() {
         let mut f = FilesState::new("/home/fixture".into());
-        assert_eq!(f.click(1, 100), Action::Select(1));
-        assert_eq!(f.click(1, 800), Action::Select(1));
-        assert_eq!(f.click(0, 810), Action::Select(0));
-        assert_eq!(f.click(0, 900), Action::Activate(0));
-        assert_eq!(f.click(0, 950), Action::Select(0));
+        assert_eq!(f.click(Action::Select(1), 100), Action::Select(1));
+        assert_eq!(f.click(Action::Select(1), 800), Action::Select(1));
+        assert_eq!(f.click(Action::Select(0), 810), Action::Select(0));
+        assert_eq!(f.click(Action::Select(0), 900), Action::Activate(0));
+        assert_eq!(f.click(Action::Select(0), 950), Action::Select(0));
         f.switch_input();
-        assert_eq!(f.click(0, 980), Action::Select(0));
+        assert_eq!(f.click(Action::Select(0), 980), Action::Select(0));
     }
 }

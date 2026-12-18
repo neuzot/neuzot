@@ -1,12 +1,12 @@
-//! The selected row remains the keyboard target. Only its read-only content
-//! scrolls under the pointer, within the same bounds used for drawing.
-use super::{icon, text};
+//! A folder keeps its parent selected while its visible children handle file actions.
+use super::{icon, row_background, text};
 use crate::{
     config::UiLanguage,
     renderer::{IconItem, TextAlign, TextItem},
     services::file_preview::{Content, TextKind},
     state::{
-        files::{Action, FilesState},
+        file_preview::Column,
+        files::{Action, FilesState, Row},
         scrollbar::{ScrollBar, ScrollTarget},
     },
     ui::{ButtonFlags, ButtonStyle, ClickAction::Files, UiFrame, tabs::TabDrawCtx},
@@ -22,7 +22,12 @@ pub(super) struct Split {
     divider: [f32; 4],
 }
 
-pub(super) fn split([x, y, w, h]: [f32; 4], m: ShellMetrics, s: f32) -> Option<Split> {
+pub(super) fn split(
+    [x, y, w, h]: [f32; 4],
+    m: ShellMetrics,
+    s: f32,
+    folder: bool,
+) -> Option<Split> {
     let gap = 2. * m.gap;
     let min_pane_h = m.button + m.tight + 1.25 * m.body;
     if h < min_pane_h.max(m.field) {
@@ -32,8 +37,15 @@ pub(super) fn split([x, y, w, h]: [f32; 4], m: ShellMetrics, s: f32) -> Option<S
     // The widest preview toolbar combines PDF page and zoom controls.
     let min_list = 2. * m.field + 8. * m.body + 15. * s;
     let max_list = w - gap - 4. * m.button - 10. * m.caption - m.gap;
-    if w >= 520. * s && max_list >= min_list {
-        let width = ((w - gap) * 0.43).clamp(min_list, max_list);
+    let folder_width = m.field + m.button + 6. * m.label + 15. * s;
+    let width = if w >= 520. * s && max_list >= folder_width {
+        Some(((w - gap) * 0.43).clamp(min_list.min(max_list), max_list))
+    } else if folder && w >= 2. * folder_width + gap {
+        Some(((w - gap) * 0.43).max(folder_width))
+    } else {
+        None
+    };
+    if let Some(width) = width {
         return Some(Split {
             list: [x, y, width, h],
             pane: [x + width + gap, y, w - width - gap, h],
@@ -44,7 +56,6 @@ pub(super) fn split([x, y, w, h]: [f32; 4], m: ShellMetrics, s: f32) -> Option<S
     if max_rows < 1. {
         return None;
     }
-    // Keep the split fixed across selections, including loading and errors.
     let rows = ((h - gap) * 0.44 / m.field).round().clamp(1., max_rows);
     let height = rows * m.field;
     Some(Split {
@@ -68,7 +79,12 @@ fn title(
             .chars()
             .map(|ch| if ch.is_ascii() { 0.68 } else { 1.05 })
             .sum();
-        (units + 1.1) * m.caption
+        let width = (units + 1.1) * m.caption;
+        if width + 2. * m.label + m.tight > w {
+            0.
+        } else {
+            width
+        }
     };
     let th = frame.theme;
     if detail_w > 0. {
@@ -164,7 +180,6 @@ fn header(
 ) {
     let p = &f.preview;
     let [x, y, mut w, h] = rect;
-    let count;
     let detail = match p.content.as_ref() {
         Some(Content::Pdf { pages, .. }) => {
             w = zoom_controls(frame, f, m, rect, lang, Some(*pages));
@@ -205,16 +220,6 @@ fn header(
             TextKind::Plain => lang.pick("텍스트", "Text"),
             TextKind::Code => lang.pick("코드", "Code"),
         },
-        Some(Content::Folder { entries, truncated }) => {
-            let number = entries.len();
-            let suffix = if *truncated { "+" } else { "" };
-            count = match lang {
-                UiLanguage::Ko => format!("항목 {number}{suffix}개"),
-                UiLanguage::En if number == 1 && !truncated => "1 item".to_owned(),
-                UiLanguage::En => format!("{number}{suffix} items"),
-            };
-            &count
-        }
         None => "",
     };
     let name = f.page.current().map(|row| row.name());
@@ -257,29 +262,92 @@ fn message(
     });
 }
 
-fn folder(
+fn column(
     frame: &mut UiFrame<'_>,
-    m: ShellMetrics,
-    [x, y, w, h]: [f32; 4],
-    entries: &[(String, bool)],
-    scroll: usize,
-) -> (usize, usize) {
-    let row = m.button.min(h);
-    let visible = (h / row).floor() as usize;
-    let max = entries.len().saturating_sub(visible);
-    let gutter = if max > 0 { 15. * frame.scale } else { 0. };
+    ctx: &mut TabDrawCtx<'_>,
+    col: &mut Column,
+    rect: [f32; 4],
+    lang: UiLanguage,
+    active: bool,
+    back: bool,
+) {
+    let [x, y, w, h] = rect;
+    let m = ctx.metrics;
     let th = frame.theme;
-    for (idx, (name, dir)) in entries
+    let leading = if back { m.button } else { 0. };
+    if back {
+        frame.ghost_icon_button(
+            &m,
+            [x, y, m.button, m.button],
+            "chevron-left",
+            th.text_secondary,
+            Files(Action::ColumnParent(col.id)),
+        );
+    }
+    let n = col.rows.len();
+    let suffix = if col.truncated { "+" } else { "" };
+    let detail = match lang {
+        _ if w - leading < 12. * m.label => format!("{n}{suffix}"),
+        UiLanguage::Ko => format!("항목 {n}{suffix}개"),
+        UiLanguage::En if n == 1 && !col.truncated => "1 item".to_owned(),
+        UiLanguage::En => format!("{n}{suffix} items"),
+    };
+    let path = col.directory.path();
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    title(
+        frame,
+        [x + leading, y, w - leading, m.button],
+        m,
+        &name,
+        &detail,
+    );
+    let inset = m.button + m.tight;
+    let body = [x, y + inset, w, h - inset];
+    let row = m.button.min(body[3]);
+    col.layout(rect.map(|v| v / ctx.s), (body[3] / row).floor() as usize);
+    if col.rows.is_empty() {
+        message(
+            frame,
+            ctx,
+            body,
+            lang.pick("빈 폴더", "Empty folder"),
+            false,
+        );
+        return;
+    }
+    let gutter = if col.max_scroll() > 0 {
+        15. * frame.scale
+    } else {
+        0.
+    };
+    let width = w - gutter;
+    let icon_w = (m.icon + m.gap + m.tight).min(row);
+    for (index, entry) in col
+        .rows
         .iter()
-        .skip(scroll.min(max))
-        .take(visible)
         .enumerate()
+        .skip(col.scroll)
+        .take(col.visible)
     {
-        let top = y + idx as f32 * row;
-        let [ix, iy, size] = m.icon_bounds([x, top, row, row]);
+        let top = body[1] + (index - col.scroll) as f32 * row;
+        let action = Files(Action::SelectPreview(col.id, index));
+        let selected = col.selected == Some(index);
+        let hover = frame.hover_factor(action, false);
+        row_background(frame, m, [x, top, width, row], selected, active, hover);
+        frame.hitbox_px(x, top, width, row, action);
+        let dir = entry.folder_path().is_some();
+        let glyph = match entry {
+            Row::Local(e) if e.is_link() => "link",
+            _ if dir => "folder",
+            _ => "file",
+        };
+        let [ix, iy, size] = m.icon_bounds([x, top, icon_w, row]);
         frame.lucide_icon(
-            if *dir { "folder" } else { "file" },
-            if *dir {
+            glyph,
+            if dir {
                 th.text_accent
             } else {
                 th.text_secondary
@@ -288,16 +356,104 @@ fn folder(
             iy,
             size,
         );
+        if dir {
+            let [ix, iy, size] = m.icon_bounds([x + width - icon_w, top, icon_w, row]);
+            frame.lucide_icon("chevron-right", th.text_secondary, ix, iy, size);
+        }
+        let end = if dir { icon_w } else { m.tight };
         text(
             frame,
-            [x + row, top, w - row - gutter, row],
-            name,
-            m.body,
-            th.text_primary,
-            false,
+            [x + icon_w, top, width - icon_w - end, row],
+            &entry.name(),
+            if width < 16. * m.body {
+                m.label
+            } else {
+                m.body
+            },
+            if selected && active {
+                th.text_accent
+            } else {
+                th.text_primary
+            },
+            selected,
         );
     }
-    (visible, max)
+    frame.scroll_indicator(
+        x + w,
+        body[1],
+        body[3],
+        ScrollBar::new(
+            ScrollTarget::FileColumn(col.id),
+            col.max_scroll(),
+            col.visible,
+            col.scroll,
+        ),
+    );
+}
+
+fn columns(
+    frame: &mut UiFrame<'_>,
+    f: &mut FilesState,
+    ctx: &mut TabDrawCtx<'_>,
+    lang: UiLanguage,
+    [x, y, w, h]: [f32; 4],
+) {
+    let m = ctx.metrics;
+    let gap = 2. * m.gap;
+    let min_width = 2. * (m.icon + m.gap + m.tight) + 4. * m.label + 15. * ctx.s;
+    let max_across = ((w + gap) / (min_width + gap)).floor() as usize;
+    let active = f.preview.columns.active().map(|(col, _)| col.id);
+    let panes = f.preview.columns.panes_mut();
+    let stacked = max_across < 2 && panes.len() > 1 && h >= 2. * (2. * m.button + m.tight) + gap;
+    let count = if stacked {
+        2
+    } else {
+        max_across.max(2).min(panes.len())
+    };
+    let start = panes.len() - count;
+    let stride = (if stacked { h } else { w } + gap) / count as f32;
+    for (i, col) in panes.iter_mut().enumerate() {
+        if i < start {
+            col.bounds = [0.; 4];
+            continue;
+        }
+        let offset = stride * (i - start) as f32;
+        let (rect, line) = if stacked {
+            (
+                [x, y + offset, w, stride - gap],
+                [x, y + offset - m.gap, w, ctx.s],
+            )
+        } else {
+            (
+                [x + offset, y, stride - gap, h],
+                [x + offset - m.gap, y, ctx.s, h],
+            )
+        };
+        if i != start {
+            let [lx, ly, lw, lh] = line;
+            frame.surface(
+                lx,
+                ly,
+                lw,
+                lh,
+                0.,
+                0.,
+                frame.theme.hairline_border,
+                [0.; 4],
+                0.,
+                0.,
+            );
+        }
+        column(
+            frame,
+            ctx,
+            col,
+            rect,
+            lang,
+            active == Some(col.id),
+            i == start && start > 0,
+        );
+    }
 }
 
 pub(super) fn draw(
@@ -322,10 +478,13 @@ pub(super) fn draw(
         0.,
     );
     let [x, y, w, h] = split.pane;
+    f.preview.bounds = split.pane.map(|v| v / ctx.s);
+    if !f.preview.columns.panes().is_empty() {
+        columns(frame, f, ctx, lang, split.pane);
+        return;
+    }
     header(frame, f, m, [x, y, w, m.button], lang);
-
     let p = &mut f.preview;
-    p.bounds = split.pane.map(|v| v / ctx.s);
     let inset = m.button + m.tight;
     let body = [x, y + inset, w, h - inset];
     let (visible, max) = match p.content.as_ref() {
@@ -341,18 +500,6 @@ pub(super) fn draw(
                 .icons
                 .push(IconItem::raster(image, body, p.zoom, p.pan));
             (1, 0)
-        }
-        Some(Content::Folder { entries, .. }) => {
-            if entries.is_empty() {
-                message(
-                    frame,
-                    ctx,
-                    body,
-                    lang.pick("빈 폴더", "Empty folder"),
-                    false,
-                );
-            }
-            folder(frame, m, body, entries, p.scroll)
         }
         Some(Content::Text {
             text: value, kind, ..
@@ -378,6 +525,7 @@ pub(super) fn draw(
             }
         }
     };
+    let p = &mut f.preview;
     p.max_scroll = max;
     p.visible = visible;
     p.scroll = p.scroll.min(max);
@@ -418,7 +566,7 @@ mod tests {
                             let s = shell.scale;
                             let m = shell.metrics;
                             let area = [r.x, 240. * s, r.width, 420. * s];
-                            let split = split(area, m, s).unwrap();
+                            let split = split(area, m, s, false).unwrap();
                             let [x, y, w, h] = split.pane;
                             let [lx, ly, lw, lh] = split.list;
                             assert!(lx + lw <= x || ly + lh <= y);

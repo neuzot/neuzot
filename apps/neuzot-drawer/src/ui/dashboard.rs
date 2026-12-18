@@ -488,6 +488,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overview_pairs_astra_with_gpt_and_neon_with_agy() {
+        use crate::theme::{Theme, ThemeMode};
+        let theme = Theme::from_mode(ThemeMode::Dark);
+        let control = ControlState::new();
+        for (lang, astra, neon) in [
+            (UiLanguage::Ko, "아스트라 · GPT", "네온 · AGY"),
+            (UiLanguage::En, "Astra · GPT", "Neon · AGY"),
+        ] {
+            let mut frame = UiFrame::new(1., &theme, None);
+            panel::draw(&mut frame, &control, lang, [0., 0., 800., 730.], 1.);
+            for name in [astra, neon] {
+                assert!(frame.texts.iter().any(|t| t.text == name), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn overview_and_every_detail_have_localized_controls_actual_values_and_fitted_bounds() {
         use crate::renderer::IconSource;
         use crate::theme::{Theme, ThemeMode};

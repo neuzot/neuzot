@@ -5,6 +5,8 @@ mod media;
 mod tests;
 
 use crate::renderer::RasterImage;
+use crate::state::files::Row;
+use neuzot_file_system::Directory;
 use smithay_client_toolkit::reexports::calloop::channel;
 use std::fs::{self, File};
 use std::io::Read;
@@ -25,6 +27,11 @@ pub enum Request {
         page: u32,
         show_hidden: bool,
     },
+    Folder {
+        serial: u64,
+        path: PathBuf,
+        show_hidden: bool,
+    },
     Playback {
         serial: u64,
         playing: bool,
@@ -38,6 +45,11 @@ pub struct Reply {
 }
 
 pub enum Event {
+    Folder {
+        directory: Directory,
+        entries: Vec<Row>,
+        truncated: bool,
+    },
     Loaded(Result<Content, Error>),
     Frame(RasterImage),
     Ended,
@@ -49,10 +61,6 @@ pub enum Content {
     Text {
         text: String,
         kind: TextKind,
-        truncated: bool,
-    },
-    Folder {
-        entries: Vec<(String, bool)>,
         truncated: bool,
     },
     Image(RasterImage),
@@ -86,14 +94,19 @@ pub fn spawn(tx: channel::SyncSender<Reply>) -> mpsc::Sender<Request> {
         .spawn(move || {
             let mut next = None;
             while let Some(request) = next.take().or_else(|| rx.recv().ok()) {
-                let Request::Load {
-                    serial,
-                    path,
-                    page,
-                    show_hidden,
-                } = request
-                else {
-                    continue;
+                let (serial, path, page, show_hidden) = match request {
+                    Request::Load {
+                        serial,
+                        path,
+                        page,
+                        show_hidden,
+                    } => (serial, path, Some(page), show_hidden),
+                    Request::Folder {
+                        serial,
+                        path,
+                        show_hidden,
+                    } => (serial, path, None, show_hidden),
+                    _ => continue,
                 };
                 let mut job = Job {
                     serial,
@@ -180,7 +193,7 @@ impl Job<'_> {
         Ok(())
     }
 
-    fn preview(&mut self, path: &Path, page: u32, show_hidden: bool) -> Result<(), Error> {
+    fn preview(&mut self, path: &Path, page: Option<u32>, show_hidden: bool) -> Result<(), Error> {
         self.check(Duration::ZERO)?;
         // Pin the target before opening it for input. O_PATH doesn't activate
         // a device or block on a FIFO, even if the row was replaced.
@@ -192,9 +205,10 @@ impl Job<'_> {
         let meta = target.metadata().map_err(|_| Error::Unavailable)?;
         let pinned = format!("/proc/self/fd/{}", target.as_raw_fd());
         if meta.is_dir() {
-            let content = self.folder(&pinned, show_hidden)?;
-            return self.send(Event::Loaded(Ok(content)));
+            let directory = Directory::from_open(path, &target).map_err(|_| Error::Unavailable)?;
+            return self.folder(&pinned, directory, show_hidden);
         }
+        let page = page.ok_or(Error::Unavailable)?;
         if !meta.is_file() {
             return Err(Error::Unsupported);
         }
@@ -229,7 +243,7 @@ impl Job<'_> {
         }
     }
 
-    fn folder(&mut self, dir: &str, show_hidden: bool) -> Result<Content, Error> {
+    fn folder(&mut self, dir: &str, directory: Directory, show_hidden: bool) -> Result<(), Error> {
         let mut entries = Vec::new();
         let mut truncated = false;
         for (index, entry) in fs::read_dir(dir)
@@ -253,13 +267,16 @@ impl Job<'_> {
                 truncated = true;
                 break;
             }
-            entries.push((
-                name.to_string_lossy().into_owned(),
-                entry.file_type().is_ok_and(|t| t.is_dir()),
-            ));
+            if let Some(item) = directory.entry(&entry).map_err(|_| Error::Unavailable)? {
+                entries.push(item);
+            }
         }
-        entries.sort_by_cached_key(|(name, dir)| (!*dir, name.to_lowercase()));
-        Ok(Content::Folder { entries, truncated })
+        Directory::sort_entries(&mut entries);
+        self.send(Event::Folder {
+            directory,
+            entries: entries.into_iter().map(Row::Local).collect(),
+            truncated,
+        })
     }
 }
 

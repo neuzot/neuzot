@@ -46,8 +46,11 @@ fn append_only_scan_deduplicates_and_prices_without_counting_reasoning_twice() {
     assert_eq!(report.tokens(), 160);
     assert_eq!(report.cost(), Some(205.));
     assert_eq!(report.rate[60], 1.);
-    assert_eq!(report.agents[NEON].runs, 1);
-    assert!(!report.agents[ASTRA].available);
+    assert_eq!(report.agents[ASTRA].model, "test-gpt");
+    assert_eq!(report.agents[ASTRA].tokens, 160);
+    assert_eq!(report.agents[ASTRA].runs, 1);
+    assert_eq!(report.runs[0].lane, ASTRA);
+    assert!(!report.agents[NEON].available);
     assert!(report.pictures.charts.iter().all(Option::is_some));
     load_portraits();
     assert!(portrait(ASTRA).is_some() && portrait(NEON).is_some());

@@ -4,6 +4,8 @@ use super::files::{Action, FilesState, Row};
 use crate::config::UiLanguage;
 use crate::renderer::RasterImage;
 use crate::services::file_preview::{Content, Error, Event, Reply, Request, TextKind};
+mod columns;
+pub use columns::{Column, Columns};
 use std::path::{Path, PathBuf};
 
 pub struct Preview {
@@ -16,6 +18,8 @@ pub struct Preview {
     pub scroll: usize,
     pub max_scroll: usize,
     pub visible: usize,
+    pub columns: Columns,
+    pending_folder: Option<PathBuf>,
     /// Panel and raster viewport in logical surface coordinates.
     pub bounds: [f32; 4],
     pub viewport: [f32; 4],
@@ -41,6 +45,8 @@ impl Default for Preview {
             scroll: 0,
             max_scroll: 0,
             visible: 0,
+            columns: Columns::default(),
+            pending_folder: None,
             bounds: [0.; 4],
             viewport: [0.; 4],
             layout: Default::default(),
@@ -77,7 +83,7 @@ impl Preview {
                 "미리보기 실패 · F5로 재시도",
                 "Preview failed · F5 to retry",
             ),
-            None if self.content.is_some() => return None,
+            None if self.content.is_some() || !self.columns.panes().is_empty() => return None,
             None if self.path.is_some() => lang.pick("불러오는 중…", "Loading…"),
             None => lang.pick("파일이나 폴더를 선택하세요", "Select a file or folder"),
         })
@@ -117,6 +123,19 @@ impl Preview {
                 None => Request::Cancel,
             });
         }
+        if self.columns.next_folder() != self.pending_folder.as_deref() {
+            self.serial = self.serial.wrapping_add(1);
+            self.error = None;
+            self.pending_folder = self.columns.next_folder().map(Path::to_owned);
+            return Some(match &self.pending_folder {
+                Some(path) => Request::Folder {
+                    serial: self.serial,
+                    path: path.clone(),
+                    show_hidden,
+                },
+                None => Request::Cancel,
+            });
+        }
         if self.requested_playback != self.playing {
             self.requested_playback = self.playing;
             return Some(Request::Playback {
@@ -132,6 +151,21 @@ impl Preview {
             return false;
         }
         match reply.event {
+            Event::Folder {
+                directory,
+                entries,
+                truncated,
+            } => {
+                let expected = self.pending_folder.as_deref().or(self.path.as_deref());
+                if expected != Some(directory.path())
+                    || self.columns.next_folder() != self.pending_folder.as_deref()
+                {
+                    return false;
+                }
+                self.pending_folder = None;
+                self.columns
+                    .push(self.serial, directory, entries, truncated);
+            }
             Event::Loaded(Ok(content)) => self.content = Some(content),
             Event::Loaded(Err(error)) => self.error = Some(error),
             Event::Frame(frame) if self.playing => self.content = Some(Content::Video(frame)),
@@ -212,7 +246,8 @@ impl Preview {
         }
         // While a page is decoding, reserve its zoom shortcuts so a fast
         // second keypress cannot change the persistent drawer font size.
-        let zoom_target = self.raster().is_some() || self.content.is_none();
+        let zoom_target =
+            self.raster().is_some() || (self.content.is_none() && self.columns.panes().is_empty());
         let action = match key {
             62 if !ctrl && !alt && !shift && self.allows(TogglePlayback) => TogglePlayback,
             105 | 106 if alt && !ctrl && matches!(self.content, Some(Content::Pdf { .. })) => {
@@ -247,6 +282,18 @@ impl Preview {
     pub fn wheel(&mut self, x: f32, y: f32, delta: i32, ctrl: bool) -> bool {
         if !self.enabled || !contains(self.bounds, x, y) {
             return false;
+        }
+        if let Some(col) = self
+            .columns
+            .panes_mut()
+            .iter_mut()
+            .find(|col| contains(col.bounds, x, y))
+        {
+            col.scroll = col
+                .scroll
+                .saturating_add_signed(delta.signum() as isize * 3)
+                .min(col.max_scroll());
+            return true;
         }
         match &self.content {
             Some(Content::Pdf { .. }) if !ctrl && self.zoom <= 1. => {
@@ -329,6 +376,9 @@ impl FilesState {
             return Action::TogglePreview.label(lang).into();
         };
         let name = row.name();
+        if !p.columns.panes().is_empty() {
+            return format!("{} · {name}", lang.pick("폴더", "Folder"));
+        }
         let percent = p.zoom * 100.;
         let kind = match &p.content {
             Some(Content::Text { kind, .. }) => match kind {
@@ -336,7 +386,6 @@ impl FilesState {
                 TextKind::Code => lang.pick("코드", "Code"),
                 TextKind::Markdown => "Markdown",
             },
-            Some(Content::Folder { .. }) => lang.pick("폴더", "Folder"),
             Some(Content::Image(_)) => {
                 return format!("{} · {name} · {percent:.0}%", lang.pick("이미지", "Image"));
             }
@@ -349,7 +398,46 @@ impl FilesState {
         format!("{kind} · {name}")
     }
 
+    pub fn receive_preview(&mut self, reply: Reply) -> bool {
+        let listed = matches!(reply.event, Event::Folder { .. });
+        if !self.preview.receive(reply) {
+            return false;
+        }
+        if let Some(path) = self.child_focus.take()
+            && listed
+            && let Some(col) = self.preview.columns.panes().last()
+            && col.directory.path() != path
+        {
+            let Some((index, item)) = col
+                .rows
+                .iter()
+                .enumerate()
+                .find(|(_, row)| row.path().is_some_and(|p| path.starts_with(p)))
+            else {
+                self.notice = Some(super::files::Notice::Local(
+                    neuzot_file_system::Error::Changed,
+                ));
+                return true;
+            };
+            if item.path() != Some(path.as_path()) && item.folder_path().is_some() {
+                self.child_focus = Some(path);
+            }
+            self.preview.columns.select(col.id, index);
+        }
+        true
+    }
+
     pub fn sync_preview(&mut self, visible: bool, preedit: &str) -> Option<Request> {
+        if visible
+            && self.preview.enabled
+            && self.editing.is_some()
+            && self.preview.columns.active().is_some()
+        {
+            return None;
+        }
+        if !visible && self.preview.enabled && self.child_focus.is_none() {
+            self.child_focus = self.child_path();
+        }
         let row = if visible
             && self.preview.enabled
             && self.editing.is_none()
@@ -365,6 +453,9 @@ impl FilesState {
             .preview
             .sync(path, self.page.local() && self.show_hidden);
         if path.is_none() {
+            if visible && self.busy.is_none() && self.editing.is_none() {
+                self.child_focus = None;
+            }
             self.preview.error = matches!(row, Some(Row::Object(_))).then_some(Error::Unavailable);
         }
         request

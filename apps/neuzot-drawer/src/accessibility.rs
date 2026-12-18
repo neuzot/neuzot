@@ -268,6 +268,10 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
                         "파일 내용 없이 전체 경로만",
                         "Full file path only, no file contents",
                     ),
+                    AttachmentKind::FolderPath => lang.pick(
+                        "하위 항목 없이 폴더 전체 경로만",
+                        "Full folder path only, no folder contents",
+                    ),
                 };
                 let remove = lang.pick("보내지 않은 첨부 제거", "Remove unsent attachment");
                 return Some(format!("{remove} · {} · {scope}", attachment.label));
@@ -412,6 +416,12 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
                     n.set_role(Role::ListBoxOption);
                     n.set_selected(d.files.page.selected_index() == Some(index));
                 }
+                FileAction::SelectPreview(id, index) => {
+                    n.set_role(Role::ListBoxOption);
+                    n.set_selected(
+                        d.files.preview.columns.get(id).and_then(|col| col.selected) == Some(index),
+                    );
+                }
                 _ => {}
             }
             let shortcut = d.files.shortcut(action);
@@ -552,8 +562,23 @@ fn file_editor_key(d: &DomainState) -> String {
     format!("files.input.{}", d.files.input_epoch)
 }
 
-fn file_control_key(d: &DomainState, action: FileAction) -> String {
-    format!("files.{}.{}.{action:?}", d.files.serial, d.files.input_epoch)
+pub(crate) fn file_control_key(d: &DomainState, action: FileAction) -> String {
+    use FileAction::*;
+    let key = format!(
+        "files.{}.{}.{action:?}",
+        d.files.serial, d.files.input_epoch
+    );
+    if matches!(action, Open | CopyPath | Terminal | Attach | Rename | Trash) {
+        let target = d
+            .files
+            .preview
+            .columns
+            .action()
+            .or_else(|| d.files.page.selected_index().map(Select));
+        format!("{key}.{target:?}")
+    } else {
+        key
+    }
 }
 
 fn add_editor(d: &DomainState, f: &mut Frame<Target>, parent: NodeId) {
@@ -663,6 +688,7 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
         }
     }
     let mut file_list = None;
+    let mut preview_lists = Vec::new();
     if d.files_active() && !modal && !drawer.compact {
         let files = &d.files;
         if let Some(message) = files.status(lang) {
@@ -679,10 +705,22 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
         } else {
             file_list = Some(f.add(panel, "files.list", named(Role::ListBox, &files.location_name(lang)), None));
             if files.preview.enabled {
-                let [x, y, w, h] = files.preview.bounds;
-                let mut node = named(Role::Status, &files.preview_status(lang));
-                node.set_bounds(rect(x, y, w, h));
-                f.add(panel, "files.preview", node, None);
+                if files.preview.columns.panes().is_empty() {
+                    let [x, y, w, h] = files.preview.bounds;
+                    let mut node = named(Role::Status, &files.preview_status(lang));
+                    node.set_bounds(rect(x, y, w, h));
+                    f.add(panel, "files.preview", node, None);
+                }
+                for col in files.preview.columns.panes() {
+                    let [x, y, w, h] = col.bounds;
+                    if w > 0. {
+                        let mut node =
+                            named(Role::ListBox, &col.directory.path().to_string_lossy());
+                        node.set_bounds(rect(x, y, w, h));
+                        let id = f.add(panel, &format!("files.column.{}", col.id), node, None);
+                        preview_lists.push((col.id, id));
+                    }
+                }
             }
             if files.page.filtered.is_empty() && !files.empty_label(lang).is_empty() {
                 f.add(panel, "files.empty", named(Role::Status, files.empty_label(lang)), None);
@@ -782,6 +820,11 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
         node.set_bounds(bounds(hit));
         let parent = if let Files(FileAction::Select(_)) = a {
             file_list.unwrap_or(panel)
+        } else if let Files(FileAction::SelectPreview(id, _)) = a {
+            preview_lists
+                .iter()
+                .find(|(col, _)| *col == id)
+                .map_or(panel, |(_, node)| *node)
         } else if let MemoOpen(index) = a {
             node.set_role(Role::ListBoxOption);
             node.set_selected(memo_selected == Some(index));

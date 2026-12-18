@@ -33,6 +33,7 @@ use crate::renderer::GlassRenderer;
 use crate::services::component_inspector::{ComponentInspector, Press};
 use crate::services::process::{copy_to_clipboard, copy_to_clipboard_with_status};
 use crate::state::TabId;
+use crate::state::files::Action as FileAction;
 use crate::state::translate_state::TranslateMode;
 use crate::ui::ClickAction;
 use crate::{AppState, SurfaceMode};
@@ -2003,9 +2004,9 @@ impl PointerHandler for AppState {
                     }
                     if let Some(action) = has_hitbox {
                         let action = match action {
-                            ClickAction::Files(crate::state::files::Action::Select(i)) => {
-                                ClickAction::Files(self.domain.files.click(i, time))
-                            }
+                            ClickAction::Files(
+                                action @ (FileAction::Select(_) | FileAction::SelectPreview(..)),
+                            ) => ClickAction::Files(self.domain.files.click(action, time)),
                             other => other,
                         };
                         self.dispatch(AppCommand::Click(action));
