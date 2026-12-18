@@ -717,6 +717,44 @@ impl Files<'_> {
         }
     }
 
+    fn diff_legend(&self, f: &mut UiFrame<'_>, x: f32, y: f32, width: f32) -> f32 {
+        let m = self.m;
+        let labels = [
+            (self.lang.pick("- 삭제", "- Removed"), f.theme.text_danger),
+            (self.lang.pick("+ 추가", "+ Added"), f.theme.text_success),
+            (self.lang.pick("@@ 파일·위치", "@@ File/line"), ink(f, 1)),
+            (
+                self.lang.pick("변경 없는 줄", "Unchanged"),
+                f.theme.text_primary,
+            ),
+        ];
+        let units = labels.map(|(text, _)| git_units(text) * 0.36);
+        let gap = 2. * m.gap;
+        let split = units.iter().sum::<f32>() * m.caption + 3. * gap > width;
+        let first = units[0].max(units[1]);
+        let size = if split {
+            m.caption
+                .min((width - gap) / (first + units[2].max(units[3])))
+        } else {
+            m.caption
+        };
+        let line = size * 1.45;
+        let mut left = x;
+        for (i, (text, color)) in labels.into_iter().enumerate() {
+            let top = if split && i % 2 == 1 { y + line } else { y };
+            let w = units[i] * size;
+            mono(f, [left, top, w, line], text, size, color, false);
+            if !split {
+                left += w + gap;
+            } else if i == 1 {
+                left += first * size + gap;
+            }
+        }
+        let bottom = y + if split { 2. * line } else { line } + m.tight;
+        block(f, [x, bottom, width, f.scale], f.theme.hairline_border);
+        bottom + m.gap
+    }
+
     fn preview(
         &self,
         f: &mut UiFrame<'_>,
@@ -806,9 +844,13 @@ impl Files<'_> {
             }
         };
 
-        let top = y + m.button + m.gap;
-        let line = m.label * 1.4;
         let width = w - 2. * m.gap;
+        let mut top = y + m.button + m.gap;
+        let has_diff = matches!(&preview.diff, Some(Diff::Text(s)) if !s.is_empty());
+        if has_diff {
+            top = self.diff_legend(f, x + m.gap, top, width);
+        }
+        let line = m.label * 1.4;
         let capacity = (((y + h - top) / line) as usize).max(1);
         let room = width / m.label;
         let header = info
@@ -816,8 +858,15 @@ impl Files<'_> {
             .map(String::as_str)
             .chain([""])
             .map(|s| (s, f.theme.text_primary));
+        let mut in_hunk = false;
         let patch = diff.lines().map(|value| {
-            let color = if value.starts_with("@@") || value.starts_with("diff --git ") {
+            if value.starts_with("diff ") {
+                in_hunk = false;
+            }
+            let color = if value.starts_with("@@") {
+                in_hunk = true;
+                ink(f, 1)
+            } else if has_diff && !in_hunk {
                 ink(f, 1)
             } else if value.starts_with('+') {
                 f.theme.text_success
@@ -955,4 +1004,85 @@ fn wrapped(text: &str, room: f32) -> impl Iterator<Item = &str> {
         }
         Some(text)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::sidebar_status::git::LocalFile;
+    use crate::theme::{Theme, ThemeMode};
+
+    #[test]
+    fn legend_matches_diff_lines_and_stays_above_scrolled_text() {
+        let mut view = GitView::new(&[], None, false);
+        view.rows.push(FileRow {
+            repo: 0,
+            path: "test".into(),
+            local: Some(LocalFile {
+                path: "test".into(),
+                old_path: None,
+                xy: *b".M",
+                conflict: false,
+            }),
+            remote: None,
+        });
+        view.apply(&[], Action::File(view.revision, 0));
+        let mut preview = view.preview.take().unwrap();
+        for (lang, mode, width, scale) in [
+            (UiLanguage::Ko, ThemeMode::Dark, 720., 1.),
+            (UiLanguage::En, ThemeMode::Light, 168., 2.),
+        ] {
+            let theme = Theme::from_mode(mode);
+            let files = Files {
+                view: &view,
+                repos: &[],
+                lang,
+                m: ShellMetrics::new(scale, 0.8, theme.is_light > 0.5),
+            };
+            let render = |p: &Preview| {
+                let mut frame = UiFrame::new(scale, &theme, None);
+                files.preview(&mut frame, [0., 0., width * scale, 320. * scale], p);
+                frame.texts
+            };
+            preview.offset = 0;
+            preview.diff = Some(Diff::Text(format!(
+                "diff --git a b\n--- a\n+++ b\n@@ -1 +1 @@\n--- old\n+++ new\n context\n{}+end",
+                " text\n".repeat(50)
+            )));
+            let texts = render(&preview);
+            let find = |s: &str| texts.iter().find(|t| t.text == s).unwrap();
+            let labels = [
+                lang.pick("- 삭제", "- Removed"),
+                lang.pick("+ 추가", "+ Added"),
+                lang.pick("@@ 파일·위치", "@@ File/line"),
+                lang.pick("변경 없는 줄", "Unchanged"),
+            ];
+            for (label, line) in labels
+                .into_iter()
+                .zip(["--- old", "+++ new", "+++ b", " context"])
+            {
+                let t = find(label);
+                assert_eq!(t.color, find(line).color);
+                assert!(t.left + t.width <= width * scale + 0.1);
+                assert!(t.top + t.height <= find("test").top);
+            }
+            assert_ne!(find("--- a").color, find("--- old").color);
+            assert_eq!(find("--- a").color, find("@@ -1 +1 @@").color);
+            preview.offset = preview.max_offset.get();
+            let last = render(&preview);
+            assert!(last.iter().any(|t| t.text == "+end"));
+            for label in labels {
+                assert!(
+                    last.iter()
+                        .any(|t| t.text == label && t.top == find(label).top)
+                );
+            }
+            preview.diff = Some(Diff::Binary);
+            assert!(
+                render(&preview)
+                    .iter()
+                    .all(|t| !labels.contains(&t.text.as_str()))
+            );
+        }
+    }
 }
