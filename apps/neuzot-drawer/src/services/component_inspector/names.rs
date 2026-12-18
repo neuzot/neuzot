@@ -115,6 +115,7 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
         AppsClearSearch => name(apps, "검색어 지우기", "Clear search", "AppsClearSearch"),
         ShowApps => name(apps, "앱 보기", "Show apps", "ShowApps"),
         AppsSetViewMode(mode) => Name::new(apps, mode.label(lang), "AppsSetViewMode"),
+        Memo(_) => name(memo, "메모 편집기", "Memo editor", "Memo"),
         MemoNew => name(memo, "새 메모", "New memo", "MemoNew"),
         MemoOpen(_) => name(memo, "메모 열기", "Open memo", "MemoOpen"),
         MemoList => name(memo, "메모 목록", "Memo list", "MemoList"),

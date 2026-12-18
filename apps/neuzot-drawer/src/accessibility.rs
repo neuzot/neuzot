@@ -221,6 +221,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
                     &app.local_name
                 }
             }
+            Memo(action) => crate::ui::memo_tab::label(action, &d.memo, lang),
             MemoNew => lang.pick("새 메모", "New memo"),
             MemoList => lang.pick("메모 목록", "Memo list"),
             MemoRetry => lang.pick("다시 시도", "Retry"),
@@ -405,6 +406,20 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
     };
     match a {
         SelectTab(i) => select(d.drawer.active_tab.index() == i),
+        Memo(action) => {
+            use crate::state::memo::Action as A;
+            match action {
+                A::Task(at) => {
+                    n.set_role(Role::CheckBox);
+                    n.set_toggled(matches!(d.memo.editor.text.as_bytes().get(at + 1), Some(b'x' | b'X')).into());
+                }
+                A::Link(_) => n.set_role(Role::Link),
+                A::Toolbar => n.set_toggled(d.memo.prefs.toolbar.into()),
+                A::Markers => n.set_toggled(d.memo.prefs.always_show_markers.into()),
+                A::SwitchMode => n.set_keyboard_shortcut("Ctrl+E"),
+                _ => {}
+            }
+        }
         Files(action) => {
             match action {
                 FileAction::Local => n.set_toggled(d.files.page.local().into()),
@@ -737,6 +752,14 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
             let matches = d.memo.matches();
             memo_selected = matches.get(d.memo.highlight).copied();
             memo_list = Some(f.add(panel, "memo.list", named(Role::ListBox, lang.pick("메모 목록", "Memo list")), None));
+        } else if d.memo.prefs.mode == crate::state::memo::Mode::Preview
+            && let Some((x, y, w, h, _)) = drawer.active_input_box
+        {
+            let s = drawer.scale.max(1) as f32;
+            let mut node = named(Role::Document, lang.pick("메모 프리뷰", "Memo preview"));
+            node.set_value(d.memo.layout.displayed_text());
+            node.set_bounds(rect(x / s, y / s, w / s, h / s));
+            f.add(panel, "memo.preview", node, None);
         }
     }
     add_editor(d, f, panel);

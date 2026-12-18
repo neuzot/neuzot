@@ -107,6 +107,7 @@ pub enum ClickAction {
     LaunchApp(usize),
     AppsClearSearch,
     ShowApps,
+    Memo(crate::state::memo::Action),
     MemoNew,
     MemoOpen(usize),
     MemoList,

@@ -1,4 +1,10 @@
+pub(crate) mod assets;
+pub(crate) mod edit;
+mod images;
+pub(crate) mod markdown;
+
 use rice_input::InputBuffer;
+use serde::{Deserialize, Serialize};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -24,9 +30,47 @@ pub enum MemoStatus {
     Error,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    #[default]
+    Edit,
+    Preview,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Preferences {
+    pub mode: Mode,
+    pub always_show_markers: bool,
+    pub toolbar: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Edit,
+            always_show_markers: false,
+            toolbar: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    SwitchMode,
+    Menu,
+    Markers,
+    Toolbar,
+    Format(edit::Format),
+    Task(usize),
+    Link(usize),
+}
+
 pub struct MemoNote {
     name: OsString,
     title: String,
+    pub summary: String,
     searchable: String,
     modified: SystemTime,
 }
@@ -60,6 +104,11 @@ pub struct MemoState {
     pub highlight: usize,
     pub list_offset: usize,
     pub list_capacity: usize,
+    pub prefs: Preferences,
+    pub images: images::Images,
+    pub menu_open: bool,
+    pub session: u64,
+    pub layout: crate::ui::memo_tab::Layout,
     pub input_scroll: f32,
     pub input_scroll_max: f32,
     pub manual_scroll_at: Option<(usize, usize, usize)>,
@@ -71,7 +120,12 @@ impl Default for MemoState {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .unwrap_or_else(|| crate::paths::data_home().join("neuzot-memo"));
-        Self::at(directory)
+        let mut state = Self::at(directory);
+        state.prefs = fs::read(crate::paths::rice_config_file("memo.json"))
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default();
+        state
     }
 }
 
@@ -90,9 +144,73 @@ impl MemoState {
             highlight: 0,
             list_offset: 0,
             list_capacity: 1,
+            prefs: Preferences::default(),
+            images: Default::default(),
+            menu_open: false,
+            session: 0,
+            layout: Default::default(),
             input_scroll: 0.0,
             input_scroll_max: 0.0,
             manual_scroll_at: None,
+        }
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub fn editing(&self) -> bool {
+        self.view == MemoView::Editor && self.prefs.mode == Mode::Edit && !self.menu_open
+    }
+
+    pub fn shortcut(&self, key: u32, shift: bool) -> Option<Action> {
+        use edit::Format;
+        if self.view != MemoView::Editor {
+            return None;
+        }
+        match (key, shift) {
+            (18, false) => Some(Action::SwitchMode),
+            _ if !self.editing() => None,
+            (18, true) => Some(Action::Markers),
+            (48, false) => Some(Action::Format(Format::Bold)),
+            (23, false) => Some(Action::Format(Format::Italic)),
+            (37, false) => Some(Action::Format(Format::Link)),
+            (45, true) => Some(Action::Format(Format::Task)),
+            _ => None,
+        }
+    }
+
+    pub fn act(&mut self, action: Action) {
+        if self.view != MemoView::Editor {
+            return;
+        }
+        let prefs = self.prefs;
+        match action {
+            Action::SwitchMode => {
+                self.session = self.session.wrapping_add(1);
+                self.prefs.mode = match prefs.mode {
+                    Mode::Edit => Mode::Preview,
+                    Mode::Preview => Mode::Edit,
+                };
+            }
+            Action::Menu => {
+                self.menu_open = !self.menu_open;
+                return;
+            }
+            Action::Markers => self.prefs.always_show_markers = !prefs.always_show_markers,
+            Action::Toolbar => self.prefs.toolbar = !prefs.toolbar,
+            Action::Format(kind) if self.editing() => edit::format(&mut self.editor, kind),
+            Action::Task(start) if !self.menu_open => {
+                markdown::toggle_task(&mut self.editor, start)
+            }
+            _ => return,
+        }
+        self.menu_open = false;
+        if prefs != self.prefs {
+            crate::paths::atomic_write_json(
+                &crate::paths::rice_config_file("memo.json"),
+                &self.prefs,
+            );
         }
     }
 
@@ -136,6 +254,10 @@ impl MemoState {
         self.editor.cursor = self.editor.text.len();
         self.document = Some(Document { name, original });
         self.view = MemoView::Editor;
+        self.session = self.session.wrapping_add(1);
+        self.images.clear();
+        self.menu_open = false;
+        self.layout = Default::default();
         self.status = MemoStatus::Ready;
         self.input_scroll = 0.0;
         self.input_scroll_max = 0.0;
@@ -180,6 +302,9 @@ impl MemoState {
         let previous = self.document.take();
         self.editor = InputBuffer::new();
         self.view = MemoView::List;
+        self.images.clear();
+        self.menu_open = false;
+        self.layout = Default::default();
         self.refresh();
         if recovered && self.status == MemoStatus::Ready {
             self.status = MemoStatus::RecoveredCopy;
@@ -221,6 +346,9 @@ impl MemoState {
                     self.document = None;
                     self.editor = InputBuffer::new();
                     self.view = MemoView::List;
+                    self.images.clear();
+                    self.menu_open = false;
+                    self.layout = Default::default();
                 }
                 Err(error) => {
                     self.fail(error);
@@ -337,20 +465,11 @@ fn read_notes(directory: &Path) -> io::Result<(Vec<MemoNote>, bool)> {
                 continue;
             }
         };
-        let first = text
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or("");
-        let title = first
-            .trim_start_matches('#')
-            .strip_prefix(' ')
-            .unwrap_or(first)
-            .trim()
-            .to_owned();
+        let (title, summary) = markdown::summary(&text);
         notes.push(MemoNote {
             name,
             title,
+            summary,
             searchable: text.to_lowercase(),
             modified: entry
                 .metadata()
@@ -506,6 +625,35 @@ mod tests {
         assert_eq!(
             fs::read_to_string(library.0.join(first)).unwrap(),
             "New title, same ID"
+        );
+    }
+
+    #[test]
+    fn preview_tasks_recover_to_a_copy_and_keep_original_line_endings() {
+        let library = Library::new();
+        fs::create_dir(&library.0).unwrap();
+        let path = library.0.join("example.md");
+        let raw = "# **원문**\r\n- [X] [한글](https://example.org)\r\n";
+        fs::write(&path, raw).unwrap();
+        let mut memo = library.state();
+        memo.refresh();
+        assert_eq!(memo.notes[0].title, "원문");
+        assert_eq!(memo.notes[0].summary, "한글");
+        for q in ["**원문**", "[X]", "https://example.org"] {
+            memo.search.text = q.to_owned();
+            assert_eq!(memo.matches(), vec![0]);
+        }
+        memo.prefs.mode = Mode::Preview;
+        assert!(memo.open(0));
+        memo.act(Action::Task(raw.find('[').unwrap()));
+        fs::write(&path, "다른 기기에서 쓴 내용").unwrap();
+        assert!(memo.flush());
+        assert_eq!(memo.status, MemoStatus::RecoveredCopy);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "다른 기기에서 쓴 내용");
+        let saved = library.0.join(memo.active_id().unwrap());
+        assert_eq!(
+            fs::read_to_string(saved).unwrap(),
+            raw.replace("[X]", "[ ]")
         );
     }
 

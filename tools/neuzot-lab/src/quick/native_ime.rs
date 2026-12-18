@@ -13,7 +13,7 @@ use std::{
 
 pub(super) const PASS: &str = "PASS isolated Fcitx native text-input-v3";
 
-const PROFILE: &str = "[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=hangul\n\n[Groups/0/Items/0]\nName=keyboard-us\n\n[Groups/0/Items/1]\nName=hangul\n\n[GroupOrder]\n0=Default\n";
+pub(super) const PROFILE: &str = "[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=hangul\n\n[Groups/0/Items/0]\nName=keyboard-us\n\n[Groups/0/Items/1]\nName=hangul\n\n[GroupOrder]\n0=Default\n";
 
 const EDITOR: &str = r#"
 import json, pathlib, sys
@@ -77,7 +77,7 @@ fn native(cmd: &mut Command, socket: &str, dbus: &str) {
         .env("DBUS_SESSION_BUS_ADDRESS", dbus);
 }
 
-fn remote(socket: &str, dbus: &str, args: &[&str]) -> Result<String> {
+pub(super) fn remote(socket: &str, dbus: &str, args: &[&str]) -> Result<String> {
     let mut cmd = Command::new("timeout");
     cmd.args(["2", "fcitx5-remote"]).args(args);
     native(&mut cmd, socket, dbus);

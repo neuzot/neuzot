@@ -85,7 +85,7 @@ fn folder_preview_follows_visibility_and_refuses_special_files() {
         playing: false,
     };
     for show_hidden in [false, true] {
-        job.preview(dir, Some(1), show_hidden).unwrap();
+        job.preview(dir, Some(1), show_hidden, false).unwrap();
         let reply = events.try_recv().unwrap();
         assert_eq!(reply.serial, 4);
         let Event::Folder {
@@ -109,13 +109,45 @@ fn folder_preview_follows_visibility_and_refuses_special_files() {
     }
     symlink("/dev/null", dir.join("link")).unwrap();
     assert_eq!(
-        job.preview(&dir.join("link"), Some(1), false),
+        job.preview(&dir.join("link"), Some(1), false, false),
         Err(Error::Unsupported)
     );
     assert_eq!(
-        job.preview(&dir.join("missing"), Some(1), false),
+        job.preview(&dir.join("missing"), Some(1), false, false),
         Err(Error::Unavailable)
     );
+}
+
+#[test]
+fn memo_requests_never_open_a_directory_document_or_video() {
+    let temp = TempDir::new();
+    let (_sender, rx) = mpsc::channel();
+    let (tx, events) = channel::sync_channel(1);
+    let mut job = Job {
+        serial: 1,
+        rx: &rx,
+        tx: &tx,
+        next: None,
+        playing: false,
+    };
+    assert_eq!(
+        job.preview(&temp.0, Some(1), false, true),
+        Err(Error::Unsupported)
+    );
+    let path = temp.0.join("disguised.png");
+    for contents in [b"%PDF-1.7".as_slice(), b"\0\0\0\x18ftypmp42", b"hello"] {
+        fs::write(&path, contents).unwrap();
+        assert_eq!(
+            job.preview(&path, Some(1), false, true),
+            Err(Error::Unsupported)
+        );
+    }
+    assert!(events.try_recv().is_err());
+    job.preview(&path, Some(1), false, false).unwrap();
+    assert!(matches!(
+        events.try_recv().unwrap().event,
+        Event::Loaded(Ok(Content::Text { .. }))
+    ));
 }
 
 #[test]

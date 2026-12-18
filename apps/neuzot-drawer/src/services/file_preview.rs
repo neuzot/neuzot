@@ -1,6 +1,13 @@
 //! One cancellable worker for the selected row. Slow decoders never queue
 //! behind directory navigation or confirmed file operations.
 mod media;
+
+pub(crate) fn image_format(bytes: &[u8]) -> Option<&'static str> {
+    match media::format(bytes)? {
+        media::Format::Image(format) => Some(format),
+        _ => None,
+    }
+}
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +28,10 @@ const FOLDER_ENTRIES: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
+    Image {
+        serial: u64,
+        path: PathBuf,
+    },
     Load {
         serial: u64,
         path: PathBuf,
@@ -94,7 +105,9 @@ pub fn spawn(tx: channel::SyncSender<Reply>) -> mpsc::Sender<Request> {
         .spawn(move || {
             let mut next = None;
             while let Some(request) = next.take().or_else(|| rx.recv().ok()) {
+                let images_only = matches!(request, Request::Image { .. });
                 let (serial, path, page, show_hidden) = match request {
+                    Request::Image { serial, path } => (serial, path, Some(1), false),
                     Request::Load {
                         serial,
                         path,
@@ -115,7 +128,7 @@ pub fn spawn(tx: channel::SyncSender<Reply>) -> mpsc::Sender<Request> {
                     next: None,
                     playing: false,
                 };
-                if let Err(error) = job.preview(&path, page, show_hidden)
+                if let Err(error) = job.preview(&path, page, show_hidden, images_only)
                     && job.next.is_none()
                 {
                     let _ = job.send(Event::Loaded(Err(error)));
@@ -193,7 +206,9 @@ impl Job<'_> {
         Ok(())
     }
 
-    fn preview(&mut self, path: &Path, page: Option<u32>, show_hidden: bool) -> Result<(), Error> {
+    fn preview(
+        &mut self, path: &Path, page: Option<u32>, show_hidden: bool, images_only: bool,
+    ) -> Result<(), Error> {
         self.check(Duration::ZERO)?;
         // Pin the target before opening it for input. O_PATH doesn't activate
         // a device or block on a FIFO, even if the row was replaced.
@@ -204,6 +219,9 @@ impl Job<'_> {
             .map_err(|_| Error::Unavailable)?;
         let meta = target.metadata().map_err(|_| Error::Unavailable)?;
         let pinned = format!("/proc/self/fd/{}", target.as_raw_fd());
+        if images_only && !meta.is_file() {
+            return Err(Error::Unsupported);
+        }
         if meta.is_dir() {
             let directory = Directory::from_open(path, &target).map_err(|_| Error::Unavailable)?;
             return self.folder(&pinned, directory, show_hidden);
@@ -222,6 +240,9 @@ impl Job<'_> {
             .take((TEXT_BYTES + 1) as u64)
             .read_to_end(&mut bytes)
             .map_err(|_| Error::Unavailable)?;
+        if images_only && image_format(&bytes).is_none() {
+            return Err(Error::Unsupported);
+        }
         let content = match media::format(&bytes) {
             Some(format) => media::load(self, &file, format, meta.len(), page)?,
             None => text(path, &bytes)?,

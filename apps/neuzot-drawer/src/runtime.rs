@@ -43,6 +43,8 @@ pub(crate) struct ShellRuntime {
     pub(crate) job_runs_tx: mpsc::Sender<crate::services::job_runs::Request>,
     pub(crate) files_tx: mpsc::Sender<crate::services::files::Request>,
     pub(crate) preview_tx: mpsc::Sender<crate::services::file_preview::Request>,
+    pub(crate) memo_import_tx: channel::Sender<crate::wayland::memo_transfer::Import>,
+    pub(crate) memo_image_tx: mpsc::Sender<crate::services::file_preview::Request>,
     pub(crate) control_client: ControlClientHandle,
     pub(crate) clipboard_history: ClipboardHistoryHandle,
     pub(crate) clipboard_requests: HashMap<u64, (ClipboardRequestKind, crate::app::clipboard::Destination)>,

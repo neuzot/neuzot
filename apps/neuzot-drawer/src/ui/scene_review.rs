@@ -1080,6 +1080,7 @@ fn memo_list_and_editor_share_the_drawer_language_and_keep_distinct_accessible_i
     d.drawer.height = 560;
     d.drawer.sidebar_open = true;
     for lang in [Ko, En] {
+        d.memo.prefs = Default::default();
         d.theme.ui_config.language = lang;
         let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
         let new = scene.hitboxes.iter().find(|h| h.action == ClickAction::MemoNew).unwrap();
@@ -1102,6 +1103,27 @@ fn memo_list_and_editor_share_the_drawer_language_and_keep_distinct_accessible_i
         let editor = f.node(f.id(&format!("memo.editor.{:?}", d.memo.active_id())).unwrap());
         assert_eq!(editor.role(), Role::MultilineTextInput);
         assert_eq!(editor.label(), Some(lang.pick("메모 내용", "Memo text")));
+
+        d.memo.editor.insert_text("# **제목**\n- [ ] 확인\n[링크](https://example.org)");
+        d.memo.prefs.mode = crate::state::memo::Mode::Preview;
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        assert!(scene.desired_ime_rect.is_none());
+        let mut f = Frame::window("memo", Rect::ZERO);
+        crate::accessibility::build(&d, &scene, &mut f);
+        assert!(f.id(&format!("memo.editor.{:?}", d.memo.active_id())).is_none());
+        let document = f.node(f.id("memo.preview").unwrap());
+        assert_eq!(document.role(), Role::Document);
+        let text = document.value().unwrap();
+        assert!(text.contains("제목") && text.contains("확인") && text.contains("링크"));
+        assert!(!text.contains("**") && !text.contains("https://"));
+        use crate::state::memo::Action;
+        for (item, role) in [
+            (Action::Task(d.memo.editor.text.find("[ ]").unwrap()), Role::CheckBox),
+            (Action::Link(d.memo.editor.text.find("[링크]").unwrap()), Role::Link),
+        ] {
+            let action = ClickAction::Memo(item);
+            assert_eq!(f.node(f.id(&format!("{action:?}")).unwrap()).role(), role);
+        }
         d.memo = Default::default();
     }
 }

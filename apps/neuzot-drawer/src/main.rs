@@ -431,6 +431,11 @@ impl AppState {
             &self.runtime.wl.ime_preedit,
             &mut renderer,
         );
+        if self.domain.drawer.active_tab == TabId::Memo
+            && let Some(request) = self.domain.memo.images.next_request()
+        {
+            let _ = self.runtime.memo_image_tx.send(request);
+        }
         let inspection = self.runtime.inspector.draw(
             &mut scene,
             &self.domain,
@@ -579,6 +584,7 @@ fn run_daemon() {
         CompositorState::bind(&globals, &qh).expect("wl_compositor not available");
     let layer_shell = LayerShell::bind(&globals, &qh).expect("wlr_layer_shell not available");
     let cursor_shape_manager = CursorShapeManager::bind(&globals, &qh).ok();
+    let data_manager = smithay_client_toolkit::data_device_manager::DataDeviceManagerState::bind(&globals, &qh).ok();
     let text_input_manager: Option<ZwpTextInputManagerV3> = globals.bind(&qh, 1..=1, ()).ok();
 
     let (volume_tx, volume_rx) = channel::channel();
@@ -594,6 +600,9 @@ fn run_daemon() {
     let files_tx = services::files::spawn(files_tx);
     let (preview_tx, preview_rx) = channel::sync_channel(3);
     let preview_tx = services::file_preview::spawn(preview_tx);
+    let (memo_import_tx, memo_import_rx) = channel::channel();
+    let (memo_image_tx, memo_image_rx) = channel::sync_channel(1);
+    let memo_image_tx = services::file_preview::spawn(memo_image_tx);
     let (ai_tx, ai_rx) = channel::channel::<AiEvent>();
 
     let (ipc_tx, ipc_rx) = channel::channel::<IpcCommand>();
@@ -667,6 +676,8 @@ fn run_daemon() {
         drawer_pacing: Default::default(),
         pointer: None,
         cursor_shape_manager,
+        data_manager,
+        data_device: None,
         cursor_shape_device: None,
         pointer_enter_serial: 0,
         drawer_pointer: Default::default(),
@@ -701,6 +712,8 @@ fn run_daemon() {
             job_runs_tx,
             files_tx,
             preview_tx,
+            memo_image_tx,
+            memo_import_tx,
             ai_tx,
             terminal_copy_tx,
             ai_stdin_tx: None,
@@ -877,6 +890,24 @@ fn run_daemon() {
             }
         })
         .expect("Failed to insert preview_rx");
+
+    loop_handle
+        .insert_source(memo_image_rx, |event, _, state| {
+            if let channel::Event::Msg(reply) = event
+                && state.domain.memo.images.receive(reply)
+            {
+                state.domain.drawer.dirty = true;
+            }
+        })
+        .expect("Failed to insert memo_image_rx");
+
+    loop_handle
+        .insert_source(memo_import_rx, |event, _, state| {
+            if let channel::Event::Msg(import) = event {
+                state.finish_memo_import(import);
+            }
+        })
+        .expect("Failed to insert memo_import_rx");
 
     loop_handle
         .insert_source(ai_rx, |event, _, state| {

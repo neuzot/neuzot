@@ -205,6 +205,11 @@ impl AppState {
                         | ClickAction::ShowApps
                         | ClickAction::AppsSetViewMode(_)
                         | ClickAction::Files(_)
+                        | ClickAction::Memo(
+                            crate::state::memo::Action::SwitchMode
+                                | crate::state::memo::Action::Menu
+                                | crate::state::memo::Action::Format(_)
+                        )
                         | ClickAction::MemoNew
                         | ClickAction::MemoOpen(_)
                         | ClickAction::MemoList
@@ -255,6 +260,7 @@ impl AppState {
                     use super::MemoCommand;
                     let memo = &mut self.domain.memo;
                     match command {
+                        MemoCommand::Act(action) => memo.act(action),
                         MemoCommand::Refresh => { memo.refresh(); }
                         MemoCommand::Flush => { memo.flush(); }
                         MemoCommand::New => { memo.new_note(); }

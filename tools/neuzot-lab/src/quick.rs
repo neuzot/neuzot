@@ -3,6 +3,7 @@ pub(crate) mod desktop_state;
 mod drawer_stress;
 mod frame;
 pub(crate) mod keyhub_gui;
+pub(crate) mod memo_markdown;
 pub(crate) mod native_ime;
 pub(crate) mod notify_osd;
 pub(crate) mod session_recovery;
@@ -111,6 +112,8 @@ pub enum Check {
     NotifyOsd,
     #[command(long_flag = "native-ime")]
     NativeIme,
+    #[command(long_flag = "memo-markdown")]
+    MemoMarkdown,
     #[command(long_flag = "session-recovery")]
     SessionRecovery,
 }
@@ -158,6 +161,10 @@ pub fn clients(check: Check) -> Result<()> {
         Check::NativeIme => {
             native_ime::run(socket)?;
             native_ime::PASS
+        }
+        Check::MemoMarkdown => {
+            memo_markdown::run(socket)?;
+            memo_markdown::PASS
         }
         Check::SessionRecovery => {
             session_recovery::run(&mut server, socket)?;

@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset NEUZOT_TEST_CHILD
-if [[ $# != 1 || ( $1 != --quick && $1 != --desktop-state && $1 != --drawer-stress && $1 != --keyhub-gui && $1 != --notify-osd && $1 != --native-ime && $1 != --session-recovery ) ]]; then
-    echo "usage: $0 [--quick|--desktop-state|--drawer-stress|--keyhub-gui|--notify-osd|--native-ime|--session-recovery]. See tools/lab suites" >&2
+if [[ $# != 1 || ( $1 != --quick && $1 != --desktop-state && $1 != --drawer-stress && $1 != --keyhub-gui && $1 != --notify-osd && $1 != --native-ime && $1 != --memo-markdown && $1 != --session-recovery ) ]]; then
+    echo "usage: $0 [--quick|--desktop-state|--drawer-stress|--keyhub-gui|--notify-osd|--native-ime|--memo-markdown|--session-recovery]. See tools/lab suites" >&2
     exit 2
 fi
 if [[ ${NEUZOT_LAB:-} != 1 ]]; then
@@ -26,6 +26,11 @@ if [[ $1 == --desktop-state ]]; then
     disable_clipboard=0
 elif [[ $1 == --native-ime ]]; then
     args+=(--native-ime)
+elif [[ $1 == --memo-markdown ]]; then
+    packages+=(-p neuzot-drawer)
+    runner=(dbus-run-session -- /opt/lab)
+    args+=(--memo-markdown)
+    disable_clipboard=0
 elif [[ $1 == --session-recovery ]]; then
     args+=(--session-recovery)
 elif [[ $1 == --drawer-stress ]]; then

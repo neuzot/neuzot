@@ -79,7 +79,9 @@ pub trait TextMeasurer {
         self.measure_selection_range_rects(text, max_w, max_h, font_size, start, end)
     }
 
-    /// Hit-test `(rel_x, rel_y)` against the same rich-text layout used for rendering.
+    /// UTF-8 cluster bounds in the item's local coordinates, including soft wraps.
+    fn text_clusters(&mut self, item: &TextItem) -> Vec<TextCluster>;
+
     fn measure_wrapped_line_count(&mut self, text: &str, max_w: f32, font_size: f32) -> usize;
 
     fn measure_rich_text_height(
@@ -131,6 +133,15 @@ pub struct TextSpan {
     pub color: Option<glyphon::Color>,
 }
 
+#[derive(Clone, Debug)]
+pub struct TextCluster {
+    pub bytes: std::ops::Range<usize>,
+    pub x: f32,
+    pub width: f32,
+    pub top: f32,
+    pub rtl: bool,
+}
+
 #[derive(Clone)]
 pub struct TextItem {
     pub text: String,
@@ -174,6 +185,20 @@ impl IconItem {
             height,
             uv: [0., 0., 1., 1.],
         }
+    }
+
+    /// Intersect the destination and texture coordinates with a vertical viewport.
+    pub fn clip_y(mut self, top: f32, bottom: f32) -> Option<Self> {
+        let start = self.top.max(top);
+        let end = (self.top + self.height).min(bottom);
+        if end <= start {
+            return None;
+        }
+        self.uv[1] += self.uv[3] * (start - self.top) / self.height;
+        self.uv[3] *= (end - start) / self.height;
+        self.top = start;
+        self.height = end - start;
+        Some(self)
     }
 
     /// Draw one lane of a shared bar plot so labels can sit between the bars.
@@ -1376,6 +1401,10 @@ fn decode_icon_rgba(path: &Path, target_px: u32) -> Option<(u32, u32, Vec<u8>)> 
 }
 
 impl TextMeasurer for GlassRenderer {
+    fn text_clusters(&mut self, item: &TextItem) -> Vec<TextCluster> {
+        item.clusters(&mut self.font_system)
+    }
+
     fn measure_cursor_offset(
         &mut self,
         text: &str,
@@ -1513,6 +1542,41 @@ impl GlassRenderer {
             TextAlign::Left,
         );
         hit_test_buffer(&buf, text, font_size, rel_x, rel_y)
+    }
+}
+
+impl TextItem {
+    pub fn clusters(&self, fonts: &mut FontSystem) -> Vec<TextCluster> {
+        let buf = GlassRenderer::shape_buffer(
+            fonts,
+            &self.text,
+            &self.spans,
+            self.font_size,
+            self.width,
+            self.height,
+            self.bold,
+            self.align,
+        );
+        let mut result = Vec::new();
+        let mut line = 0;
+        let mut base = 0;
+        for run in buf.layout_runs() {
+            while line < run.line_i {
+                let s = &buf.lines[line];
+                base += s.text().len() + s.ending().as_str().len();
+                line += 1;
+            }
+            for g in run.glyphs {
+                result.push(TextCluster {
+                    bytes: base + g.start..base + g.end,
+                    x: g.x,
+                    width: g.w,
+                    top: run.line_top,
+                    rtl: g.level.is_rtl(),
+                });
+            }
+        }
+        result
     }
 }
 

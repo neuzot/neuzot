@@ -16,10 +16,18 @@ pub(crate) enum Editor {
     Git(u64),
     Space(bool),
     Drawer(TabId, u64),
-    Memo(Option<std::ffi::OsString>),
+    Memo(Option<std::ffi::OsString>, u64),
 }
 
 impl Destination {
+    pub(crate) fn memo(state: &DomainState) -> Option<Self> {
+        let input = state.active_input()?;
+        Some(Self::Editor(
+            Editor::Memo(state.memo.active_id().map(ToOwned::to_owned), state.memo.session),
+            input.text.clone(), input.cursor, input.sel_anchor,
+        ))
+    }
+
     pub(crate) fn capture(
         state: &DomainState,
         kind: ClipboardRequestKind,
@@ -64,7 +72,7 @@ impl Destination {
             match drawer.active_tab {
                 TabId::Term if state.kbd.term_search_open => return None,
                 TabId::Term => return terminal.map(Self::Terminal),
-                TabId::Memo => Editor::Memo(state.memo.active_id().map(ToOwned::to_owned)),
+                TabId::Memo => return Self::memo(state),
                 TabId::Ai if state.ai.dashboard_return.is_some() => Editor::Git(state.control.git.as_ref()?.revision),
                 TabId::Ai => Editor::Drawer(TabId::Ai, state.ai.gen_id),
                 TabId::Files => Editor::Drawer(TabId::Files, state.files.input_epoch),

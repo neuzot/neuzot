@@ -470,6 +470,14 @@ pub(crate) mod tests {
     include!("inspector_tests.rs");
 
     impl TextMeasurer for StubTextMeasurer {
+        fn text_clusters(&mut self, item: &TextItem) -> Vec<crate::renderer::TextCluster> {
+            thread_local! {
+                static FONTS: std::cell::RefCell<glyphon::FontSystem> =
+                    std::cell::RefCell::new(glyphon::FontSystem::new());
+            }
+            FONTS.with_borrow_mut(|fonts| item.clusters(fonts))
+        }
+
         fn measure_cursor_offset(
             &mut self,
             text: &str,

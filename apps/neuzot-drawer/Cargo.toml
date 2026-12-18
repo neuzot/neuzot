@@ -14,6 +14,7 @@ glyphon = "0.12"
 libc = "0.2"
 notify = { version = "8.2", default-features = false }
 png = "0.17"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 pollster = "0.4"
 prost = "0.14"
 raw-window-handle = "0.6"

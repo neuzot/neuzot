@@ -827,6 +827,27 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::Redraw);
         }
         ClickAction::Files(action) => state.files_action(action, effects),
+        ClickAction::Memo(action) => {
+            if state.drawer.active_tab == TabId::Memo
+                && state.memo.view == crate::state::memo::MemoView::Editor
+            {
+                use crate::state::memo::Action;
+                if matches!(action, Action::Task(_) | Action::Link(_))
+                    && (state.memo.menu_open || !state.memo.layout.current(&state.memo.editor.text))
+                {
+                    return;
+                }
+                if let Action::Link(start) = action {
+                    if let Some(url) =
+                        crate::state::memo::markdown::link(&state.memo.editor.text, start)
+                    {
+                        effects.push(SideEffect::OpenUrl(url));
+                    }
+                } else {
+                    effects.push(SideEffect::Memo(MemoCommand::Act(action)));
+                }
+            }
+        }
         ClickAction::MemoNew => effects.push(SideEffect::Memo(MemoCommand::New)),
         ClickAction::MemoOpen(index) => effects.push(SideEffect::Memo(MemoCommand::Open(index))),
         ClickAction::MemoList => effects.push(SideEffect::Memo(MemoCommand::List)),
@@ -2985,11 +3006,17 @@ mod tests {
         state.drawer.surface_mode = SurfaceMode::Drawer;
         state.drawer.drawer_focused = true;
         state.drawer.active_tab = TabId::Memo;
+        state.memo.prefs = Default::default();
         let destination = |state: &DomainState| Destination::capture(state, PasteIntoActiveInput, None);
         let search = destination(&state);
         assert!(state.memo.new_note());
         let first = destination(&state);
         assert!(first.is_some() && first != search);
+        state.memo.prefs.mode = crate::state::memo::Mode::Preview;
+        assert!(state.active_input().is_none());
+        assert!(state.active_input_mut().is_none());
+        assert!(destination(&state).is_none());
+        state.memo.prefs.mode = crate::state::memo::Mode::Edit;
         assert!(state.memo.new_note());
         assert!(destination(&state) != first);
     }

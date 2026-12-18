@@ -180,13 +180,21 @@ impl AppState {
 
     pub(crate) fn backspace_at_cursor(&mut self) {
         self.domain.drawer.reset_cursor_blink();
+        let memo = self.domain.editing_memo();
         if let Some(b) = self.active_input_buf_mut() {
+            if memo {
+                crate::state::memo::edit::select_crlf(b, false);
+            }
             b.backspace();
         }
     }
 
     pub(crate) fn delete_at_cursor(&mut self) {
+        let memo = self.domain.editing_memo();
         if let Some(b) = self.active_input_buf_mut() {
+            if memo {
+                crate::state::memo::edit::select_crlf(b, true);
+            }
             b.delete_forward();
         }
     }
@@ -221,15 +229,23 @@ impl AppState {
 
     pub(crate) fn move_cursor_left(&mut self, extend: bool) {
         self.domain.drawer.reset_cursor_blink();
+        let memo = self.domain.editing_memo();
         if let Some(b) = self.active_input_buf_mut() {
             b.move_left(extend);
+            if memo {
+                crate::state::memo::edit::skip_crlf(b, false);
+            }
         }
     }
 
     pub(crate) fn move_cursor_right(&mut self, extend: bool) {
         self.domain.drawer.reset_cursor_blink();
+        let memo = self.domain.editing_memo();
         if let Some(b) = self.active_input_buf_mut() {
             b.move_right(extend);
+            if memo {
+                crate::state::memo::edit::skip_crlf(b, true);
+            }
         }
     }
 
@@ -252,6 +268,7 @@ impl AppState {
 
     pub(crate) fn move_cursor_end(&mut self, extend: bool) {
         self.domain.drawer.reset_cursor_blink();
+        let memo = self.domain.editing_memo();
         let to_doc = self.runtime.wl.ctrl_down;
         if let Some(b) = self.active_input_buf_mut() {
             if to_doc {
@@ -263,6 +280,9 @@ impl AppState {
                 b.cursor = b.text.len();
             } else {
                 b.move_end(extend);
+                if memo {
+                    crate::state::memo::edit::skip_crlf(b, false);
+                }
             }
         }
     }
@@ -276,6 +296,13 @@ impl AppState {
             } else if !extend {
                 b.sel_anchor = None;
             }
+        }
+        if self.domain.editing_memo() {
+            let memo = &mut self.domain.memo;
+            if memo.layout.current(&memo.editor.text) {
+                memo.editor.cursor = memo.layout.vertical(memo.editor.cursor, delta_lines);
+            }
+            return;
         }
         let Some((_, _, bw, _, bfs)) = self.domain.drawer.active_input_box else {
             return;

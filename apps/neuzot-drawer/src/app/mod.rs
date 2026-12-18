@@ -82,6 +82,7 @@ pub enum AppCommand {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoCommand {
+    Act(crate::state::memo::Action),
     Refresh,
     Flush,
     New,

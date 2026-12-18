@@ -1,3 +1,13 @@
+mod controls;
+mod layout;
+mod projection;
+mod render;
+mod syntax;
+#[cfg(test)]
+mod tests;
+pub(crate) use controls::label;
+pub(crate) use layout::Layout;
+
 use super::tabs::TabDrawCtx;
 use super::workspace::aligned_label;
 use super::{ButtonFlags, ButtonStyle, ClickAction, UiFrame, selection_range_for_display};
@@ -152,28 +162,28 @@ pub(crate) fn draw(d: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     };
     let input = [left + pad, input_y, input_w, input_h];
     d.drawer.active_input_box = Some((input[0], input[1], input_w, input_h, m.body));
-    draw_input(memo, &mut frame, ctx, input, lang);
     if in_list {
+        draw_search(memo, &mut frame, ctx, input, lang);
         draw_list(memo, &mut frame, ctx, below, body_end, lang);
+    } else {
+        controls::header(memo, &mut frame, ctx, lang);
+        render::editor(memo, &mut frame, ctx, input, lang, d.drawer.mouse_selecting);
+        controls::overlay(memo, &mut frame, ctx, input, lang, d.drawer.mouse_selecting);
     }
+    ctx.icons.extend(frame.icons);
     ctx.capsules.extend(frame.capsules);
     ctx.texts.extend(frame.texts);
     ctx.hitboxes.extend(frame.hitboxes);
 }
 
-fn draw_input(
+fn draw_search(
     memo: &mut MemoState,
     frame: &mut UiFrame<'_>,
     ctx: &mut TabDrawCtx<'_>,
     [x, y, w, h]: [f32; 4],
     lang: UiLanguage,
 ) {
-    let is_editor = memo.view == MemoView::Editor;
-    let buf = if is_editor {
-        &memo.editor
-    } else {
-        &memo.search
-    };
+    let buf = &memo.search;
     let fs = ctx.metrics.body;
     let line = fs * 1.25;
     let (value, cursor) = rice_input::format_input_text(&buf.text, buf.cursor, ctx.ime_preedit);
@@ -187,28 +197,9 @@ fn draw_input(
     let (cx, cy) = ctx
         .measurer
         .measure_cursor_offset(&value, cursor, w, content_h + line, fs);
-    let cursor_key = (buf.cursor, buf.text.len(), ctx.ime_preedit.len());
-    let mut scroll = memo.input_scroll.clamp(0., max);
-    if !is_editor || memo.manual_scroll_at != Some(cursor_key) {
-        scroll = scroll.max(cy + line - h).min(cy).clamp(0., max);
-    }
+    let scroll = memo.input_scroll.max(cy + line - h).min(cy).clamp(0., max);
     memo.input_scroll = scroll;
     memo.input_scroll_max = max;
-    if is_editor {
-        frame.scroll_indicator(
-            ctx.body_x + ctx.avail_w,
-            y,
-            h,
-            ScrollBar::new(
-                ScrollTarget::MemoEditor {
-                    preedit_len: ctx.ime_preedit.len(),
-                },
-                max.ceil() as usize,
-                h as usize,
-                scroll.round() as usize,
-            ),
-        );
-    }
     if let Some((start, end)) = selection_range_for_display(buf, ctx.ime_preedit) {
         for [rx, ry, rw, rh] in
             ctx.measurer
@@ -293,7 +284,8 @@ fn draw_list(
     let m = ctx.metrics;
     let x = ctx.body_x;
     let h = (bottom - y).max(0.);
-    let row = m.field;
+    let title_h = m.body * 1.35;
+    let row = title_h + m.caption * 1.35 + m.tight * 2.;
     let matches = memo.matches();
     memo.list_capacity = ((h / row).floor() as usize).max(1);
     let max = matches.len().saturating_sub(memo.list_capacity);
@@ -353,14 +345,35 @@ fn draw_list(
                 0.,
             );
         }
+        let note = &memo.notes[index];
+        let title_top = if note.summary.is_empty() {
+            ry + (row - title_h) * 0.5
+        } else {
+            ry + m.tight
+        };
         aligned_label(
             frame,
-            [x + m.gap, ry, width - 2. * m.gap, row],
-            title(memo.notes[index].title(), lang),
+            [x + m.gap, title_top, width - 2. * m.gap, title_h],
+            title(note.title(), lang),
             m.body,
             selected,
             TextAlign::Left,
         );
+        if !note.summary.is_empty() {
+            frame.texts.push(TextItem {
+                text: note.summary.clone(),
+                spans: Vec::new(),
+                left: x + m.gap,
+                top: title_top + title_h,
+                width: width - 2. * m.gap,
+                height: m.caption * 1.25,
+                font_size: m.caption,
+                color: frame.theme.text_secondary,
+                bold: false,
+                align: TextAlign::Left,
+                clip_y: Some([ry, ry + row]),
+            });
+        }
         frame.hitbox_px(x, ry, width, row, action);
     }
     frame.scroll_indicator(

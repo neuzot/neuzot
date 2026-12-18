@@ -7,6 +7,10 @@ pub(super) const WIDTH: u32 = 1280;
 pub(super) const HEIGHT: u32 = 800;
 
 pub(super) fn frame_hash(path: &Path) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(pixels(path)?)))
+}
+
+pub(super) fn pixels(path: &Path) -> Result<Vec<u8>> {
     ensure!(
         path.symlink_metadata()?.is_file(),
         "expected a screenshot file"
@@ -30,7 +34,7 @@ pub(super) fn frame_hash(path: &Path) -> Result<String> {
         pixels.chunks_exact(stride).any(|p| p[..3] != pixels[..3]),
         "blank screenshot"
     );
-    Ok(format!("{:x}", Sha256::digest(pixels)))
+    Ok(pixels)
 }
 
 pub(super) fn verify_pair(

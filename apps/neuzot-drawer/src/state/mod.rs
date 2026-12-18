@@ -222,6 +222,7 @@ impl DomainState {
             TabId::Ai if self.ai.dashboard_return.is_some() => Some(CloseDashboard),
             TabId::Ai if self.ai.history_open => Some(AiToggleHistory),
             TabId::Ai if self.ai.is_cmd_palette_visible() => Some(AiToggleCmdPalette),
+            TabId::Memo if self.memo.menu_open => Some(Memo(memo::Action::Menu)),
             TabId::Memo if self.memo.view == memo::MemoView::Editor => Some(MemoList),
             TabId::Translate => self.translation_panel(),
             TabId::Files if self.files_active() => self.files.escape().map(Files),
@@ -246,6 +247,10 @@ impl DomainState {
         }
     }
 
+    pub fn editing_memo(&self) -> bool {
+        !self.locus.is_open && self.drawer.active_tab == TabId::Memo && self.memo.editing()
+    }
+
     pub fn active_input(&self) -> Option<&rice_input::InputBuffer> {
         if self.locus.is_open {
             return match &self.locus.action_panel {
@@ -264,10 +269,9 @@ impl DomainState {
             TabId::Ai => Some(&self.ai.input),
             TabId::Translate if self.translation_panel().is_some() => None,
             TabId::Translate => Some(&self.translate.input),
-            TabId::Memo => Some(match self.memo.view {
-                memo::MemoView::List => &self.memo.search,
-                memo::MemoView::Editor => &self.memo.editor,
-            }),
+            TabId::Memo if self.memo.view == memo::MemoView::List => Some(&self.memo.search),
+            TabId::Memo if self.memo.editing() => Some(&self.memo.editor),
+            TabId::Memo => None,
             TabId::Files if self.apps_active() => self.files.show_search.then_some(&self.apps.input),
             TabId::Files => self.files.input(),
             TabId::System if self.keyboard_search_active() => Some(&self.kbd.input),
@@ -293,10 +297,9 @@ impl DomainState {
             TabId::Ai => Some(&mut self.ai.input),
             TabId::Translate if self.translation_panel().is_some() => None,
             TabId::Translate => Some(&mut self.translate.input),
-            TabId::Memo => Some(match self.memo.view {
-                memo::MemoView::List => &mut self.memo.search,
-                memo::MemoView::Editor => &mut self.memo.editor,
-            }),
+            TabId::Memo if self.memo.view == memo::MemoView::List => Some(&mut self.memo.search),
+            TabId::Memo if self.memo.editing() => Some(&mut self.memo.editor),
+            TabId::Memo => None,
             TabId::Files if self.apps_active() => self.files.show_search.then_some(&mut self.apps.input),
             TabId::Files => self.files.input_mut(),
             TabId::System if self.keyboard_search_active() => Some(&mut self.kbd.input),
