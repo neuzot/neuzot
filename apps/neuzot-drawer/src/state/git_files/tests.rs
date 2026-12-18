@@ -250,3 +250,99 @@ fn opening_incoming_first_does_not_report_the_local_subset_as_the_union() {
         "/work/app/local\n/work/app/pushed"
     );
 }
+
+#[test]
+fn diff_drag_maps_display_rows_to_original_text_in_both_directions() {
+    let mut text = selection::PreviewText::default();
+    let diff = "+가\tbcd\r\n\n-🙂\n";
+    let hit = |_: String, _: f32, _: f32, dx: f32| dx as usize;
+    text.layout("", diff, [10., 20., 100., 10.], 8.);
+    let second = diff.find("cd").unwrap();
+    let last = diff.find('-').unwrap();
+    for row in [
+        0..second,
+        second..second + 2,
+        last - 1..last - 1,
+        last..diff.len() - 1,
+    ] {
+        text.push_row(row);
+    }
+    assert!(!text.point(10., 19., true, false, hit));
+    for (from, to) in [((11., 22.), (15., 52.)), ((15., 52.), (11., 22.))] {
+        assert!(text.point(from.0, from.1, true, false, hit));
+        assert!(text.is_dragging());
+        assert!(text.point(to.0, to.1, false, false, hit));
+        assert!(text.end_drag());
+        assert!(!text.point(11., 22., false, false, hit));
+        assert_eq!(text.selected(), Some("가\tbcd\r\n\n-🙂"));
+        assert_eq!(text.highlight(&(0..second)), Some(1..9));
+        assert_eq!(text.highlight(&(second..second + 2)), Some(0..2));
+    }
+    assert!(text.point(14., 22., true, false, hit));
+    assert!(text.selected().is_none());
+    assert!(text.point(18., 22., false, false, hit));
+    assert_eq!(text.selected(), Some("\t"));
+    text.end_drag();
+    assert!(text.point(14., 22., true, false, hit));
+    text.end_drag();
+    assert!(text.point(12., 32., true, true, hit));
+    assert_eq!(text.selected(), Some("\tbcd"));
+}
+
+#[test]
+fn whole_patch_survives_scroll_and_identical_refresh_but_not_changed_diff_or_scope() {
+    let repos = [project("a", &[("test", *b"MM")])];
+    let mut view = GitView::new(&repos, Some(0), false);
+    view.apply(&repos, Action::File(view.revision, 0));
+    let load = |view: &mut GitView, diff: &str| {
+        view.refresh(&repos, &repos);
+        let job = request(view, &repos);
+        assert!(view.receive(&repos, job.token, Answer::Preview(Diff::Text(diff.into()))));
+    };
+    let select = |view: &GitView, diff: &str| {
+        let mut text = view.preview.as_ref().unwrap().text.borrow_mut();
+        text.layout("path\n\n", diff, [0., 0., 100., 12.], 10.);
+        text.select_patch();
+        text.layout("path\n\n", diff, [0., 0., 90., 14.], 12.);
+    };
+    let patch = "+one\n+two\n";
+    load(&mut view, patch);
+    select(&view, patch);
+    view.apply(&repos, Action::Jump(1));
+    load(&mut view, patch);
+    assert_eq!(
+        view.preview.as_ref().unwrap().text.borrow().selected(),
+        Some(patch)
+    );
+    let (path_id, path) = view.apply(&repos, Action::CopyPreview).unwrap();
+    assert_eq!(path, "/work/a/test");
+    let (id, text) = view.apply(&repos, Action::CopySelection).unwrap();
+    assert_eq!(text, patch);
+    assert!(!view.copied(path_id, true));
+    assert!(view.copied(id, true));
+    assert_eq!(view.notice(Ko).as_deref(), Some("선택한 텍스트 복사됨"));
+    let (id, _) = view.apply(&repos, Action::CopySelection).unwrap();
+    assert!(view.copied(id, false));
+    assert_eq!(view.notice(En).as_deref(), Some("Could not copy text"));
+    load(&mut view, "+changed\n");
+    assert!(
+        view.preview
+            .as_ref()
+            .unwrap()
+            .text
+            .borrow()
+            .selected()
+            .is_none()
+    );
+    select(&view, "+changed\n");
+    view.apply(&repos, Action::Scope(Scope::Staged));
+    assert!(
+        view.preview
+            .as_ref()
+            .unwrap()
+            .text
+            .borrow()
+            .selected()
+            .is_none()
+    );
+}

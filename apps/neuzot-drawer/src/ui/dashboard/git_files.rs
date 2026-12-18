@@ -83,7 +83,7 @@ pub(super) fn draw(
             f.theme.text_primary,
             Git(Action::CopyPreview),
         );
-        files.preview(f, body, preview)
+        files.preview(f, body, preview, measurer)
     } else if view.repo_menu.is_some() {
         aligned_label(
             f,
@@ -760,6 +760,7 @@ impl Files<'_> {
         f: &mut UiFrame<'_>,
         [x, y, w, h]: [f32; 4],
         preview: &Preview,
+        measurer: &mut dyn TextMeasurer,
     ) -> (usize, usize, usize) {
         let Self {
             view,
@@ -853,13 +854,14 @@ impl Files<'_> {
         let line = m.label * 1.4;
         let capacity = (((y + h - top) / line) as usize).max(1);
         let room = width / m.label;
-        let header = info
-            .iter()
-            .map(String::as_str)
-            .chain([""])
+        let prefix = info.join("\n") + "\n\n";
+        let mut text = preview.text.borrow_mut();
+        text.layout(&prefix, diff, [x + m.gap, top, width, line], m.label);
+        let header = prefix
+            .split_inclusive('\n')
             .map(|s| (s, f.theme.text_primary));
         let mut in_hunk = false;
-        let patch = diff.lines().map(|value| {
+        let patch = diff.split_inclusive('\n').map(|value| {
             if value.starts_with("diff ") {
                 in_hunk = false;
             }
@@ -881,25 +883,54 @@ impl Files<'_> {
         let mut lines = VecDeque::with_capacity(capacity);
         let mut total = 0;
         let end = preview.offset.saturating_add(capacity);
-        for (value, color) in header.chain(patch) {
+        let mut offset = 0;
+        for (raw, color) in header.chain(patch) {
+            let value = raw
+                .strip_suffix("\r\n")
+                .or_else(|| raw.strip_suffix('\n'))
+                .unwrap_or(raw);
+            let mut byte = offset;
+            offset += raw.len();
             for part in wrapped(value, room) {
                 if total < end {
                     if lines.len() == capacity {
                         lines.pop_front();
                     }
-                    lines.push_back((part, color));
+                    lines.push_back((part, color, byte..byte + part.len()));
                 }
+                byte += part.len();
                 total += 1;
             }
         }
         preview.max_offset.set(total.saturating_sub(capacity));
         let start = preview.offset.min(preview.max_offset.get());
-        for (i, (value, color)) in lines.into_iter().enumerate() {
+        for (i, (value, color, row)) in lines.into_iter().enumerate() {
+            let selected = text.highlight(&row);
+            text.push_row(row);
             if value.is_empty() {
                 continue;
             }
             let rect = [x + m.gap, top + i as f32 * line, width, line];
             mono(f, rect, value, m.label, color, false);
+            if let Some(range) = selected {
+                let item = f.texts.last().unwrap();
+                let (left, top) = (item.left, item.top);
+                let rects = measurer.measure_selection_range_rects_rich(
+                    &item.spans,
+                    &item.text,
+                    width,
+                    item.height,
+                    m.label,
+                    false,
+                    range.start,
+                    range.end,
+                );
+                let mut accent = f.theme.accent;
+                accent[3] = if f.theme.is_light > 0.5 { 0.18 } else { 0.075 };
+                for [dx, dy, w, h] in rects {
+                    block(f, [left + dx, top + dy, w, h], accent);
+                }
+            }
         }
         (start, capacity, total)
     }
@@ -1041,7 +1072,12 @@ mod tests {
             };
             let render = |p: &Preview| {
                 let mut frame = UiFrame::new(scale, &theme, None);
-                files.preview(&mut frame, [0., 0., width * scale, 320. * scale], p);
+                files.preview(
+                    &mut frame,
+                    [0., 0., width * scale, 320. * scale],
+                    p,
+                    &mut crate::ui::layout::tests::StubTextMeasurer,
+                );
                 frame.texts
             };
             preview.offset = 0;

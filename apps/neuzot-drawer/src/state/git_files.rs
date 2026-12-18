@@ -1,3 +1,5 @@
+mod selection;
+
 use crate::{
     config::UiLanguage,
     services::sidebar_status::{
@@ -6,7 +8,7 @@ use crate::{
     },
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
@@ -67,6 +69,7 @@ pub enum Action {
     Copy(u64, usize),
     Scope(Scope),
     CopyPreview,
+    CopySelection,
     Jump(usize),
 }
 
@@ -104,6 +107,10 @@ impl Action {
                 "GitCopyPaths",
             ),
             Self::File(..) => (lang.pick("파일 변경 보기", "View file diff"), "GitFile"),
+            Self::CopySelection => (
+                lang.pick("선택한 텍스트 복사", "Copy selected text"),
+                "GitCopySelection",
+            ),
             Self::Copy(..) | Self::CopyPreview => (
                 lang.pick("절대경로 복사", "Copy absolute path"),
                 "GitCopyPath",
@@ -200,6 +207,7 @@ pub struct Preview {
     pub diff: Option<Diff>,
     pub offset: usize,
     pub max_offset: Cell<usize>,
+    pub text: RefCell<selection::PreviewText>,
     refresh: bool,
 }
 
@@ -236,6 +244,7 @@ impl Preview {
             diff: if scope == Scope::Worktree { diff } else { None },
             offset: 0,
             max_offset: Cell::new(0),
+            text: RefCell::default(),
             refresh: false,
         }
     }
@@ -283,6 +292,12 @@ fn serial() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+#[derive(Clone, Copy)]
+enum CopyContent {
+    Paths(usize),
+    Selection,
+}
+
 pub struct GitView {
     pub repo: Option<usize>,
     pub repo_menu: Option<usize>,
@@ -301,8 +316,8 @@ pub struct GitView {
     token: Arc<()>,
     pending: bool,
     cache: HashMap<(usize, bool), Option<Vec<Change>>>,
-    copy: Option<(u64, usize)>,
-    feedback: Option<(usize, Instant)>,
+    copy: Option<(u64, CopyContent)>,
+    feedback: Option<(CopyContent, bool, Instant)>,
 }
 
 impl GitView {
@@ -393,6 +408,9 @@ impl GitView {
             }
             Answer::Preview(diff) => {
                 if let Some(preview) = &mut self.preview {
+                    if preview.diff.as_ref() != Some(&diff) {
+                        *preview.text.get_mut() = Default::default();
+                    }
                     preview.diff = Some(diff);
                     preview.refresh = false;
                 }
@@ -612,34 +630,39 @@ impl GitView {
     }
 
     pub fn notice(&self, lang: UiLanguage) -> Option<String> {
-        let (n, deadline) = self.feedback?;
+        let (content, ok, deadline) = self.feedback?;
         if Instant::now() >= deadline {
             return None;
         }
-        Some(match (n, lang) {
-            (0, _) => lang.pick("경로 복사 실패", "Could not copy paths").into(),
-            (_, UiLanguage::Ko) => format!("경로 {n}개 복사됨"),
-            (1, _) => "Path copied".into(),
-            _ => format!("{n} paths copied"),
+        Some(match (content, ok) {
+            (CopyContent::Selection, true) => {
+                lang.pick("선택한 텍스트 복사됨", "Selection copied").into()
+            }
+            (CopyContent::Selection, false) => {
+                lang.pick("텍스트 복사 실패", "Could not copy text").into()
+            }
+            (CopyContent::Paths(_), false) => {
+                lang.pick("경로 복사 실패", "Could not copy paths").into()
+            }
+            (CopyContent::Paths(n), true) if lang == UiLanguage::Ko => format!("경로 {n}개 복사됨"),
+            (CopyContent::Paths(1), true) => "Path copied".into(),
+            (CopyContent::Paths(n), true) => format!("{n} paths copied"),
         })
     }
 
     pub fn copied(&mut self, id: u64, ok: bool) -> bool {
-        let Some((_, n)) = self.copy.filter(|(req, _)| *req == id) else {
+        let Some((_, content)) = self.copy.filter(|(req, _)| *req == id) else {
             return false;
         };
         self.copy = None;
-        self.feedback = Some((
-            if ok { n } else { 0 },
-            Instant::now() + Duration::from_secs(2),
-        ));
+        self.feedback = Some((content, ok, Instant::now() + Duration::from_secs(2)));
         true
     }
 
     pub fn expire_notice(&mut self) -> bool {
         if self
             .feedback
-            .is_some_and(|(_, deadline)| Instant::now() >= deadline)
+            .is_some_and(|(.., deadline)| Instant::now() >= deadline)
         {
             self.feedback = None;
             return true;
@@ -661,7 +684,7 @@ impl GitView {
             .map(|f| f.path.to_str())
             .collect::<Option<Vec<_>>>();
         let id = serial();
-        self.copy = Some((id, seen.len()));
+        self.copy = Some((id, CopyContent::Paths(seen.len())));
         if let Some(paths) = paths {
             Some((id, paths.join("\n")))
         } else {
@@ -703,11 +726,17 @@ impl GitView {
 
     pub fn apply(&mut self, repos: &[Repository], action: Action) -> Option<(u64, String)> {
         self.feedback = None;
-        if matches!(
-            action,
-            Action::Copy(..) | Action::CopyAll | Action::CopyPreview
-        ) {
-            return self.copy_paths(action);
+        match action {
+            Action::CopySelection => {
+                let text = self.preview.as_ref()?.text.borrow().selected()?.to_owned();
+                let id = serial();
+                self.copy = Some((id, CopyContent::Selection));
+                return Some((id, text));
+            }
+            Action::Copy(..) | Action::CopyAll | Action::CopyPreview => {
+                return self.copy_paths(action);
+            }
+            _ => {}
         }
         self.searching = action == Action::Search;
         self.preedit.clear();
@@ -776,6 +805,7 @@ impl GitView {
                     && p.scopes.contains(&scope)
                 {
                     p.scope = scope;
+                    *p.text.get_mut() = Default::default();
                     p.refresh = false;
                     p.diff = (scope == Scope::Worktree
                         && p.file.local.as_ref().is_some_and(|f| f.xy == *b"??"))
@@ -785,7 +815,9 @@ impl GitView {
                 }
                 return None;
             }
-            Action::Copy(..) | Action::CopyAll | Action::CopyPreview => unreachable!(),
+            Action::Copy(..) | Action::CopyAll | Action::CopyPreview | Action::CopySelection => {
+                unreachable!()
+            }
         }
         self.repo_menu = None;
         self.preview = None;

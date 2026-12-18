@@ -452,7 +452,7 @@ pub(crate) fn build_drawer_scene(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::UiConfig;
     use crate::comp_ipc::CompState;
@@ -465,7 +465,7 @@ mod tests {
     use crate::theme::{Theme, ThemeMode};
     use crate::tr_popup::PopupTranslateConfig;
 
-    struct StubTextMeasurer;
+    pub(crate) struct StubTextMeasurer;
     include!("scene_review.rs");
     include!("inspector_tests.rs");
 

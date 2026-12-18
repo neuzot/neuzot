@@ -144,7 +144,7 @@ pub enum SideEffect {
     },
     KillTranslateProcess,
     CopyToClipboard(String),
-    CopyGitPaths(u64, String),
+    CopyGitText(u64, String),
     CopyForTerminal { id: u64, text: String },
     PickFileForAi,
     PasteClipboardAndTranslate,

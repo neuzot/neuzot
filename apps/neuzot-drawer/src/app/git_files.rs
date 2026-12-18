@@ -1,12 +1,60 @@
 use crate::{
     AppState,
     app::{AppCommand, ClipboardRequestKind},
+    renderer::TextSpan,
+    services::sidebar_status::git::Diff,
     state::git_files::{Action, Filter},
     ui::ClickAction,
 };
 use neuzot_shell_common::keyboard::evdev_to_ascii;
 
 impl AppState {
+    pub(crate) fn point_git_text(&mut self, x: f32, y: f32, press: bool) -> bool {
+        let Some(preview) = self.domain.git_preview() else {
+            return false;
+        };
+        let Some(renderer) = &mut self.runtime.renderer else {
+            return false;
+        };
+        let scale = self.domain.drawer.scale.max(1) as f32;
+        let handled = preview.text.borrow_mut().point(
+            x * scale,
+            y * scale,
+            press,
+            self.runtime.wl.shift_down,
+            |text, width, size, dx| {
+                let span = TextSpan {
+                    text,
+                    mono: true,
+                    bold: false,
+                    italic: false,
+                    color: None,
+                };
+                renderer.hit_test_cursor_rich(
+                    std::slice::from_ref(&span),
+                    &span.text,
+                    width,
+                    size * 1.25,
+                    size,
+                    false,
+                    dx,
+                    0.,
+                )
+            },
+        );
+        if handled {
+            renderer.pointer_pos = [x * scale, y * scale];
+        }
+        self.domain.drawer.dirty |= handled || press;
+        handled
+    }
+
+    pub(crate) fn end_git_selection(&self) -> bool {
+        self.domain
+            .git_preview()
+            .is_some_and(|p| p.text.borrow_mut().end_drag())
+    }
+
     pub(crate) fn handle_git_key(&mut self, key: u32) {
         let wl = &self.runtime.wl;
         if wl.super_down || wl.alt_down {
@@ -24,6 +72,21 @@ impl AppState {
         let preview = view.preview.as_ref();
         let list = preview.is_none() && view.repo_menu.is_none();
         let action = match key {
+            30 if ctrl
+                && !shift
+                && let Some(p) = preview
+                && matches!(&p.diff, Some(Diff::Text(s)) if !s.is_empty()) =>
+            {
+                p.text.borrow_mut().select_patch();
+                self.domain.drawer.dirty = true;
+                return;
+            }
+            46 if ctrl
+                && !shift
+                && preview.is_some_and(|p| p.text.borrow().selected().is_some()) =>
+            {
+                Action::CopySelection
+            }
             46 if ctrl && preview.is_some() => Action::CopyPreview,
             46 if ctrl && list && shift => Action::CopyAll,
             46 if ctrl && list => Action::Copy(view.revision, view.selected),

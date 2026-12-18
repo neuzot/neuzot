@@ -487,6 +487,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     state.domain.drawer.inspect_once = false;
                     state.domain.preserve_drawer_preedit(&state.runtime.wl.ime_preedit);
                     state.domain.files.leave();
+                    state.end_git_selection();
                     state.domain.ai.pending_terminal_copy = None;
                     state.domain.drawer.drawer_focused = false;
                     if state.domain.drawer.menu_open {
@@ -1394,6 +1395,9 @@ impl AppState {
         let s = self.domain.drawer.scale.max(1) as f32;
         let x = px * s;
         let y = py * s;
+        if let Some(preview) = self.domain.git_preview() {
+            return preview.text.borrow().contains(x, y);
+        }
         if let Some((bx, by, bw, bh, _)) = self.domain.drawer.active_input_box
             && x >= bx - 6.0 * s
             && x <= bx + bw + 6.0 * s
@@ -1554,6 +1558,10 @@ impl PointerHandler for AppState {
                         self.update_cursor_shape(Shape::Pointer, is_enter);
                         continue;
                     }
+                    if self.point_git_text(px, py, false) {
+                        self.update_cursor_shape(Shape::Text, is_enter);
+                        continue;
+                    }
                     if self.domain.files.preview.drag_to(px, py) {
                         self.update_cursor_shape(Shape::Grabbing, is_enter);
                         self.domain.drawer.dirty = true;
@@ -1701,6 +1709,7 @@ impl PointerHandler for AppState {
                     }
                     self.domain.drawer.scroll_drag = None;
                     self.domain.files.preview.end_drag();
+                    self.end_git_selection();
                     if self.domain.drawer.hovered_action.is_some() {
                         self.domain.drawer.hovered_action = None;
                         self.domain.drawer.anim_hover_t = 0.0;
@@ -1873,6 +1882,10 @@ impl PointerHandler for AppState {
                             Some(action) => self.dispatch(AppCommand::Click(action)),
                             None => {}
                         }
+                        continue;
+                    }
+                    if has_hitbox.is_none() && self.point_git_text(px, py, true) {
+                        self.update_cursor_shape(Shape::Text, false);
                         continue;
                     }
                     if has_hitbox.is_none()
@@ -2053,7 +2066,10 @@ impl PointerHandler for AppState {
                     if self.runtime.inspector.release() {
                         continue;
                     }
-                    if self.domain.drawer.scroll_drag.take().is_some() || self.domain.files.preview.end_drag() {
+                    if self.domain.drawer.scroll_drag.take().is_some()
+                        || self.domain.files.preview.end_drag()
+                        || self.end_git_selection()
+                    {
                         let (px, py) = (event.position.0 as f32, event.position.1 as f32);
                         let s = self.domain.drawer.scale.max(1) as f32;
                         if let Some(ref mut renderer) = self.runtime.renderer {

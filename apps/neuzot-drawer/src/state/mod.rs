@@ -91,12 +91,24 @@ pub struct DomainState {
 }
 
 impl DomainState {
+    pub fn git_preview(&self) -> Option<&git_files::Preview> {
+        if self.drawer.active_tab != TabId::Ai
+            || self.ai.dashboard_return.is_none()
+            || self.drawer.surface_mode != drawer::SurfaceMode::Drawer
+            || self.drawer.compact
+        {
+            return None;
+        }
+        self.control.git.as_ref()?.preview.as_ref()
+    }
+
     pub fn pointer_busy(&self) -> bool {
         self.comp.drag.is_some()
             || self.files.preview.is_dragging()
             || self.drawer.scroll_drag.is_some()
             || self.drawer.mouse_selecting
             || self.drawer.output_selecting
+            || self.git_preview().is_some_and(|p| p.text.borrow().is_dragging())
             || self.kbd.term_selecting
             || self.kbd.term_app_drag.is_some()
             || self.kbd.term_mouse_pending.is_some()

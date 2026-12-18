@@ -851,7 +851,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             let control = &mut state.control;
             if let Some(view) = &mut control.git {
                 if let Some((id, text)) = view.apply(&control.status.git, action) {
-                    effects.push(SideEffect::CopyGitPaths(id, text));
+                    effects.push(SideEffect::CopyGitText(id, text));
                 }
                 effects.push(SideEffect::Redraw);
             }
@@ -2127,7 +2127,7 @@ mod tests {
         view.sync_search(&state.control.status.git, "");
         let rev = view.revision;
         let copy = reduce(&mut state, click(GitAction::Copy(rev, 0)));
-        assert!(copy.iter().any(|e| matches!(e, SideEffect::CopyGitPaths(_, path) if path == "/repo/한글.txt")));
+        assert!(copy.iter().any(|e| matches!(e, SideEffect::CopyGitText(_, path) if path == "/repo/한글.txt")));
         assert!(state.control.git.as_ref().unwrap().preview.is_none());
         reduce(&mut state, click(GitAction::File(rev, 0)));
         assert!(state.control.git.as_ref().unwrap().preview.is_some());

@@ -468,7 +468,7 @@ impl AppState {
                 }
                 SideEffect::KillTranslateProcess => kill_pid(&self.domain.translate.pid),
                 SideEffect::CopyToClipboard(text) => copy_to_clipboard(&text),
-                SideEffect::CopyGitPaths(id, text) => {
+                SideEffect::CopyGitText(id, text) => {
                     let tx = self.runtime.control_client.events.clone();
                     copy_to_clipboard_with_status(text, move |ok| {
                         let _ = tx.send(crate::services::control_backend::ControlEvent::GitCopied(id, ok));
