@@ -23,6 +23,7 @@ pub fn svg_source(name: &str) -> Option<&'static str> {
         "bold" => outline!(r#"<path stroke-width="3" d="M6 4h8a4 4 0 0 1 0 8H6zm0 8h9a4 4 0 0 1 0 8H6z"/>"#),
         "italic" => outline!(r#"<path d="M10 4h10M4 20h10M15 4 9 20"/>"#),
         "strikethrough" => outline!(r#"<path d="M17 6c-1-3-11-4-11 1 0 3 4 4 6 5m6 4c0 5-10 6-12 2M3 12h18"/>"#),
+        "square-code" => outline!(r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m10 8-4 4 4 4m4-8 4 4-4 4"/>"#),
         "code" => outline!(r#"<path d="m8 6-6 6 6 6m8-12 6 6-6 6"/>"#),
         "heading" => outline!(r#"<path d="M5 4v16M19 4v16M5 12h14"/>"#),
         "ellipsis" => outline!(r#"<path stroke-width="3.5" d="M5 12h.01M12 12h.01M19 12h.01"/>"#),

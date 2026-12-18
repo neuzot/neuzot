@@ -256,3 +256,115 @@ fn reference_destinations_are_source_only_and_the_label_is_clickable() {
     layout(&mut m, 320., "", false);
     assert_eq!(visible(&m), "[예제][id]\n\n");
 }
+
+#[test]
+fn source_gutters_and_wrapped_preedit_keep_original_offsets_in_both_modes() {
+    use super::layout::Block;
+    use crate::state::memo::analysis::Fold;
+    let raw = "\u{feff}{\r\n  \"한글\": [\r\n    \"긴 문장 한글 뒤에 따옴표\"\r\n  ]\r\n}";
+    let mut m = MemoState::analyzed("한글.json", raw);
+    assert!(m.analysis.issue().is_none());
+    let at = raw.find("뒤에").unwrap();
+    m.editor.cursor = at;
+    layout(&mut m, 144., "조합", false);
+    let line = &m.layout.cells[2];
+    let pre = line.glyphs.iter().find(|g| g.decor.preedit).unwrap();
+    assert_eq!(pre.source, at..at);
+    assert!(pre.y > line.item.top);
+    assert_eq!(m.layout.hit(pre.x + 0.25, pre.y + 1.), at);
+    layout(&mut m, 144., "", false);
+    let action = m.shortcut(26, true).unwrap();
+    assert!(matches!(action, Action::Fold(Fold::Lines(_))));
+    m.act(action);
+    layout(&mut m, 144., "", false);
+    assert!(!visible(&m).contains("뒤에"));
+    m.act(m.shortcut(27, true).unwrap());
+    layout(&mut m, 144., "", false);
+    assert!(visible(&m).contains("뒤에"));
+    m.prefs.mode = Mode::Preview;
+    layout(&mut m, 144., "", false);
+    assert!(visible(&m).contains("한글"));
+    assert!(
+        m.layout
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::Toggle(_, Fold::Branch { .. })))
+    );
+    assert_eq!(m.editor.text, raw);
+    assert!(!m.editor.undo());
+}
+
+#[test]
+fn compact_table_retains_all_fields_even_if_only_a_header_is_supplied() {
+    for raw in ["가,나,다,라,마", "가,나,다,라,마\r\nA,B,C,D,E"] {
+        let mut m = MemoState::analyzed("좁은 표.csv", raw);
+        m.prefs.mode = Mode::Preview;
+        layout(&mut m, 162., "", false);
+        assert!(m.layout.cells.iter().all(|cell| cell.item.width > 110.));
+        for field in raw.split([',', '\r', '\n']) {
+            assert!(visible(&m).contains(field));
+        }
+        assert_eq!(m.editor.text, raw);
+    }
+}
+
+#[test]
+fn diagnostics_and_keyboard_navigation_use_source_graphemes() {
+    use crate::config::UiLanguage::{En, Ko};
+    let raw = "{\n  \"한👩‍💻\": ]\n}";
+    let mut m = MemoState::analyzed("한글.json", raw);
+    let label = super::diagnostic(&m, Ko).unwrap();
+    assert!(label.contains("2행 9열"), "{label}");
+    assert!(super::diagnostic(&m, En).unwrap().contains("Ln 2 Col 9"));
+    m.prefs.mode = Mode::Preview;
+    m.input_scroll_max = 500.;
+    assert!(m.scroll_preview(109, 150., 20.));
+    assert_eq!(m.input_scroll, 130.);
+    assert!(m.scroll_preview(107, 150., 20.));
+    assert_eq!(m.input_scroll, 500.);
+    assert!(m.scroll_preview(102, 150., 20.));
+    assert_eq!(m.input_scroll, 0.);
+    m.prefs.mode = Mode::Edit;
+    m.act(Action::Diagnostic);
+    assert_eq!(m.editor.cursor, raw.find(']').unwrap());
+    assert_eq!(m.editor.text, raw);
+}
+
+#[test]
+fn long_csv_keys_are_shown_once_when_a_table_reflows() {
+    let key = "한글".repeat(210);
+    let raw = format!("{key},항목,열\n{}", "1,2,3\n".repeat(240));
+    let mut m = MemoState::analyzed("large.csv", &raw);
+    m.prefs.mode = Mode::Preview;
+    layout(&mut m, 162., "", false);
+    let screen = visible(&m);
+    assert_eq!(screen.matches(&key).count(), 1);
+    assert_eq!(screen.matches("#1").count(), 241);
+    assert_eq!(screen.matches("#3").count(), 241);
+    assert_eq!(m.editor.text, raw);
+}
+
+#[test]
+fn embedded_tree_keeps_one_language_header_and_the_following_paragraph() {
+    use super::layout::Block;
+    let raw = "처음\n\n\x60\x60\x60json\n{\"한글\":true}\n\x60\x60\x60\n끝";
+    let mut m = MemoState::analyzed("note.md", raw);
+    layout(&mut m, 240., "", false);
+    assert!(
+        m.layout
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::Header(_, language) if language == "JSON"))
+    );
+    m.prefs.mode = Mode::Preview;
+    layout(&mut m, 240., "", false);
+    assert!(
+        !m.layout
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::Header(..)))
+    );
+    assert_eq!(visible(&m).matches("JSON").count(), 1);
+    assert!(visible(&m).contains("끝"));
+    assert_eq!(m.editor.text, raw);
+}

@@ -8,6 +8,7 @@ pub mod control_backend;
 pub mod sidebar_status;
 pub mod drawer_persistence;
 pub mod file_preview;
+pub(crate) mod diagram;
 pub mod files;
 pub mod job_runs;
 pub mod qmk_service;

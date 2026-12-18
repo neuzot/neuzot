@@ -6,6 +6,10 @@ default-run = "neuzot-drawer"
 description = "Lightweight Rust + sctk + wgpu Wayland desktop shell with Liquid Glass theme"
 
 [dependencies]
+neuzot-formats = { path = "../../crates/neuzot-formats" }
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+resvg = "0.45"
+unicode-segmentation = "1"
 neuzot-file-system = { path = "../../crates/neuzot-file-system" }
 neuzot-shell-common = { path = "../../crates/neuzot-shell-common" }
 bytemuck = { version = "1.21", features = ["derive"] }

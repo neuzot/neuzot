@@ -2,7 +2,7 @@ use super::syntax::{Kind, Line, Mark, Syntax};
 use crate::renderer::{TextAlign, TextItem, TextSpan};
 use crate::state::memo::Action;
 use crate::theme::Theme;
-use crate::ui::markdown::highlight_code_spans;
+use crate::ui::markdown::{basic_code_spans, tokens};
 use std::ops::Range;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +101,7 @@ impl<'a> Style<'a> {
 pub(super) struct Source<'a> {
     pub text: &'a str,
     pub syntax: &'a Syntax,
+    pub analysis: &'a crate::state::memo::analysis::Workspace,
     pub theme: &'a Theme,
     pub composition: Option<(usize, &'a str)>,
 }
@@ -187,14 +188,24 @@ impl Source<'_> {
             out.item.text.push_str(text);
             out.pieces.push(Piece {
                 display: start..out.item.text.len(),
-                source: range,
+                source: range.clone(),
                 replaced: style.replacement.is_some(),
                 decor: style.decoration,
             });
             if let Some(language) = style.language {
-                out.item
-                    .spans
-                    .extend(highlight_code_spans(self.theme, language, text));
+                let spans = if let Some(block) = self.analysis.at(range.start)
+                    && block.content.contains(&range.start)
+                {
+                    tokens::spans(
+                        self.theme,
+                        text,
+                        range.start - block.content.start,
+                        &block.data.syntax.tokens,
+                    )
+                } else {
+                    basic_code_spans(self.theme, language, text)
+                };
+                out.item.spans.extend(spans);
             } else {
                 out.item.spans.push(TextSpan {
                     text: text.to_owned(),

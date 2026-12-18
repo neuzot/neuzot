@@ -80,7 +80,7 @@ impl Syntax {
         }
     }
 
-    pub fn parse(text: &str) -> Self {
+    pub fn parse(text: &str, format: neuzot_formats::Format) -> Self {
         let mut doc = Self::default();
         let mut offset = 0;
         for line in text.split('\n') {
@@ -90,6 +90,16 @@ impl Syntax {
                 ..Line::default()
             });
             offset += line.len() + 1;
+        }
+        if format != neuzot_formats::Format::Markdown {
+            if format.is_code() {
+                doc.add(
+                    0..text.len(),
+                    0..text.len(),
+                    Kind::Code(format.fence().to_owned()),
+                );
+            }
+            return doc;
         }
         let mut table_row = 0;
         let mut images = Vec::new();
@@ -189,21 +199,8 @@ impl Syntax {
                     let (content, language) = match block {
                         CodeBlockKind::Indented => (source.clone(), String::new()),
                         CodeBlockKind::Fenced(info) => {
-                            let left = raw.find('\n').map_or(end, |i| start + i + 1);
-                            let fence = raw.as_bytes()[0];
-                            let width = raw.bytes().take_while(|&c| c == fence).count();
-                            let right = raw
-                                .rsplit_once('\n')
-                                .and_then(|(_, last)| {
-                                    let close = last.trim();
-                                    (close.len() >= width && close.bytes().all(|c| c == fence))
-                                        .then_some(end - last.len())
-                                })
-                                .unwrap_or(end);
-                            (
-                                left..right.max(left),
-                                info.split_whitespace().next().unwrap_or("").to_owned(),
-                            )
+                            let fence = markdown::fence(text, source.clone(), &info);
+                            (fence.content, fence.language)
                         }
                     };
                     doc.add(source, content, Kind::Code(language));

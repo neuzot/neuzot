@@ -112,6 +112,8 @@ pub enum Check {
     NotifyOsd,
     #[command(long_flag = "native-ime")]
     NativeIme,
+    #[command(long_flag = "memo-formats")]
+    MemoFormats,
     #[command(long_flag = "memo-markdown")]
     MemoMarkdown,
     #[command(long_flag = "session-recovery")]
@@ -161,6 +163,10 @@ pub fn clients(check: Check) -> Result<()> {
         Check::NativeIme => {
             native_ime::run(socket)?;
             native_ime::PASS
+        }
+        Check::MemoFormats => {
+            memo_markdown::formats::run(socket)?;
+            memo_markdown::formats::PASS
         }
         Check::MemoMarkdown => {
             memo_markdown::run(socket)?;

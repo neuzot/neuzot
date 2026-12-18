@@ -8,6 +8,56 @@ pub(crate) fn parse(text: &str) -> Parser<'_> {
     )
 }
 
+/// The parser's range includes the opening and closing fence. Both the
+/// renderer and the language tools use the same range for the inner source.
+#[derive(Debug, Clone)]
+pub(crate) struct Fence {
+    pub source: std::ops::Range<usize>,
+    pub content: std::ops::Range<usize>,
+    pub language: String,
+}
+
+impl Fence {
+    pub fn covers(&self, at: usize) -> bool {
+        self.source.start <= at && at <= self.source.end
+    }
+}
+
+pub(crate) fn fence(text: &str, bytes: std::ops::Range<usize>, info: &str) -> Fence {
+    let start = bytes.start;
+    let raw = text[bytes].trim_end_matches(['\n', '\r']);
+    let end = start + raw.len();
+    let left = raw.find('\n').map_or(end, |n| start + n + 1);
+    let delimiter = raw.as_bytes().first().copied().unwrap_or(b'`');
+    let width = raw.bytes().take_while(|&c| c == delimiter).count();
+    let right = raw
+        .rsplit_once('\n')
+        .and_then(|(_, last)| {
+            let close = last.trim();
+            (close.len() >= width && close.bytes().all(|c| c == delimiter))
+                .then_some(end - last.len())
+        })
+        .unwrap_or(end);
+    Fence {
+        source: start..end,
+        content: left..right.max(left),
+        language: info.split_whitespace().next().unwrap_or("").to_owned(),
+    }
+}
+
+pub(crate) fn fences(text: &str) -> impl Iterator<Item = Fence> + '_ {
+    parse(text)
+        .into_offset_iter()
+        .filter_map(move |(event, bytes)| {
+            if let Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(info))) = event
+            {
+                Some(fence(text, bytes, &info))
+            } else {
+                None
+            }
+        })
+}
+
 pub(super) fn summary(text: &str) -> (String, String) {
     let mut title = String::new();
     let mut line = String::new();

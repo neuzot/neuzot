@@ -1818,3 +1818,70 @@ fn ai_plugins_and_skills_have_separate_localized_popovers() {
         }
     }
 }
+
+#[test]
+fn memo_footer_keeps_complete_coordinates_when_a_message_shares_the_row() {
+    use crate::config::UiLanguage::{En, Ko};
+    use crate::state::memo::{MemoState, MemoStatus};
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Memo;
+    d.drawer.anim_tab_pos = TabId::Memo.index() as f32;
+    d.drawer.scale = 1;
+    d.drawer.sidebar_open = true;
+    d.drawer.width = 660;
+    d.drawer.height = 800;
+    d.drawer.font_size = 16.;
+    for (language, valid, position) in [(Ko, "검사 통과", "1행 1열"), (En, "Valid", "Ln 1 Col 1")] {
+        d.theme.ui_config.language = language;
+        d.memo = MemoState::analyzed("test.json", "{\"value\": 3}");
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        assert!(scene.texts.iter().any(|t| t.text.contains(valid) && t.text.ends_with(position)));
+        d.memo.status = MemoStatus::Saved;
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        assert!(scene.texts.iter().any(|t| t.text.ends_with(position)));
+    }
+}
+
+#[test]
+fn memo_format_grid_and_modes_fit_compact_korean_and_english_drawers() {
+    use crate::config::UiLanguage::{En, Ko};
+    use crate::state::memo::{Action, MemoState, Mode, Picker};
+    use neuzot_formats::Format;
+    use neuzot_ui::accessibility::{Frame, Rect, Role};
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Memo;
+    d.drawer.anim_tab_pos = TabId::Memo.index() as f32;
+    d.drawer.scale = 1;
+    d.drawer.height = 560;
+    for (width, sidebar, size, lang) in [(320, true, 17., Ko), (320, false, 21., En), (480, true, 15., En)] {
+        d.drawer.width = width;
+        d.drawer.sidebar_open = sidebar;
+        d.drawer.font_size = size;
+        d.theme.ui_config.language = lang;
+        d.memo = MemoState::analyzed("sample.json", "{\"한글\":]}");
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        let mut right = 0.;
+        for action in [
+            ClickAction::MemoList, ClickAction::Memo(Action::Pick(Picker::Document)),
+            ClickAction::Memo(Action::SetMode(Mode::Edit)),
+            ClickAction::Memo(Action::SetMode(Mode::Preview)),
+            ClickAction::Memo(Action::Menu),
+        ] {
+            let hit = scene.hitboxes.iter().find(|h| h.action == action).unwrap();
+            assert!(right <= hit.x + 0.01 && hit.w >= 20., "{action:?} {width} {} {}", hit.x, hit.w);
+            right = hit.x + hit.w;
+        }
+        let mut f = Frame::window("memo", Rect::ZERO);
+        crate::accessibility::build(&d, &scene, &mut f);
+        assert_eq!(f.node(f.id("memo.diagnostic").unwrap()).role(), Role::Status);
+        d.memo.act(Action::Pick(Picker::Document));
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        for &format in Format::ALL {
+            let action = ClickAction::Memo(Action::Choose(format));
+            let h = scene.hitboxes.iter().find(|h| h.action == action).unwrap();
+            assert!(h.w >= 64. && h.h >= 22. && h.x >= 0. && h.y >= 0.
+                && h.x + h.w <= width as f32 + 0.01 && h.y + h.h <= 560.01,
+                "{format:?} at {width} {},{} {}×{}",h.x,h.y,h.w,h.h);
+        }
+    }
+}

@@ -35,7 +35,7 @@ use crate::renderer::GlassRenderer;
 use crate::services::component_inspector::{ComponentInspector, Press};
 use crate::services::process::{copy_to_clipboard, copy_to_clipboard_with_status};
 use crate::state::TabId;
-use crate::state::memo::{Action as MemoAction, MemoView, edit};
+use crate::state::memo::{Action as MemoAction, MemoView, Menu as MemoMenu};
 use crate::state::files::Action as FileAction;
 use crate::state::translate_state::TranslateMode;
 use crate::ui::ClickAction;
@@ -589,6 +589,31 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     state.dispatch(AppCommand::CycleFileSource { reverse: state.runtime.wl.shift_down });
                     return;
                 }
+                if state.domain.drawer.active_tab == TabId::Memo
+                    && matches!(state.domain.memo.menu, Some(MemoMenu::Formats(..)))
+                {
+                    if let Some(action) = state.domain.memo.picker_key(key) {
+                        state.dispatch(AppCommand::Click(ClickAction::Memo(action)));
+                    }
+                    state.domain.drawer.dirty = true;
+                    return;
+                }
+                if state.domain.drawer.active_tab == TabId::Memo
+                    && state.domain.memo.menu.is_none()
+                    && !state.runtime.wl.ctrl_down && !state.runtime.wl.alt_down
+                    && !state.runtime.wl.super_down && !state.runtime.wl.shift_down
+                {
+                    if key == 66 && state.domain.memo.analysis.issue().is_some() {
+                        state.dispatch(AppCommand::Click(ClickAction::Memo(crate::state::memo::Action::Diagnostic)));
+                        return;
+                    }
+                    if let Some((_, _, _, page, fs)) = state.domain.drawer.active_input_box
+                        && state.domain.memo.scroll_preview(key, page, fs * 1.25)
+                    {
+                        state.domain.drawer.dirty = true;
+                        return;
+                    }
+                }
                 if state.domain.files_active() && state.handle_file_key(key) {
                     return;
                 }
@@ -1081,6 +1106,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         state.dispatch(AppCommand::Click(ClickAction::Memo(action)));
                         return;
                     }
+                    // A source language or a Markdown fence has no task command.
+                    // Never reinterpret its chord as a destructive cut.
+                    if key == 45 && state.runtime.wl.shift_down && state.domain.editing_memo() {
+                        return;
+                    }
                     let action = match key {
                         _ if state.runtime.wl.shift_down => None,
                         49 => Some(ClickAction::MemoNew),   // Ctrl+N
@@ -1185,7 +1215,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     14 | 111 if state.domain.apps_active() && !state.domain.files.show_search => {}
                     15 if state.domain.editing_memo() && !state.runtime.wl.alt_down && !state.runtime.wl.super_down => {
                         state.commit_ime_preedit();
-                        if edit::indent(&mut state.domain.memo.editor, state.runtime.wl.shift_down) {
+                        if state.domain.memo.indent_selection(state.runtime.wl.shift_down) {
                             state.domain.drawer.reset_cursor_blink();
                             state.domain.drawer.dirty = true;
                         }
@@ -1332,7 +1362,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         TabId::Memo => {
                             state.commit_ime_preedit();
                             if state.domain.memo.editing() {
-                                edit::enter(&mut state.domain.memo.editor, state.runtime.wl.shift_down);
+                                state.domain.memo.insert_newline(state.runtime.wl.shift_down);
                                 state.domain.drawer.reset_cursor_blink();
                             } else if state.domain.memo.view == MemoView::List {
                                 state.domain.memo.sync_search();
@@ -1879,9 +1909,10 @@ impl PointerHandler for AppState {
                         .map(|hb| hb.action)
                         .filter(|a| !matches!(a, ClickAction::Memo(MemoAction::Link(_)))
                             || !self.domain.editing_memo() || self.runtime.wl.ctrl_down);
-                    if self.domain.drawer.active_tab == TabId::Memo && self.domain.memo.menu_open
+                    if self.domain.drawer.active_tab == TabId::Memo && self.domain.memo.menu.is_some()
                         && !matches!(has_hitbox, Some(ClickAction::Memo(
-                            MemoAction::Menu | MemoAction::Markers | MemoAction::Toolbar | MemoAction::SwitchMode)))
+                            MemoAction::Menu | MemoAction::SetMode(_) | MemoAction::Pick(_) | MemoAction::Choose(_) | MemoAction::Reformat
+                            | MemoAction::Markers | MemoAction::Toolbar | MemoAction::SwitchMode)))
                     {
                         self.dispatch(AppCommand::Click(ClickAction::Memo(MemoAction::Menu)));
                         continue;

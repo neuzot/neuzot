@@ -23,14 +23,14 @@ fn boundary(text: &str, p: usize, forward: bool) -> usize {
     }
 }
 
-fn selection(b: &InputBuffer) -> Range<usize> {
+pub(super) fn selection(b: &InputBuffer) -> Range<usize> {
     let position = |p| boundary(&b.text, p, false);
     let cursor = position(b.cursor);
     let anchor = b.sel_anchor.map_or(cursor, position);
     cursor.min(anchor)..cursor.max(anchor)
 }
 
-fn replace(b: &mut InputBuffer, old: Range<usize>, new: &str, selected: Range<usize>) {
+pub(super) fn replace(b: &mut InputBuffer, old: Range<usize>, new: &str, selected: Range<usize>) {
     let backwards = b.sel_anchor.is_some_and(|a| a > b.cursor);
     b.push_undo();
     b.text.replace_range(old, new);
@@ -338,6 +338,14 @@ pub(crate) fn indent(b: &mut InputBuffer, outdent: bool) -> bool {
 
 fn edit_lines(
     b: &mut InputBuffer,
+    change: impl FnMut(&str, &str) -> Option<(Range<usize>, String)>,
+) -> bool {
+    transform_lines(b, true, change)
+}
+
+fn transform_lines(
+    b: &mut InputBuffer,
+    markdown: bool,
     mut change: impl FnMut(&str, &str) -> Option<(Range<usize>, String)>,
 ) -> bool {
     let mut selected = selection(b);
@@ -347,7 +355,7 @@ fn edit_lines(
     } else {
         line_end(&b.text, selected.end)
     };
-    let mut blocks = protected(&b.text[..last]).peekable();
+    let mut blocks = protected(if markdown { &b.text[..last] } else { "" }).peekable();
     let mut output = String::new();
     let mut copied = first;
     let mut pos = first;
@@ -380,6 +388,59 @@ fn edit_lines(
     }
     replace(b, first..copied, &output, selected);
     true
+}
+
+pub(crate) fn code_enter(b: &mut InputBuffer) {
+    let selected = selection(b);
+    let start = line_start(&b.text, selected.start);
+    let br = newline(&b.text, start, line_end(&b.text, selected.start));
+    let line = &b.text[start..selected.start];
+    let inserted = format!("{br}{}", &line[..indent_len(line)]);
+    let at = selected.start + inserted.len();
+    replace(b, selected, &inserted, at..at);
+}
+
+pub(crate) fn code_indent(b: &mut InputBuffer, outdent: bool) -> bool {
+    if !outdent && b.selection_range().is_none() {
+        let at = b.cursor;
+        replace(b, at..at, "  ", at + 2..at + 2);
+        return true;
+    }
+    transform_lines(b, false, |_, line| {
+        if !outdent {
+            return Some((0..0, "  ".into()));
+        }
+        let n = if line.starts_with('\t') {
+            1
+        } else {
+            line.bytes().take(2).take_while(|&c| c == b' ').count()
+        };
+        (n > 0).then_some((0..n, String::new()))
+    })
+}
+
+pub(super) fn fence(b: &mut InputBuffer, format: neuzot_formats::Format) {
+    let range = selection(b);
+    let s = &b.text[range.clone()];
+    let n = s.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let ticks = "`".repeat((n + 1).max(3));
+    let line = line_start(&b.text, range.start);
+    let br = newline(&b.text, line, line_end(&b.text, range.start));
+    let before = if line == range.start { "" } else { br };
+    let after = if range.end == b.text.len() || b.text[range.end..].starts_with(['\n', '\r']) {
+        ""
+    } else {
+        br
+    };
+    let mut wrapped = format!("{before}{ticks}{}{br}", format.fence());
+    let start = range.start + wrapped.len();
+    wrapped.push_str(s);
+    if !s.ends_with('\n') {
+        wrapped.push_str(br);
+    }
+    wrapped.push_str(&ticks);
+    wrapped.push_str(after);
+    replace(b, range, &wrapped, start..start + s.len());
 }
 
 #[cfg(test)]

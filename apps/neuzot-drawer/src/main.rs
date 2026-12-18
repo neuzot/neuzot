@@ -426,6 +426,13 @@ impl AppState {
         let Some(mut renderer) = self.runtime.renderer.take() else {
             return;
         };
+        if self.domain.drawer.active_tab == TabId::Memo {
+            let style = state::memo::analysis::Style {
+                light: self.domain.theme.theme.is_light > 0.5,
+                language: self.domain.theme.ui_config.language,
+            };
+            self.domain.memo.schedule_analysis(style, &self.runtime.memo_analysis_tx);
+        }
         let mut scene = ui::layout::build_drawer_scene(
             &mut self.domain,
             &self.runtime.wl.ime_preedit,
@@ -511,6 +518,12 @@ impl AppState {
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == services::diagram::ARG) {
+        if services::diagram::child(args.get(1).is_some_and(|s| s == "light")).is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.first().map(|s| s.as_str()) == Some("zoom") {
         zoom::run_zoom();
         return;
@@ -600,6 +613,8 @@ fn run_daemon() {
     let files_tx = services::files::spawn(files_tx);
     let (preview_tx, preview_rx) = channel::sync_channel(3);
     let preview_tx = services::file_preview::spawn(preview_tx);
+    let (memo_analysis_tx, memo_analysis_rx) = channel::channel();
+    let memo_analysis_tx = state::memo::analysis::spawn(memo_analysis_tx);
     let (memo_import_tx, memo_import_rx) = channel::channel();
     let (memo_image_tx, memo_image_rx) = channel::sync_channel(1);
     let memo_image_tx = services::file_preview::spawn(memo_image_tx);
@@ -712,6 +727,7 @@ fn run_daemon() {
             job_runs_tx,
             files_tx,
             preview_tx,
+            memo_analysis_tx,
             memo_image_tx,
             memo_import_tx,
             ai_tx,
@@ -891,6 +907,18 @@ fn run_daemon() {
         })
         .expect("Failed to insert preview_rx");
 
+    loop_handle
+        .insert_source(memo_analysis_rx, |event, _, state| {
+            if let channel::Event::Msg(reply) = event {
+                let active = state.domain.editing_memo() && state.runtime.wl.ime_preedit.is_empty()
+                    && !state.domain.drawer.compact && state.domain.drawer.drawer_focused;
+                state.domain.memo.receive_analysis(reply, active);
+                if state.domain.drawer.active_tab == TabId::Memo {
+                    state.domain.drawer.dirty = true;
+                }
+            }
+        })
+        .expect("Failed to insert memo analysis");
     loop_handle
         .insert_source(memo_image_rx, |event, _, state| {
             if let channel::Event::Msg(reply) = event

@@ -5,7 +5,7 @@ mod render;
 mod syntax;
 #[cfg(test)]
 mod tests;
-pub(crate) use controls::label;
+pub(crate) use controls::{diagnostic, label};
 pub(crate) use layout::Layout;
 
 use super::tabs::TabDrawCtx;
@@ -62,23 +62,38 @@ pub(crate) fn draw(d: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             x,
         )
     };
-    frame.button_styled(
-        if in_list {
-            ButtonStyle::Primary
-        } else {
-            ButtonStyle::Secondary
-        },
-        [command_x, y, command_w, m.field, frame.radius_sm],
-        caption,
-        (m.label, frame.theme.text_primary),
-        ButtonFlags {
-            active: false,
-            force_hover: false,
-            bold: in_list,
-        },
-        action,
-    );
-
+    let small = !in_list && w < 320. * ctx.s;
+    let command_w = if small {
+        m.field.min(w * 0.17)
+    } else {
+        command_w
+    };
+    if small {
+        frame.ghost_icon_button(
+            &m,
+            [command_x, y, command_w, m.field],
+            "chevron-left",
+            frame.theme.text_primary,
+            action,
+        );
+    } else {
+        frame.button_styled(
+            if in_list {
+                ButtonStyle::Primary
+            } else {
+                ButtonStyle::Secondary
+            },
+            [command_x, y, command_w, m.field, frame.radius_sm],
+            caption,
+            (m.label, frame.theme.text_primary),
+            ButtonFlags {
+                active: false,
+                force_hover: false,
+                bold: in_list,
+            },
+            action,
+        );
+    }
     let footer_y = y + ctx.body_h - m.button;
     let mut body_end = if in_list {
         y + ctx.body_h
@@ -123,6 +138,9 @@ pub(crate) fn draw(d: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         }
         body_end = footer_y - m.gap;
     }
+    if !in_list {
+        body_end = controls::footer(memo, &mut frame, ctx, lang, footer_y);
+    }
     let below = y + m.field + m.gap;
     let area = if in_list {
         [x, y, w - command_w - m.gap, m.field]
@@ -130,7 +148,7 @@ pub(crate) fn draw(d: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         [x, below, w, (body_end - below).max(1.)]
     };
     let [left, top, width, height] = area;
-    let border = if ctx.focused {
+    let border = if ctx.focused && (in_list || memo.prefs.mode == crate::state::memo::Mode::Edit) {
         frame.theme.accent
     } else {
         frame.theme.hairline_border
@@ -166,7 +184,7 @@ pub(crate) fn draw(d: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         draw_search(memo, &mut frame, ctx, input, lang);
         draw_list(memo, &mut frame, ctx, below, body_end, lang);
     } else {
-        controls::header(memo, &mut frame, ctx, lang);
+        controls::header(memo, &mut frame, ctx, lang, command_w);
         render::editor(memo, &mut frame, ctx, input, lang, d.drawer.mouse_selecting);
         controls::overlay(memo, &mut frame, ctx, input, lang, d.drawer.mouse_selecting);
     }
@@ -351,9 +369,29 @@ fn draw_list(
         } else {
             ry + m.tight
         };
+        let format = if width > m.label * 20. {
+            note.format.label().to_owned()
+        } else {
+            note.format.extension().to_ascii_uppercase()
+        };
+        let tag_width = (format.len() as f32 * m.caption * 0.68 + m.gap).min(width * 0.42);
+        let tag_left = x + width - tag_width - m.gap;
         aligned_label(
             frame,
-            [x + m.gap, title_top, width - 2. * m.gap, title_h],
+            [tag_left, title_top, tag_width, title_h],
+            &format,
+            m.caption,
+            false,
+            TextAlign::Right,
+        );
+        aligned_label(
+            frame,
+            [
+                x + m.gap,
+                title_top,
+                width - 3. * m.gap - tag_width,
+                title_h,
+            ],
             title(note.title(), lang),
             m.body,
             selected,

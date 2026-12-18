@@ -1,3 +1,4 @@
+pub(crate) mod formats;
 mod media;
 use super::{Process, frame, native_ime, output, resize_host, wait};
 use anyhow::{Context, Result, ensure};
@@ -75,6 +76,7 @@ fn keys(names: &[&str]) -> Result<()> {
 
 struct Session<'a> {
     socket: &'a str,
+    pass: &'static str,
     dir: PathBuf,
     ipc: PathBuf,
     library: PathBuf,
@@ -245,7 +247,7 @@ impl Session<'_> {
             if i == 0 {
                 self.capture("toolbar")?;
             }
-            click(258 + i as u32 * 32, 217)?;
+            click(258 + i as u32 * 32, 244)?;
             keys(&["ctrl+s"])?;
             expect(note, &format!("{formatted}\n여러 줄"), formatted)?;
             keys(&["ctrl+z"])?;
@@ -340,8 +342,8 @@ impl Session<'_> {
         Ok(())
     }
 
-    fn hangul(&self, note: &Path) -> Result<()> {
-        self.replace(note, "**가나** 옆에 *다음*")?;
+    fn hangul(&self, note: &Path, original: &str, committed: &str) -> Result<()> {
+        self.replace(note, original)?;
         keys(&["ctrl+Home", "Right", "Right", "Right"])?;
         let config = tempfile::tempdir()?;
         fs::create_dir_all(config.path().join("fcitx5"))?;
@@ -379,13 +381,9 @@ impl Session<'_> {
                 .then_some(()))
         })?;
         self.capture("preedit")?;
-        expect(note, "**가나** 옆에 *다음*", "uncommitted Hangul")?;
+        expect(note, original, "uncommitted Hangul")?;
         keys(&["r", "m", "f", "space"])?;
-        expect(
-            note,
-            "**가한글 나** 옆에 *다음*",
-            "Hangul commit and cursor",
-        )?;
+        expect(note, committed, "Hangul commit and cursor")?;
         self.capture("hangul")?;
         let events = fs::read_to_string(&trace)?;
         ensure!(
@@ -477,7 +475,7 @@ impl Session<'_> {
                 .env("WAYLAND_DISPLAY", self.socket)
                 .arg(&path),
         )?;
-        println!("{}", marker(name, &frame::frame_hash(&path)?));
+        println!("{} {name} pixels={}", self.pass, frame::frame_hash(&path)?);
         Ok(())
     }
 }
@@ -489,7 +487,7 @@ fn preferences() -> Result<PathBuf> {
         .join("rice-shell/memo.json"))
 }
 
-pub(super) fn run(socket: &str) -> Result<()> {
+fn session<'a>(socket: &'a str, pass: &'static str) -> Result<Session<'a>> {
     resize_host(1280, 800)?;
     let dir = PathBuf::from(env::var("NEUZOT_SMOKE_DIR")?);
     let state = Path::new(&env::var("HOME")?).join(".local/state/rice-shell");
@@ -500,11 +498,17 @@ pub(super) fn run(socket: &str) -> Result<()> {
     )?;
     let s = Session {
         socket,
+        pass,
         ipc: Path::new(&env::var("XDG_RUNTIME_DIR")?).join("memo.sock"),
         library: dir.join("memos"),
         dir,
     };
     fs::create_dir(&s.library)?;
+    Ok(s)
+}
+
+pub(super) fn run(socket: &str) -> Result<()> {
+    let s = session(socket, PASS)?;
     let note = s.library.join("한글.md");
     fs::write(&note, NOTE)?;
     let drawer = s.launch()?;
@@ -548,7 +552,7 @@ pub(super) fn run(socket: &str) -> Result<()> {
     expect(&note, &done, "preview checkbox only, autosave")?;
     fs::copy(&note, s.dir.join("checked.md"))?;
     s.capture("checked")?;
-    click(557, 136)?;
+    click(487, 136)?;
     click(249, 255)?;
     expect(&note, NOTE, "editing checkbox")?;
     output(Command::new("xdotool").args(["keydown", "ctrl"]))?;
@@ -581,7 +585,7 @@ pub(super) fn run(socket: &str) -> Result<()> {
         "outdent and paste cut",
     )?;
     s.wrap_and_scroll(&note)?;
-    s.hangul(&note)?;
+    s.hangul(&note, "**가나** 옆에 *다음*", "**가한글 나** 옆에 *다음*")?;
     media::run(&s, &note)?;
     s.settings(&note, drawer)?;
     Ok(())

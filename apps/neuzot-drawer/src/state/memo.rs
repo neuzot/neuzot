@@ -1,4 +1,8 @@
+pub(crate) mod analysis;
 pub(crate) mod assets;
+mod formats;
+pub(crate) use formats::{Menu, Picker};
+use neuzot_formats::Format;
 pub(crate) mod edit;
 mod images;
 pub(crate) mod markdown;
@@ -59,7 +63,13 @@ impl Default for Preferences {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     SwitchMode,
+    SetMode(Mode),
     Menu,
+    Pick(Picker),
+    Choose(Format),
+    Reformat,
+    Fold(analysis::Fold),
+    Diagnostic,
     Markers,
     Toolbar,
     Format(edit::Format),
@@ -68,6 +78,7 @@ pub enum Action {
 }
 
 pub struct MemoNote {
+    pub format: Format,
     name: OsString,
     title: String,
     pub summary: String,
@@ -89,6 +100,8 @@ struct Document {
     name: OsString,
     // None means this draft has never been written. An empty saved file is Some("").
     original: Option<String>,
+    // An override on a saved file affects only this editing session.
+    choice: Option<Format>,
 }
 
 pub struct MemoState {
@@ -106,7 +119,8 @@ pub struct MemoState {
     pub list_capacity: usize,
     pub prefs: Preferences,
     pub images: images::Images,
-    pub menu_open: bool,
+    pub menu: Option<Menu>,
+    pub analysis: analysis::Workspace,
     pub session: u64,
     pub layout: crate::ui::memo_tab::Layout,
     pub input_scroll: f32,
@@ -146,7 +160,8 @@ impl MemoState {
             list_capacity: 1,
             prefs: Preferences::default(),
             images: Default::default(),
-            menu_open: false,
+            menu: None,
+            analysis: Default::default(),
             session: 0,
             layout: Default::default(),
             input_scroll: 0.0,
@@ -160,7 +175,7 @@ impl MemoState {
     }
 
     pub fn editing(&self) -> bool {
-        self.view == MemoView::Editor && self.prefs.mode == Mode::Edit && !self.menu_open
+        self.view == MemoView::Editor && self.prefs.mode == Mode::Edit && self.menu.is_none()
     }
 
     pub fn shortcut(&self, key: u32, shift: bool) -> Option<Action> {
@@ -170,8 +185,14 @@ impl MemoState {
         }
         match (key, shift) {
             (18, false) => Some(Action::SwitchMode),
+            (38, true) => Some(Action::Pick(Picker::Document)), // Ctrl+Shift+L
             _ if !self.editing() => None,
+            (33, true) => Some(Action::Reformat), // Ctrl+Shift+F
+            (26 | 27, true) => self.fold_at_cursor(key == 27).map(Action::Fold),
+            _ if !self.is_markdown() => None,
+            (37, true) => Some(Action::Pick(Picker::Fence)),
             (18, true) => Some(Action::Markers),
+            _ if self.in_code() => None,
             (48, false) => Some(Action::Format(Format::Bold)),
             (23, false) => Some(Action::Format(Format::Italic)),
             (37, false) => Some(Action::Format(Format::Link)),
@@ -186,7 +207,8 @@ impl MemoState {
         }
         let prefs = self.prefs;
         match action {
-            Action::SwitchMode => {
+            Action::SetMode(mode) if mode == prefs.mode => return,
+            Action::SwitchMode | Action::SetMode(_) => {
                 self.session = self.session.wrapping_add(1);
                 self.prefs.mode = match prefs.mode {
                     Mode::Edit => Mode::Preview,
@@ -194,18 +216,28 @@ impl MemoState {
                 };
             }
             Action::Menu => {
-                self.menu_open = !self.menu_open;
+                self.menu = self.menu.is_none().then_some(Menu::Settings);
                 return;
             }
+            Action::Pick(picker) => {
+                self.open_picker(picker);
+                return;
+            }
+            Action::Choose(format) => self.choose_format(format),
+            Action::Reformat if prefs.mode == Mode::Edit => self.request_format(),
+            Action::Fold(id) => self.toggle_fold(id),
+            Action::Diagnostic => self.go_to_problem(),
             Action::Markers => self.prefs.always_show_markers = !prefs.always_show_markers,
             Action::Toolbar => self.prefs.toolbar = !prefs.toolbar,
-            Action::Format(kind) if self.editing() => edit::format(&mut self.editor, kind),
-            Action::Task(start) if !self.menu_open => {
+            Action::Format(kind) if self.editing() && self.is_markdown() && !self.in_code() => {
+                edit::format(&mut self.editor, kind)
+            }
+            Action::Task(start) if self.menu.is_none() && self.is_markdown() => {
                 markdown::toggle_task(&mut self.editor, start)
             }
             _ => return,
         }
-        self.menu_open = false;
+        self.menu = None;
         if prefs != self.prefs {
             crate::paths::atomic_write_json(
                 &crate::paths::rice_config_file("memo.json"),
@@ -252,12 +284,17 @@ impl MemoState {
         self.editor = InputBuffer::new();
         self.editor.text = original.clone().unwrap_or_default();
         self.editor.cursor = self.editor.text.len();
-        self.document = Some(Document { name, original });
+        self.document = Some(Document {
+            name,
+            original,
+            choice: None,
+        });
         self.view = MemoView::Editor;
         self.session = self.session.wrapping_add(1);
         self.images.clear();
-        self.menu_open = false;
+        self.menu = None;
         self.layout = Default::default();
+        self.analysis.reset();
         self.status = MemoStatus::Ready;
         self.input_scroll = 0.0;
         self.input_scroll_max = 0.0;
@@ -303,8 +340,9 @@ impl MemoState {
         self.editor = InputBuffer::new();
         self.view = MemoView::List;
         self.images.clear();
-        self.menu_open = false;
+        self.menu = None;
         self.layout = Default::default();
+        self.analysis.reset();
         self.refresh();
         if recovered && self.status == MemoStatus::Ready {
             self.status = MemoStatus::RecoveredCopy;
@@ -347,8 +385,9 @@ impl MemoState {
                     self.editor = InputBuffer::new();
                     self.view = MemoView::List;
                     self.images.clear();
-                    self.menu_open = false;
+                    self.menu = None;
                     self.layout = Default::default();
+                    self.analysis.reset();
                 }
                 Err(error) => {
                     self.fail(error);
@@ -435,6 +474,9 @@ fn open_regular(path: &Path) -> io::Result<File> {
 fn read_text(path: &Path) -> io::Result<String> {
     let mut text = String::new();
     open_regular(path)?.read_to_string(&mut text)?;
+    if text.contains('\0') {
+        return Err(io::Error::new(ErrorKind::InvalidData, "binary memo"));
+    }
     Ok(text)
 }
 
@@ -449,12 +491,10 @@ fn read_notes(directory: &Path) -> io::Result<(Vec<MemoNote>, bool)> {
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
-        if name.as_bytes().starts_with(b".")
-            || !Path::new(&name)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-            || !entry.file_type()?.is_file()
-        {
+        let Some(format) = Format::from_path(Path::new(&name)) else {
+            continue;
+        };
+        if name.as_bytes().starts_with(b".") || !entry.file_type()?.is_file() {
             continue;
         }
         let text = match read_text(&entry.path()) {
@@ -465,12 +505,14 @@ fn read_notes(directory: &Path) -> io::Result<(Vec<MemoNote>, bool)> {
                 continue;
             }
         };
-        let (title, summary) = markdown::summary(&text);
+        let (title, summary) = formats::summary(&name, format, &text);
+        let searchable = format!("{}\n{}", name.to_string_lossy(), text).to_lowercase();
         notes.push(MemoNote {
+            format,
             name,
             title,
             summary,
-            searchable: text.to_lowercase(),
+            searchable,
             modified: entry
                 .metadata()
                 .and_then(|m| m.modified())
@@ -544,7 +586,10 @@ fn save(directory: &Path, doc: &Document, text: &str) -> io::Result<(OsString, b
         };
         let recovered = !matches_original;
         let name = if recovered {
-            OsString::from(format!("{:032x}.md", unique_id()?))
+            let ext = Path::new(&doc.name).extension().unwrap_or(OsStr::new("md"));
+            PathBuf::from(format!("{:032x}", unique_id()?))
+                .with_extension(ext)
+                .into_os_string()
         } else {
             doc.name.clone()
         };
@@ -738,5 +783,67 @@ mod tests {
         memo.refresh();
         assert_eq!(memo.editor.text, "updated from phone");
         assert!(!memo.is_dirty());
+    }
+
+    #[test]
+    fn registered_extensions_are_searchable_and_keep_identity_on_sync_conflict() {
+        let library = Library::new();
+        fs::create_dir(&library.0).unwrap();
+        for &format in Format::ALL {
+            let path = library.0.join(format!("test.{}", format.extension()));
+            fs::write(path, "한글 원문\n**raw**\n").unwrap();
+        }
+        fs::write(library.0.join("ignored.png"), "binary").unwrap();
+        fs::write(library.0.join(".hidden.py"), "hidden").unwrap();
+        fs::write(library.0.join("sample.ts"), b"\0bad").unwrap();
+        std::os::unix::fs::symlink(library.0.join("test.json"), library.0.join("skip.json"))
+            .unwrap();
+        let mut memo = library.state();
+        memo.refresh();
+        assert_eq!(memo.notes.len(), Format::ALL.len());
+        memo.search.insert_text("**raw**");
+        assert_eq!(memo.matches().len(), Format::ALL.len());
+        memo.search.text = "test.jsonl".into();
+        assert_eq!(memo.matches().len(), 1);
+        let index = memo.matches()[0];
+        assert_eq!(memo.notes[index].format, Format::JsonLines);
+        assert!(memo.open(index));
+        let original = library.0.join(memo.active_id().unwrap());
+        memo.act(Action::Pick(Picker::Document));
+        memo.act(Action::Choose(Format::Plain));
+        assert_eq!(memo.format(), Format::Plain);
+        assert_eq!(memo.file_format(), Format::JsonLines);
+        memo.editor.insert_text("변경");
+        fs::write(&original, "다른 메모").unwrap();
+        assert!(memo.flush());
+        let copy = library.0.join(memo.active_id().unwrap());
+        assert_ne!(copy, original);
+        assert_eq!(copy.extension().unwrap(), "jsonl");
+        assert_eq!(fs::read_to_string(original).unwrap(), "다른 메모");
+        assert_eq!(
+            fs::read_to_string(copy).unwrap(),
+            "한글 원문\n**raw**\n변경"
+        );
+    }
+
+    #[test]
+    fn automatic_paste_only_changes_the_extension_of_uncommitted_drafts() {
+        let library = Library::new();
+        let mut memo = library.state();
+        assert!(memo.new_note());
+        memo.detect_paste(r#"{"draft":1}"#);
+        assert_eq!(memo.format(), Format::Json);
+        memo.editor.insert_text(r#"{"draft":1}"#);
+        assert!(memo.flush());
+        let path = memo.active_id().unwrap().to_owned();
+        memo.editor.select_all();
+        assert!(memo.editor.backspace());
+        memo.detect_paste("<doc/>");
+        assert_eq!(memo.active_id(), Some(&*path));
+        assert!(memo.new_note());
+        memo.act(Action::Pick(Picker::Document));
+        memo.act(Action::Choose(Format::Plain));
+        memo.detect_paste(r#"{"draft":1}"#);
+        assert_eq!(memo.file_format(), Format::Plain);
     }
 }

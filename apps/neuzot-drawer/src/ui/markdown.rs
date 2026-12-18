@@ -1,6 +1,6 @@
 //! Lightweight Markdown block & inline parser for AI drawer preview rendering.
 //! Includes streaming incomplete-syntax stabilization, 180ms tail token fade-in
-//! (inspired by diffs.com/words), and zero-dependency code syntax highlighting.
+//! (inspired by diffs.com/words), and shared code syntax highlighting.
 
 use std::time::Instant;
 
@@ -459,9 +459,14 @@ pub(crate) fn md_spans_to_text_spans(
         .collect()
 }
 
-/// Zero-dependency lightweight syntax highlighter for fenced code blocks
-/// (inspired by @pierre/highlights paired with diffs.com/words).
+pub(crate) mod tokens;
+
 pub(crate) fn highlight_code_spans(theme: &Theme, lang: &str, code: &str) -> Vec<TextSpan> {
+    tokens::block(theme, lang, code).unwrap_or_else(|| basic_code_spans(theme, lang, code))
+}
+
+/// Low-cost fallback for unknown languages and pending editor snapshots.
+pub(crate) fn basic_code_spans(theme: &Theme, lang: &str, code: &str) -> Vec<TextSpan> {
     if code.is_empty() {
         return vec![TextSpan {
             text: String::new(),

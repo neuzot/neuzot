@@ -232,3 +232,20 @@ fn playback_is_serial_bound_and_late_frames_are_dropped() {
     assert!(job.wait_for_play().is_err());
     assert_eq!(job.next, Some(Request::Cancel));
 }
+
+#[test]
+fn registered_formats_are_code_without_changing_markdown_text_or_binary_policy() {
+    use neuzot_formats::Format;
+    for &format in Format::ALL {
+        let path = Path::new("한글").with_extension(format.extension().to_uppercase());
+        let Content::Text { kind, text: body, .. } = text(&path, "한글 **그대로**".as_bytes()).unwrap()
+            else { panic!("missing preview for {}", format.label()) };
+        assert_eq!(body,"한글 **그대로**");
+        assert_eq!(kind, match format {
+            Format::Markdown => TextKind::Markdown,
+            Format::Plain => TextKind::Plain,
+            _ => TextKind::Code,
+        });
+        assert!(text(&path,b"\0").is_err());
+    }
+}

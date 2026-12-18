@@ -19,6 +19,16 @@ fn label(f: &mut UiFrame<'_>, [x, y, w, h]: [f32; 4], text: &str, size: f32, str
     aligned_label(f, [x, y, w, h], text, size, strong, TextAlign::Center);
 }
 
+fn label_units(c: char) -> usize {
+    if c.is_ascii() { 2 } else { 3 }
+}
+
+// Use the same conservative budget as aligned_label when choosing a shorter
+// variant of a status line. Never truncate a coordinate or a keyboard command.
+pub(super) fn label_width(text: &str, size: f32) -> f32 {
+    text.chars().map(label_units).sum::<usize>() as f32 * size / 3.
+}
+
 pub(super) fn aligned_label(
     f: &mut UiFrame<'_>, [x, y, w, h]: [f32; 4], text: &str, size: f32, strong: bool, align: TextAlign,
 ) {
@@ -26,7 +36,7 @@ pub(super) fn aligned_label(
     let mut line = String::new();
     let mut used = 0;
     for c in text.chars().take_while(|c| !c.is_control()) {
-        used += if c.is_ascii() { 2 } else { 3 };
+        used += label_units(c);
         if used > limit {
             line.pop();
             line.push('…');

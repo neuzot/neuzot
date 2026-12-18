@@ -9,6 +9,7 @@ pub fn list() {
     println!("drawer-stress       IPC latency, resource lifetime and idle lock");
     println!("notify-osd          Notification overlay, focus, drawer IPC and recovery");
     println!("native-ime          Private Wayland GTK3 editor and real Fcitx text-input-v3");
+    println!("memo-formats        Standalone formats, syntax, formatting and diagram previews");
     println!("memo-markdown       Drawer Markdown editor, preview, images and Hangul input");
     println!("keyhub-gui          Native vault prompt, focus switching and Esc in KO/EN");
 }
@@ -20,6 +21,7 @@ pub fn graphical(stage: &str) -> bool {
             | "desktop-state"
             | "native-ime"
             | "memo-markdown"
+            | "memo-formats"
             | "drawer-stress"
             | "keyhub-gui"
             | "notify-osd"

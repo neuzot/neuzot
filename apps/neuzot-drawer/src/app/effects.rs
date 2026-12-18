@@ -166,6 +166,9 @@ impl AppState {
                         self.runtime.term_pty.write_paste(raw);
                         self.refresh_term_snapshot();
                     } else {
+                        if self.domain.editing_memo() {
+                            self.domain.memo.detect_paste(raw);
+                        }
                         self.insert_at_cursor(raw);
                         if self.domain.apps_active() {
                             self.domain.apps.reset_selection();
@@ -207,7 +210,13 @@ impl AppState {
                         | ClickAction::Files(_)
                         | ClickAction::Memo(
                             crate::state::memo::Action::SwitchMode
+                                | crate::state::memo::Action::SetMode(_)
                                 | crate::state::memo::Action::Menu
+                                | crate::state::memo::Action::Pick(_)
+                                | crate::state::memo::Action::Reformat
+                                | crate::state::memo::Action::Diagnostic
+                                | crate::state::memo::Action::Choose(_)
+                                | crate::state::memo::Action::Fold(_)
                                 | crate::state::memo::Action::Format(_)
                         )
                         | ClickAction::MemoNew

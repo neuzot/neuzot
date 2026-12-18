@@ -222,7 +222,7 @@ impl DomainState {
             TabId::Ai if self.ai.dashboard_return.is_some() => Some(CloseDashboard),
             TabId::Ai if self.ai.history_open => Some(AiToggleHistory),
             TabId::Ai if self.ai.is_cmd_palette_visible() => Some(AiToggleCmdPalette),
-            TabId::Memo if self.memo.menu_open => Some(Memo(memo::Action::Menu)),
+            TabId::Memo if self.memo.menu.is_some() => Some(Memo(memo::Action::Menu)),
             TabId::Memo if self.memo.view == memo::MemoView::Editor => Some(MemoList),
             TabId::Translate => self.translation_panel(),
             TabId::Files if self.files_active() => self.files.escape().map(Files),

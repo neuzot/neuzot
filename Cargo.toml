@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/neuzot-formats",
     "crates/neuzot-shell-common",
     "crates/neuzot-proto",
     "crates/neuzot-ui",

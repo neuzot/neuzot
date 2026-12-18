@@ -339,7 +339,7 @@ fn text(path: &Path, bytes: &[u8]) -> Result<Content, Error> {
         | "ts" | "js" | "jsx" | "mjs" | "cjs" | "vue" | "svelte" | "css" | "scss" | "html"
         | "htm" | "xml" | "svg" | "json" | "jsonc" | "toml" | "yaml" | "yml" | "ini" | "conf"
         | "sql" | "zig" | "dart" | "nix" | "wgsl" | "glsl" => TextKind::Code,
-        _ if s.starts_with("#!") => TextKind::Code,
+        _ if neuzot_formats::Format::from_path(path).is_some_and(|f|f.is_code()) || s.starts_with("#!") => TextKind::Code,
         _ => TextKind::Plain,
     };
     Ok(Content::Text {

@@ -122,6 +122,7 @@ pub enum TextAlign {
     #[default]
     Left,
     Center,
+    Right,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1485,6 +1486,7 @@ impl GlassRenderer {
         let align = match align {
             TextAlign::Left => None,
             TextAlign::Center => Some(Align::Center),
+            TextAlign::Right => Some(Align::Right),
         };
         let default_attrs = Attrs::new()
             .family(Family::Name("Noto Sans CJK KR"))

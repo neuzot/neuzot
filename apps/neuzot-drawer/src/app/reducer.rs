@@ -833,7 +833,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             {
                 use crate::state::memo::Action;
                 if matches!(action, Action::Task(_) | Action::Link(_))
-                    && (state.memo.menu_open || !state.memo.layout.current(&state.memo.editor.text))
+                    && (!state.memo.is_markdown() || state.memo.menu.is_some() || !state.memo.layout.current(&state.memo.editor.text))
                 {
                     return;
                 }

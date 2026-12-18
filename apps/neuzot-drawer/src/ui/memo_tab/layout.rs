@@ -1,8 +1,11 @@
+mod structured;
 use super::projection::{Decoration, Source};
 use super::syntax::{Kind, Line, Syntax};
 use crate::renderer::{TextCluster, TextItem, TextMeasurer};
+use crate::state::memo::analysis::Fold;
 use crate::state::memo::{MemoState, Mode, Preferences, assets};
 use crate::theme::Theme;
+use neuzot_formats::Format;
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -14,6 +17,8 @@ struct Metrics {
     light: bool,
     prefs: Preferences,
     images: u64,
+    format: Format,
+    analysis: u64,
 }
 
 #[derive(Default)]
@@ -67,6 +72,11 @@ pub(super) enum Block {
     Code([f32; 4]),
     Rule([f32; 4]),
     Table([f32; 4], bool),
+    Toggle([f32; 4], Fold),
+    Number([f32; 4], usize),
+    Header([f32; 4], String),
+    Branch([f32; 4]),
+    Diagram([f32; 4], crate::renderer::RasterImage, Range<usize>),
 }
 
 fn distance(pos: f32, start: f32, length: f32) -> f32 {
@@ -103,25 +113,59 @@ impl Cell {
 }
 
 impl Layout {
+    pub(crate) fn code_at(&self, cursor: usize) -> bool {
+        self.syntax
+            .at(cursor)
+            .is_some_and(|i| matches!(self.syntax.marks[i].kind, Kind::Code(_)))
+    }
+
     pub(crate) fn current(&self, text: &str) -> bool {
         self.text == text && self.metrics.is_some()
     }
 
     pub(crate) fn displayed_text(&self) -> String {
-        self.cells
+        let mut lines = self
+            .cells
             .iter()
-            .map(|cell| cell.item.text.as_str())
+            .map(|cell| (cell.source.start, cell.item.text.as_str()))
+            .collect::<Vec<_>>();
+        // Supply the original Mermaid description to assistive technology
+        // at the same position as its bitmap, including in mixed documents.
+        let count = lines.len();
+        lines.extend(self.blocks.iter().filter_map(|block| match block {
+            Block::Diagram(_, _, source) => Some((source.start, self.text[source.clone()].trim())),
+            _ => None,
+        }));
+        if count != lines.len() {
+            lines.sort_by_key(|&(at, _)| at);
+        }
+        lines
+            .into_iter()
+            .map(|(_, text)| text)
             .collect::<Vec<_>>()
             .join("\n")
     }
 
     pub(super) fn caret(&self, at: usize) -> [f32; 3] {
+        if let Some(bounds) = self.blocks.iter().find_map(|block| match block {
+            Block::Diagram(bounds, _, source) if source.contains(&at) => Some(bounds),
+            _ => None,
+        }) {
+            return [bounds[0], bounds[1], bounds[3]];
+        }
         let i = self.cells.partition_point(|c| c.source.end < at);
         let cell = self.cells.get(i).or_else(|| self.cells.last());
         cell.map_or([0.; 3], |cell| cell.caret(at, self.trailing == Some(at)))
     }
 
     fn nearest(&self, x: f32, y: f32) -> (usize, bool) {
+        for block in &self.blocks {
+            if let Block::Diagram([_, top, _, h], _, source) = block
+                && (*top..*top + *h).contains(&y)
+            {
+                return (source.start, false);
+            }
+        }
         for picture in &self.pictures {
             let [left, top, width, height] = picture.rect;
             if y >= top && y < top + height {
@@ -212,10 +256,24 @@ impl Layout {
     ) {
         let cursor = memo.editor.cursor;
         let text = &memo.editor.text;
+        let format = memo.format();
+        if memo.prefs.mode == Mode::Edit && !memo.analysis.folded.is_empty() {
+            let reveal: Vec<_> = memo
+                .analysis
+                .lines()
+                .filter(|r| r.contains(&cursor))
+                .map(|r| Fold::Lines(r.start))
+                .collect();
+            for id in reveal {
+                if memo.analysis.folded.remove(&id) {
+                    memo.analysis.revision = memo.analysis.revision.wrapping_add(1);
+                }
+            }
+        }
         let old = &mut memo.layout;
         let current = old.current(text);
-        if !current {
-            old.syntax = Syntax::parse(text);
+        if !current || old.metrics.is_none_or(|m| m.format != format) {
+            old.syntax = Syntax::parse(text, format);
         }
         let metrics = Metrics {
             width,
@@ -229,6 +287,8 @@ impl Layout {
             light: theme.is_light > 0.5,
             prefs: memo.prefs,
             images: memo.images.revision,
+            format,
+            analysis: memo.analysis.revision,
         };
         let all = memo.prefs.mode == Mode::Edit && memo.prefs.always_show_markers;
         let reveal = if dragging && current && old.metrics == Some(metrics) {
@@ -257,6 +317,7 @@ impl Layout {
         let source = Source {
             text,
             syntax: &syntax,
+            analysis: &memo.analysis,
             theme,
             composition,
         };
@@ -273,7 +334,59 @@ impl Layout {
             ..Self::default()
         };
         let mut previous = std::mem::take(&mut memo.layout.cells).into_iter();
-        for line in &syntax.lines {
+        let mut skip_until = 0;
+        let mut folds = memo.analysis.lines().peekable();
+        let numbered = format.is_code();
+        let number_width = (syntax.lines.len().to_string().len() as f32 * 0.55 + 0.6) * fs;
+        for (line_index, line) in syntax.lines.iter().enumerate() {
+            if line.source.start < skip_until {
+                continue;
+            }
+            let section = memo
+                .analysis
+                .at(line.source.start)
+                .or_else(|| memo.analysis.at(line.source.end));
+            let rich = memo.prefs.mode == Mode::Preview && section.is_some_and(|s| s.rich());
+            // A JSON tree already supplies a collapsible header. Keep a
+            // single language label when it replaces a fenced block.
+            let labelled = rich
+                && section.is_some_and(|s| {
+                    matches!(&s.data.preview, neuzot_formats::Preview::Outline(rows)
+                    if rows.first().is_some_and(|row| row.label == s.format.label()))
+                });
+            if format == Format::Markdown
+                && !labelled
+                && let Some(mark) = line.marks.iter().map(|&i| &syntax.marks[i]).find(|m| {
+                    matches!(m.kind, Kind::Code(_))
+                        && m.source.start >= line.source.start
+                        && m.content.start > m.source.start
+                })
+                && let Kind::Code(language) = &mark.kind
+                && !language.is_empty()
+            {
+                let label = Format::from_alias(language)
+                    .map(|f| f.label().to_owned())
+                    .unwrap_or_else(|| language.chars().take(30).collect());
+                let height = fs * 1.55;
+                next.blocks
+                    .push(Block::Header([0., next.height, width, height], label));
+                next.height += height;
+            }
+            if rich && let Some(section) = section {
+                structured::Reader {
+                    width,
+                    fs,
+                    theme,
+                    measurer,
+                    workspace: &memo.analysis,
+                }
+                .draw(&mut next, section, text);
+                skip_until = section.source.end;
+                if format.is_code() {
+                    break;
+                }
+                continue;
+            }
             let marks = || line.marks.iter().map(|&i| &syntax.marks[i]);
             let mut size = fs;
             let mut quote = false;
@@ -340,7 +453,37 @@ impl Layout {
                 }
             } else {
                 let margin = if quote || code { fs * 0.65 } else { 0. };
-                let bounds = [margin, top, width - margin * 2., size];
+                let gutter = if numbered {
+                    number_width + fs * 1.12
+                } else if code && section.is_some_and(|s| !s.data.syntax.folds.is_empty()) {
+                    fs * 1.15
+                } else {
+                    0.
+                };
+                let space = (margin + gutter).min(width * 0.45);
+                let bounds = [space, top, (width - space - margin).max(1.), size];
+                if numbered {
+                    next.blocks.push(Block::Number(
+                        [0., top, number_width, fs * 1.25],
+                        line_index + 1,
+                    ));
+                }
+                let after = syntax
+                    .lines
+                    .get(line_index + 1)
+                    .map_or(text.len(), |l| l.source.start);
+                while folds.peek().is_some_and(|r| r.start < after) {
+                    folds.next();
+                }
+                if let Some(range) = folds.next_if(|r| r.start == after) {
+                    let id = Fold::Lines(range.start);
+                    if memo.analysis.folded.contains(&id) {
+                        skip_until = range.end;
+                    }
+                    let left = if numbered { number_width } else { 0. };
+                    next.blocks
+                        .push(Block::Toggle([left, top, space - left, size * 1.25], id));
+                }
                 let cell = Self::cell(
                     &source,
                     line,
@@ -351,7 +494,7 @@ impl Layout {
                 );
                 next.height += cell.item.height;
                 let rect = [0., top, width, cell.item.height];
-                if code {
+                if code && !numbered {
                     next.blocks.push(Block::Code(rect));
                 }
                 if quote {
@@ -402,6 +545,7 @@ impl Layout {
         p.item.left = x;
         p.item.top = y;
         let clusters = if let Some(prev) = previous
+            && prev.item.text == p.item.text
             && prev.item.width == p.item.width
             && prev.item.font_size == fs
             && prev.item.bold == p.item.bold

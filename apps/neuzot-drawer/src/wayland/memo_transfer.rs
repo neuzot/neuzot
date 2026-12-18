@@ -92,7 +92,7 @@ impl AppState {
 
     fn memo_target(&self) -> Option<Destination> {
         let drawer = &self.domain.drawer;
-        if !self.domain.editing_memo()
+        if !self.domain.editing_memo() || !self.domain.memo.is_markdown()
             || drawer.surface_mode != SurfaceMode::Drawer
             || drawer.compact
             || drawer.menu_open
@@ -131,6 +131,11 @@ impl AppState {
             }
             return image_only;
         };
+        if !self.domain.memo.is_markdown() {
+            if offer.with_mime_types(|types| types.iter().any(|s| s.starts_with("text/plain") || s == "UTF8_STRING")) { return false; }
+            self.import_error();
+            return true;
+        }
         if let Some(target) = self.memo_target() {
             match offer.receive(mime) {
                 Ok(pipe) => self.start_memo_import(pipe, target, None, None, false),
@@ -204,7 +209,7 @@ impl AppState {
 
     fn drop_target(&self, offer: &DragOffer) -> Option<(String, f32, f32)> {
         let drawer = &self.domain.drawer;
-        if !self.domain.editing_memo()
+        if !self.domain.editing_memo() || !self.domain.memo.is_markdown()
             || drawer.compact
             || drawer.menu_open
             || drawer.info_modal_open

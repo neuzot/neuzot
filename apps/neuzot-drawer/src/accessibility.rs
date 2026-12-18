@@ -417,6 +417,19 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
                 A::Toolbar => n.set_toggled(d.memo.prefs.toolbar.into()),
                 A::Markers => n.set_toggled(d.memo.prefs.always_show_markers.into()),
                 A::SwitchMode => n.set_keyboard_shortcut("Ctrl+E"),
+                A::SetMode(mode) => {
+                    n.set_toggled((mode == d.memo.prefs.mode).into());
+                    n.set_keyboard_shortcut("Ctrl+E");
+                }
+                A::Reformat => n.set_keyboard_shortcut("Ctrl+Shift+F"),
+                A::Diagnostic => n.set_keyboard_shortcut("F8"),
+                A::Pick(crate::state::memo::Picker::Document) => n.set_keyboard_shortcut("Ctrl+Shift+L"),
+                A::Pick(crate::state::memo::Picker::Fence) => n.set_keyboard_shortcut("Ctrl+Shift+K"),
+                A::Choose(format) => {
+                    n.set_role(Role::ListBoxOption);
+                    n.set_selected(matches!(d.memo.menu, Some(crate::state::memo::Menu::Formats(_, selected)) if selected==format));
+                }
+                A::Fold(id) => n.set_expanded(!d.memo.analysis.folded.contains(&id)),
                 _ => {}
             }
         }
@@ -747,6 +760,11 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
     if tab == TabId::Memo && !modal && !drawer.compact {
         if let Some(message) = crate::ui::memo_tab::status(&d.memo, lang) {
             f.add(panel, "memo.status", named(Role::Status, message), None);
+        }
+        if d.memo.view == MemoView::Editor
+            && let Some(label) = crate::ui::memo_tab::diagnostic(&d.memo, lang)
+        {
+            f.add(panel, "memo.diagnostic", named(Role::Status, &label), None);
         }
         if d.memo.view == MemoView::List {
             let matches = d.memo.matches();

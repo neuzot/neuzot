@@ -56,12 +56,97 @@ pub(super) fn editor(
             );
         }
     };
+    let caption =
+        |frame: &mut UiFrame<'_>, [l, t, width, height]: [f32; 4], text: String, strong: bool| {
+            if t + origin + height <= y || t + origin >= bottom {
+                return;
+            }
+            let size = ctx.metrics.caption;
+            frame.texts.push(TextItem {
+                text,
+                spans: vec![],
+                left: x + l,
+                top: origin + t + (height - size * 1.25) * 0.5,
+                width,
+                height,
+                font_size: size,
+                color: if strong {
+                    th.text_accent
+                } else {
+                    th.text_secondary
+                },
+                bold: strong,
+                align: if strong {
+                    TextAlign::Left
+                } else {
+                    TextAlign::Right
+                },
+                clip_y: Some([y, bottom]),
+            });
+        };
     for block in &layout.blocks {
         match *block {
             Block::Quote([l, t, _, height]) => {
                 rect(frame, [l, t, 2. * s, height], th.accent, false)
             }
-            Block::Code(bounds) => rect(frame, bounds, th.bg_chat_olive, false),
+            Block::Code(bounds) => rect(frame, bounds, th.bg_surface_high, false),
+            Block::Number(bounds, num) => {
+                if bounds[1] + origin + bounds[3] > y && bounds[1] + origin < bottom {
+                    caption(frame, bounds, num.to_string(), false);
+                }
+            }
+            Block::Header(bounds, ref language) => {
+                rect(frame, bounds, th.bg_surface_high, false);
+                let [l, t, width, height] = bounds;
+                rect(frame, [l, t, 2. * s, height], th.accent, false);
+                caption(
+                    frame,
+                    [l + fs * 0.65, t, width - fs, height],
+                    language.clone(),
+                    true,
+                );
+            }
+            Block::Branch(bounds) => rect(frame, bounds, th.bg_surface_high, false),
+            Block::Toggle([l, t, width, height], id) => {
+                let area = [x + l, origin + t, width, height];
+                if let Some([left, top, w, h]) = clip(area, y, bottom) {
+                    let folded = memo.analysis.folded.contains(&id);
+                    let action = ClickAction::Memo(Action::Fold(id));
+                    let size = (fs * 1.04).min(width).min(h);
+                    let color = if frame.is_hovered(action) || folded {
+                        th.text_accent
+                    } else {
+                        th.text_secondary
+                    };
+                    frame.lucide_icon(
+                        if folded {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        },
+                        color,
+                        left + s,
+                        top + (h - size) * 0.5,
+                        size,
+                    );
+                    frame.hitbox_px(left, top, w, h, action);
+                    if folded && matches!(id, crate::state::memo::analysis::Fold::Lines(_)) {
+                        rect(
+                            frame,
+                            [l + width, t + height - s, (w * 0.6).min(fs), s],
+                            th.accent,
+                            false,
+                        );
+                    }
+                }
+            }
+            Block::Diagram([l, t, width, height], ref image, _) => {
+                if let Some(icon) =
+                    IconItem::plot(image, [x + l, origin + t, width, height]).clip_y(y, bottom)
+                {
+                    frame.icons.push(icon);
+                }
+            }
             Block::Rule([l, t, width, height]) => rect(
                 frame,
                 [l, t + height / 2., width, s],
@@ -157,6 +242,15 @@ pub(super) fn editor(
             item.clip_y = Some([y, bottom]);
             frame.texts.push(item);
         }
+    }
+    if let Some(problem) = memo.analysis.issue() {
+        let [dx, dy, lh] = layout.caret(problem.offset);
+        rect(
+            frame,
+            [dx.min((w - fs).max(0.)), dy + lh - 2. * s, fs, 2. * s],
+            th.danger,
+            false,
+        );
     }
     if memo.editing() {
         if len == 0 && pre.is_empty() {
