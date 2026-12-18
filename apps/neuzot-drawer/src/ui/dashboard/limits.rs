@@ -59,7 +59,7 @@ fn duration(seconds: u64, lang: UiLanguage) -> String {
     match minutes {
         0..60 => format!("{minutes}{m}"),
         60..1440 => format!("{}{h} {}{m}", minutes / 60, minutes % 60),
-        _ => format!("{}{d} {}{h}", minutes / 1440, minutes % 1440),
+        _ => format!("{}{d} {}{h}", minutes / 1440, (minutes % 1440) / 60),
     }
 }
 
@@ -490,5 +490,15 @@ mod tests {
                 assert!(f.texts.iter().all(|t| !t.text.contains('…')));
             }
         }
+    }
+
+    #[test]
+    fn multi_day_duration_formats_remaining_hours() {
+        assert_eq!(duration(44 * 60, UiLanguage::Ko), "44분");
+        assert_eq!(duration(2 * 3600, UiLanguage::Ko), "2시간 0분");
+        assert_eq!(duration(86_400, UiLanguage::Ko), "1일 0시간");
+        assert_eq!(duration(3 * 86_400 + 801 * 60, UiLanguage::Ko), "3일 13시간");
+        assert_eq!(duration(3 * 86_400 + 801 * 60, UiLanguage::En), "3d 13h");
+        assert_eq!(duration(86_400 + 1024 * 60, UiLanguage::Ko), "1일 17시간");
     }
 }
