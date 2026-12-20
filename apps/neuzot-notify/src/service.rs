@@ -27,6 +27,7 @@ pub struct SharedState {
     active: Mutex<HashMap<u32, Active>>,
     next_id: AtomicU32,
     dnd: AtomicBool,
+    blocked_kde_apps: String,
     history: Mutex<HistoryStore>,
     sink: watch::Sender<Notification>,
 }
@@ -37,6 +38,7 @@ impl SharedState {
             active: Mutex::default(),
             next_id: AtomicU32::new(1),
             dnd: AtomicBool::new(false),
+            blocked_kde_apps: std::env::var("NEUZOT_KDECONNECT_BLOCKED_APPS").unwrap_or_default(),
             history: Mutex::new(HistoryStore::new()),
             sink,
         }
@@ -200,6 +202,50 @@ fn desktop_entry_accepts_only_string_hints() {
     assert_eq!(extract_desktop_entry(&hints), "org.example.Mail");
 }
 
+fn blocked_kde_app(
+    blocked: &str,
+    desktop_entry: &str,
+    summary: &str,
+    hints: &HashMap<String, OwnedValue>,
+) -> bool {
+    if desktop_entry != "org.kde.kdeconnect.daemon" {
+        return false;
+    }
+    // KDE Connect uses the phone app as the summary on servers without
+    // x-kde-display-appname support. Never search message text.
+    let name = hints
+        .get("x-kde-display-appname")
+        .and_then(|value| <&str>::try_from(value).ok())
+        .unwrap_or(summary)
+        .trim();
+    !name.is_empty()
+        && blocked
+            .split(',')
+            .any(|app| app.trim().eq_ignore_ascii_case(name))
+}
+
+#[test]
+fn kde_filter_matches_only_the_mirrored_app() {
+    let mut hints = HashMap::new();
+    let blocked = "카카오톡, KakaoTalk";
+    let kde = "org.kde.kdeconnect.daemon";
+    assert!(blocked_kde_app(blocked, kde, "카카오톡", &hints));
+    assert!(blocked_kde_app(blocked, kde, "KakaoTalk", &hints));
+    assert!(!blocked_kde_app("", kde, "카카오톡", &hints));
+    assert!(!blocked_kde_app(blocked, kde, "카카오페이", &hints));
+    assert!(!blocked_kde_app(blocked, "local", "카카오톡", &hints));
+    hints.insert(
+        "x-kde-display-appname".into(),
+        OwnedValue::from(zbus::zvariant::Str::from("Mail")),
+    );
+    assert!(!blocked_kde_app(blocked, kde, "카카오톡", &hints));
+    hints.insert(
+        "x-kde-display-appname".into(),
+        OwnedValue::from(zbus::zvariant::Str::from("카카오톡")),
+    );
+    assert!(blocked_kde_app(blocked, kde, "sender", &hints));
+}
+
 #[interface(name = "org.freedesktop.Notifications")]
 impl NotificationsService {
     async fn get_capabilities(&self) -> Vec<String> {
@@ -236,13 +282,23 @@ impl NotificationsService {
             self.state.next_id.fetch_add(1, Ordering::Relaxed)
         };
         cancel(active.remove(&id));
+        let desktop_entry = extract_desktop_entry(&hints);
+        if blocked_kde_app(
+            &self.state.blocked_kde_apps,
+            &desktop_entry,
+            &summary,
+            &hints,
+        ) {
+            hide(&self.state.sink, id);
+            return id;
+        }
         let urgency = extract_urgency(&hints);
         let mut entry = Active {
             critical: urgency >= 2,
             ..Active::default()
         };
         let mut record = NotificationRecord::new(id, app_name, summary, body, urgency);
-        record.desktop_entry = extract_desktop_entry(&hints);
+        record.desktop_entry = desktop_entry;
 
         let timeout_ms = if expire_timeout < 0 {
             DEFAULT_TIMEOUT_MS
