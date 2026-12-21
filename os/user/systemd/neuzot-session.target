@@ -1,0 +1,7 @@
+[Unit]
+Description=Neuzot 0S Wayland Session
+DefaultDependencies=no
+BindsTo=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target
+Wants=neuzot-drawer.service neuzot-fcitx5.service neuzot-xremap.service neuzot-wallpaper.service neuzot-clipboard-toast.service neuzot-polkit.service neuzot-portal.service neuzot-notify.service neuzot-tray.service neuzot-store.service

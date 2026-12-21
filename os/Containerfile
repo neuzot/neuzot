@@ -59,6 +59,7 @@ ARG FEDORA_VERSION
 
 # Base desktop, compositor runtime libs, session, audio, network, and hardware support.
 RUN dnf install -y \
+      python3 \
       greetd \
       tuigreet \
       dbus-tools \

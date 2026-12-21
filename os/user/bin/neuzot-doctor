@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Neuzot 0S 원커맨드 에러 원인 분석기 (neuzot-doctor)
+# - systemd 서비스 실패/재시작, /dev/input 점유 프로세스,
+#   CPU 상위 프로세스, 최근 neuzot-* 에러 로그를 한 번에 진단한다.
+
+set -u
+
+BOLD='\033[1m'
+RED='\033[1;31m'
+YEL='\033[1;33m'
+GRN='\033[1;32m'
+CYN='\033[1;36m'
+RST='\033[0m'
+
+section() {
+    echo ""
+    echo -e "${BOLD}${CYN}=== $1 ===${RST}"
+}
+
+echo -e "${BOLD}Neuzot 0S Doctor — $(date '+%Y-%m-%d %H:%M:%S')${RST}"
+
+section "1. Neuzot Systemd User Services"
+while IFS= read -r unit; do
+    [ -z "$unit" ] && continue
+    state=$(systemctl --user is-active "$unit" 2>/dev/null || true)
+    restarts=$(systemctl --user show "$unit" -p NRestarts --value 2>/dev/null || echo "0")
+    case "$state" in
+        active) color="$GRN" ;;
+        failed|activating) color="$RED" ;;
+        *) color="$YEL" ;;
+    esac
+    printf "  %-32s ${color}%-12s${RST} restarts=%s\n" "$unit" "$state" "$restarts"
+done < <(systemctl --user list-unit-files 'neuzot-*.service' --no-legend --no-pager 2>/dev/null | awk '{print $1}' | sort)
+
+section "2. Processes Holding /dev/input/event* or /dev/uinput"
+found_input=0
+for pid_dir in /proc/[0-9]*; do
+    pid="${pid_dir#/proc/}"
+    [ -r "$pid_dir/comm" ] || continue
+    fds=$(ls -l "$pid_dir/fd" 2>/dev/null | grep -E '/dev/(input/event|uinput)' || true)
+    if [ -n "$fds" ]; then
+        found_input=1
+        comm=$(cat "$pid_dir/comm" 2>/dev/null || echo "?")
+        count=$(echo "$fds" | wc -l)
+        devs=$(echo "$fds" | awk '{print $NF}' | sort -u | tr '\n' ' ')
+        printf "  PID %-7s %-20s (%d fds) %s\n" "$pid" "$comm" "$count" "$devs"
+    fi
+done
+if [ "$found_input" -eq 0 ]; then
+    echo "  (none held by current user processes)"
+fi
+
+section "3. Top CPU Consumers (Current)"
+ps -eo pid,pcpu,pmem,comm --sort=-pcpu | head -n 9
+
+section "4. Recent Neuzot Errors / Warnings (Current Boot)"
+journalctl --user -b -u 'neuzot-*' -p warning..emerg -n 25 --no-pager 2>/dev/null || echo "  (no journal entries)"
+
+section "5. Previous Boot Input Daemon Tail (xremap / mouse)"
+journalctl --user -b -1 -u neuzot-mouse.service -u neuzot-xremap.service -n 15 --no-pager 2>/dev/null || echo "  (no previous boot entries)"
+
+if [ "${1:-}" = "--hold" ]; then
+    echo ""
+    echo -e "${BOLD}명령어: [b] btop | [n] nvtop | [Enter] 닫기${RST}"
+    read -r -n 1 choice || true
+    echo ""
+    case "${choice:-}" in
+        b|B) exec btop ;;
+        n|N) exec nvtop ;;
+    esac
+fi

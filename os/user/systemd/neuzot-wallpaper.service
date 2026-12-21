@@ -1,0 +1,10 @@
+[Unit]
+Description=Neuzot wallpaper restoration and adaptive theme
+PartOf=neuzot-session.target
+After=graphical-session-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=%h/.local/bin/neuzot-wallpaper
+Slice=session.slice

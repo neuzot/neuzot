@@ -9,7 +9,7 @@ export HOME="$scratch" XDG_CONFIG_HOME="$scratch/config home" XDG_STATE_HOME="$s
 export PATH="$scratch:/usr/bin" NEUZOT_SESSION_RESTORE=1
 export LINGER=yes REQUESTED=2
 for name in systemctl systemd-run loginctl journalctl dbus-update-activation-environment \
-            neuzot-comp neuzot-store neuzot-drawer sleep; do
+            neuzot-comp neuzot-store neuzot-drawer neuzot-wallpaper sleep; do
     cat >"$scratch/$name" <<'STUB'
 #!/bin/bash
 set -eu

@@ -4,6 +4,12 @@ The Fedora bootc image builds the workspace with its local Smithay patch. It shi
 
 New accounts use the compositor's built-in shortcuts. Super+Enter opens Foot, Super+Q closes a window and Super+Shift+E ends the session. Run `neuzot-ctl locus` to toggle Locus. An account's nonempty `~/.config/neuzot/keybinds.json` replaces the built-in bindings. The image leaves that file alone because the development keymap calls personal scripts absent from the image.
 
+## Per-user installation and profiles
+
+See [User session](user/README.md) for local installation, profile selection and
+the shared source for launchers and systemd units. The image includes
+`neuzot-profile`. Accounts without an active profile keep the built-in defaults.
+
 ## Session recovery
 
 The image starts at the greetd login prompt on VT 1. After authentication, `neuzot-autostart` imports the new display environment, then asks the compositor to restore once. A standalone or nested compositor leaves the saved session alone by default.

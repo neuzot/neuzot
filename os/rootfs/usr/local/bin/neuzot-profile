@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Local Neuzot settings. A requested switch takes effect before the compositor starts."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+
+HOME = Path.home()
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
+if not CONFIG.is_absolute():
+    CONFIG = HOME / ".config"
+ROOT = CONFIG / "neuzot/profiles"
+ACTIVE = ROOT / ".active"
+NEXT = ROOT / ".next"
+# Applications write to their original paths. Never copy a whole config directory.
+FILES = {
+    "comp.json": CONFIG / "neuzot/comp.json",
+    "keybinds.json": CONFIG / "neuzot/keybinds.json",
+    "mouse.json": HOME / ".config/neuzot/mouse.json",
+    "current_wallpaper": CONFIG / "neuzot/current_wallpaper",
+    "ui.json": CONFIG / "rice-shell/ui.json",
+    "translate_popup.json": CONFIG / "rice-shell/translate_popup.json",
+}
+KEYS = set("""
+    QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME QT_FONT_DPI GDK_DPI_SCALE
+    GTK_USE_PORTAL MOZ_ENABLE_WAYLAND ELECTRON_OZONE_PLATFORM_HINT
+    XMODIFIERS QT_IM_MODULE GTK_IM_MODULE GLFW_IM_MODULE FCITX_ADDON_DIRS
+    NEUZOT_X11_GTK_IM_MODULE NEUZOT_SESSION_RESTORE
+""".split())
+
+
+def profile(name):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name) or (ROOT / name).is_symlink():
+        raise ValueError("Use a profile name with letters, digits, _ or -")
+    return ROOT / name
+
+
+def selected(marker):
+    if marker.exists():
+        return profile(marker.read_text().strip())
+    return None
+
+
+def write(path, data):
+    if path.is_symlink():
+        raise ValueError(f"Refusing to replace symlink: {path}")
+    if path.exists() and path.read_bytes() == data:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def environment(folder):
+    result = {"NEUZOT_PROFILE": folder.name}
+    file = folder / "session.env"
+    for number, line in enumerate(file.read_text().splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        if not sep or key not in KEYS or key in result or "\0" in value:
+            raise ValueError(f"{file}:{number}: invalid or duplicate setting")
+        result[key] = value.replace("${HOME}", str(HOME))
+    return result
+
+
+def settings(folder=None):
+    result = {}
+    for name, live in FILES.items():
+        path = folder / name if folder else live
+        if path.is_symlink():
+            raise ValueError(f"Expected regular file: {path}")
+        if not path.exists():
+            continue
+        data = path.read_bytes()
+        if name.endswith(".json"):
+            obj = json.loads(data)
+            if not isinstance(obj, dict) or (name == "keybinds.json" and
+                                            not isinstance(obj.get("bindings"), list)):
+                raise ValueError(f"Invalid settings: {path}")
+        result[name] = data
+    return result
+
+
+def save(folder, values):
+    for name, data in values.items():
+        write(folder / name, data)
+
+
+def switch(active, target):
+    env = environment(target)
+    incoming = settings(target)
+    current = settings()
+    save(active, current)
+    # A failed write must not leave the user with a mixed set of settings.
+    changed = []
+    try:
+        for name, data in incoming.items():
+            write(FILES[name], data)
+            changed.append(name)
+        write(ACTIVE, target.name.encode())
+    except (OSError, ValueError):
+        for name in reversed(changed):
+            if name in current:
+                write(FILES[name], current[name])
+            else:
+                FILES[name].unlink(missing_ok=True)
+        raise
+    return env
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="cmd", required=True)
+    commands.add_parser("list", help="show local profiles and the next login selection")
+    commands.add_parser("new", help="copy current settings into a new profile").add_argument("name")
+    commands.add_parser("save", help="refresh the active profile from current settings")
+    commands.add_parser("use", help="select a profile for next login").add_argument("name")
+    commands.add_parser("cancel", help="cancel a pending switch")
+    commands.add_parser("login", help="session launcher only: apply selection and emit environment")
+    args = parser.parse_args()
+    os.umask(0o077)
+    if args.cmd == "login" and not ACTIVE.exists():
+        return
+    ROOT.mkdir(parents=True, exist_ok=True)
+    with (ROOT / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        active = selected(ACTIVE)
+        if args.cmd == "cancel":
+            NEXT.unlink(missing_ok=True)
+        elif args.cmd == "list":
+            pending = selected(NEXT)
+            for p in sorted(ROOT.iterdir()):
+                if (p / "session.env").is_file():
+                    print(p.name, "(active)" if p == active else "(next login)" if p == pending else "")
+        elif args.cmd == "new":
+            folder = profile(args.name)
+            live = settings()
+            data = (active / "session.env").read_bytes() if active else b"# KEY=value, one setting per line\n"
+            folder.mkdir()
+            write(folder / "session.env", data)
+            save(folder, live)
+            if not active:
+                write(ACTIVE, folder.name.encode())
+            print(folder)
+        elif not active:
+            raise ValueError("Create a profile with neuzot-profile new default")
+        elif args.cmd == "save":
+            save(active, settings())
+        elif args.cmd == "use":
+            target = profile(args.name)
+            environment(target)
+            settings(target)
+            if target == active:
+                NEXT.unlink(missing_ok=True)
+            else:
+                write(NEXT, target.name.encode())
+            print(f"Next login: {target.name}")
+        elif args.cmd == "login":
+            try:
+                target = selected(NEXT)
+                if target and target != active:
+                    env = switch(active, target)
+                else:
+                    env = environment(active)
+                NEXT.unlink(missing_ok=True)
+            except (OSError, ValueError) as exc:
+                if not NEXT.exists():
+                    raise
+                print(f"Profile switch deferred: {exc}", file=sys.stderr)
+                env = environment(active)
+            for key, value in env.items():
+                print(f"{key}={value}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as exc:
+        sys.exit(f"neuzot-profile: {exc}")

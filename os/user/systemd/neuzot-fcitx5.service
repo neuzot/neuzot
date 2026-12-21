@@ -1,0 +1,14 @@
+[Unit]
+Description=Neuzot 0S Input Method (Fcitx5)
+PartOf=neuzot-session.target
+After=graphical-session-pre.target
+
+[Service]
+Type=simple
+# Terminate any D-Bus-activated fcitx5 before binding zwp_input_method_v2
+# to avoid Smithay InputMethodHandle::add_instance overlap race.
+ExecStartPre=-/usr/bin/bash -c 'pkill -x fcitx5 2>/dev/null || true; for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x fcitx5 >/dev/null || break; sleep 0.1; done'
+ExecStart=/usr/bin/fcitx5
+Restart=on-failure
+RestartSec=2
+Slice=session.slice

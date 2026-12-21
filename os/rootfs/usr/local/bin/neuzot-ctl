@@ -19,12 +19,16 @@ SERVICES=(
     neuzot-idle.service
 )
 
+has_neuzot_comp() {
+    [[ -S "$NEUZOT_COMP_SOCK" ]] && command -v neuzot-comp &>/dev/null
+}
+
 usage() {
     cat <<'EOF'
 Usage: neuzot-ctl <command> [args...]
 
 Commands:
-  status                       Show Neuzot 0S services, neuzot-comp state, and store stats
+  status                       Show Neuzot 0S services, compositor state, and store stats
   session [status|enable|disable]
                                Show recovery progress or change the next login
   job enable                   Allow user services to survive the last logout (linger)
@@ -112,15 +116,15 @@ job_interrupt() {
     exit 143
 }
 
-# dd keeps short chunks visible while the job runs and preserves raw
-# bytes, including NULs. Check one extra byte to distinguish an exact fit.
+# Count actual bytes even when the pipe delivers short reads. Unbuffered
+# stdout makes progress visible before the next chunk or EOF.
 # Always drain the pipe; reaching the cap must not give the program SIGPIPE.
 cmd_job_capture() {
     local dir=${1:-} extra rc=0
     if ! job_id_valid "${dir##*/}" || [[ ! -f $dir/state ]]; then return 2; fi
     extra="$dir/.overflow"
-    if ! dd bs=8192 iflag=count_bytes count="$JOB_LOG_BYTES" status=none >>"$dir/output.log" ||
-       ! dd bs=1 count=1 status=none >"$extra"; then
+    if ! stdbuf -o0 head -c "$JOB_LOG_BYTES" >>"$dir/output.log" ||
+       ! head -c 1 >"$extra"; then
         : >"$dir/log-incomplete" || true
         rc=1
     elif [[ -s $extra ]]; then
@@ -386,17 +390,27 @@ cmd_status() {
     done
 
     echo ""
-    echo "=== Wayland Compositor (neuzot-comp) ==="
-    if [[ -S "$NEUZOT_COMP_SOCK" ]] && command -v neuzot-comp &>/dev/null; then
+    echo "=== Wayland Compositor ==="
+    if has_neuzot_comp; then
+        echo "  backend: neuzot-comp ($NEUZOT_COMP_SOCK)"
         neuzot-comp ipc status 2>/dev/null | sed 's/^/  /' || true
     else
-        echo "  not running ($NEUZOT_COMP_SOCK)"
+        echo "  backend: unavailable"
     fi
 
     if command -v neuzot-store &>/dev/null; then
         echo ""
         echo "=== No-FS Object Store ==="
         neuzot-store stats | sed 's/^/  /'
+    fi
+}
+
+cmd_comp() {
+    if has_neuzot_comp; then
+        exec neuzot-comp ipc "$@"
+    else
+        echo "neuzot-comp socket not found ($NEUZOT_COMP_SOCK)" >&2
+        exit 1
     fi
 }
 
@@ -423,7 +437,8 @@ cmd_idle() {
 
 cmd_restart() {
     local target="${1:-all}"
-    systemctl --user import-environment WAYLAND_DISPLAY DISPLAY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP NEUZOT_COMP_SOCK 2>/dev/null || true
+    local env_vars=(WAYLAND_DISPLAY DISPLAY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP NEUZOT_COMP_SOCK)
+    systemctl --user import-environment "${env_vars[@]}" 2>/dev/null || true
     if [[ "$target" == "all" ]]; then
         systemctl --user restart neuzot-drawer.service neuzot-store.service neuzot-portal.service neuzot-polkit.service neuzot-notify.service neuzot-tray.service
     else
@@ -441,7 +456,7 @@ main() {
         job)     cmd_job "$@" ;;
         _job-exec) cmd_job_exec "$@" ;;
         _job-capture) cmd_job_capture "$@" ;;
-        comp)    exec neuzot-comp ipc "$@" ;;
+        comp)    cmd_comp "$@" ;;
         locus)   exec "$SHELL_BIN" ipc locus "${1:-toggle}" ;;
         control) exec "$SHELL_BIN" ipc control "${1:-audio}" ;;
         store)   exec neuzot-store "$@" ;;

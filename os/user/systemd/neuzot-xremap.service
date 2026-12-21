@@ -1,0 +1,14 @@
+[Unit]
+Description=Neuzot 0S Key/Mouse Remapper (xremap)
+PartOf=neuzot-session.target
+After=graphical-session-pre.target
+ConditionPathExists=%h/.local/bin/xremap
+ConditionPathExists=%h/.local/src/KBD/common/run-xremap.sh
+
+[Service]
+Type=simple
+ExecStart=%h/.local/src/KBD/common/run-xremap.sh
+KillMode=process
+Restart=on-failure
+RestartSec=2
+Slice=session.slice
