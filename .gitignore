@@ -4,3 +4,26 @@
 # Local rendering output and Cargo registry marker
 /canvas.png
 /smithay/.cargo-ok
+
+# Local environment files. Keep sanitized examples trackable.
+*.env
+*.env.*
+!*.env.example
+!*.env.sample
+
+# Neuzot profiles and settings copied from a user's home directory.
+/profiles/
+/os/user/profiles/
+**/neuzot/profiles/
+**/.config/neuzot/
+**/.config/rice-shell/
+**/.config/environment.d/
+**/.local/state/neuzot/
+neuzot-env.sh
+/config.json
+/comp.json
+/keybinds.json
+/mouse.json
+/current_wallpaper
+/ui.json
+/translate_popup.json
