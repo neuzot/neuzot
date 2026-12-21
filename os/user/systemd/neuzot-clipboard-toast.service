@@ -1,0 +1,16 @@
+[Unit]
+Description=Neuzot clipboard copy feedback
+PartOf=neuzot-session.target
+After=neuzot-notify.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/wl-paste --watch /usr/bin/sh -c 'case "$${CLIPBOARD_STATE:-data}" in data|sensitive) PATH="$$HOME/.local/bin:/usr/local/bin:$$PATH" exec neuzot-notify osd copy </dev/null;; esac'
+StandardOutput=null
+StandardError=null
+Restart=on-failure
+RestartSec=2
+Slice=session.slice
+
+[Install]
+WantedBy=neuzot-session.target

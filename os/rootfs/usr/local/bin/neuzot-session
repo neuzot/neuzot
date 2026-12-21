@@ -7,7 +7,15 @@ export XDG_SESSION_TYPE=wayland
 export MOZ_ENABLE_WAYLAND=1
 export GTK_USE_PORTAL=1
 export QT_QPA_PLATFORM=wayland
-export PATH="/usr/local/bin:/usr/bin:$PATH"
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+export XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+bindir=$(cd -- "$(dirname -- "$0")" && pwd)
+if [[ $bindir == "$HOME/.local/bin" ]]; then
+    export PATH="$bindir:$PATH"
+else
+    export PATH="/usr/local/bin:/usr/bin:$PATH"
+fi
 export NEUZOT_COMP_SOCK="${NEUZOT_COMP_SOCK:-${XDG_RUNTIME_DIR:-/tmp}/neuzot-comp.sock}"
 
 AUTOSTART_PID=""
@@ -24,6 +32,24 @@ trap cleanup EXIT
 if ! command -v neuzot-comp &>/dev/null; then
     echo "neuzot-comp compositor not found in PATH" >&2
     exit 1
+fi
+
+# Parse profile data without evaluating shell code. Invalid settings must not block login.
+if [[ -f "$XDG_CONFIG_HOME/neuzot/profiles/.active" ]]; then
+    if values=$("$bindir/neuzot-profile" login); then
+        while IFS= read -r setting; do
+            [[ -z $setting ]] || export "$setting"
+        done <<< "$values"
+    else
+        echo "Invalid Neuzot profile. Continuing with desktop defaults." >&2
+    fi
+fi
+
+# Never replace a keymap edited after the pending update was prepared.
+keydir="$XDG_CONFIG_HOME/neuzot"
+if [[ -f "$keydir/keybinds.pending" && -f "$keydir/keybinds.base" ]] &&
+   cmp -s "$keydir/keybinds.base" "$keydir/keybinds.json"; then
+    mv -fT -- "$keydir/keybinds.pending" "$keydir/keybinds.json" || echo "Keymap update deferred" >&2
 fi
 
 # Launch session autostart once neuzot-comp's IPC socket reports ready.
@@ -50,7 +76,7 @@ fi
                 if [[ "$status_json" =~ \"(xwayland_display|x11_display)\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]]; then
                     export DISPLAY="${BASH_REMATCH[2]}"
                 fi
-                exec /usr/local/bin/neuzot-autostart
+                exec "$bindir/neuzot-autostart"
             fi
         fi
         sleep 0.1

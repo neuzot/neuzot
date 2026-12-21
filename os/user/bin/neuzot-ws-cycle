@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# neuzot-ws-cycle — 상대 워크스페이스 이동 헬퍼 (neuzot-comp IPC 래퍼)
+# 사용법: neuzot-ws-cycle {prev|next}
+set -euo pipefail
+
+dir="${1:-next}"
+count=9
+
+status="$(neuzot-comp ipc status 2>/dev/null || true)"
+ws="$(printf '%s\n' "$status" \
+    | grep -oE '"workspace"[[:space:]]*:[[:space:]]*[0-9]+' \
+    | grep -oE '[0-9]+$' \
+    | head -n1)"
+
+if [[ -z "${ws:-}" ]]; then
+    echo "neuzot-ws-cycle: cannot read workspace from neuzot-comp status" >&2
+    exit 1
+fi
+
+case "$dir" in
+    next|down|right) target=$(( ws % count + 1 )) ;;
+    prev|up|left)    target=$(( (ws + count - 2) % count + 1 )) ;;
+    *)
+        echo "usage: neuzot-ws-cycle {prev|next}" >&2
+        exit 2
+        ;;
+esac
+
+exec neuzot-comp ipc ws "$target"

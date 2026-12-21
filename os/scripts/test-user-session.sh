@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Run only against a private home and a fake compositor.
+set -euo pipefail
+cd "$(dirname "$0")"
+sandbox=$(mktemp -d)
+trap 'rm -rf -- "$sandbox"' EXIT
+export HOME="$sandbox/home space" PATH="/usr/bin:/bin"
+export XDG_CONFIG_HOME="$HOME/config space" XDG_RUNTIME_DIR="$sandbox"
+export NEUZOT_COMP_SOCK="$sandbox/comp.sock"
+bin=$HOME/.local/bin
+config=$XDG_CONFIG_HOME/neuzot
+profiles=$config/profiles
+units=$HOME/.config/systemd/user
+mkdir -p "$bin" "$config" "$HOME/.config/neuzot" "$XDG_CONFIG_HOME/rice-shell"
+echo 'old' > "$bin/neuzot-ctl"
+./install-user-session.py --apply >/dev/null
+grep -qx old "$HOME"/.local/state/neuzot/session-backup-*/.local/bin/neuzot-ctl
+./install-user-session.py
+grep -Fxq "Exec='$bin/neuzot-store'" "$HOME/.local/share/dbus-1/services/org.neuzot.Store.service"
+grep -Fxq 'ExecStart=%h/.local/bin/neuzot-drawer --replace' "$units/neuzot-drawer.service"
+grep -Fxq 'ExecStart=%h/.local/bin/neuzot-store serve' "$units/neuzot-store.service"
+grep -Fxq 'DelegateSubgroup=drawer' "$units/neuzot-drawer.service"
+if grep -rF '/home/' "$units"; then exit 1; fi
+# The installer must reject an unexpected symlink before changing any other file.
+mv "$bin/neuzot-doctor" "$sandbox/saved"
+ln -s "$sandbox/saved" "$bin/neuzot-doctor"
+if ./install-user-session.py --apply 2>/dev/null; then exit 1; fi
+rm "$bin/neuzot-doctor"
+mv "$sandbox/saved" "$bin/neuzot-doctor"
+for unit in "$units"/*.service; do grep -q '^ExecStart=' "$unit"; done
+for script in "$bin"/neuzot-{doctor,ws-cycle}; do bash -n "$script"; done
+python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$bin/neuzot-wheel-daemon"
+profile="$bin/neuzot-profile"
+[[ -z $("$profile" login) && ! -e $profiles ]]
+printf '{"bindings":[]}\n' > "$config/keybinds.json"
+echo '{"gap_inner":2}' > "$config/comp.json"
+echo '{"hold_ms":300}' > "$HOME/.config/neuzot/mouse.json"
+echo '{"language":"ko"}' > "$XDG_CONFIG_HOME/rice-shell/ui.json"
+touch "$config/google-calendar-client.json" "$XDG_CONFIG_HOME/rice-shell/config.json"
+"$profile" new default
+[[ $(stat -c %a "$profiles") == 700 && $(stat -c %a "$profiles/default/session.env") == 600 ]]
+[[ ! -e $profiles/default/google-calendar-client.json && ! -e $profiles/default/config.json ]]
+cat > "$profiles/default/session.env" <<'ENV'
+QT_FONT_DPI=140
+GTK_IM_MODULE=fcitx
+XMODIFIERS=@im=fcitx
+FCITX_ADDON_DIRS=/usr/lib64/fcitx5:${HOME}/.local/lib/fcitx5
+ENV
+"$profile" new work
+if "$profile" new work 2>/dev/null || "$profile" use ../escape 2>/dev/null; then exit 1; fi
+echo 'PATH=/untrusted' >> "$profiles/work/session.env"
+if "$profile" use work 2>/dev/null; then exit 1; fi
+sed -i '/^PATH=/d;s/140/112/' "$profiles/work/session.env"
+echo '{"gap_inner":9}' > "$profiles/work/comp.json"
+"$profile" use work
+"$profile" cancel
+[[ ! -e $profiles/.next ]]
+"$profile" use work
+echo 'bad json' > "$profiles/work/comp.json"
+"$profile" login 2>"$sandbox/error" | grep -Fx 'NEUZOT_PROFILE=default'
+grep -q 'switch deferred' "$sandbox/error"
+echo '{"gap_inner":9}' > "$profiles/work/comp.json"
+echo '{"gap_inner":4}' > "$config/comp.json"
+printf '%s\n' 'QT_QPA_PLATFORMTHEME=$(touch "$HOME/executed")' >> "$profiles/work/session.env"
+cp "$config/keybinds.json" "$config/keybinds.base"
+echo '{"bindings":[],"version":2}' > "$config/keybinds.pending"
+# Simulate a real session. The real systemd manager must never be contacted.
+for name in systemctl dbus-update-activation-environment neuzot-wallpaper neuzot-store neuzot-drawer; do
+    cat > "$bin/$name" <<'STUB'
+#!/bin/bash
+echo "${0##*/} $*" >> "$HOME/trace"
+STUB
+    chmod +x "$bin/$name"
+done
+cat > "$bin/neuzot-comp" <<'STUB'
+#!/bin/bash
+if [[ $* == "ipc status" ]]; then
+    echo '{"ok":true,"socket":"neuzot-test","x11_display":":99"}'
+elif [[ $* == "ipc session-start" ]]; then
+    echo "$NEUZOT_PROFILE $WAYLAND_DISPLAY $DISPLAY $QT_FONT_DPI $GTK_IM_MODULE $XMODIFIERS $FCITX_ADDON_DIRS" > "$HOME/start"
+else
+    for _ in {1..100}; do
+        if grep -q 'start --no-block neuzot-session.target' "$HOME/trace" 2>/dev/null; then exit 0; fi
+        sleep 0.02
+    done
+    exit 1
+fi
+STUB
+chmod +x "$bin/neuzot-comp"
+python3 -c 'import os,socket; socket.socket(socket.AF_UNIX).bind(os.environ["NEUZOT_COMP_SOCK"])'
+NEUZOT_SESSION_RESTORE=1 "$bin/neuzot-session"
+grep -Fx "work neuzot-test :99 112 fcitx @im=fcitx /usr/lib64/fcitx5:$HOME/.local/lib/fcitx5" "$HOME/start"
+[[ ! -e "$HOME/executed" && ! -e $config/keybinds.pending ]]
+if grep -E 'neuzot-(store|drawer|wallpaper)' "$HOME/trace"; then exit 1; fi
+grep -Fx '{"gap_inner":9}' "$config/comp.json"
+grep -Fx '{"gap_inner":4}' "$profiles/default/comp.json"
+"$profile" use default
+"$profile" login | grep -Fx 'QT_FONT_DPI=140'
+grep -Fx '{"gap_inner":4}' "$config/comp.json"
+echo '{"bindings":[],"custom":true}' > "$config/keybinds.json"
+echo '{"bindings":[],"version":3}' > "$config/keybinds.pending"
+"$bin/neuzot-session"
+[[ -e $config/keybinds.pending ]]
+grep -q custom "$config/keybinds.json"
+echo 'PASS: user installation, private profiles, switch, recovery, keymap protection'

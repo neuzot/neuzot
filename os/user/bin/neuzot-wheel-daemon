@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Persistent virtual uinput wheel device for zero-latency keyboard wheel scrolling."""
+import fcntl
+import os
+import signal
+import socket
+import struct
+import sys
+
+UI_SET_EVBIT = 0x40045564
+UI_SET_KEYBIT = 0x40045565
+UI_SET_RELBIT = 0x40045566
+UI_DEV_CREATE = 0x5501
+UI_DEV_DESTROY = 0x5502
+
+EV_SYN = 0x00
+EV_KEY = 0x01
+EV_REL = 0x02
+SYN_REPORT = 0
+BTN_LEFT = 0x110
+REL_X = 0x00
+REL_Y = 0x01
+REL_WHEEL = 0x08
+REL_WHEEL_HI_RES = 0x0B
+
+SOCK_PATH = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "neuzot-wheel.sock")
+
+
+def create_uinput_mouse():
+    fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+    fcntl.ioctl(fd, UI_SET_EVBIT, EV_KEY)
+    fcntl.ioctl(fd, UI_SET_KEYBIT, BTN_LEFT)
+    fcntl.ioctl(fd, UI_SET_EVBIT, EV_REL)
+    fcntl.ioctl(fd, UI_SET_RELBIT, REL_X)
+    fcntl.ioctl(fd, UI_SET_RELBIT, REL_Y)
+    fcntl.ioctl(fd, UI_SET_RELBIT, REL_WHEEL)
+    fcntl.ioctl(fd, UI_SET_RELBIT, REL_WHEEL_HI_RES)
+    # struct uinput_user_dev: 80s name + 4H input_id + i ff_effects_max + 4*64i abs arrays
+    name = b"neuzot-virtual-wheel".ljust(80, b"\x00")
+    uinput_dev = name + struct.pack("HHHHi", 0x03, 0x1234, 0x5678, 1, 0) + (b"\x00" * (4 * 64 * 4))
+    os.write(fd, uinput_dev)
+    fcntl.ioctl(fd, UI_DEV_CREATE)
+    return fd
+
+
+def emit_wheel(fd: int, delta: int):
+    # struct input_event (64-bit Linux): llHHi
+    ev_wheel = struct.pack("llHHi", 0, 0, EV_REL, REL_WHEEL, delta)
+    ev_hires = struct.pack("llHHi", 0, 0, EV_REL, REL_WHEEL_HI_RES, delta * 120)
+    ev_syn = struct.pack("llHHi", 0, 0, EV_SYN, SYN_REPORT, 0)
+    os.write(fd, ev_wheel + ev_hires + ev_syn)
+
+
+def main():
+    fd = create_uinput_mouse()
+    if os.path.exists(SOCK_PATH):
+        os.unlink(SOCK_PATH)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    srv.bind(SOCK_PATH)
+
+    def cleanup(*_args):
+        try:
+            srv.close()
+        except OSError:
+            pass
+        try:
+            os.unlink(SOCK_PATH)
+        except OSError:
+            pass
+        try:
+            fcntl.ioctl(fd, UI_DEV_DESTROY)
+            os.close(fd)
+        except OSError:
+            pass
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, cleanup)
+    signal.signal(signal.SIGINT, cleanup)
+
+    while True:
+        data = srv.recv(64).strip().lower()
+        if data == b"up":
+            emit_wheel(fd, 1)
+        elif data == b"down":
+            emit_wheel(fd, -1)
+
+
+if __name__ == "__main__":
+    main()

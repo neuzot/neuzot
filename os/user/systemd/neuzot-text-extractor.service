@@ -1,0 +1,19 @@
+[Unit]
+Description=Neuzot selection and pointer text extractor
+PartOf=neuzot-session.target
+After=graphical-session-pre.target
+ConditionPathExists=%h/.local/bin/neuzot-extractord
+
+[Service]
+Type=exec
+RuntimeDirectory=neuzot-text
+RuntimeDirectoryMode=0700
+UMask=0077
+Environment=NEUZOT_OCR_MODELS=%h/.local/share/rice-shell/rusto-models
+ExecStart=%h/.local/bin/neuzot-extractord %t/neuzot-text/extractor.sock --desktop
+Restart=on-failure
+RestartSec=2
+Slice=session.slice
+
+[Install]
+WantedBy=neuzot-session.target

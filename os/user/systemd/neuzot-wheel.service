@@ -1,0 +1,14 @@
+[Unit]
+Description=Neuzot Virtual Wheel Daemon (uinput)
+PartOf=neuzot-session.target
+After=graphical-session-pre.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/neuzot-wheel-daemon
+Restart=on-failure
+RestartSec=2
+Slice=session.slice
+
+[Install]
+WantedBy=neuzot-session.target

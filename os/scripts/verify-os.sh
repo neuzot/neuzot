@@ -16,6 +16,7 @@ echo "PASS: Zero symlinks under os/"
 
 # 2. Shell syntax checks
 for sh in os/scripts/*.sh os/rootfs/usr/local/bin/neuzot-* os/rootfs/usr/local/libexec/neuzot/*; do
+    [[ $sh != */neuzot-profile ]] || continue
     bash -n "$sh"
     echo "PASS: bash -n $sh"
 done
@@ -127,5 +128,6 @@ awk '
     exit 1
 }
 bash os/scripts/test-session.sh
+bash os/scripts/test-user-session.sh
 
 echo "=== All Neuzot 0S Pipeline Checks Passed ==="
