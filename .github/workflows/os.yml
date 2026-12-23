@@ -1,0 +1,62 @@
+name: Neuzot OS
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neuzot-os-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: ./os/scripts/verify-os.sh
+      - run: python3 os/scripts/test-release-preflight.py
+
+  disk:
+    needs: verify
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare runner for the container and disk builds
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends podman qemu-utils
+          df -h /
+      - name: Build Fedora bootc image
+        run: ./os/scripts/build-image.sh --rootful
+      - name: Build QCOW2 without the local VM test account
+        run: |
+          printf '[customizations]\n' > os/config.toml
+          ./os/scripts/build-disk.sh --type qcow2
+      - name: Verify disk and generate checksum
+        working-directory: os/out/qcow2
+        run: |
+          sudo qemu-img check -f qcow2 disk.qcow2
+          sudo chmod a+r disk.qcow2
+          sha256sum disk.qcow2 > disk.qcow2.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: neuzot-os-${{ github.sha }}
+          path: |
+            os/out/qcow2/disk.qcow2
+            os/out/qcow2/disk.qcow2.sha256
+          if-no-files-found: error
+          retention-days: 3

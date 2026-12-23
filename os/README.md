@@ -50,6 +50,19 @@ Each job starts in the current directory with the caller's PATH and no terminal 
 
 `--artifact` records a path only: Neuzot does not read, copy, validate or import that file. The record does not save the command, environment or terminal contents. Output may still contain anything printed by the command. Each run retains up to 2 MiB of combined stdout and stderr, followed by a truncation notice if more output is discarded. Inspection reports truncation or an incomplete capture. Neuzot admits at most 64 saved run records and never deletes older records automatically. When the record limit is reached, no new managed service is started until existing records are reviewed and space is freed. Existing larger logs are not rewritten. Jobs end on reboot: the last run may display as interrupted, never as automatically restarted. Existing terminal processes are unaffected. If no other service needs lingering, `loginctl disable-linger "$UID"` reverses the account setting.
 
+## GitHub Actions
+
+The [Neuzot OS workflow](../.github/workflows/os.yml) runs the offline OS
+checks and release preflight tests on pull requests targeting `main`.
+Pushes to `main` and manual runs on `main` also build the bootc image and
+check the resulting QCOW2 with `qemu-img check`.
+
+Download the artifact from the workflow run within three days. Extract it
+and run `sha256sum -c disk.qcow2.sha256` alongside the disk. The runner
+replaces the local VM blueprint with empty customizations, so the disk
+has no test login. Provision an account before interactive use. This is a
+build artifact without a boot test or release qualification.
+
 ## Quickstart
 
 ```bash
@@ -57,7 +70,7 @@ Each job starts in the current directory with the caller's PATH and no terminal 
 ./os/scripts/verify-os.sh
 
 # 2. Build the bootc OCI container image (multi-stage Cargo release + fedora-bootc)
-./os/scripts/build-image.sh --tag localhost/neuzot-0s:latest
+./os/scripts/build-image.sh --rootful --tag localhost/neuzot-0s:latest
 
 # 3. Convert the OCI image into a bootable QCOW2 VM disk
 ./os/scripts/build-disk.sh --image localhost/neuzot-0s:latest --type qcow2
