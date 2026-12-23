@@ -15,7 +15,7 @@ for name in systemctl systemd-run loginctl journalctl dbus-update-activation-env
 set -eu
 name=${0##*/}
 echo "$name $*" >>"$TRACE"
-case "$name $1" in
+case "$name ${1:-}" in
     'sleep .05') exec /usr/bin/sleep "$@" ;;
     'loginctl show-user') echo "$LINGER" ;;
     'systemd-run --user')
