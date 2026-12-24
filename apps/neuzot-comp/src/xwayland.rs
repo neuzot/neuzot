@@ -30,6 +30,35 @@ use crate::{
     state::{NeuzotCompState, ResizeEdges},
 };
 
+pub(crate) fn x11_button_to_evdev(x11_button: u32) -> Option<u32> {
+    match x11_button {
+        1 => Some(0x110),
+        2 => Some(0x112),
+        3 => Some(0x111),
+        4..=7 => None,
+        b @ 8..=31 => Some(b - 8 + 0x113),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod button_tests {
+    use super::x11_button_to_evdev;
+
+    #[test]
+    fn maps_standard_wheel_and_side_buttons() {
+        assert_eq!(x11_button_to_evdev(0), None);
+        assert_eq!(x11_button_to_evdev(1), Some(0x110));
+        assert_eq!(x11_button_to_evdev(2), Some(0x112));
+        assert_eq!(x11_button_to_evdev(3), Some(0x111));
+        for scroll in 4..=7 {
+            assert_eq!(x11_button_to_evdev(scroll), None);
+        }
+        assert_eq!(x11_button_to_evdev(8), Some(0x113));
+        assert_eq!(x11_button_to_evdev(9), Some(0x114));
+    }
+}
+
 const GTK_IM_MODULE_SETTING: &str = "Gtk/IMModule";
 
 /// GTK accepts a colon-separated list. Never publish native Wayland or
@@ -250,17 +279,31 @@ impl XwmHandler for NeuzotCompState {
         &mut self,
         _xwm: XwmId,
         window: X11Surface,
-        _button: u32,
+        button: u32,
         resize_edge: ResizeEdge,
     ) {
+        let Some((pointer, serial, start_data)) = self.validate_x11_grab(&window, button) else {
+            tracing::debug!(button, "Ignoring X11 resize_request: no matching active button grab");
+            return;
+        };
         if let Some(id) = self.find_window_id_by_x11(&window) {
-            self.begin_interactive_resize(id, ResizeEdges::from(resize_edge));
+            self.begin_interactive_resize(
+                id,
+                ResizeEdges::from(resize_edge),
+                &pointer,
+                serial,
+                start_data,
+            );
         }
     }
 
-    fn move_request(&mut self, _xwm: XwmId, window: X11Surface, _button: u32) {
+    fn move_request(&mut self, _xwm: XwmId, window: X11Surface, button: u32) {
+        let Some((pointer, serial, start_data)) = self.validate_x11_grab(&window, button) else {
+            tracing::debug!(button, "Ignoring X11 move_request: no matching active button grab");
+            return;
+        };
         if let Some(id) = self.find_window_id_by_x11(&window) {
-            self.begin_interactive_move(id);
+            self.begin_interactive_move(id, &pointer, serial, start_data);
         }
     }
 

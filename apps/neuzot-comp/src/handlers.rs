@@ -348,21 +348,33 @@ impl XdgShellHandler for NeuzotCompState {
         }
     }
 
-    fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
+    fn move_request(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        let Some((pointer, start_data)) =
+            self.validate_wayland_grab(&seat, surface.wl_surface(), serial)
+        else {
+            tracing::debug!(?serial, "Ignoring move_request: invalid or expired grab serial");
+            return;
+        };
         if let Some(id) = self.find_window_id_by_surface(surface.wl_surface()) {
-            self.begin_interactive_move(id);
+            self.begin_interactive_move(id, &pointer, serial, start_data);
         }
     }
 
     fn resize_request(
         &mut self,
         surface: ToplevelSurface,
-        _seat: wl_seat::WlSeat,
-        _serial: Serial,
+        seat: wl_seat::WlSeat,
+        serial: Serial,
         edges: xdg_toplevel::ResizeEdge,
     ) {
+        let Some((pointer, start_data)) =
+            self.validate_wayland_grab(&seat, surface.wl_surface(), serial)
+        else {
+            tracing::debug!(?serial, "Ignoring resize_request: invalid or expired grab serial");
+            return;
+        };
         if let Some(id) = self.find_window_id_by_surface(surface.wl_surface()) {
-            self.begin_interactive_resize(id, ResizeEdges::from(edges));
+            self.begin_interactive_resize(id, ResizeEdges::from(edges), &pointer, serial, start_data);
         }
     }
 
@@ -402,6 +414,10 @@ impl XdgShellHandler for NeuzotCompState {
         };
         let seat = self.seat.clone();
         if let Ok(mut grab) = self.popups.grab_popup(root, kind, &seat, serial) {
+            if self.locked || self.active_grab.is_some() {
+                grab.ungrab(PopupUngrabStrategy::All);
+                return;
+            }
             if let Some(keyboard) = seat.get_keyboard() {
                 if keyboard.is_grabbed()
                     && !(keyboard.has_grab(serial)
@@ -661,6 +677,7 @@ impl SessionLockHandler for NeuzotCompState {
     fn lock(&mut self, confirmation: SessionLocker) {
         self.overview = false;
         self.locked = true;
+        self.release_all_pointer_buttons_and_grabs(false);
         self.lock_watchers.revoke();
         confirmation.lock();
         self.sync_keyboard_focus(SERIAL_COUNTER.next_serial());

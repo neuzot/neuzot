@@ -5,7 +5,7 @@ use smithay::{
         drm::DrmDeviceFd,
         egl::EGLDevice,
         input::{
-            AbsolutePositionEvent, Axis, ButtonState, Event, InputEvent, KeyboardKeyEvent,
+            AbsolutePositionEvent, Axis, Event, InputEvent, KeyboardKeyEvent,
             PointerAxisEvent, PointerButtonEvent,
         },
         renderer::{
@@ -20,7 +20,7 @@ use smithay::{
         winit::{self, WinitEvent},
     },
     desktop::layer_map_for_output,
-    input::pointer::{ButtonEvent, CursorImageStatus, MotionEvent},
+    input::pointer::{CursorImageStatus, MotionEvent},
     reexports::{
         calloop::EventLoop,
         wayland_server::{Display, ListeningSocket},
@@ -36,7 +36,7 @@ use tracing::{info, warn};
 
 use crate::{
     backend::{
-        apply_comp_action, filter_key_action, handle_pointer_axis, handle_pointer_button_grab,
+        apply_comp_action, filter_key_action, handle_pointer_axis, handle_pointer_button,
         CompAction, RunOptions,
     },
     blur::DualKawaseBlur,
@@ -164,6 +164,9 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                     damage_tracker = OutputDamageTracker::new(size, 1.0, Transform::Flipped180);
                 }
             }
+            WinitEvent::Focus(false) => {
+                state.release_all_pointer_buttons_and_grabs(true);
+            }
             WinitEvent::Input(event) => match event {
                 InputEvent::Keyboard { event } => {
                     previous_wheel = None;
@@ -211,9 +214,6 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                     let size = state.output_size;
                     let pos: Point<f64, _> = event.position_transformed(size);
                     state.move_pointer_to(pos);
-                    if state.update_interactive_grab() {
-                        return;
-                    }
                     let serial = SERIAL_COUNTER.next_serial();
                     let under = state.surface_under(pos);
                     pointer.motion(
@@ -232,28 +232,15 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
                     state.notify_activity();
                     let serial = SERIAL_COUNTER.next_serial();
                     let super_pressed = keyboard.modifier_state().logo;
-                    if handle_pointer_button_grab(
+                    handle_pointer_button(
                         &mut state,
+                        &pointer,
                         event.button_code(),
                         event.state(),
+                        event.time_msec(),
                         super_pressed,
                         serial,
-                    ) {
-                        return;
-                    }
-                    if event.state() == ButtonState::Pressed {
-                        state.focus_surface_at(state.pointer_location, serial);
-                    }
-                    pointer.button(
-                        &mut state,
-                        &ButtonEvent {
-                            serial,
-                            time: event.time_msec(),
-                            button: event.button_code(),
-                            state: event.state(),
-                        },
                     );
-                    pointer.frame(&mut state);
                 }
                 InputEvent::PointerAxis { event } => {
                     state.notify_activity();
