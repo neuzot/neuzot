@@ -59,6 +59,21 @@ pub(crate) struct WaylandHandles {
 use neuzot_shell_common::keyboard::evdev_to_ascii;
 
 impl AppState {
+    fn toggle_popup_details(&mut self) {
+        let popup = &mut self.runtime.tr_popup;
+        if popup.run.is_none() {
+            return;
+        }
+        popup.details = !popup.details;
+        popup.context_editing = false;
+        popup.sel = None;
+        popup.selecting = false;
+        popup.scroll = 0.0;
+        popup.hitboxes.clear();
+        popup.fit_to_content(&self.runtime.wl.conn);
+        popup.dirty = true;
+    }
+
     fn copy_popup_and_close(&mut self) {
         if !self.runtime.tr_popup.ready_to_copy() {
             return;
@@ -352,6 +367,23 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
 
                 if key == 1 {
                     state.runtime.tr_popup.request_close();
+                } else if state.runtime.tr_popup.pending.is_some() {
+                    if !state.runtime.wl.ctrl_down
+                        && !state.runtime.wl.alt_down
+                        && !state.runtime.wl.super_down
+                    {
+                        match key {
+                            2 => state.confirm_popup(false),
+                            3 => state.confirm_popup(true),
+                            _ => {}
+                        }
+                    }
+                } else if key == 23 && state.runtime.tr_popup.run.is_some() {
+                    state.toggle_popup_details();
+                } else if state.runtime.tr_popup.details {
+                    // Details have no other keyboard actions.
+                } else if key == 19 && !state.runtime.tr_popup.error.is_empty() {
+                    state.run_popup_translate(state.runtime.tr_popup.source.clone());
                 } else if state.runtime.wl.ctrl_down && key == 46 {
                     if !state.runtime.tr_popup.ready_to_copy() {
                         return;
@@ -497,91 +529,100 @@ impl PointerHandler for AppState {
                         }
                     }
                     PointerEventKind::Press { button: 0x110, .. } => {
-                        if !is_wiki {
+                        let hit = self
+                            .runtime
+                            .tr_popup
+                            .hitboxes
+                            .iter()
+                            .rev()
+                            .find(|&&(hx, hy, hw, hh, _)| {
+                                px >= hx && px <= hx + hw && py >= hy && py <= hy + hh
+                            })
+                            .map(|h| h.4);
+                        if let Some(act) = hit {
+                            match act {
+                                crate::tr_popup::PopupHitAction::Confirm(save) => {
+                                    self.confirm_popup(save)
+                                }
+                                crate::tr_popup::PopupHitAction::Cancel => {
+                                    self.runtime.tr_popup.request_close()
+                                }
+                                crate::tr_popup::PopupHitAction::Retry => {
+                                    self.run_popup_translate(self.runtime.tr_popup.source.clone());
+                                }
+                                crate::tr_popup::PopupHitAction::Details => {
+                                    self.toggle_popup_details()
+                                }
+                                crate::tr_popup::PopupHitAction::ToggleTag(idx) => {
+                                    self.runtime.tr_popup.toggle_wiki_tag(idx);
+                                    let src = self.runtime.tr_popup.source.clone();
+                                    if !src.is_empty() {
+                                        self.run_popup_translate(src);
+                                    }
+                                }
+                                crate::tr_popup::PopupHitAction::FocusContextInput => {
+                                    self.runtime.tr_popup.context_editing = true;
+                                    self.runtime.tr_popup.sel = None;
+                                    self.runtime.tr_popup.dirty = true;
+                                }
+                                crate::tr_popup::PopupHitAction::SaveMyDic => {
+                                    let had_sel = self.runtime.tr_popup.selected_text().is_some();
+                                    let msg = match self.runtime.tr_popup.save_to_mydic() {
+                                        Ok(_) if had_sel => "★ [[Link]] Highlighted & Saved",
+                                        Ok(_) => "★ Saved to MyDic",
+                                        Err(_) => "✗ MyDic save failed",
+                                    };
+                                    self.runtime.tr_popup.fit_to_content(&self.runtime.wl.conn);
+                                    crate::toast(msg);
+                                }
+                                crate::tr_popup::PopupHitAction::OpenWikiLink(lidx) => {
+                                    if let Some(target) =
+                                        self.runtime.tr_popup.highlights.get(lidx).cloned()
+                                        && !self.runtime.tr_popup.load_saved_note_into_popup(
+                                            &target,
+                                            &self.runtime.wl.conn,
+                                        )
+                                    {
+                                        self.runtime.tr_popup.browser_context = None;
+                                        self.run_popup_translate(target);
+                                    }
+                                }
+                            }
+                        } else if !is_wiki {
                             self.copy_popup_and_close();
                         } else {
-                            let hit = self
-                                .runtime
-                                .tr_popup
-                                .hitboxes
-                                .iter()
-                                .rev()
-                                .find(|&&(hx, hy, hw, hh, _)| {
-                                    px >= hx && px <= hx + hw && py >= hy && py <= hy + hh
-                                })
-                                .map(|h| h.4);
-                            if let Some(act) = hit {
-                                match act {
-                                    crate::tr_popup::PopupHitAction::ToggleTag(idx) => {
-                                        self.runtime.tr_popup.toggle_wiki_tag(idx);
-                                        let src = self.runtime.tr_popup.source.clone();
-                                        if !src.is_empty() {
-                                            self.run_popup_translate(src);
-                                        }
-                                    }
-                                    crate::tr_popup::PopupHitAction::FocusContextInput => {
-                                        self.runtime.tr_popup.context_editing = true;
-                                        self.runtime.tr_popup.sel = None;
-                                        self.runtime.tr_popup.dirty = true;
-                                    }
-                                    crate::tr_popup::PopupHitAction::SaveMyDic => {
-                                        let had_sel =
-                                            self.runtime.tr_popup.selected_text().is_some();
-                                        let msg = match self.runtime.tr_popup.save_to_mydic() {
-                                            Ok(_) if had_sel => "★ [[Link]] Highlighted & Saved",
-                                            Ok(_) => "★ Saved to MyDic",
-                                            Err(_) => "✗ MyDic save failed",
-                                        };
-                                        self.runtime.tr_popup.fit_to_content(&self.runtime.wl.conn);
-                                        crate::toast(msg);
-                                    }
-                                    crate::tr_popup::PopupHitAction::OpenWikiLink(lidx) => {
-                                        if let Some(target) =
-                                            self.runtime.tr_popup.highlights.get(lidx).cloned()
-                                            && !self.runtime.tr_popup.load_saved_note_into_popup(
-                                                &target,
-                                                &self.runtime.wl.conn,
-                                            )
-                                        {
-                                            self.runtime.tr_popup.browser_context = None;
-                                            self.run_popup_translate(target);
-                                        }
-                                    }
-                                }
+                            let [rx, ry, rw, rbot] = self.runtime.tr_popup.res_box;
+                            self.runtime.tr_popup.context_editing = false;
+                            if px * s >= rx
+                                && px * s <= rx + rw
+                                && py * s >= ry
+                                && py * s <= rbot
+                                && !self.runtime.tr_popup.result.trim().is_empty()
+                            {
+                                let body = self.runtime.tr_popup.result.trim();
+                                let pos = self
+                                    .runtime
+                                    .tr_popup
+                                    .renderer
+                                    .as_mut()
+                                    .map(|r| {
+                                        r.hit_test_cursor(
+                                            body,
+                                            rw,
+                                            100_000.0,
+                                            self.runtime.tr_popup.font_size * s,
+                                            px * s - rx,
+                                            py * s - ry + self.runtime.tr_popup.scroll * s,
+                                        )
+                                    })
+                                    .unwrap_or(0);
+                                self.runtime.tr_popup.sel = Some((pos, pos));
+                                self.runtime.tr_popup.selecting = true;
+                                self.runtime.tr_popup.dirty = true;
                             } else {
-                                let [rx, ry, rw, rbot] = self.runtime.tr_popup.res_box;
-                                self.runtime.tr_popup.context_editing = false;
-                                if px * s >= rx
-                                    && px * s <= rx + rw
-                                    && py * s >= ry
-                                    && py * s <= rbot
-                                    && !self.runtime.tr_popup.result.trim().is_empty()
-                                {
-                                    let body = self.runtime.tr_popup.result.trim();
-                                    let pos = self
-                                        .runtime
-                                        .tr_popup
-                                        .renderer
-                                        .as_mut()
-                                        .map(|r| {
-                                            r.hit_test_cursor(
-                                                body,
-                                                rw,
-                                                100_000.0,
-                                                self.runtime.tr_popup.font_size * s,
-                                                px * s - rx,
-                                                py * s - ry + self.runtime.tr_popup.scroll * s,
-                                            )
-                                        })
-                                        .unwrap_or(0);
-                                    self.runtime.tr_popup.sel = Some((pos, pos));
-                                    self.runtime.tr_popup.selecting = true;
-                                    self.runtime.tr_popup.dirty = true;
-                                } else {
-                                    self.runtime.tr_popup.sel = None;
-                                    self.runtime.tr_popup.selecting = false;
-                                    self.runtime.tr_popup.dirty = true;
-                                }
+                                self.runtime.tr_popup.sel = None;
+                                self.runtime.tr_popup.selecting = false;
+                                self.runtime.tr_popup.dirty = true;
                             }
                         }
                     }

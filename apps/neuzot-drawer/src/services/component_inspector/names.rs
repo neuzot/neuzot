@@ -284,6 +284,7 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
                 Some(AiEffort::Medium) => lang.pick("보통", "Medium"),
                 Some(AiEffort::High) => lang.pick("높음", "High"),
                 Some(AiEffort::XHigh) => lang.pick("최고", "Extra high"),
+                Some(level) => level.display_name(),
                 None => lang.pick("강도 선택", "Select effort"),
             },
             "AiSelectEffort",

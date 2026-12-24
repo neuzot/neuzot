@@ -1,7 +1,7 @@
 mod pointer_settings;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     time::{Duration, Instant},
 };
 
@@ -39,7 +39,7 @@ use smithay::{
         space::{space_render_elements, SpaceRenderElements},
     },
     input::pointer::{
-        ButtonEvent, CursorImageStatus, CursorImageSurfaceData, MotionEvent, RelativeMotionEvent,
+        CursorImageStatus, CursorImageSurfaceData, MotionEvent, RelativeMotionEvent,
     },
     output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel},
     reexports::{
@@ -48,7 +48,7 @@ use smithay::{
             EventLoop,
         },
         drm::control::{connector, crtc, Device as ControlDevice, ModeFlags, ModeTypeFlags},
-        input::Libinput,
+        input::{Device as LibinputDevice, Libinput},
         rustix::fs::OFlags,
         wayland_server::{backend::GlobalId, Display, ListeningSocket},
     },
@@ -59,7 +59,7 @@ use tracing::{error, info, warn};
 
 use crate::{
     backend::{
-        apply_comp_action, filter_key_action, handle_pointer_axis, handle_pointer_button_grab,
+        apply_comp_action, filter_key_action, handle_pointer_axis, handle_pointer_button,
         CompAction, RunOptions,
     },
     ipc,
@@ -91,6 +91,7 @@ struct DrmRuntime {
     session: LibSeatSession,
     libinput: Libinput,
     pointer_devices: pointer_settings::PointerDevices,
+    device_buttons: HashMap<LibinputDevice, BTreeSet<u32>>,
     drm_device: DrmDevice,
     gbm: GbmDevice<DrmDeviceFd>,
     renderer: GlesRenderer,
@@ -297,10 +298,10 @@ impl DrmRuntime {
                 ))
             });
             // A listed timing can still fail the DRM plane or bandwidth checks.
-            for drm_mode in modes {
+            for &drm_mode in &modes {
                 let (mode_w, mode_h) = drm_mode.size();
                 let mode_size = Size::from((mode_w as i32, mode_h as i32));
-                let refresh_mhz = refresh_mhz(drm_mode.vrefresh());
+                let mode_refresh_mhz = refresh_mhz(drm_mode.vrefresh());
                 let (phys_w, phys_h) = conn.size().unwrap_or((0, 0));
 
                 let output = Output::new(
@@ -314,15 +315,33 @@ impl DrmRuntime {
                 );
                 let out_mode = OutputMode {
                     size: (mode_size.w, mode_size.h).into(),
-                    refresh: refresh_mhz,
+                    refresh: mode_refresh_mhz,
                 };
+                for m in &modes {
+                    let (w, h) = m.size();
+                    output.add_mode(OutputMode {
+                        size: (w as i32, h as i32).into(),
+                        refresh: refresh_mhz(m.vrefresh()),
+                    });
+                }
                 output.change_current_state(
                     Some(out_mode),
                     Some(Transform::Normal),
                     None,
                     Some((0, 0).into()),
                 );
-                output.set_preferred(out_mode);
+                let preferred_mode = modes
+                    .iter()
+                    .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
+                    .map(|m| {
+                        let (w, h) = m.size();
+                        OutputMode {
+                            size: (w as i32, h as i32).into(),
+                            refresh: refresh_mhz(m.vrefresh()),
+                        }
+                    })
+                    .unwrap_or(out_mode);
+                output.set_preferred(preferred_mode);
                 let global = output.create_global::<NeuzotCompState>(&self.display.handle());
 
                 let drm_surface =
@@ -644,6 +663,7 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         session,
         libinput,
         pointer_devices: pointer_settings::PointerDevices::default(),
+        device_buttons: HashMap::new(),
         drm_device,
         gbm,
         fx,
@@ -693,6 +713,8 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         SessionEvent::PauseSession => {
             info!("Pausing DRM/libinput session (VT switched away)");
             rt.paused = true;
+            rt.device_buttons.clear();
+            rt.state.release_all_pointer_buttons_and_grabs(true);
             rt.libinput.suspend();
             rt.drm_device.pause();
         }
@@ -829,25 +851,24 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
 
             // Check if the currently focused pointer surface has an active LockedPointer constraint.
             let mut pointer_locked = false;
-            let current_under = rt.state.surface_under(rt.state.pointer_location);
-            if let Some((ref surf, _)) = current_under {
-                with_pointer_constraint(surf, &ptr_handle, |constraint| {
-                    if let Some(constraint) = constraint {
-                        if !constraint.is_active() {
-                            constraint.activate();
+            if rt.state.active_grab.is_none() {
+                let current_under = rt.state.surface_under(rt.state.pointer_location);
+                if let Some((ref surf, _)) = current_under {
+                    with_pointer_constraint(surf, &ptr_handle, |constraint| {
+                        if let Some(constraint) = constraint {
+                            if !constraint.is_active() {
+                                constraint.activate();
+                            }
+                            if matches!(&*constraint, PointerConstraint::Locked(_)) {
+                                pointer_locked = true;
+                            }
                         }
-                        if matches!(&*constraint, PointerConstraint::Locked(_)) {
-                            pointer_locked = true;
-                        }
-                    }
-                });
+                    });
+                }
             }
 
             if !pointer_locked {
                 rt.state.move_pointer_to(rt.pointer_on_output(rt.state.pointer_location + delta));
-                if rt.state.update_interactive_grab() {
-                    return;
-                }
             }
 
             let pos = rt.state.pointer_location;
@@ -879,9 +900,6 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
             rt.state.notify_activity();
             let pos = rt.pointer_on_output(event.position_transformed(rt.total_bounds));
             rt.state.move_pointer_to(pos);
-            if rt.state.update_interactive_grab() {
-                return;
-            }
             let serial = SERIAL_COUNTER.next_serial();
             let under = rt.state.surface_under(pos);
             ptr_handle.motion(
@@ -898,30 +916,35 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         InputEvent::PointerButton { event } => {
             taps.cancel();
             rt.state.notify_activity();
-            let serial = SERIAL_COUNTER.next_serial();
-            let super_pressed = kb_handle.modifier_state().logo;
-            if handle_pointer_button_grab(
-                &mut rt.state,
-                event.button_code(),
-                event.state(),
-                super_pressed,
-                serial,
-            ) {
+            let button = event.button_code();
+            let btn_state = event.state();
+            let device = event.device();
+            let was_pressed = rt.device_buttons.values().any(|s| s.contains(&button));
+            match btn_state {
+                ButtonState::Pressed => {
+                    rt.device_buttons.entry(device).or_default().insert(button);
+                }
+                ButtonState::Released => {
+                    if let Some(buttons) = rt.device_buttons.get_mut(&device) {
+                        buttons.remove(&button);
+                    }
+                }
+            }
+            let now_pressed = rt.device_buttons.values().any(|s| s.contains(&button));
+            if was_pressed == now_pressed {
                 return;
             }
-            if event.state() == ButtonState::Pressed {
-                rt.state.focus_surface_at(rt.state.pointer_location, serial);
-            }
-            ptr_handle.button(
+            let serial = SERIAL_COUNTER.next_serial();
+            let super_pressed = kb_handle.modifier_state().logo;
+            handle_pointer_button(
                 &mut rt.state,
-                &ButtonEvent {
-                    serial,
-                    time: event.time_msec(),
-                    button: event.button_code(),
-                    state: event.state(),
-                },
+                &ptr_handle,
+                button,
+                btn_state,
+                event.time_msec(),
+                super_pressed,
+                serial,
             );
-            ptr_handle.frame(&mut rt.state);
         }
         InputEvent::PointerAxis { event } => {
             taps.cancel();
@@ -934,6 +957,22 @@ pub fn run(opts: RunOptions) -> Result<(), Box<dyn std::error::Error>> {
         }
         InputEvent::DeviceRemoved { device } => {
             taps.cancel();
+            if let Some(released) = rt.device_buttons.remove(&device) {
+                let time = rt.state.elapsed_msec();
+                for button in released {
+                    if !rt.device_buttons.values().any(|s| s.contains(&button)) {
+                        handle_pointer_button(
+                            &mut rt.state,
+                            &ptr_handle,
+                            button,
+                            ButtonState::Released,
+                            time,
+                            false,
+                            SERIAL_COUNTER.next_serial(),
+                        );
+                    }
+                }
+            }
             rt.pointer_devices.remove(&device);
             rt.state.pointer_capabilities = rt.pointer_devices.capabilities();
         },

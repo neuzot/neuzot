@@ -9,17 +9,17 @@ mod wayland;
 use ipc::IpcCommand;
 use neuzot_ui::UiLanguage;
 use neuzot_shell_common::{
-    keyhub, comp_ipc, paths,
+    comp_ipc, paths,
     popup_config::PopupTranslateConfig,
     services,
     services::{
-        ai_backend::AiEvent,
-        process::{ProviderEnv, kill_pid},
-        translate_provider::{TranslateProviderRegistry, TranslateRequest, spawn_resolved},
+        ai_backend::{self, AiEvent},
+        process::kill_pid,
+        translate_provider::{TranslateRequest, spawn_translate},
         translate_store::load_glossary,
     },
     theme,
-    translate_state::{TargetLang, TranslateMode, TranslatePolicy, TranslateState, TranslateTone},
+    translate_state::{TargetLang, TranslateMode, TranslatePolicy, TranslateState, routing},
 };
 use smithay_client_toolkit::{
     compositor::CompositorState,
@@ -51,6 +51,8 @@ struct AppState {
     theme: theme::Theme,
     quit: bool,
     lookup: u64,
+    agy_models: Option<Vec<ai_backend::AvailableModel>>,
+    agy_loading: bool,
 }
 fn toast(text: &str) {
     let text = text.to_owned();
@@ -123,20 +125,41 @@ impl AppState {
                     toast(UiLanguage::current().pick("화면의 글자를 읽지 못했습니다", "Could not read text on the screen."));
                 }
             }
-            AiEvent::TranslateChunk { gen_id, text } if gen_id == popup.gen_id => {
+            AiEvent::TranslateChunk { gen_id, text } if gen_id == popup.gen_id && popup.running => {
                 popup.result.push_str(&text);
                 popup.fit_to_content(&self.runtime.wl.conn);
                 popup.dirty = true;
             }
-            AiEvent::TranslateDone { gen_id, ok, .. } if gen_id == popup.gen_id => {
+            AiEvent::TranslateDone {
+                gen_id,
+                ok,
+                err,
+                report,
+            } if gen_id == popup.gen_id && popup.running => {
                 popup.cache.finish(gen_id, ok, &popup.result);
                 popup.running = false;
+                popup.run = self.translate.selection.take().map(|s| (s, report));
                 if !ok || popup.result.trim().is_empty() {
-                    popup.close(&self.runtime.wl.conn);
-                    toast(UiLanguage::current().pick("번역을 완료하지 못했습니다", "Translation failed."));
-                } else {
-                    popup.fit_to_content(&self.runtime.wl.conn);
-                    popup.dirty = true;
+                    popup.error = err.unwrap_or_else(|| {
+                        UiLanguage::current()
+                            .pick("번역을 완료하지 못했습니다", "Translation failed.")
+                            .into()
+                    });
+                    if self.translate.setup.backend == "agy" {
+                        self.agy_models = None;
+                    }
+                }
+                popup.fit_to_content(&self.runtime.wl.conn);
+                popup.dirty = true;
+            }
+            AiEvent::AgyModels(models) => {
+                self.agy_loading = false;
+                self.agy_models = Some(models);
+                if let Some(req) = popup.waiting_catalog.take()
+                    && popup.is_open()
+                    && self.popup_recipient_unchanged()
+                {
+                    self.prepare_popup(req);
                 }
             }
             _ => {}
@@ -178,72 +201,205 @@ impl AppState {
         });
     }
     pub(crate) fn run_popup_translate(&mut self, clean: String) {
+        self.translate.setup = routing::Setup::load();
         self.translate.glossary = load_glossary();
         let cfg = &self.translate.popup_cfg;
         let target =
             TranslatePolicy::resolve_target(TargetLang::parse_or_default(&cfg.target), &clean);
-        let use_glossary = cfg.use_glossary && !self.translate.glossary.is_empty();
-        let mode = TranslatePolicy::resolve_mode(
-            TranslateMode::parse_or_default(&cfg.mode),
-            cfg.alt_mode,
-            use_glossary,
-            TranslateTone::parse_or_default(&cfg.tone),
-            &target,
-            &clean,
-        );
-        let glossary = if cfg.use_glossary {
-            self.translate.glossary.clone()
-        } else {
-            Vec::new()
-        };
-        let tone = cfg.tone.clone();
-        let alt_mode = cfg.alt_mode;
-
-        self.runtime.tr_popup.invalidate_request();
-        let gen_id = self.runtime.tr_popup.gen_id;
-        kill_pid(&self.runtime.tr_popup.pid);
-        let wiki_context = if self.runtime.tr_popup.source.trim() == clean.trim() {
-            self.runtime.tr_popup.composed_wiki_context()
+        let popup = &mut self.runtime.tr_popup;
+        popup.invalidate_request();
+        self.translate.selection = None;
+        kill_pid(&popup.pid);
+        let gen_id = popup.gen_id;
+        let wiki = cfg.mode == "wiki";
+        let wiki_context = if wiki && popup.source.trim() == clean.trim() {
+            popup.composed_wiki_context()
         } else {
             String::new()
         };
-        self.runtime.tr_popup.open(
+        let request = TranslateRequest {
+            source_text: clean.clone(),
+            mode: cfg.mode.clone(),
+            target_lang: target.clone(),
+            tone: cfg.tone.clone(),
+            alt_mode: cfg.alt_mode,
+            wiki_mode: wiki,
+            wiki_context,
+            browser_context: if wiki {
+                popup.browser_context.clone()
+            } else {
+                None
+            },
+            glossary: if cfg.use_glossary {
+                self.translate.glossary.clone()
+            } else {
+                vec![]
+            },
+            cli_backend: self.translate.setup.backend.clone(),
+        };
+        popup.open(
             &self.runtime.wl,
             self.runtime.ipc_tx.clone(),
-            clean.clone(),
-            (mode.clone(), target.clone()),
-            &self.translate.popup_cfg,
+            clean,
+            (cfg.mode.clone(), target),
+            cfg,
             gen_id,
         );
-        let popup = &mut self.runtime.tr_popup;
-        let request = TranslateRequest {
-            source_text: clean,
-            mode,
-            target_lang: target,
-            tone,
-            alt_mode,
-            wiki_mode: true,
-            wiki_context,
-            browser_context: popup.browser_context.clone(),
-            glossary,
-            cli_backend: keyhub::translation_backend(),
+        self.prepare_popup(request);
+    }
+
+    fn prepare_popup(&mut self, req: TranslateRequest) {
+        let backend = self.translate.setup.backend.as_str();
+        let codex;
+        let models = match backend {
+            "codex" => {
+                codex = ai_backend::codex_catalog();
+                codex.as_slice()
+            }
+            "agy" => self.agy_models.as_deref().unwrap_or_default(),
+            _ => &[],
         };
-        let env = ProviderEnv::from_system();
-        let registry = TranslateProviderRegistry::default_registry();
-        let provider = registry.resolve(&request.mode, &request.cli_backend, env.has_trans);
-        let model = env.translation_model(provider.id()).unwrap_or_default();
-        if let Some(result) = popup.cache.begin(gen_id, &request, provider.id(), model) {
-            popup.running = false;
-            popup.result = result;
-            popup.fit_to_content(&self.runtime.wl.conn);
-            popup.dirty = true;
+        let popup = &mut self.runtime.tr_popup;
+        match routing::prepare(req.clone(), &self.translate.setup, models) {
+            Ok(plan) => {
+                popup.mode.clone_from(&plan.req.mode);
+                popup.target_lang.clone_from(&plan.req.target_lang);
+                if plan.changes.is_empty() {
+                    self.start_popup(plan);
+                    return;
+                }
+                popup.pending = Some(Box::new(plan));
+                popup.running = false;
+            }
+            Err(routing::Problem::Choice(ai_backend::policy::ChoiceError::NoCatalog))
+                if backend == "agy" && self.agy_models.is_none() =>
+            {
+                if !self.agy_loading {
+                    self.agy_loading = true;
+                    ai_backend::fetch_agy_models(self.runtime.ai_tx.clone());
+                }
+                popup.waiting_catalog = Some(req);
+            }
+            Err(err) => {
+                popup.error = err.message(popup.language).into();
+                popup.running = false;
+                if backend == "agy" {
+                    self.agy_models = None;
+                }
+            }
+        }
+        popup.fit_to_content(&self.runtime.wl.conn);
+        popup.dirty = true;
+    }
+
+    // A delayed catalog or a pending confirmation only authorizes the
+    // original recipient and profile, even if KeyHub changed meanwhile.
+    fn popup_recipient_unchanged(&mut self) -> bool {
+        if self.translate.setup == routing::Setup::load() {
+            return true;
+        }
+        let popup = &mut self.runtime.tr_popup;
+        popup.running = false;
+        popup.hitboxes.clear();
+        popup.error = popup
+            .language
+            .pick(
+                "번역 설정이 변경되었습니다. 다시 확인하세요.",
+                "Translation preferences changed. Review and try again.",
+            )
+            .into();
+        popup.fit_to_content(&self.runtime.wl.conn);
+        popup.dirty = true;
+        false
+    }
+
+    fn confirm_popup(&mut self, save: bool) {
+        let popup = &mut self.runtime.tr_popup;
+        if save && popup.pending.as_ref().is_some_and(|p| !p.can_save()) {
             return;
         }
-        spawn_resolved(
+        let Some(plan) = popup.pending.take() else {
+            return;
+        };
+        if !popup.is_open() || popup.source != plan.req.source_text {
+            return;
+        }
+        if !self.popup_recipient_unchanged() {
+            return;
+        }
+        let popup = &mut self.runtime.tr_popup;
+        if save {
+            let mut mode = TranslateMode::parse_or_default(&self.translate.popup_cfg.mode);
+            plan.remember(&mut self.translate.setup, &mut mode);
+            for change in &plan.changes {
+                match change {
+                    routing::Change::Split(_) => {}
+                    routing::Change::Auto(pair) => {
+                        if pair.save().is_err() {
+                            toast(
+                                popup
+                                    .language
+                                    .pick("동의를 저장할 수 없습니다.", "Could not save consent."),
+                            );
+                        }
+                    }
+                    routing::Change::Deep => {
+                        self.translate.popup_cfg.mode = mode.as_str().into();
+                        self.translate.popup_cfg.save();
+                    }
+                    routing::Change::Profile { .. } => {
+                        if neuzot_shell_common::config::update_app_config(|cfg| {
+                            let mut profiles = cfg.ai.profiles();
+                            profiles
+                                .translation
+                                .clone_from(&self.translate.setup.profile);
+                            cfg.ai.set_profiles(profiles);
+                        })
+                        .is_err()
+                        {
+                            toast(
+                                popup
+                                    .language
+                                    .pick("설정을 저장할 수 없습니다.", "Could not save settings."),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        self.start_popup(*plan);
+    }
+
+    fn start_popup(&mut self, plan: routing::Plan) {
+        let popup = &mut self.runtime.tr_popup;
+        let gen_id = popup.gen_id;
+        let key = plan.selection.label();
+        popup.hitboxes.clear();
+        popup.scroll = 0.0;
+        popup.dirty = true;
+        if let Some(result) = popup
+            .cache
+            .begin(gen_id, &plan.req, &plan.selection.provider, &key)
+        {
+            popup.running = false;
+            popup.result = result;
+            popup.run = Some((
+                plan.selection,
+                ai_backend::execution::Report {
+                    local_cache: true,
+                    ..Default::default()
+                },
+            ));
+            popup.fit_to_content(&self.runtime.wl.conn);
+            return;
+        }
+        popup.running = true;
+        popup.fit_to_content(&self.runtime.wl.conn);
+        self.translate.selection = Some(plan.selection.clone());
+        spawn_translate(
             gen_id,
-            &request,
-            provider,
-            env,
+            plan.req,
+            plan.selection,
             Arc::clone(&popup.pid),
             self.runtime.ai_tx.clone(),
         );
@@ -301,6 +457,8 @@ fn run(socket: std::os::unix::net::UnixDatagram) -> Result<(), Box<dyn std::erro
         theme: theme::load_shell_theme(),
         quit: false,
         lookup: 0,
+        agy_models: None,
+        agy_loading: false,
     };
     let mut events: EventLoop<AppState> = EventLoop::try_new()?;
     let handle = events.handle();

@@ -104,6 +104,7 @@ fn effort_label(effort: AiEffort, lang: crate::config::UiLanguage) -> &'static s
         AiEffort::Medium => lang.pick("보통", "Medium"),
         AiEffort::High => lang.pick("높음", "High"),
         AiEffort::XHigh => lang.pick("최고", "Extra high"),
+        AiEffort::Max | AiEffort::Ultra | AiEffort::Persistent => effort.display_name(),
     }
 }
 

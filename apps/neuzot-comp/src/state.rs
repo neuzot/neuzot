@@ -9,16 +9,26 @@ use smithay::{
     backend::{
         allocator::Format,
         drm::{DrmDeviceFd, DrmNode},
+        input::ButtonState,
     },
     desktop::{layer_map_for_output, PopupManager, Space, Window, WindowSurfaceType},
-    input::{pointer::CursorImageStatus, Seat, SeatState},
+    input::{
+        pointer::{
+            AxisFrame, ButtonEvent, ClickGrab, CursorImageStatus, Focus, GestureHoldBeginEvent,
+            GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent,
+            GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent,
+            GestureSwipeUpdateEvent, GrabStartData, MotionEvent, PointerGrab, PointerHandle,
+            PointerInnerHandle, RelativeMotionEvent,
+        },
+        Seat, SeatState,
+    },
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::LoopHandle,
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason, GlobalId},
-            protocol::wl_surface::WlSurface,
+            protocol::{wl_seat, wl_surface::WlSurface},
             DisplayHandle, Resource,
         },
     },
@@ -28,7 +38,7 @@ use smithay::{
     },
     wayland::{
         alpha_modifier::AlphaModifierState,
-        compositor::{with_states, CompositorClientState, CompositorState},
+        compositor::{get_parent, with_states, CompositorClientState, CompositorState},
         cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState},
         drm_syncobj::{supports_syncobj_eventfd, DrmSyncobjState},
@@ -60,7 +70,7 @@ use smithay::{
         xdg_activation::XdgActivationState,
         xwayland_shell::XWaylandShellState,
     },
-    xwayland::{xwm::ResizeEdge as X11ResizeEdge, X11Wm},
+    xwayland::{xwm::ResizeEdge as X11ResizeEdge, X11Surface, X11Wm},
 };
 use tracing::{info, warn};
 
@@ -313,7 +323,183 @@ pub struct NeuzotCompState {
     pointer_history: std::collections::VecDeque<(u128, Point<f64, Logical>)>,
     pub cursor_status: CursorImageStatus,
     pub active_grab: Option<InteractiveGrab>,
+    pub pressed_buttons: Vec<u32>,
     pub(crate) layout_pending: bool,
+}
+
+pub struct InteractivePointerGrab {
+    start_data: GrabStartData<NeuzotCompState>,
+}
+
+impl InteractivePointerGrab {
+    fn end_and_restore_focus(
+        &mut self,
+        data: &mut NeuzotCompState,
+        handle: &mut PointerInnerHandle<'_, NeuzotCompState>,
+        serial: Serial,
+        time: u32,
+    ) {
+        handle.unset_grab(self, data, serial, time, false);
+        let loc = handle.current_location();
+        let under = data.surface_under(loc);
+        handle.motion(
+            data,
+            under,
+            &MotionEvent {
+                location: loc,
+                serial,
+                time,
+            },
+        );
+        handle.frame(data);
+    }
+}
+
+impl PointerGrab<NeuzotCompState> for InteractivePointerGrab {
+    fn motion(
+        &mut self,
+        data: &mut NeuzotCompState,
+        handle: &mut PointerInnerHandle<'_, NeuzotCompState>,
+        _focus: Option<(WlSurface, Point<f64, Logical>)>,
+        event: &MotionEvent,
+    ) {
+        if data.active_grab.is_none() || data.locked || data.overview {
+            self.end_and_restore_focus(data, handle, event.serial, event.time);
+            return;
+        }
+        data.update_interactive_grab();
+        handle.motion(data, None, event);
+    }
+
+    fn relative_motion(
+        &mut self,
+        _data: &mut NeuzotCompState,
+        _handle: &mut PointerInnerHandle<'_, NeuzotCompState>,
+        _focus: Option<(WlSurface, Point<f64, Logical>)>,
+        _event: &RelativeMotionEvent,
+    ) {
+    }
+
+    fn button(
+        &mut self,
+        data: &mut NeuzotCompState,
+        handle: &mut PointerInnerHandle<'_, NeuzotCompState>,
+        event: &ButtonEvent,
+    ) {
+        if data.active_grab.is_none() {
+            self.end_and_restore_focus(data, handle, event.serial, event.time);
+            return;
+        }
+        if event.state == ButtonState::Released {
+            let initiating_released = self.start_data.button != 0
+                && !handle.current_pressed().contains(&self.start_data.button);
+            if handle.current_pressed().is_empty() || initiating_released {
+                self.end_and_restore_focus(data, handle, event.serial, event.time);
+            }
+        }
+    }
+
+    fn axis(
+        &mut self,
+        _data: &mut NeuzotCompState,
+        _handle: &mut PointerInnerHandle<'_, NeuzotCompState>,
+        _details: AxisFrame,
+    ) {
+    }
+
+    fn frame(
+        &mut self,
+        data: &mut NeuzotCompState,
+        handle: &mut PointerInnerHandle<'_, NeuzotCompState>,
+    ) {
+        handle.frame(data);
+    }
+
+    fn gesture_swipe_begin(
+        &mut self,
+        _data: &mut NeuzotCompState,
+        _handle: &mut PointerInnerHandle<'_, NeuzotCompState>,
+        _event: &GestureSwipeBeginEvent,
+    ) {
+    }
+
+    fn gesture_swipe_update(
+        &mut self,
+        _data: &mut NeuzotCompState,
+        _handle: &mut PointerInnerHandle<'_, NeuzotCompState>,
+        _event: &GestureSwipeUpdateEvent,
+    ) {
+    }
+
+    fn gesture_swipe_end(
+        &mut self,
+        _data: &mut NeuzotCompState,
+        _handle: &mut PointerInnerHandle<'_, NeuzotCompState>,
+        _event: &GestureSwipeEndEvent,
+    ) {
+    }
+
+    fn gesture_pinch_begin(
+        &mut self,
+        _data: &mut NeuzotCompState,
+        _handle: &mut PointerInnerHandle<'_, NeuzotCompState>,
+        _event: &GesturePinchBeginEvent,
+    ) {
+    }
+
+    fn gesture_pinch_update(
+        &mut self,
+        _data: &mut NeuzotCompState,
+        _handle: &mut PointerInnerHandle<'_, NeuzotCompState>,
+        _event: &GesturePinchUpdateEvent,
+    ) {
+    }
+
+    fn gesture_pinch_end(
+        &mut self,
+        _data: &mut NeuzotCompState,
+        _handle: &mut PointerInnerHandle<'_, NeuzotCompState>,
+        _event: &GesturePinchEndEvent,
+    ) {
+    }
+
+    fn gesture_hold_begin(
+        &mut self,
+        _data: &mut NeuzotCompState,
+        _handle: &mut PointerInnerHandle<'_, NeuzotCompState>,
+        _event: &GestureHoldBeginEvent,
+    ) {
+    }
+
+    fn gesture_hold_end(
+        &mut self,
+        _data: &mut NeuzotCompState,
+        _handle: &mut PointerInnerHandle<'_, NeuzotCompState>,
+        _event: &GestureHoldEndEvent,
+    ) {
+    }
+
+    fn start_data(&self) -> &GrabStartData<NeuzotCompState> {
+        &self.start_data
+    }
+
+    fn unset(&mut self, data: &mut NeuzotCompState) {
+        data.finish_interactive_grab();
+    }
+}
+
+pub(crate) fn surface_belongs_to_toplevel(focus: &WlSurface, toplevel: &WlSurface) -> bool {
+    let mut current = Some(focus.clone());
+    for _ in 0..32 {
+        let Some(surf) = current else {
+            return false;
+        };
+        if surf == *toplevel {
+            return true;
+        }
+        current = get_parent(&surf);
+    }
+    false
 }
 
 /// Preserve focus by counting surviving predecessors. If the selected
@@ -562,6 +748,7 @@ impl NeuzotCompState {
             )),
             cursor_status: CursorImageStatus::default_named(),
             active_grab: None,
+            pressed_buttons: Vec::new(),
             layout_pending: false,
         }
     }
@@ -1000,16 +1187,16 @@ impl NeuzotCompState {
             }
         }
         if let Some(pointer) = self.seat.get_pointer() {
-            if pointer
+            let dead_focus = pointer
                 .grab_start_data()
                 .and_then(|g| g.focus)
-                .is_some_and(|(s, _)| !s.is_alive())
-            {
-                pointer.unset_grab(
-                    self,
-                    SERIAL_COUNTER.next_serial(),
-                    self.start_time.elapsed().as_millis() as u32,
-                );
+                .is_some_and(|(s, _)| !s.is_alive());
+            let orphaned_interactive = self.active_grab.is_none()
+                && pointer
+                    .with_grab(|_, g| g.is::<InteractivePointerGrab>())
+                    .unwrap_or(false);
+            if dead_focus || orphaned_interactive {
+                pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), self.elapsed_msec());
             }
         }
         self.retile();
@@ -1122,10 +1309,140 @@ impl NeuzotCompState {
         }
     }
 
-    pub fn begin_interactive_move(&mut self, window_id: u64) {
+    pub(crate) fn elapsed_msec(&self) -> u32 {
+        self.start_time.elapsed().as_millis() as u32
+    }
+
+    pub fn record_pointer_button(&mut self, button: u32, state: ButtonState) {
+        match state {
+            ButtonState::Pressed => {
+                if !self.pressed_buttons.contains(&button) {
+                    self.pressed_buttons.push(button);
+                }
+            }
+            ButtonState::Released => {
+                self.pressed_buttons.retain(|b| *b != button);
+            }
+        }
+    }
+
+    pub fn release_all_pointer_buttons_and_grabs(&mut self, clear_focus: bool) {
+        let time = self.elapsed_msec();
+        let pressed = std::mem::take(&mut self.pressed_buttons);
+        if let Some(pointer) = self.seat.get_pointer() {
+            for button in &pressed {
+                pointer.button(
+                    self,
+                    &ButtonEvent {
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time,
+                        button: *button,
+                        state: ButtonState::Released,
+                    },
+                );
+            }
+            if !pressed.is_empty() {
+                pointer.frame(self);
+            }
+            let focus = if clear_focus {
+                None
+            } else {
+                self.surface_under(self.pointer_location)
+            };
+            pointer.motion(
+                self,
+                focus,
+                &MotionEvent {
+                    location: self.pointer_location,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                },
+            );
+            pointer.frame(self);
+            if pointer.is_grabbed() {
+                pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+            }
+        }
+        self.finish_interactive_grab();
+    }
+
+    pub fn validate_wayland_grab(
+        &self,
+        wl_seat: &wl_seat::WlSeat,
+        surface: &WlSurface,
+        serial: Serial,
+    ) -> Option<(PointerHandle<Self>, GrabStartData<Self>)> {
+        if self.locked || self.overview || self.active_grab.is_some() {
+            return None;
+        }
+        let seat = Seat::<Self>::from_resource(wl_seat)?;
+        if seat != self.seat {
+            return None;
+        }
+        let pointer = seat.get_pointer()?;
+        if !pointer.has_grab(serial) {
+            return None;
+        }
+        let start_data = pointer
+            .with_grab(|_, grab| grab.is::<ClickGrab<Self>>().then(|| grab.start_data().clone()))
+            .flatten()?;
+        if !self.pressed_buttons.contains(&start_data.button) {
+            return None;
+        }
+        let (focus_surf, _) = start_data.focus.as_ref()?;
+        if !surface_belongs_to_toplevel(focus_surf, surface) {
+            return None;
+        }
+        Some((pointer, start_data))
+    }
+
+    pub fn validate_x11_grab(
+        &self,
+        window: &X11Surface,
+        x11_button: u32,
+    ) -> Option<(PointerHandle<Self>, Serial, GrabStartData<Self>)> {
+        if self.locked || self.overview || self.active_grab.is_some() {
+            return None;
+        }
+        let win_surface = window.wl_surface()?;
+        let pointer = self.seat.get_pointer()?;
+        let (serial, mut start_data) = pointer
+            .with_grab(|serial, grab| {
+                grab.is::<ClickGrab<Self>>()
+                    .then(|| (serial, grab.start_data().clone()))
+            })
+            .flatten()?;
+        if x11_button == 0 {
+            if !self.pressed_buttons.contains(&start_data.button) {
+                return None;
+            }
+        } else {
+            let evdev_btn = crate::xwayland::x11_button_to_evdev(x11_button)?;
+            if !self.pressed_buttons.contains(&evdev_btn) {
+                return None;
+            }
+            start_data.button = evdev_btn;
+        }
+        let (focus_surf, _) = start_data.focus.as_ref()?;
+        if !surface_belongs_to_toplevel(focus_surf, &win_surface) {
+            return None;
+        }
+        Some((pointer, serial, start_data))
+    }
+
+    pub fn begin_interactive_move(
+        &mut self,
+        window_id: u64,
+        pointer: &PointerHandle<Self>,
+        serial: Serial,
+        start_data: GrabStartData<Self>,
+    ) -> bool {
+        if self.locked || self.overview {
+            return false;
+        }
         let ws = self.active_ws;
         let Some(idx) = self.workspaces[ws].iter().position(|e| e.id == window_id) else {
-            return;
+            return false;
         };
         let current_geo = self
             .space
@@ -1158,12 +1475,29 @@ impl NeuzotCompState {
             initial_geo,
         });
         self.retile();
+        pointer.set_grab(
+            self,
+            InteractivePointerGrab { start_data },
+            serial,
+            Focus::Clear,
+        );
+        true
     }
 
-    pub fn begin_interactive_resize(&mut self, window_id: u64, edges: ResizeEdges) {
+    pub fn begin_interactive_resize(
+        &mut self,
+        window_id: u64,
+        edges: ResizeEdges,
+        pointer: &PointerHandle<Self>,
+        serial: Serial,
+        start_data: GrabStartData<Self>,
+    ) -> bool {
+        if self.locked || self.overview {
+            return false;
+        }
         let ws = self.active_ws;
         let Some(idx) = self.workspaces[ws].iter().position(|e| e.id == window_id) else {
-            return;
+            return false;
         };
         let current_geo = self
             .space
@@ -1197,6 +1531,13 @@ impl NeuzotCompState {
             edges,
         });
         self.retile();
+        pointer.set_grab(
+            self,
+            InteractivePointerGrab { start_data },
+            serial,
+            Focus::Clear,
+        );
+        true
     }
 
     pub fn update_interactive_grab(&mut self) -> bool {
@@ -1289,7 +1630,7 @@ impl NeuzotCompState {
         true
     }
 
-    pub fn end_interactive_grab(&mut self) -> bool {
+    fn finish_interactive_grab(&mut self) -> bool {
         let Some(grab) = self.active_grab.take() else {
             return false;
         };
@@ -1318,6 +1659,24 @@ impl NeuzotCompState {
         }
         self.retile();
         true
+    }
+
+    pub fn end_interactive_grab(&mut self) -> bool {
+        let had_grab = self.active_grab.is_some();
+        if let Some(pointer) = self.seat.get_pointer() {
+            if pointer
+                .with_grab(|_, g| g.is::<InteractivePointerGrab>())
+                .unwrap_or(false)
+            {
+                pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), self.elapsed_msec());
+                return true;
+            }
+        }
+        if had_grab {
+            self.finish_interactive_grab()
+        } else {
+            false
+        }
     }
 
     pub fn retile(&mut self) {
@@ -2087,4 +2446,605 @@ fn primary_offer_expires_on_deselection_and_replacement() {
     assert_ne!(p.current(), Some(first));
     p.update(false);
     assert_eq!(p.current(), None);
+}
+
+#[cfg(test)]
+mod grab_tests {
+    use std::{
+        io::{Seek, SeekFrom, Write},
+        os::fd::AsFd,
+        os::unix::net::UnixStream,
+        sync::Arc,
+    };
+
+    use smithay::{
+        backend::input::ButtonState,
+        input::pointer::{MotionEvent, PointerHandle},
+        reexports::{calloop::EventLoop, wayland_server::Display},
+        utils::{Point, Serial, SERIAL_COUNTER},
+    };
+    use wayland_client::{
+        protocol::{
+            wl_buffer, wl_compositor, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+            wl_surface,
+        },
+        Connection, Dispatch, EventQueue, QueueHandle,
+    };
+    use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+
+    use super::{ClientState, NeuzotCompState};
+    use crate::backend::{handle_pointer_button, BTN_LEFT, BTN_RIGHT};
+
+    #[derive(Default)]
+    struct TestClient {
+        compositor: Option<wl_compositor::WlCompositor>,
+        shm: Option<wl_shm::WlShm>,
+        wm_base: Option<xdg_wm_base::XdgWmBase>,
+        seat: Option<wl_seat::WlSeat>,
+        pointer: Option<wl_pointer::WlPointer>,
+        configured: bool,
+        enter_count: usize,
+        leave_count: usize,
+        motion_count: usize,
+        button_events: Vec<(u32, u32, bool)>,
+    }
+
+    impl Dispatch<wl_registry::WlRegistry, ()> for TestClient {
+        fn event(
+            state: &mut Self,
+            registry: &wl_registry::WlRegistry,
+            event: wl_registry::Event,
+            _: &(),
+            _: &Connection,
+            qh: &QueueHandle<Self>,
+        ) {
+            if let wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } = event
+            {
+                match interface.as_str() {
+                    "wl_compositor" => {
+                        state.compositor =
+                            Some(registry.bind(name, version.min(4), qh, ()));
+                    }
+                    "wl_shm" => {
+                        state.shm = Some(registry.bind(name, version.min(1), qh, ()));
+                    }
+                    "xdg_wm_base" => {
+                        state.wm_base = Some(registry.bind(name, version.min(2), qh, ()));
+                    }
+                    "wl_seat" => {
+                        state.seat = Some(registry.bind(name, version.min(5), qh, ()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    impl Dispatch<wl_compositor::WlCompositor, ()> for TestClient {
+        fn event(
+            _: &mut Self,
+            _: &wl_compositor::WlCompositor,
+            _: wl_compositor::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<wl_surface::WlSurface, ()> for TestClient {
+        fn event(
+            _: &mut Self,
+            _: &wl_surface::WlSurface,
+            _: wl_surface::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<wl_shm::WlShm, ()> for TestClient {
+        fn event(
+            _: &mut Self,
+            _: &wl_shm::WlShm,
+            _: wl_shm::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<wl_shm_pool::WlShmPool, ()> for TestClient {
+        fn event(
+            _: &mut Self,
+            _: &wl_shm_pool::WlShmPool,
+            _: wl_shm_pool::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<wl_buffer::WlBuffer, ()> for TestClient {
+        fn event(
+            _: &mut Self,
+            _: &wl_buffer::WlBuffer,
+            _: wl_buffer::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<xdg_wm_base::XdgWmBase, ()> for TestClient {
+        fn event(
+            _: &mut Self,
+            wm_base: &xdg_wm_base::XdgWmBase,
+            event: xdg_wm_base::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_wm_base::Event::Ping { serial } = event {
+                wm_base.pong(serial);
+            }
+        }
+    }
+
+    impl Dispatch<xdg_surface::XdgSurface, ()> for TestClient {
+        fn event(
+            state: &mut Self,
+            xdg_surface: &xdg_surface::XdgSurface,
+            event: xdg_surface::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                xdg_surface.ack_configure(serial);
+                state.configured = true;
+            }
+        }
+    }
+
+    impl Dispatch<xdg_toplevel::XdgToplevel, ()> for TestClient {
+        fn event(
+            _: &mut Self,
+            _: &xdg_toplevel::XdgToplevel,
+            _: xdg_toplevel::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<wl_seat::WlSeat, ()> for TestClient {
+        fn event(
+            state: &mut Self,
+            seat: &wl_seat::WlSeat,
+            event: wl_seat::Event,
+            _: &(),
+            _: &Connection,
+            qh: &QueueHandle<Self>,
+        ) {
+            if let wl_seat::Event::Capabilities { capabilities } = event {
+                if capabilities
+                    .into_result()
+                    .is_ok_and(|c| c.contains(wl_seat::Capability::Pointer))
+                    && state.pointer.is_none()
+                {
+                    state.pointer = Some(seat.get_pointer(qh, ()));
+                }
+            }
+        }
+    }
+
+    impl Dispatch<wl_pointer::WlPointer, ()> for TestClient {
+        fn event(
+            state: &mut Self,
+            _: &wl_pointer::WlPointer,
+            event: wl_pointer::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            match event {
+                wl_pointer::Event::Enter { .. } => state.enter_count += 1,
+                wl_pointer::Event::Leave { .. } => state.leave_count += 1,
+                wl_pointer::Event::Motion { .. } => state.motion_count += 1,
+                wl_pointer::Event::Button {
+                    serial,
+                    button,
+                    state: btn_state,
+                    ..
+                } => {
+                    let pressed = btn_state
+                        .into_result()
+                        .is_ok_and(|s| s == wl_pointer::ButtonState::Pressed);
+                    state.button_events.push((serial, button, pressed));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    struct GrabHarness {
+        display: Display<NeuzotCompState>,
+        _event_loop: EventLoop<'static, NeuzotCompState>,
+        state: NeuzotCompState,
+        pointer: PointerHandle<NeuzotCompState>,
+        conn: Connection,
+        queue: EventQueue<TestClient>,
+        client: TestClient,
+        toplevel: xdg_toplevel::XdgToplevel,
+        _surface: wl_surface::WlSurface,
+        _xdg_surface: xdg_surface::XdgSurface,
+        _buffer: wl_buffer::WlBuffer,
+        _pool: wl_shm_pool::WlShmPool,
+        _shm_file: std::fs::File,
+    }
+
+    impl GrabHarness {
+        fn new() -> Self {
+            let mut display = Display::<NeuzotCompState>::new().unwrap();
+            let event_loop = EventLoop::try_new().unwrap();
+            let mut state = NeuzotCompState::new(
+                display.handle(),
+                event_loop.handle(),
+                "grab-test".into(),
+                (1280, 800).into(),
+                None,
+            );
+            let _keyboard = state
+                .seat
+                .add_keyboard(Default::default(), 300, 35)
+                .unwrap();
+            let pointer = state.seat.add_pointer();
+
+            let (server_stream, client_stream) = UnixStream::pair().unwrap();
+            server_stream.set_nonblocking(true).unwrap();
+            client_stream.set_nonblocking(true).unwrap();
+            display
+                .handle()
+                .insert_client(server_stream, Arc::new(ClientState::default()))
+                .unwrap();
+
+            let conn = Connection::from_socket(client_stream).unwrap();
+            let mut queue = conn.new_event_queue::<TestClient>();
+            let qh = queue.handle();
+            let _registry = conn.display().get_registry(&qh, ());
+            let mut client = TestClient::default();
+
+            Self::pump(&mut display, &mut state, &conn, &mut queue, &mut client);
+            assert!(client.compositor.is_some());
+            assert!(client.shm.is_some());
+            assert!(client.wm_base.is_some());
+            assert!(client.seat.is_some());
+            assert!(client.pointer.is_some());
+
+            let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+            let xdg_surface = client
+                .wm_base
+                .as_ref()
+                .unwrap()
+                .get_xdg_surface(&surface, &qh, ());
+            let toplevel = xdg_surface.get_toplevel(&qh, ());
+            surface.commit();
+
+            Self::pump(&mut display, &mut state, &conn, &mut queue, &mut client);
+            assert!(client.configured, "initial xdg_surface configure expected");
+
+            let width: i32 = 400;
+            let height: i32 = 300;
+            let stride = width * 4;
+            let size = (stride * height) as usize;
+            let mut shm_file = tempfile_for_shm(size);
+            let pool = client
+                .shm
+                .as_ref()
+                .unwrap()
+                .create_pool(shm_file.as_fd(), size as i32, &qh, ());
+            let buffer = pool.create_buffer(
+                0,
+                width,
+                height,
+                stride,
+                wl_shm::Format::Argb8888,
+                &qh,
+                (),
+            );
+            shm_file.seek(SeekFrom::Start(0)).unwrap();
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage(0, 0, width, height);
+            surface.commit();
+
+            Self::pump(&mut display, &mut state, &conn, &mut queue, &mut client);
+            assert_eq!(state.workspaces[0].len(), 1, "window should be mapped");
+
+            Self {
+                display,
+                _event_loop: event_loop,
+                state,
+                pointer,
+                conn,
+                queue,
+                client,
+                toplevel,
+                _surface: surface,
+                _xdg_surface: xdg_surface,
+                _buffer: buffer,
+                _pool: pool,
+                _shm_file: shm_file,
+            }
+        }
+
+        fn pump(
+            display: &mut Display<NeuzotCompState>,
+            state: &mut NeuzotCompState,
+            conn: &Connection,
+            queue: &mut EventQueue<TestClient>,
+            client: &mut TestClient,
+        ) {
+            for _ in 0..8 {
+                let _ = conn.flush();
+                display.dispatch_clients(state).unwrap();
+                state.finish_client_dispatch();
+                display.flush_clients().unwrap();
+                if let Some(guard) = conn.prepare_read() {
+                    let _ = guard.read();
+                }
+                let _ = queue.dispatch_pending(client);
+            }
+        }
+
+        fn sync(&mut self) {
+            Self::pump(
+                &mut self.display,
+                &mut self.state,
+                &self.conn,
+                &mut self.queue,
+                &mut self.client,
+            );
+        }
+
+        fn move_pointer(&mut self, pos: Point<f64, smithay::utils::Logical>) {
+            self.state.move_pointer_to(pos);
+            let serial = SERIAL_COUNTER.next_serial();
+            let time = self.state.elapsed_msec();
+            let under = self.state.surface_under(pos);
+            self.pointer.motion(
+                &mut self.state,
+                under,
+                &MotionEvent {
+                    location: pos,
+                    serial,
+                    time,
+                },
+            );
+            self.pointer.frame(&mut self.state);
+        }
+
+        fn button(&mut self, button: u32, btn_state: ButtonState, super_pressed: bool) -> Serial {
+            let serial = SERIAL_COUNTER.next_serial();
+            let time = self.state.elapsed_msec();
+            handle_pointer_button(
+                &mut self.state,
+                &self.pointer,
+                button,
+                btn_state,
+                time,
+                super_pressed,
+                serial,
+            );
+            serial
+        }
+
+        fn window_geo(&self) -> smithay::utils::Rectangle<i32, smithay::utils::Logical> {
+            self.state.workspaces[0][0].last_geo
+        }
+
+        fn window_center(&self) -> Point<f64, smithay::utils::Logical> {
+            let geo = self.window_geo();
+            Point::from((
+                geo.loc.x as f64 + geo.size.w as f64 / 2.0,
+                geo.loc.y as f64 + geo.size.h as f64 / 2.0,
+            ))
+        }
+    }
+
+    fn tempfile_for_shm(size: usize) -> std::fs::File {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "neuzot-grab-test-{}-{id}.shm",
+            std::process::id()
+        ));
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let _ = std::fs::remove_file(&path);
+        file.write_all(&vec![0u8; size]).unwrap();
+        file.flush().unwrap();
+        file
+    }
+
+    #[test]
+    fn fast_press_release_then_late_xdg_move_and_resize_are_rejected() {
+        let mut h = GrabHarness::new();
+        let center = h.window_center();
+        h.move_pointer(center);
+        h.sync();
+        let initial_geo = h.window_geo();
+
+        // Press -> Release completes in compositor before client's move request arrives.
+        let s1 = h.button(BTN_LEFT, ButtonState::Pressed, false);
+        let _s2 = h.button(BTN_LEFT, ButtonState::Released, false);
+        h.sync();
+
+        let seat = h.client.seat.as_ref().unwrap().clone();
+        h.toplevel._move(&seat, u32::from(s1));
+        h.sync();
+
+        assert!(h.state.active_grab.is_none());
+        assert!(!h.pointer.is_grabbed());
+        assert!(h.state.pressed_buttons.is_empty());
+
+        h.move_pointer(center + Point::from((120.0, 90.0)));
+        assert_eq!(h.window_geo(), initial_geo);
+
+        // Same race for xdg_toplevel.resize.
+        h.move_pointer(center);
+        let s3 = h.button(BTN_LEFT, ButtonState::Pressed, false);
+        let _s4 = h.button(BTN_LEFT, ButtonState::Released, false);
+        h.sync();
+
+        h.toplevel
+            .resize(&seat, u32::from(s3), xdg_toplevel::ResizeEdge::BottomRight);
+        h.sync();
+
+        assert!(h.state.active_grab.is_none());
+        assert!(!h.pointer.is_grabbed());
+        h.move_pointer(center + Point::from((80.0, 60.0)));
+        assert_eq!(h.window_geo(), initial_geo);
+    }
+
+    #[test]
+    fn held_xdg_move_drags_clears_focus_and_ends_on_release() {
+        let mut h = GrabHarness::new();
+        let center = h.window_center();
+        h.move_pointer(center);
+        h.sync();
+
+        let s1 = h.button(BTN_LEFT, ButtonState::Pressed, false);
+        h.sync();
+        let leaves_before = h.client.leave_count;
+        let enters_before = h.client.enter_count;
+
+        let seat = h.client.seat.as_ref().unwrap().clone();
+        h.toplevel._move(&seat, u32::from(s1));
+        h.sync();
+
+        assert!(h.state.active_grab.is_some());
+        assert!(h.pointer.is_grabbed());
+        assert_eq!(h.client.leave_count, leaves_before + 1);
+
+        let geo_before_drag = h.window_geo();
+        let motions_before_drag = h.client.motion_count;
+        h.move_pointer(center + Point::from((50.0, 30.0)));
+        h.sync();
+
+        assert_ne!(h.window_geo().loc, geo_before_drag.loc);
+        assert_eq!(h.client.motion_count, motions_before_drag);
+
+        let _s2 = h.button(BTN_LEFT, ButtonState::Released, false);
+        h.sync();
+
+        assert!(h.state.active_grab.is_none());
+        assert!(!h.pointer.is_grabbed());
+        assert!(h.state.pressed_buttons.is_empty());
+        assert_eq!(h.client.enter_count, enters_before + 1);
+    }
+
+    #[test]
+    fn multi_button_chord_and_stale_serial_race() {
+        let mut h = GrabHarness::new();
+        let center = h.window_center();
+        h.move_pointer(center);
+        h.sync();
+        let seat = h.client.seat.as_ref().unwrap().clone();
+
+        // 1. Pressing and releasing a secondary button during drag keeps the drag alive.
+        let s1 = h.button(BTN_LEFT, ButtonState::Pressed, false);
+        h.sync();
+        h.toplevel._move(&seat, u32::from(s1));
+        h.sync();
+        assert!(h.state.active_grab.is_some());
+
+        h.button(BTN_RIGHT, ButtonState::Pressed, false);
+        h.button(BTN_RIGHT, ButtonState::Released, false);
+        assert!(h.state.active_grab.is_some());
+        assert!(h.pointer.is_grabbed());
+
+        h.button(BTN_LEFT, ButtonState::Released, false);
+        assert!(h.state.active_grab.is_none());
+        assert!(!h.pointer.is_grabbed());
+
+        // 2. Releasing LEFT while RIGHT stays held rejects a late move(LEFT_serial).
+        let s_left = h.button(BTN_LEFT, ButtonState::Pressed, false);
+        h.button(BTN_RIGHT, ButtonState::Pressed, false);
+        h.button(BTN_LEFT, ButtonState::Released, false);
+        h.sync();
+
+        h.toplevel._move(&seat, u32::from(s_left));
+        h.sync();
+        assert!(h.state.active_grab.is_none());
+
+        h.button(BTN_RIGHT, ButtonState::Released, false);
+        assert!(h.state.pressed_buttons.is_empty());
+    }
+
+    #[test]
+    fn super_left_click_drags_without_sending_button_to_client() {
+        let mut h = GrabHarness::new();
+        let center = h.window_center();
+        h.move_pointer(center);
+        h.sync();
+        h.client.button_events.clear();
+        let leaves_before = h.client.leave_count;
+
+        h.button(BTN_LEFT, ButtonState::Pressed, true);
+        h.sync();
+
+        assert!(h.state.active_grab.is_some());
+        assert!(h.pointer.is_grabbed());
+        assert_eq!(h.client.leave_count, leaves_before + 1);
+        assert!(h.client.button_events.is_empty());
+
+        h.button(BTN_LEFT, ButtonState::Released, false);
+        h.sync();
+        assert!(h.state.active_grab.is_none());
+        assert!(!h.pointer.is_grabbed());
+        assert!(h.client.button_events.is_empty());
+    }
+
+    #[test]
+    fn lifecycle_safety_clears_active_grab_and_buttons() {
+        let mut h = GrabHarness::new();
+        let center = h.window_center();
+        h.move_pointer(center);
+        h.sync();
+
+        // VT pause / winit focus loss drains pressed buttons and cancels active grab.
+        h.button(BTN_LEFT, ButtonState::Pressed, true);
+        assert!(h.state.active_grab.is_some());
+        assert!(h.pointer.is_grabbed());
+        assert!(!h.state.pressed_buttons.is_empty());
+
+        h.state.release_all_pointer_buttons_and_grabs(true);
+        assert!(h.state.active_grab.is_none());
+        assert!(!h.pointer.is_grabbed());
+        assert!(h.state.pressed_buttons.is_empty());
+
+        // Orphaned InteractivePointerGrab (active_grab cleared on role-only destroy) is unset.
+        h.move_pointer(center);
+        h.button(BTN_LEFT, ButtonState::Pressed, true);
+        assert!(h.pointer.is_grabbed());
+        h.state.active_grab = None;
+        h.state.layout_pending = true;
+        h.state.finish_destroyed_windows();
+        assert!(!h.pointer.is_grabbed());
+    }
 }

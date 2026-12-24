@@ -61,7 +61,13 @@ pub fn translation_backend() -> String {
         .and_then(|v| v["translation"].as_str())
         .filter(|id| is_supported_backend(id))
         .map(str::to_owned)
-        .unwrap_or_else(|| config::load_app_config().ai.backend)
+        .unwrap_or_else(|| {
+            let cfg = config::load_app_config();
+            cfg.translate
+                .legacy_backend
+                .filter(|id| is_supported_backend(id))
+                .unwrap_or(cfg.ai.backend)
+        })
 }
 
 pub fn local_snapshot() -> Snapshot {

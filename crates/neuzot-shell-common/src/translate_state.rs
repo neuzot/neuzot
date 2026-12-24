@@ -1,3 +1,4 @@
+pub mod routing;
 use std::sync::{Arc, atomic::AtomicU32};
 
 use crate::services::translate_provider::{detect_target_lang, should_use_deep_translate};
@@ -9,6 +10,7 @@ pub enum TranslateMode {
     Fast,
     Papago,
     Deep,
+    Wiki,
 }
 
 impl TranslateMode {
@@ -17,6 +19,7 @@ impl TranslateMode {
             "fast" => Self::Fast,
             "papago" => Self::Papago,
             "deep" => Self::Deep,
+            "wiki" => Self::Wiki,
             _ => Self::Auto,
         }
     }
@@ -27,6 +30,7 @@ impl TranslateMode {
             Self::Fast => "fast",
             Self::Papago => "papago",
             Self::Deep => "deep",
+            Self::Wiki => "wiki",
         }
     }
 
@@ -35,7 +39,8 @@ impl TranslateMode {
             Self::Auto => Self::Fast,
             Self::Fast => Self::Papago,
             Self::Papago => Self::Deep,
-            Self::Deep => Self::Auto,
+            Self::Deep => Self::Wiki,
+            Self::Wiki => Self::Auto,
         }
     }
 
@@ -45,6 +50,7 @@ impl TranslateMode {
             Self::Fast => "Google",
             Self::Papago => "Papago",
             Self::Deep => "LLM",
+            Self::Wiki => "Wiki",
         }
     }
 
@@ -54,6 +60,7 @@ impl TranslateMode {
             Self::Fast => "엔진: Google",
             Self::Papago => "엔진: Papago",
             Self::Deep => "엔진: LLM",
+            Self::Wiki => "Wiki",
         }
     }
 }
@@ -193,18 +200,18 @@ impl TranslatePolicy {
         alt_mode: bool,
         has_glossary: bool,
         tone: TranslateTone,
-        target: &str,
+        _target: &str,
         text: &str,
     ) -> String {
         match requested {
-            TranslateMode::Fast if !alt_mode => "fast".to_string(),
+            TranslateMode::Fast => "fast".to_string(),
             TranslateMode::Papago => "papago".to_string(),
             TranslateMode::Deep => "deep".to_string(),
+            TranslateMode::Wiki => "wiki".to_string(),
             _ => {
                 if alt_mode
                     || has_glossary
                     || tone != TranslateTone::Default
-                    || target == "ja"
                     || should_use_deep_translate(text)
                 {
                     "deep".to_string()
@@ -217,6 +224,12 @@ impl TranslatePolicy {
 }
 
 pub struct TranslateState {
+    pub setup: routing::Setup,
+    pub last_run: Option<(
+        crate::services::ai_backend::policy::Selection,
+        crate::services::ai_backend::execution::Report,
+    )>,
+    pub selection: Option<crate::services::ai_backend::policy::Selection>,
     pub result: String,
     pub error: String,
     pub force_mode: TranslateMode,
@@ -254,6 +267,12 @@ impl TranslateState {
         popup_cfg: PopupTranslateConfig,
     ) -> Self {
         Self {
+            setup: routing::Setup {
+                backend: crate::services::ai_backend::DEFAULT_BACKEND_ID.into(),
+                ..Default::default()
+            },
+            selection: None,
+            last_run: None,
             result: String::new(),
             error: String::new(),
             force_mode: TranslateMode::Auto,
@@ -284,7 +303,20 @@ impl TranslateState {
         }
     }
 
+    pub fn with_preferences(mut self) -> Self {
+        self.setup = routing::Setup::load();
+        self.force_mode = TranslateMode::parse_or_default(
+            &crate::config::load_app_config()
+                .translate
+                .drawer_mode
+                .unwrap_or_default(),
+        );
+        self
+    }
+
     pub fn invalidate_request(&mut self) {
+        self.selection = None;
+        self.last_run = None;
         self.running = false;
         self.pending_source = None;
         self.gen_id = self.gen_id.wrapping_add(1);
@@ -310,6 +342,9 @@ impl TranslateState {
     }
 
     pub fn add_glossary_current(&mut self) -> bool {
+        if self.running || !self.error.is_empty() {
+            return false;
+        }
         let gsrc = self.input.text.trim().to_string();
         let gdst = self.result.trim().to_string();
         if gsrc.is_empty() || gdst.is_empty() {

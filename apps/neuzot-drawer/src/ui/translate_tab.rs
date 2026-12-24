@@ -1011,10 +1011,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                 0.0,
                 0.0,
             );
-            let p_mode = match TranslateMode::parse_or_default(&pcfg.mode) {
-                TranslateMode::Deep => "LLM Wiki",
-                other => other.short_label(),
-            };
+            let p_mode = TranslateMode::parse_or_default(&pcfg.mode).short_label();
             let p_lang = TargetLang::parse_or_default(&pcfg.target).short_label();
             let tone = TranslateTone::parse_or_default(&pcfg.tone);
             let p_tone = lang.pick(tone.short_label(), tone.english_label());

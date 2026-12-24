@@ -7,7 +7,7 @@ use crate::cheatsheet::load_keybinds;
 use crate::comp_ipc;
 use crate::paths;
 use crate::services::{
-    ai_backend,
+    ai_backend::{self, policy::{Selection, Task}},
     drawer_persistence::{
         PersistedDrawerState, detect_system_font_size, save_persisted_drawer_state,
     },
@@ -404,10 +404,11 @@ impl AppState {
                     self.runtime.ai_stdin_tx = (backend != "codex").then_some(stdin_tx);
                     ai_backend::spawn_chat(
                         gen_id,
-                        prompt,
-                        history,
-                        backend,
-                        model_id,
+                        ai_backend::build_chat_prompt(&prompt, &history, None),
+                        Selection {
+                            model: model_id,
+                            ..Selection::default_for(&backend, Task::Chat)
+                        },
                         sandbox,
                         Arc::clone(&self.domain.ai.pid),
                         stdin_rx,
@@ -474,9 +475,21 @@ impl AppState {
                 }
                 SideEffect::SpawnTranslate { gen_id, mut req } => {
                     req.cli_backend = neuzot_shell_common::keyhub::translation_backend();
+                    let provider = match req.mode.as_str() {
+                        "fast" => "google",
+                        "papago" => "papago",
+                        _ => &req.cli_backend,
+                    };
+                    let profile = crate::config::load_app_config().ai.profiles().translation;
+                    let selection = Selection {
+                        model: profile.model(provider).map(str::to_owned),
+                        effort: profile.effort(provider),
+                        ..Selection::default_for(provider, Task::Translation)
+                    };
                     spawn_translate(
                         gen_id,
                         req,
+                        selection,
                         Arc::clone(&self.domain.translate.pid),
                         self.runtime.ai_tx.clone(),
                     );

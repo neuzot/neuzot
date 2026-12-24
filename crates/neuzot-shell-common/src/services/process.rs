@@ -3,7 +3,7 @@ use std::env;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd as StdOwnedFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
@@ -130,12 +130,24 @@ pub struct ProviderEnv {
     pub agy_home: PathBuf,
     pub agy_model: String,
     pub codex_model: Option<String>,
+    pub codex_effort: Option<super::ai_backend::AiEffort>,
     pub papago_dir: PathBuf,
     pub node_bin: Option<PathBuf>,
     pub has_trans: bool,
 }
 
 impl ProviderEnv {
+    pub fn select(&mut self, choice: &super::ai_backend::policy::Selection) {
+        match choice.provider.as_str() {
+            "codex" => {
+                self.codex_model.clone_from(&choice.model);
+                self.codex_effort = choice.effort;
+            }
+            "agy" => self.agy_model = choice.model.clone().unwrap_or_default(),
+            _ => {}
+        }
+    }
+
     /// Use a single snapshot for the popup cache and the command it represents.
     pub fn translation_model(&self, provider: &str) -> Option<&str> {
         match provider {
@@ -150,11 +162,12 @@ impl ProviderEnv {
     pub fn from_system() -> Self {
         let agy_home = paths::data_home().join("rice-shell/agy-home");
         let _ = fs::create_dir_all(&agy_home);
-        let ai = crate::config::load_app_config().ai;
+        let ai = crate::config::load_app_config().ai.profiles().translation;
         Self {
             secrets_path: resolve_config_file("secrets.env"),
             agy_home,
-            agy_model: ai.agy_model,
+            agy_model: ai.agy_id,
+            codex_effort: ai.codex_effort,
             codex_model: ai.codex_model,
             papago_dir: paths::data_home().join("rice-shell/papago"),
             node_bin: find_node_binary(),
@@ -291,16 +304,22 @@ fn child_identity_matches(pid: u32) -> bool {
         .is_ok_and(|registry| registry.get(&pid) == Some(&start_time))
 }
 
+// Linux PIDs fit below bit 31. Reserve a unique pending ticket before the
+// background thread starts, so an old worker cannot claim a newer request.
+const PENDING: u32 = 1 << 31;
+static NEXT_TICKET: AtomicU32 = AtomicU32::new(1);
+
 /// Terminates only a process this shell spawned and whose PID still denotes
 /// that same process. Never spawns an external `kill` helper.
 pub fn kill_pid(pid_slot: &Arc<AtomicU32>) {
     let pid = pid_slot.swap(0, Ordering::SeqCst);
-    if pid == 0 {
+    if pid == 0 || pid & PENDING != 0 {
         return;
     }
     if child_identity_matches(pid) {
         unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+            // The CLI and any subprocesses share a dedicated process group.
+            libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
         }
     }
     unregister_child(pid);
@@ -430,9 +449,13 @@ where
         let safe = if let Some(key) = key {
             tail.push_str(&text);
             let rest = tail.rsplit(key).next().unwrap_or_default();
-            let keep = if last { 0 } else {
-                (1..=rest.len().min(key.len() - 1)).rev()
-                    .find(|&n| rest.ends_with(&key[..n])).unwrap_or_default()
+            let keep = if last {
+                0
+            } else {
+                (1..=rest.len().min(key.len() - 1))
+                    .rev()
+                    .find(|&n| key.is_char_boundary(n) && rest.ends_with(&key[..n]))
+                    .unwrap_or_default()
             };
             let end = tail.len() - keep;
             let safe = tail[..end].replace(key, "[redacted]");
@@ -485,15 +508,78 @@ pub fn spawn_streaming_command_with_io<FOut, FErr, FDone>(
     label: &'static str,
     pid_slot: Arc<AtomicU32>,
     stdin_rx: Option<mpsc::Receiver<String>>,
-    mut on_stdout: FOut,
-    mut on_stderr: Option<FErr>,
+    on_stdout: FOut,
+    on_stderr: Option<FErr>,
     on_done: FDone,
 ) where
     FOut: FnMut(String) + Send + 'static,
     FErr: FnMut(String) + Send + 'static,
     FDone: FnOnce(bool, Option<String>) + Send + 'static,
 {
+    spawn_tracked_command(
+        spec,
+        secrets_path,
+        provider,
+        label,
+        pid_slot,
+        stdin_rx,
+        on_stdout,
+        on_stderr,
+        move |ok, err, _| on_done(ok, err),
+    );
+}
+
+/// Retry only a transient local refusal before a process exists. Once a
+/// child starts even a broken pipe can mean the request has been accepted.
+fn start_once_or_retry<T>(
+    mut current: impl FnMut() -> bool,
+    mut spawn: impl FnMut() -> std::io::Result<T>,
+) -> Option<(std::io::Result<T>, u8)> {
+    if !current() {
+        return None;
+    }
+    let first = spawn();
+    if first.as_ref().is_err_and(|e| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+        )
+    }) {
+        thread::sleep(std::time::Duration::from_millis(35));
+        return current().then(|| (spawn(), 1));
+    }
+    Some((first, 0))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn spawn_tracked_command<FOut, FErr, FDone>(
+    spec: CommandSpec,
+    secrets_path: Option<PathBuf>,
+    provider: Option<&'static str>,
+    label: &'static str,
+    pid_slot: Arc<AtomicU32>,
+    stdin_rx: Option<mpsc::Receiver<String>>,
+    mut on_stdout: FOut,
+    mut on_stderr: Option<FErr>,
+    on_done: FDone,
+) where
+    FOut: FnMut(String) + Send + 'static,
+    FErr: FnMut(String) + Send + 'static,
+    FDone: FnOnce(bool, Option<String>, u8) + Send + 'static,
+{
+    let ticket = PENDING | NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
+    kill_pid(&pid_slot);
+    pid_slot.store(ticket, Ordering::SeqCst);
     thread::spawn(move || {
+        let current = || pid_slot.load(Ordering::SeqCst) == ticket;
+        let release = || {
+            pid_slot
+                .compare_exchange(ticket, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        };
+        if !current() {
+            return;
+        }
         let mut cmd = Command::new(&spec.program);
         cmd.args(&spec.args);
         if let Some(ref cwd) = spec.cwd {
@@ -509,15 +595,19 @@ pub fn spawn_streaming_command_with_io<FOut, FErr, FDone>(
                 None
             }
             Err(_) => {
+                if !release() {
+                    return;
+                }
                 let lang = crate::config::UiLanguage::current();
                 on_done(false, Some(lang.pick(
                     "키허브에서 API 키를 가져올 수 없습니다. 키링 상태와 잠금을 확인하세요.",
                     "KeyHub could not provide the API key. Check the keyring and unlock it."
-                ).into()));
+                ).into()), 0);
                 return;
             }
         };
-        cmd.env("NO_COLOR", "1")
+        cmd.process_group(0)
+            .env("NO_COLOR", "1")
             .env("TERM", "dumb")
             .stdin(if stdin_rx.is_some() {
                 Stdio::piped()
@@ -527,25 +617,59 @@ pub fn spawn_streaming_command_with_io<FOut, FErr, FDone>(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let Ok(mut child) = cmd.spawn() else {
-            on_done(false, Some(format!("Failed to spawn {label} process")));
+        let Some((started, retries)) = start_once_or_retry(current, || cmd.spawn()) else {
             return;
         };
-
+        let mut child = match started {
+            Ok(child) => child,
+            Err(e) => {
+                if release() {
+                    on_done(
+                        false,
+                        Some(format!("Failed to spawn {label} process ({e})")),
+                        retries,
+                    );
+                }
+                return;
+            }
+        };
         drop(cmd);
         let child_pid = child.id();
         register_child(child_pid);
-        pid_slot.store(child_pid, Ordering::SeqCst);
+        if pid_slot
+            .compare_exchange(ticket, child_pid, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            // We still own the unreaped process and the group we created.
+            unsafe {
+                libc::kill(-(child_pid as libc::pid_t), libc::SIGKILL);
+            }
+            let _ = child.wait();
+            unregister_child(child_pid);
+            return;
+        }
 
-        if let (Some(rx), Some(mut stdin)) = (stdin_rx, child.stdin.take()) {
-            thread::spawn(move || {
-                for line in rx {
-                    if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
-                        break;
+        let stdin_handle = stdin_rx.zip(child.stdin.take()).map(|(rx, mut stdin)| {
+            let owner = Arc::clone(&pid_slot);
+            thread::spawn(move || -> std::io::Result<()> {
+                loop {
+                    // A one-shot prompt is already queued. An interactive sender
+                    // may stay open past process exit (OAuth challenge).
+                    match rx.recv_timeout(std::time::Duration::from_millis(25)) {
+                        Ok(line) => {
+                            stdin.write_all(line.as_bytes())?;
+                            stdin.flush()?;
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                            if owner.load(Ordering::SeqCst) == child_pid =>
+                        {
+                            continue;
+                        }
+                        Err(_) => return Ok(()),
                     }
                 }
-            });
-        }
+            })
+        });
 
         let stderr_handle = child.stderr.take().map(|stderr| {
             let key = key.clone();
@@ -560,20 +684,39 @@ pub fn spawn_streaming_command_with_io<FOut, FErr, FDone>(
 
         if let Some(stdout) = child.stdout.take() {
             read_stream_utf8_chunks(stdout, key.as_ref().map(|k| k.as_slice()), |chunk| {
-                on_stdout(chunk);
+                if pid_slot.load(Ordering::SeqCst) == child_pid {
+                    on_stdout(chunk);
+                }
             });
         }
 
         let status = child.wait();
-        let _ = pid_slot.compare_exchange(child_pid, 0, Ordering::SeqCst, Ordering::SeqCst);
+        let owned = pid_slot
+            .compare_exchange(child_pid, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok();
         unregister_child(child_pid);
 
         let stderr_text = stderr_handle
             .and_then(|h| h.join().ok())
             .unwrap_or_default();
 
+        let sent = stdin_handle.is_none_or(|writer| matches!(writer.join(), Ok(Ok(()))));
+        if !owned {
+            return;
+        }
         let mut err_msg = None;
         let ok = match status {
+            Ok(s) if s.success() && !sent => {
+                err_msg = Some(
+                    crate::config::UiLanguage::current()
+                        .pick(
+                            "입력 전송이 중단됐습니다. 결과를 확인하고 다시 시도하세요.",
+                            "Input stream interrupted. Check the result before retrying.",
+                        )
+                        .into(),
+                );
+                false
+            }
             Ok(s) if s.success() => true,
             Ok(s) => {
                 if !stderr_text.trim().is_empty() {
@@ -589,7 +732,7 @@ pub fn spawn_streaming_command_with_io<FOut, FErr, FDone>(
             }
         };
 
-        on_done(ok, err_msg);
+        on_done(ok, err_msg, retries);
     });
 }
 
@@ -660,6 +803,71 @@ mod tests {
                 ("PLAIN".into(), "42".into()),
             ]
         );
+    }
+
+    #[test]
+    fn only_transient_pre_spawn_rejections_retry_and_cancellation_wins() {
+        use std::io::{Error, ErrorKind};
+        for kind in [
+            ErrorKind::WouldBlock,
+            ErrorKind::Interrupted,
+            ErrorKind::PermissionDenied,
+            ErrorKind::TimedOut,
+        ] {
+            let mut count = 0;
+            let (result, retries) = start_once_or_retry(
+                || true,
+                || {
+                    count += 1;
+                    Err::<(), _>(Error::from(kind))
+                },
+            )
+            .unwrap();
+            assert!(result.is_err());
+            assert_eq!(
+                retries,
+                u8::from(matches!(
+                    kind,
+                    ErrorKind::WouldBlock | ErrorKind::Interrupted
+                ))
+            );
+            assert_eq!(count, 1 + retries);
+        }
+        let mut calls = 0;
+        let mut checks = 0;
+        let cancelled = start_once_or_retry(
+            || {
+                checks += 1;
+                checks == 1
+            },
+            || {
+                calls += 1;
+                Err::<(), _>(Error::from(ErrorKind::WouldBlock))
+            },
+        );
+        assert!(cancelled.is_none());
+        assert_eq!(calls, 1);
+        let mut first = true;
+        let (result, retries) = start_once_or_retry(
+            || true,
+            || {
+                if std::mem::take(&mut first) {
+                    Err(Error::from(ErrorKind::Interrupted))
+                } else {
+                    Ok(42)
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!((result.unwrap(), retries), (42, 1));
+    }
+
+    #[test]
+    fn repeated_multibyte_secrets_are_redacted_across_chunk_boundaries() {
+        let key = "비밀-key";
+        let data = format!("{}{}{}끝", ".".repeat(4093), key, key);
+        let out = read_stream_utf8_chunks(data.as_bytes(), Some(key.as_bytes()), |_| {});
+        assert!(out.ends_with("[redacted][redacted]끝"));
     }
 
     #[test]

@@ -519,6 +519,9 @@ pub fn execute_ipc_command(cmd: IpcCommand, state: &mut NeuzotCompState) -> Stri
         }
         IpcCommand::Overview => {
             state.overview = !state.locked && !state.overview && state.workspaces.iter().any(|ws| !ws.is_empty());
+            if state.overview {
+                state.end_interactive_grab();
+            }
             "ok".into()
         }
         IpcCommand::FocusId(id) => {
@@ -592,6 +595,48 @@ pub fn format_status_json(state: &NeuzotCompState) -> String {
     status.to_string()
 }
 
+fn format_output_json(
+    out: &smithay::output::Output,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    active: bool,
+) -> serde_json::Value {
+    let current = out.current_mode();
+    let preferred = out.preferred_mode();
+    let mut modes = out.modes();
+    if modes.is_empty() {
+        if let Some(cur) = current {
+            modes.push(cur);
+        }
+    }
+    let modes_json: Vec<serde_json::Value> = modes
+        .into_iter()
+        .map(|m| {
+            serde_json::json!({
+                "width": m.size.w,
+                "height": m.size.h,
+                "refresh_mhz": m.refresh,
+                "current": current == Some(m),
+                "preferred": preferred == Some(m),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "name": out.name(),
+        "model": out.physical_properties().model,
+        "enabled": true,
+        "x": x,
+        "y": y,
+        "width": width,
+        "height": height,
+        "scale": out.current_scale().fractional_scale(),
+        "active": active,
+        "modes": modes_json,
+    })
+}
+
 pub fn format_monitors_json(state: &NeuzotCompState) -> String {
     let mut monitors: Vec<serde_json::Value> = state
         .space
@@ -603,28 +648,19 @@ pub fn format_monitors_json(state: &NeuzotCompState) -> String {
             } else {
                 (0, 0, state.output_size.w, state.output_size.h)
             };
-            serde_json::json!({
-                "name": out.name(),
-                "x": x,
-                "y": y,
-                "width": width,
-                "height": height,
-                "scale": out.current_scale().fractional_scale(),
-                "active": out == &state.output,
-            })
+            format_output_json(out, x, y, width, height, out == &state.output)
         })
         .collect();
 
     if monitors.is_empty() {
-        monitors.push(serde_json::json!({
-            "name": state.output.name(),
-            "x": 0,
-            "y": 0,
-            "width": state.output_size.w,
-            "height": state.output_size.h,
-            "scale": state.output.current_scale().fractional_scale(),
-            "active": true,
-        }));
+        monitors.push(format_output_json(
+            &state.output,
+            0,
+            0,
+            state.output_size.w,
+            state.output_size.h,
+            true,
+        ));
     }
 
     serde_json::json!({ "monitors": monitors }).to_string()

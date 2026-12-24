@@ -1,3 +1,4 @@
+use crate::services::ai_backend::policy::{ModelProfile, Profiles};
 use serde::{Deserialize, Serialize};
 
 pub const APP_CONFIG_SCHEMA: u32 = 2;
@@ -8,6 +9,8 @@ pub struct AiConfig {
     pub backend: String,
     pub codex_model: Option<String>,
     pub agy_model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<Profiles>,
 }
 
 impl Default for AiConfig {
@@ -15,8 +18,29 @@ impl Default for AiConfig {
         Self {
             backend: crate::services::ai_backend::DEFAULT_BACKEND_ID.to_string(),
             codex_model: None,
-            agy_model: "gemini-4-neon-medium".to_string(),
+            agy_model: String::new(),
+            profiles: None,
         }
+    }
+}
+
+impl AiConfig {
+    /// Legacy builds shared the selected model across chat and translation.
+    /// Snapshot both once, before changing either of them.
+    pub fn profiles(&self) -> Profiles {
+        self.profiles.clone().unwrap_or_else(|| {
+            let chat = ModelProfile::legacy(&self.agy_model, self.codex_model.as_deref());
+            Profiles {
+                translation: chat.clone(),
+                chat,
+            }
+        })
+    }
+
+    pub fn set_profiles(&mut self, profiles: Profiles) {
+        self.agy_model.clone_from(&profiles.chat.agy_id);
+        self.codex_model.clone_from(&profiles.chat.codex_model);
+        self.profiles = Some(profiles);
     }
 }
 
@@ -63,7 +87,10 @@ impl Default for AppsConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct TranslateConfig {
-    // Reserved for future config.json integration; popup config stays separate for now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_backend: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawer_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,9 +145,6 @@ impl AppConfig {
         }
         if !crate::services::ai_backend::is_supported_backend(&self.ai.backend) {
             self.ai.backend = crate::services::ai_backend::DEFAULT_BACKEND_ID.to_string();
-        }
-        if self.ai.agy_model.trim().is_empty() {
-            self.ai.agy_model = "gemini-4-neon-medium".to_string();
         }
         self
     }

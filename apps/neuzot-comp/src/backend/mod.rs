@@ -7,7 +7,7 @@ use smithay::{
     backend::input::{Axis, AxisSource, ButtonState, InputBackend, KeyState, PointerAxisEvent},
     input::{
         keyboard::{FilterResult, Keysym, KeysymHandle, ModifiersState},
-        pointer::{AxisFrame, PointerHandle},
+        pointer::{AxisFrame, ButtonEvent, GrabStartData, PointerHandle},
     },
     utils::Serial,
 };
@@ -321,18 +321,21 @@ pub fn apply_comp_action(action: CompAction, state: &mut NeuzotCompState) {
     }
 }
 
-/// Handles `Super + Left-click` (interactive move) and `Super + Right-click` (interactive resize),
-/// plus ending an active grab on button release. Returns `true` if the button event was consumed.
-pub fn handle_pointer_button_grab(
+/// Handles pointer button events, including overview dismissal, `Super + Left/Right`
+/// interactive move/resize, and forwarding through Smithay's `PointerHandle`.
+pub fn handle_pointer_button(
     state: &mut NeuzotCompState,
+    pointer: &PointerHandle<NeuzotCompState>,
     button: u32,
     btn_state: ButtonState,
+    time: u32,
     super_pressed: bool,
     serial: Serial,
-) -> bool {
+) {
     if btn_state == ButtonState::Pressed && button == BTN_LEFT {
         state.primary_activity.update(false);
     }
+
     if state.overview && !state.locked {
         if btn_state == ButtonState::Pressed {
             state.overview = false;
@@ -343,57 +346,74 @@ pub fn handle_pointer_button_grab(
                 state.focus_by_id(id);
             }
             state.sync_keyboard_focus(serial);
+            return;
         }
-        return true;
-    }
-    if btn_state == ButtonState::Released && state.active_grab.is_some() {
-        return state.end_interactive_grab();
-    }
-
-    if state.locked || btn_state != ButtonState::Pressed || !super_pressed {
-        return false;
+        if !state.pressed_buttons.contains(&button) {
+            return;
+        }
     }
 
-    if button != BTN_LEFT && button != BTN_RIGHT {
-        return false;
+    let mut started_comp_grab = false;
+    if !state.locked
+        && btn_state == ButtonState::Pressed
+        && super_pressed
+        && (button == BTN_LEFT || button == BTN_RIGHT)
+        && !pointer.is_grabbed()
+    {
+        let pos = state.pointer_location;
+        state.focus_surface_at(pos, serial);
+        if let Some(win_id) = state.window_id_under(pos) {
+            let start_data = GrabStartData {
+                focus: state.surface_under(pos),
+                button,
+                location: pos,
+            };
+            started_comp_grab = if button == BTN_LEFT {
+                state.begin_interactive_move(win_id, pointer, serial, start_data)
+            } else {
+                let edges = state
+                    .active_windows()
+                    .iter()
+                    .find(|e| e.id == win_id)
+                    .map(|e| {
+                        let geo = state
+                            .space
+                            .element_geometry(&e.window)
+                            .unwrap_or(e.last_geo);
+                        let mid_x = geo.loc.x as f64 + geo.size.w as f64 / 2.0;
+                        let mid_y = geo.loc.y as f64 + geo.size.h as f64 / 2.0;
+                        ResizeEdges {
+                            left: pos.x < mid_x,
+                            right: pos.x >= mid_x,
+                            top: pos.y < mid_y,
+                            bottom: pos.y >= mid_y,
+                        }
+                    })
+                    .unwrap_or(ResizeEdges {
+                        right: true,
+                        bottom: true,
+                        ..Default::default()
+                    });
+                state.begin_interactive_resize(win_id, edges, pointer, serial, start_data)
+            };
+        }
     }
 
-    let pos = state.pointer_location;
-    state.focus_surface_at(pos, serial);
-    let Some(win_id) = state.window_id_under(pos) else {
-        return false;
-    };
-
-    if button == BTN_LEFT {
-        state.begin_interactive_move(win_id);
-        true
-    } else {
-        let edges = state
-            .active_windows()
-            .iter()
-            .find(|e| e.id == win_id)
-            .map(|e| {
-                let geo = state
-                    .space
-                    .element_geometry(&e.window)
-                    .unwrap_or(e.last_geo);
-                let mid_x = geo.loc.x as f64 + geo.size.w as f64 / 2.0;
-                let mid_y = geo.loc.y as f64 + geo.size.h as f64 / 2.0;
-                ResizeEdges {
-                    left: pos.x < mid_x,
-                    right: pos.x >= mid_x,
-                    top: pos.y < mid_y,
-                    bottom: pos.y >= mid_y,
-                }
-            })
-            .unwrap_or(ResizeEdges {
-                right: true,
-                bottom: true,
-                ..Default::default()
-            });
-        state.begin_interactive_resize(win_id, edges);
-        true
+    if !started_comp_grab && btn_state == ButtonState::Pressed && !pointer.is_grabbed() {
+        state.focus_surface_at(state.pointer_location, serial);
     }
+
+    state.record_pointer_button(button, btn_state);
+    pointer.button(
+        state,
+        &ButtonEvent {
+            serial,
+            time,
+            button,
+            state: btn_state,
+        },
+    );
+    pointer.frame(state);
 }
 
 fn wheel_step(remainder: &mut f64, delta: f64) -> bool {
