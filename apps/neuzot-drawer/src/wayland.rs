@@ -402,6 +402,13 @@ impl Dispatch<ZwpTextInputV3, ()> for AppState {
                     {
                         state.domain.drawer.settings_word_input.push_str(&committed);
                         state.domain.drawer.dirty = true;
+                    } else if state.domain.drawer.active_tab == TabId::System
+                        && state.domain.kbd.system_tab
+                            == crate::state::kbd_state::SystemSubTab::Graphic
+                        && state.domain.kbd.wallpaper_focused
+                    {
+                        state.domain.kbd.wallpaper_path_input.push_str(&committed);
+                        state.domain.drawer.dirty = true;
                     } else if state.is_term_cli_active() {
                         if state.domain.kbd.term_search_open {
                             state.domain.kbd.term_search_query.push_str(&committed);
@@ -567,6 +574,17 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     state.dispatch(AppCommand::Click(ClickAction::ToggleCompact));
                     return;
                 }
+                if matches!(state.domain.drawer.active_tab, TabId::Ai | TabId::Translate)
+                    && !state.runtime.wl.ctrl_down && !state.runtime.wl.alt_down
+                    && !state.runtime.wl.super_down
+                    && let Some(panel) = state.domain.ai.panel.as_mut()
+                {
+                    if let Some(action) = panel.key(key, state.runtime.wl.shift_down) {
+                        state.dispatch(AppCommand::Click(ClickAction::Request(action)));
+                    }
+                    state.domain.drawer.dirty = true;
+                    return;
+                }
                 // Plain Tab belongs to the tool, including the terminal.
                 if key == 15 && state.runtime.wl.ctrl_down
                     && !state.runtime.wl.alt_down && !state.runtime.wl.super_down
@@ -730,6 +748,36 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                                         evdev_to_ascii(key, state.runtime.wl.shift_down)
                                 {
                                     state.domain.drawer.settings_word_input.push(ch);
+                                    state.domain.drawer.dirty = true;
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    if state.domain.drawer.active_tab == TabId::System
+                        && state.domain.kbd.system_tab == crate::state::kbd_state::SystemSubTab::Graphic
+                        && state.domain.kbd.wallpaper_focused
+                    {
+                        match key {
+                            1 => {
+                                state.domain.kbd.wallpaper_focused = false;
+                                state.domain.drawer.dirty = true;
+                            }
+                            28 | 96 => {
+                                state.dispatch(AppCommand::Click(ClickAction::SettingsWallpaperApply));
+                            }
+                            14 => {
+                                state.domain.kbd.wallpaper_path_input.pop();
+                                state.domain.drawer.dirty = true;
+                            }
+                            _ => {
+                                if !state.runtime.wl.ctrl_down
+                                    && !state.runtime.wl.alt_down
+                                    && !state.runtime.wl.super_down
+                                    && let Some(ch) =
+                                        evdev_to_ascii(key, state.runtime.wl.shift_down)
+                                {
+                                    state.domain.kbd.wallpaper_path_input.push(ch);
                                     state.domain.drawer.dirty = true;
                                 }
                             }
@@ -945,8 +993,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         state.dispatch(AppCommand::Click(ClickAction::Git(open)));
                         return;
                     }
+                    use crate::state::control_state::DashboardPage as Page;
                     let page = state.domain.control.dashboard_page;
-                    if page == crate::state::control_state::DashboardPage::Activity {
+                    if page == Page::Activity {
                         let control = &state.domain.control;
                         let list = control.activity.detail.is_none();
                         let tasks = control.activity.tasks();
@@ -965,7 +1014,26 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         state.dispatch(AppCommand::Click(action));
                         return;
                     }
+                    let control = &state.domain.control;
                     let action = match key {
+                        103 | 108 if matches!(page, Page::Overview | Page::Usage) => {
+                            let count = state.domain.drawer.hitboxes.iter()
+                                .filter(|hit| matches!(hit.action, ClickAction::DashboardBucket(_))).count();
+                            if count == 0 { return; }
+                            let next = match (control.dashboard_bucket, key) {
+                                (None, 103) => count - 1,
+                                (None, _) => 0,
+                                (Some(i), 103) => (i + count - 1) % count,
+                                (Some(i), _) => (i + 1) % count,
+                            };
+                            ClickAction::DashboardBucket(next)
+                        }
+                        103 | 108 if let Page::Quotas(filter) = page => {
+                            let i = filter.map_or(0, |p| p + 1);
+                            let next = (i + if key == 103 { 3usize } else { 1 }) % 4;
+                            ClickAction::DashboardPage(Page::Quotas(next.checked_sub(1)))
+                        }
+                        14 | 28 | 96 if let Some(i) = control.dashboard_bucket => ClickAction::DashboardBucket(i),
                         103 | 104 | 108 | 109 => {
                             state.dispatch(AppCommand::ScrollWheel { delta: if key < 108 { -1 } else { 1 } });
                             return;
@@ -976,7 +1044,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                         )),
                         8 => ClickAction::DashboardPage(crate::state::control_state::DashboardPage::Limits),
                         11 | 14 => ClickAction::DashboardPage(Default::default()),
-                        17 => ClickAction::DashboardPeriod(!state.domain.control.dashboard_week),
+                        17 if !matches!(page, Page::Quotas(_) | Page::Billing) =>
+                            ClickAction::DashboardPeriod(!control.dashboard_week),
                         _ => return,
                     };
                     state.dispatch(AppCommand::Click(action));

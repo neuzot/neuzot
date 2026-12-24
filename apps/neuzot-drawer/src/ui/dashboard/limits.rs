@@ -442,6 +442,7 @@ mod tests {
     #[test]
     fn limits_are_available_without_a_report_at_both_sizes() {
         let mut c = ControlState::new();
+        c.dashboard_page = Page::Local;
         for r in &mut c.quotas.rows {
             r.reset_at = Some(now() + 60000);
             r.remaining = Some(0.4);

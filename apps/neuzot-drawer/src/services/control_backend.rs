@@ -49,6 +49,9 @@ pub struct DisplayMode {
 
 impl DisplayMode {
     pub fn label(&self) -> String {
+        if self.refresh_mhz == 0 {
+            return format!("{}×{}", self.width, self.height);
+        }
         let hz = (self.refresh_mhz as f32) / 1000.0;
         if (hz.fract()).abs() < 0.05 {
             format!("{}×{} @ {:.0} Hz", self.width, self.height, hz)
@@ -584,9 +587,7 @@ fn collect_snapshot() -> ControlSnapshot {
 
     let bluetooth = probe_bluetooth();
 
-    let displays = run_capture("wlr-randr", &[])
-        .map(|raw| parse_wlr_randr(&raw))
-        .unwrap_or_default();
+    let displays = probe_displays();
 
     let (notifications, dnd_enabled) = probe_notifications();
     let media = probe_media();
@@ -748,6 +749,111 @@ pub fn parse_wlr_randr(raw: &str) -> Vec<DisplayOutput> {
     outputs
 }
 
+fn probe_displays() -> Vec<DisplayOutput> {
+    if let Some(raw) = crate::comp_ipc::query_monitors_json() {
+        let outs = parse_comp_monitors(&raw);
+        if !outs.is_empty() {
+            return outs;
+        }
+    }
+    run_capture("wlr-randr", &[])
+        .map(|raw| parse_wlr_randr(&raw))
+        .unwrap_or_default()
+}
+
+pub fn parse_comp_monitors(raw: &serde_json::Value) -> Vec<DisplayOutput> {
+    let Some(arr) = raw.get("monitors").and_then(|m| m.as_array()) else {
+        return Vec::new();
+    };
+    let mut indexed: Vec<(bool, DisplayOutput)> = Vec::new();
+    for m in arr {
+        let Some(name) = m.get("name").and_then(|v| v.as_str()).map(str::trim) else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let raw_model = m
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let model = if raw_model.eq_ignore_ascii_case(name) {
+            String::new()
+        } else {
+            raw_model.to_string()
+        };
+        let enabled = m.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+        let active = m.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+        let mut modes: Vec<DisplayMode> = m
+            .get("modes")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|mode| {
+                        let width = mode.get("width")?.as_u64()?.try_into().ok()?;
+                        let height = mode.get("height")?.as_u64()?.try_into().ok()?;
+                        if width == 0 || height == 0 {
+                            return None;
+                        }
+                        let refresh_mhz = mode
+                            .get("refresh_mhz")
+                            .and_then(|v| v.as_u64())
+                            .and_then(|v| v.try_into().ok())
+                            .unwrap_or(0);
+                        let current = mode
+                            .get("current")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let preferred = mode
+                            .get("preferred")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        Some(DisplayMode {
+                            width,
+                            height,
+                            refresh_mhz,
+                            current,
+                            preferred,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if modes.is_empty()
+            && let (Some(w), Some(h)) = (
+                m.get("width")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| u32::try_from(v).ok()),
+                m.get("height")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| u32::try_from(v).ok()),
+            )
+            && w > 0
+            && h > 0
+        {
+            modes.push(DisplayMode {
+                width: w,
+                height: h,
+                refresh_mhz: 0,
+                current: true,
+                preferred: true,
+            });
+        }
+        indexed.push((
+            active,
+            DisplayOutput {
+                name: name.to_string(),
+                model,
+                enabled,
+                modes,
+            },
+        ));
+    }
+    indexed.sort_by_key(|(active, _)| !*active);
+    indexed.into_iter().map(|(_, out)| out).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -840,5 +946,53 @@ mod tests {
         assert_eq!(outs[0].modes.len(), 2);
         assert!(outs[0].modes[1].current);
         assert_eq!(outs[0].modes[1].label(), "5120×2160 @ 120 Hz");
+    }
+
+    #[test]
+    fn parses_neuzot_comp_monitors_with_modes_and_legacy_fallback() {
+        let with_modes = serde_json::json!({
+            "monitors": [
+                {
+                    "name": "HDMI-A-1",
+                    "model": "HDMI-A-1",
+                    "active": false,
+                    "width": 1920,
+                    "height": 1080,
+                    "modes": [
+                        { "width": 1920, "height": 1080, "refresh_mhz": 60000, "current": true, "preferred": true }
+                    ]
+                },
+                {
+                    "name": "DP-3",
+                    "model": "TFG40U12PW",
+                    "active": true,
+                    "width": 5120,
+                    "height": 2160,
+                    "modes": [
+                        { "width": 5120, "height": 2160, "refresh_mhz": 120000, "current": true, "preferred": true },
+                        { "width": 3840, "height": 2160, "refresh_mhz": 60000, "current": false, "preferred": false }
+                    ]
+                }
+            ]
+        });
+        let outs = parse_comp_monitors(&with_modes);
+        assert_eq!(outs.len(), 2);
+        assert_eq!(outs[0].name, "DP-3");
+        assert_eq!(outs[0].model, "TFG40U12PW");
+        assert_eq!(outs[0].modes.len(), 2);
+        assert!(outs[0].modes[0].current);
+        assert_eq!(outs[0].modes[0].label(), "5120×2160 @ 120 Hz");
+        assert_eq!(outs[1].name, "HDMI-A-1");
+        assert_eq!(outs[1].model, "");
+
+        let legacy = serde_json::json!({
+            "monitors": [
+                { "name": "DP-3", "active": true, "width": 5120, "height": 2160 }
+            ]
+        });
+        let legacy_outs = parse_comp_monitors(&legacy);
+        assert_eq!(legacy_outs.len(), 1);
+        assert_eq!(legacy_outs[0].modes.len(), 1);
+        assert_eq!(legacy_outs[0].modes[0].label(), "5120×2160");
     }
 }

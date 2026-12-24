@@ -256,6 +256,7 @@ impl AppState {
         self.domain.drawer.disarm_submit();
         self.domain.drawer.scroll_drag = None;
         self.domain.ai.close_popups();
+        self.domain.ai.panel = None;
         self.domain.kbd.kbd_menu_open = false;
         self.domain.drawer.close_menu();
         self.domain.drawer.info_modal_open = false;
@@ -664,7 +665,8 @@ fn run_daemon() {
             load_translate_history(),
             load_glossary(),
             tr_popup::PopupTranslateConfig::load(),
-        ),
+        )
+        .with_preferences(),
         apps: {
             let all_apps = load_desktop_apps();
             let frecency = load_app_frecency(&all_apps);
@@ -747,7 +749,7 @@ fn run_daemon() {
     let mut event_loop: EventLoop<AppState> =
         EventLoop::try_new().expect("Failed to create calloop EventLoop");
     state.execute_effects(vec![app::SideEffect::LoadAiCatalog]);
-    if state.domain.ai.cli_backend == "agy" {
+    if state.domain.ai.cli_backend == "agy" || state.domain.translate.setup.backend == "agy" {
         state.execute_effects(vec![app::SideEffect::LoadAgyModels]);
     }
     let loop_handle: LoopHandle<AppState> = event_loop.handle();
@@ -857,6 +859,16 @@ fn run_daemon() {
                 {
                     let mut effects = Vec::new();
                     app::reducer::apply_backend(&mut state.domain, id, &mut effects);
+                    let next = state.domain.hub.snapshot.translation.clone();
+                    if next != state.domain.translate.setup.backend {
+                        state.domain.ai.panel = None;
+                        state.domain.translate.setup.backend = next;
+                        if state.domain.translate.setup.backend == "agy"
+                            && state.domain.ai.agy_models.is_empty()
+                        {
+                            effects.push(app::SideEffect::LoadAgyModels);
+                        }
+                    }
                     state.execute_effects(effects);
                 }
                 state.domain.drawer.dirty = true;
@@ -946,6 +958,23 @@ fn run_daemon() {
                             state.domain.drawer.dirty = true;
                         }
                     }
+                    AiEvent::Materials {
+                        gen_id,
+                        references,
+                        notice,
+                        local,
+                    } => {
+                        let mut effects = Vec::new();
+                        app::requests::collected(
+                            &mut state.domain,
+                            gen_id,
+                            references,
+                            notice,
+                            local,
+                            &mut effects,
+                        );
+                        state.execute_effects(effects);
+                    }
                     AiEvent::AgyModels(models) => {
                         state.domain.ai.agy_loading = false;
                         state.domain.ai.agy_models = models;
@@ -968,11 +997,16 @@ fn run_daemon() {
                             state.domain.drawer.dirty = true;
                         }
                     }
-                    AiEvent::ChatDone { gen_id, ok, err, .. } => {
+                    AiEvent::ChatDone {
+                        gen_id,
+                        ok,
+                        err,
+                        report,
+                    } => {
                         if gen_id == state.domain.ai.gen_id {
                             state.runtime.ai_stdin_tx = None;
                         }
-                        if state.domain.ai.finish_stream(gen_id, ok, err) {
+                        if state.domain.ai.complete(gen_id, ok, err, report) {
                             if state.domain.ai.archive_current_session() {
                                 crate::services::ai_history::save_ai_sessions(
                                     &state.domain.ai.sessions,
@@ -1019,10 +1053,19 @@ fn run_daemon() {
                             state.domain.drawer.dirty = true;
                         }
                     }
-                    AiEvent::TranslateDone { gen_id, ok, err, .. }
-                        if gen_id == state.domain.translate.gen_id =>
-                    {
+                    AiEvent::TranslateDone {
+                        gen_id,
+                        ok,
+                        err,
+                        report,
+                    } if gen_id == state.domain.translate.gen_id => {
                         state.domain.translate.running = false;
+                        state.domain.translate.last_run = state
+                            .domain
+                            .translate
+                            .selection
+                            .take()
+                            .map(|choice| (choice, report));
                         let source = state.domain.translate.pending_source.take();
                         if ok && let Some(src) = source {
                             let res = state.domain.translate.result.clone();
@@ -1031,6 +1074,16 @@ fn run_daemon() {
                                 save_translate_history(&state.domain.translate.history);
                             }
                         } else if let Some(e) = err {
+                            if !state.domain.translate.result.is_empty() {
+                                state.domain.translate.result.push_str(
+                                    state
+                                        .domain
+                                        .theme
+                                        .ui_config
+                                        .language
+                                        .pick("\n[미완료]", "\n[Incomplete]"),
+                                );
+                            }
                             state.domain.translate.error = e;
                         }
                         if state.domain.drawer.surface_mode == SurfaceMode::Drawer
@@ -1078,6 +1131,9 @@ fn run_daemon() {
             use services::control_backend::DashboardQuery;
             if !dashboard_open {
                 dashboard_open = true;
+                if let Some(report) = &mut state.domain.control.report {
+                    report.credit = Default::default();
+                }
                 services::quota::command(services::quota::Command::Refresh);
             }
             let control = &state.domain.control;

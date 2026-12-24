@@ -33,8 +33,15 @@ pub fn load_file_attachment(path: &Path) -> Result<AiAttachment, String> {
         &buf[..]
     };
 
-    let has_nul = slice.contains(&0);
-    let utf8_text: Option<&str> = if has_nul {
+    let text_image = path.extension().is_some_and(|ext| {
+        ["svg", "svgz", "pbm", "pgm", "ppm", "pnm", "pam", "xbm", "xpm"]
+            .iter()
+            .any(|kind| ext.eq_ignore_ascii_case(kind))
+    });
+    let utf8_text = if slice.contains(&0)
+        || text_image
+        || crate::services::file_preview::image_format(slice).is_some()
+    {
         None
     } else {
         match std::str::from_utf8(slice) {
@@ -105,13 +112,43 @@ mod tests {
             format!("[Attached file path: {}]", bin_path.display())
         );
 
-        // 4) Prompt expansion includes attached content cleanly
-        let mut ai = crate::state::ai_state::AiState::new("agy".into());
-        assert!(ai.push_attachment(small));
-        let expanded = ai.expand_prompt("코드 리뷰해줘");
-        assert!(expanded.starts_with("코드 리뷰해줘\n\n[Attached: hello.rs]\n"));
-        assert!(expanded.contains("fn main()"));
-        assert!(ai.attachments.is_empty());
+        // SVG and plain-text Netpbm are images even when they are valid UTF-8.
+        for (name, body) in [
+            (
+                "drawing.SVG",
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><text>private</text></svg>"#,
+            ),
+            ("image.ppm", "P3\n1 1\n255\n128 0 0\n"),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, body).unwrap();
+            let image = load_file_attachment(&path).unwrap();
+            assert_eq!(image.kind, AttachmentKind::PathOnly);
+            assert_eq!(
+                image.content,
+                format!("[Attached file path: {}]", path.display())
+            );
+        }
+
+        // The actual provider prompt must quote the complete file as data.
+        let route = policy::Selection::default_for("gemini", policy::Task::Review);
+        let prompt = context::ChatInput {
+            request: "코드 리뷰해줘",
+            history: &[],
+            attachments: std::slice::from_ref(&small),
+            references: &[],
+            selection: &route,
+            language: crate::config::UiLanguage::Ko,
+        }
+        .compose()
+        .unwrap();
+        let record = prompt
+            .text
+            .lines()
+            .find_map(|l| l.strip_prefix("[첨부] "))
+            .unwrap();
+        assert_eq!(serde_json::from_str::<AiAttachment>(record).unwrap(), small);
+        assert!(prompt.text.ends_with("코드 리뷰해줘"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

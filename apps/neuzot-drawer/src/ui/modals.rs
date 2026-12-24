@@ -128,11 +128,7 @@ pub(crate) fn draw_modals_and_menu(
                     if domain.ai.cli_backend == "codex" {
                         domain.ai.sandbox.label()
                     } else if domain.ai.cli_backend == "agy" {
-                        domain
-                            .ai
-                            .agy_selection()
-                            .and_then(|(_, e)| e)
-                            .map_or("CLI", |e| e.display_name())
+                        domain.ai.effort_label(domain.theme.ui_config.language)
                     } else {
                         "CLI"
                     }

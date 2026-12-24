@@ -38,7 +38,7 @@ fn selector_name(d: &DomainState, selector: AiSelector) -> String {
         AiSelector::Provider => format!("{} · {}", lang.pick("제공자", "Provider"), backend_display_name(&d.ai.cli_backend)),
         AiSelector::Model => {
             let label = match d.ai.cli_backend.as_str() {
-                "codex" => d.ai.codex_model.as_deref().unwrap_or(lang.pick("기본 모델", "Default model")),
+                "codex" => d.ai.localized_model_label(lang),
                 "agy" => d.ai.localized_model_label(lang),
                 _ => lang.pick("기본 모델", "Default model"),
             };
@@ -118,6 +118,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             DashboardPage(crate::state::control_state::DashboardPage::Limits) =>
                 return Some(crate::ui::dashboard::quota_summary(&d.control, lang)),
             DashboardPage(page) => crate::ui::dashboard::page_title(page, lang),
+            DashboardBucket(i) => return crate::ui::dashboard::bucket_label(&d.control, i, lang),
             DashboardPeriod(week) => crate::ui::dashboard::period(week, lang),
             DashboardOffset(n) => crate::ui::dashboard::cost_offset_label(&d.control, n, lang)
                 .unwrap_or_else(|| if n > d.control.dashboard_offset {
@@ -255,10 +256,26 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             AiToggleEffortMenu => {
                 return Some(format!(
                     "{} · {}", lang.pick("추론 강도", "Reasoning effort"),
-                    ai.agy_selection()?.1?.display_name()
+                    ai.effort_label(lang)
                 ));
             }
-            AiSelectEffort(i) => AiEffort::ALL.get(i)?.display_name(),
+            AiSelectEffort(i) => AiEffort::ALL
+                .get(i)
+                .map_or(lang.pick("자동", "Auto"), |e| e.display_name()),
+            Request(action) => {
+                use crate::state::request::Action;
+                if let Action::View(i) | Action::Toggle(i) | Action::Pick(i) = action
+                    && let Some(row) = ai.panel.as_ref().and_then(|panel| panel.rows.get(i))
+                {
+                    let verb = match action {
+                        Action::Toggle(_) if row.enabled => lang.pick("제외하기", "Exclude"),
+                        Action::Toggle(_) => lang.pick("포함하기", "Include"),
+                        _ => action.label(lang),
+                    };
+                    return Some(format!("{verb} · {}", row.label));
+                }
+                action.label(lang)
+            }
             AiToggleCmdPalette => lang.pick("명령과 스킬", "Commands and skills"),
             AiPalettePage(n) if n < 0 => lang.pick("이전 명령과 스킬", "Previous commands and skills"),
             AiPalettePage(_) => lang.pick("다음 명령과 스킬", "Next commands and skills"),
@@ -515,6 +532,7 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
         Git(crate::state::git_files::Action::Untracked) => {
             n.set_toggled(d.control.git.as_ref().is_some_and(|v| v.include_untracked).into())
         }
+        DashboardBucket(i) => n.set_toggled((d.control.dashboard_bucket == Some(i)).into()),
         DashboardPeriod(week) => select(d.control.dashboard_week == week),
         ControlNotification(key) => n.set_selected(d.control.selected == key.index),
         ControlSelectSection(i) => select(d.control.section as usize == i),
@@ -539,7 +557,7 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
         AiSelectBackend(_) | AiSelectModel(_) | AiSelectEffort(_) | SelectKeyboard(_) => {
             let selected = match a {
                 AiSelectEffort(i) => {
-                    ai.agy_selection().and_then(|(_, e)| e) == AiEffort::ALL.get(i).copied()
+                    ai.profile.effort(&ai.cli_backend) == AiEffort::ALL.get(i).copied()
                 }
                 SelectKeyboard(i) => d.kbd.keymap.keyboards.get(i).is_some_and(|k| k.active),
                 _ => ai.selector.is_some_and(|kind| {
@@ -792,6 +810,17 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
         }
     }
     add_editor(d, f, panel);
+    if matches!(tab, TabId::Ai | TabId::Translate) && !modal && !drawer.compact
+        && let Some(review) = d.ai.panel.as_ref()
+    {
+        let mut note = named(Role::Status, &review.title);
+        note.set_value(review.detail.and_then(|index| review.rows.get(index))
+            .map_or_else(||review.summary.clone(), |r| format!("{}\n{}", r.label, r.text)));
+        let id = f.add(panel, "request.summary", note, None);
+        if review.focus.is_none() && drawer.drawer_focused && !drawer.menu_open {
+            f.focus(id);
+        }
+    }
     if !modal && !drawer.compact {
         let s = drawer.scale.max(1) as f32;
         for (i, b) in drawer.output_text_boxes.iter().enumerate() {
@@ -924,6 +953,12 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
             continue;
         }
         let id = f.add(parent, &key, node, Some(Target::Control(a)));
+        if let Request(action) = a
+            && drawer.drawer_focused && !drawer.menu_open
+            && d.ai.panel.as_ref().and_then(|review| review.focus) == Some(action)
+        {
+            f.focus(id);
+        }
         if let ActivityTask(task) = a
             && drawer.drawer_focused && !drawer.menu_open
             && d.control.activity.tasks().get(d.control.dashboard_offset).is_some_and(|t| t.id == task)

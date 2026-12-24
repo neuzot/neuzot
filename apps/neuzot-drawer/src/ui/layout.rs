@@ -708,11 +708,13 @@ pub(crate) mod tests {
         let mut domain = test_domain();
         domain.drawer.active_tab = TabId::Ai;
         domain.ai.messages.push(ChatMessage {
+            meta: None,
             model: None,
             is_user: true,
             content: "hello".into(),
         });
         domain.ai.messages.push(ChatMessage {
+            meta: None,
             model: None,
             is_user: false,
             content: "line one\n\nline two".into(),

@@ -5,9 +5,10 @@ mod git_files;
 pub mod ipc_dispatch;
 mod pointer;
 pub mod reducer;
+pub(crate) mod requests;
 
 use crate::osd::LevelAction;
-use crate::services::ai_backend::ChatMessage;
+use crate::services::ai_backend::policy::Selection;
 use crate::services::translate_provider::TranslateRequest;
 use crate::state::TabId;
 use crate::state::drawer::DrawerSide;
@@ -117,11 +118,18 @@ pub enum SideEffect {
     RefreshPointerCapabilities,
     SavePointerPreferences(neuzot_proto::PointerSettings),
     SaveAppConfig,
+    SaveChatConfig,
+    SaveTranslationConfig,
     KeyHub(crate::state::keyhub::Action, String),
     LoadAgyModels,
     LoadAiCatalog,
     ResetZoomToSystem,
     SaveGlossary,
+    SaveConsent,
+    Gather {
+        gen_id: u64,
+        job: Box<crate::services::ai_materials::Job>,
+    },
     SavePopupConfig,
     ReloadTheme(ThemeMode),
     ApplyAppearance(neuzot_proto::desktop::Appearance),
@@ -130,9 +138,7 @@ pub enum SideEffect {
     SpawnAiChat {
         gen_id: u64,
         prompt: String,
-        history: Vec<ChatMessage>,
-        backend: String,
-        model_id: Option<String>,
+        selection: Selection,
         sandbox: crate::services::ai_backend::CodexSandbox,
     },
     SendAiStdin(String),
@@ -144,7 +150,8 @@ pub enum SideEffect {
     KillAiProcess,
     SpawnTranslate {
         gen_id: u64,
-        req: TranslateRequest,
+        req: Box<TranslateRequest>,
+        selection: Selection,
     },
     KillTranslateProcess,
     CopyToClipboard(String),
@@ -171,6 +178,8 @@ pub enum SideEffect {
     TermSelectSession(usize),
     TermCloseSession(usize),
     OpenCompConfigEditor,
+    ApplyWallpaper(String),
+    PickWallpaperFolder,
     AdjustLevel(LevelAction),
     TriggerOsdToast(String),
 }

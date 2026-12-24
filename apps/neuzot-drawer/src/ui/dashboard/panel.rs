@@ -83,18 +83,25 @@ pub(super) fn icon_button(
 impl Panel<'_> {
     fn heading(&self, f: &mut UiFrame<'_>, [x, y, w, h]: [f32; 4]) {
         let Self { control, lang, u } = *self;
+        let page = control.dashboard_page;
         let back = h.min(w / 7.);
         icon_button(
             f,
             [x, y, back, h],
             "chevron-left",
-            ClickAction::CloseDashboard,
+            match page {
+                Page::Overview => ClickAction::CloseDashboard,
+                Page::Chart(_) | Page::Local => ClickAction::DashboardPage(page.section()),
+                _ => ClickAction::DashboardPage(Page::Overview),
+            },
             false,
             u,
         );
         let pw = (50. * u).min(w * 0.17);
         let wide = w >= 340. * u;
-        let title = if wide {
+        let title = if matches!(page, Page::Local | Page::Chart(_)) {
+            lang.pick("로컬 그래프", "Local charts")
+        } else if wide {
             lang.pick("에이전트 대시보드", "Agent dashboard")
         } else {
             lang.pick("에이전트", "Agents")
@@ -108,15 +115,30 @@ impl Panel<'_> {
             TextAlign::Left,
         );
         let right = x + w - back;
-        for (i, week) in [false, true].into_iter().enumerate() {
-            button(
+        if matches!(page, Page::Quotas(_) | Page::Billing) {
+            aligned_label(
                 f,
-                [right - 5. * u - (2 - i) as f32 * pw, y, pw, h],
-                period(week, lang),
-                ClickAction::DashboardPeriod(week),
+                [right - pw * 2. - 6. * u, y, pw * 2., h],
+                if page == Page::Billing {
+                    "USD"
+                } else {
+                    lang.pick("잔여율", "Remaining")
+                },
                 11. * u,
-                week == control.dashboard_week,
+                false,
+                TextAlign::Right,
             );
+        } else {
+            for (i, week) in [false, true].into_iter().enumerate() {
+                button(
+                    f,
+                    [right - 5. * u - (2 - i) as f32 * pw, y, pw, h],
+                    period(week, lang),
+                    ClickAction::DashboardPeriod(week),
+                    11. * u,
+                    week == control.dashboard_week,
+                );
+            }
         }
         icon_button(
             f,
@@ -225,10 +247,13 @@ impl Panel<'_> {
 
     fn navigation(&self, f: &mut UiFrame<'_>, [x, y, w, h]: [f32; 4], vertical: bool) {
         let Self { control, u, .. } = *self;
+        if !matches!(control.dashboard_page, Page::Local | Page::Chart(_)) {
+            return overview::navigation(f, self, [x, y, w, h], vertical);
+        }
         let count = 7.;
         for i in 0..7 {
             let (page, glyph) = if i == 0 {
-                (Page::Overview, "layout-grid")
+                (Page::Local, "layout-grid")
             } else {
                 let m = Metric::ALL[i - 1];
                 (Page::Chart(m), icon(m))
@@ -266,7 +291,10 @@ impl Panel<'_> {
     fn footer(&self, f: &mut UiFrame<'_>, [x, y, w, h]: [f32; 4]) {
         let Self { control, lang, u } = *self;
         let report = current(control);
-        let label = if let Some(r) = report {
+        let local = matches!(control.dashboard_page, Page::Local | Page::Chart(_));
+        let label = if !local {
+            overview::source(control, lang)
+        } else if let Some(r) = report {
             let msg = if r.partial {
                 lang.pick("일부 기록 누락", "Partial data")
             } else if r.agents.iter().all(|a| !a.available) {
@@ -278,7 +306,13 @@ impl Panel<'_> {
         } else {
             lang.pick("사용량 집계 중…", "Loading usage…").into()
         };
-        let color = if report.is_some_and(|r| r.partial) {
+        let color = if report.is_some_and(|r| {
+            if local {
+                r.partial
+            } else {
+                r.analytics.partial
+            }
+        }) {
             tint(f, 2, 1.)
         } else {
             tint(f, 1, 1.)
@@ -288,20 +322,21 @@ impl Panel<'_> {
             [x + 4. * u, y + (h - 5. * u) * 0.5, 5. * u, 5. * u],
             color,
         );
+        let ww = (104. * u).min(w * 0.34);
         aligned_label(
             f,
-            [x + 15. * u, y, w * 0.6 - 15. * u, h],
+            [x + 15. * u, y, w - ww - 16. * u, h],
             &label,
             10. * u,
             false,
             TextAlign::Left,
         );
-        let ww = (110. * u).min(w * 0.40);
+        let target = if local { Page::Overview } else { Page::Local };
         button(
             f,
             [x + w - ww, y, ww, h],
-            page_title(Page::Status, lang),
-            ClickAction::DashboardPage(Page::Status),
+            page_title(target, lang),
+            ClickAction::DashboardPage(target),
             11. * u,
             false,
         );
@@ -324,10 +359,13 @@ pub(super) fn draw(
     let rail = if vertical { 62. * u } else { 0. };
     let header = (34. * u).min(h * 0.12);
     let foot = if h >= 395. * u { 32. * u } else { 0. };
+    let local = matches!(control.dashboard_page, Page::Local | Page::Chart(_));
     let nav = if vertical {
         0.
+    } else if local {
+        36. * u
     } else {
-        (36. * u).min(h * 0.12)
+        (48. * u).min(h * 0.13)
     };
     let gap = 8. * u;
     let top = y + header + gap;
@@ -354,6 +392,18 @@ pub(super) fn draw(
     } else {
         view.navigation(f, [x, top + height + gap, w, nav], false);
     }
+    if foot > 0. {
+        view.footer(f, [x, top + height + gap + nav, w, foot]);
+    }
+    let area = [left, top, width, height];
+    match control.dashboard_page {
+        Page::Overview => return overview::draw(f, &view, area),
+        page @ (Page::Usage | Page::Billing | Page::Quotas(_) | Page::Outcomes) => {
+            return details::draw(f, control, lang, area, u, page);
+        }
+        Page::Local | Page::Chart(_) => {}
+        Page::Status | Page::Activity | Page::Limits => unreachable!(),
+    }
     if hero >= 48. * u {
         block(
             f,
@@ -370,16 +420,11 @@ pub(super) fn draw(
         block(f, [left, top + hero, width, f.scale], border);
     }
     let body = [left, top + hero, width, height - hero];
-    match control.dashboard_page {
-        Page::Overview => {
-            let [left, top, width, height] = body;
-            let used = limits::summary(f, control, lang, body, u);
-            view.overview(f, [left, top + used, width, height - used]);
-        }
-        Page::Chart(m) => view.detail(f, m, body),
-        Page::Status | Page::Activity | Page::Limits => unreachable!(),
-    }
-    if foot > 0. {
-        view.footer(f, [x, top + height + gap + nav, w, foot]);
+    if let Page::Chart(m) = control.dashboard_page {
+        view.detail(f, m, body);
+    } else {
+        let [left, top, width, height] = body;
+        let used = limits::summary(f, control, lang, body, u);
+        view.overview(f, [left, top + used, width, height - used]);
     }
 }

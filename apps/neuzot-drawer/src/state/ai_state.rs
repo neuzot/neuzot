@@ -1,7 +1,10 @@
 use std::sync::{Arc, atomic::AtomicU32};
 use std::time::Instant;
 
-use crate::services::ai_backend::{AgyModel, AiCatalog, AiEffort, ChatMessage};
+use crate::services::ai_backend::{
+    AgyModel, AiCatalog, AiEffort, ChatMessage, context::MessageMeta, execution::Report,
+    policy::ModelProfile,
+};
 use crate::services::ai_history::{AiSessionRecord, upsert_session};
 use crate::ui::ClickAction;
 use crate::ui::markdown::{MdBlock, parse_markdown};
@@ -15,31 +18,7 @@ pub struct StreamChunkMark {
     pub arrived_at: Instant,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AttachmentKind {
-    FullText,
-    Excerpt,
-    PathOnly,
-    FolderPath,
-}
-
-impl AttachmentKind {
-    pub fn label(self, lang: crate::config::UiLanguage) -> &'static str {
-        match self {
-            Self::FullText => lang.pick("전문", "Full text"),
-            Self::Excerpt => lang.pick("일부+경로", "Part + path"),
-            Self::PathOnly => lang.pick("경로만", "Path only"),
-            Self::FolderPath => lang.pick("폴더 경로", "Folder path"),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct AiAttachment {
-    pub kind: AttachmentKind,
-    pub label: String,
-    pub content: String,
-}
+pub use crate::services::ai_backend::context::{AiAttachment, AttachmentKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthPromptStatus {
@@ -153,31 +132,11 @@ pub fn detect_auth_prompt(raw: &str) -> Option<(Option<String>, String)> {
     Some((url, hint))
 }
 
-pub const AI_SLASH_COMMANDS: [(&str, &str, &str, &str); 4] = [
-    (
-        "󰍉",
-        "Summary",
-        "/summary",
-        "현재 화면과 작업 상태를 요약해줘.",
-    ),
-    (
-        "󰆍",
-        "Review",
-        "/review",
-        "현재 작업 중인 코드의 구조와 개선점을 리뷰해줘.",
-    ),
-    (
-        "󰌌",
-        "Keymap",
-        "/keymap",
-        "Corne v4 키맵과 Neuzot 단축키·설정 팁을 알려줘.",
-    ),
-    (
-        "✦",
-        "Improve",
-        "/improve",
-        "현재 UI/UX나 코드의 개선 방안을 제안해줘.",
-    ),
+pub const AI_SLASH_COMMANDS: [(&str, &str, &str); 4] = [
+    ("󰍉", "Summary", "/summary"),
+    ("󰆍", "Review", "/review"),
+    ("󰌌", "Keymap", "/keymap"),
+    ("✦", "Improve", "/improve"),
 ];
 
 struct Draft {
@@ -185,6 +144,7 @@ struct Draft {
     files: Vec<AiAttachment>,
     scroll: f32,
     conversation_scroll: usize,
+    retry: Option<(String, Vec<AiAttachment>)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,8 +166,12 @@ pub struct AiState {
     drafts: std::collections::HashMap<Option<String>, Draft>,
     pub cli_backend: String,
     pub sandbox: crate::services::ai_backend::CodexSandbox,
-    pub codex_models: Vec<String>,
-    pub codex_model: Option<String>,
+    pub codex_models: Vec<AgyModel>,
+    pub profile: ModelProfile,
+    pub panel: Option<super::request::Panel>,
+    pub component: Option<String>,
+    pub selected_item: Option<String>,
+    pub retry: Option<(String, Vec<AiAttachment>)>,
     pub selector_row: Option<usize>,
     pub catalog: AiCatalog,
     pub catalog_loading: bool,
@@ -216,7 +180,6 @@ pub struct AiState {
     pub conversation_model: Option<String>,
     pub agy_models: Vec<AgyModel>,
     pub agy_loading: bool,
-    pub agy_id: String,
     pub selector: Option<AiSelector>,
     pub effort_menu_open: bool,
     pub messages: Vec<ChatMessage>,
@@ -286,11 +249,9 @@ impl AiState {
 
     pub fn from_config() -> Self {
         let config = crate::config::load_app_config().ai;
-        let mut ai = Self::new(config.backend);
-        ai.agy_id = config.agy_model;
-        ai.codex_models = crate::services::ai_backend::codex_catalog()
-            .into_iter().map(|model| model.name).collect();
-        ai.codex_model = config.codex_model.filter(|id| ai.codex_models.contains(id));
+        let mut ai = Self::new(config.backend.clone());
+        ai.profile = config.profiles().chat;
+        ai.codex_models = crate::services::ai_backend::codex_catalog();
         ai
     }
 
@@ -300,7 +261,11 @@ impl AiState {
             cli_backend,
             sandbox: Default::default(),
             codex_models: Vec::new(),
-            codex_model: None,
+            profile: Default::default(),
+            panel: None,
+            component: None,
+            selected_item: None,
+            retry: None,
             selector_row: None,
             catalog: AiCatalog::default(),
             catalog_loading: false,
@@ -309,7 +274,6 @@ impl AiState {
             conversation_model: None,
             agy_models: Vec::new(),
             agy_loading: false,
-            agy_id: String::new(),
             selector: None,
             effort_menu_open: false,
             messages: Vec::new(),
@@ -412,6 +376,7 @@ impl AiState {
         let Some(rec) = self.sessions.get(idx).cloned() else {
             return false;
         };
+        self.interrupt_before_reset();
         if !self.messages.is_empty() && self.active_session_id.as_deref() != Some(rec.id.as_str()) {
             self.archive_current_session();
         }
@@ -436,49 +401,93 @@ impl AiState {
         self.move_history(0);
         self.drafts.remove(&Some(removed.id.clone()));
         if self.active_session_id.as_deref() == Some(removed.id.as_str()) {
-            self.active_session_id = None;
+            self.clear_conversation();
+            self.history_open = !self.sessions.is_empty();
         }
         true
     }
 
-    pub fn agy_selection(&self) -> Option<(&AgyModel, Option<AiEffort>)> {
-        self.agy_models.iter().find_map(|model| {
-            model.variants.iter().find(|(_, id)| id == &self.agy_id)
-                .map(|(effort, _)| (model, *effort))
-        })
-    }
-
-    pub fn select_agy_model(&mut self, idx: usize) {
-        let Some(model) = self.agy_models.get(idx) else { return };
-        let current = self.agy_selection().and_then(|(_, level)| level);
-        if let Some(id) = model.variant(current)
-            .or_else(|| model.variant(Some(AiEffort::Medium)))
-            .or_else(|| model.variants.first().map(|(_, id)| id.as_str()))
-        {
-            self.agy_id = id.to_owned();
+    pub fn models(&self, provider: &str) -> &[AgyModel] {
+        match provider {
+            "agy" => &self.agy_models,
+            "codex" => &self.codex_models,
+            _ => &[],
         }
     }
 
+    pub fn effort_choices(&self, provider: &str, profile: &ModelProfile) -> Vec<(usize, AiEffort)> {
+        let catalog = self.models(provider);
+        AiEffort::ALL
+            .into_iter()
+            .enumerate()
+            .filter(|(_, effort)| {
+                catalog.iter().any(|m| {
+                    let eligible = profile.model(provider).map_or_else(
+                        || {
+                            provider != "agy"
+                                || m.variants.iter().any(|(_, id)| id.starts_with("gemini-"))
+                        },
+                        |id| m.contains(id),
+                    );
+                    eligible && m.supports(*effort)
+                })
+            })
+            .collect()
+    }
+
+    pub fn select_agy_model(&mut self, idx: usize) {
+        if let Some(model) = self.agy_models.get(idx) {
+            self.profile.set_model("agy", Some(model));
+        } else if idx == self.agy_models.len() {
+            self.profile.set_model("agy", None);
+        }
+    }
+
+    pub fn effort_label(&self, lang: crate::config::UiLanguage) -> &'static str {
+        self.profile
+            .effort(&self.cli_backend)
+            .map_or(lang.pick("자동", "Auto"), |e| e.display_name())
+    }
+
     pub fn model_label(&self) -> &str {
+        if self.cli_backend == "codex" && self.profile.codex_model.is_none() {
+            return "Codex";
+        }
         self.localized_model_label(crate::config::UiLanguage::Ko)
     }
 
     pub fn localized_model_label(&self, lang: crate::config::UiLanguage) -> &str {
         match self.cli_backend.as_str() {
-            "codex" => self.codex_model.as_deref().unwrap_or("Codex"),
+            "codex" => self
+                .profile
+                .codex_model
+                .as_deref()
+                .unwrap_or(lang.pick("자동", "Auto")),
             "agy" if self.agy_loading => lang.pick("조회 중…", "Loading…"),
             "agy" if self.agy_models.is_empty() => lang.pick("다시 조회", "Retry"),
-            "agy" => self.agy_selection().map_or(lang.pick("모델 선택", "Select model"), |(model, _)| model.name.as_str()),
+            "agy" if self.profile.agy_id.is_empty() => lang.pick("자동", "Auto"),
+            "agy" => self
+                .agy_models
+                .iter()
+                .find(|m| m.contains(&self.profile.agy_id))
+                .map_or(self.profile.agy_id.as_str(), |model| model.name.as_str()),
             id => crate::services::ai_backend::backend_display_name(id),
         }
     }
 
+    #[cfg(test)]
     pub fn resolved_model_id(&self) -> Option<String> {
-        match self.cli_backend.as_str() {
-            "codex" => self.codex_model.clone(),
-            "agy" => self.agy_selection().map(|_| self.agy_id.clone()),
-            _ => None,
+        if self.profile.model(&self.cli_backend).is_none() {
+            return None;
         }
+        crate::services::ai_backend::policy::select(
+            &self.cli_backend,
+            crate::services::ai_backend::policy::Task::Review,
+            &self.profile,
+            self.models(&self.cli_backend),
+        )
+        .ok()?
+        .model
     }
 
     pub fn close_popups(&mut self) {
@@ -541,7 +550,7 @@ impl AiState {
     }
 
     pub fn push_stderr(&mut self, gen_id: u64, text: &str) -> bool {
-        if gen_id != self.gen_id {
+        if gen_id != self.gen_id || !self.generating {
             return false;
         }
         self.inspect_auth_output(text)
@@ -623,7 +632,7 @@ impl AiState {
         let commands = AI_SLASH_COMMANDS
             .iter()
             .enumerate()
-            .filter(move |(_, (_, label, prefix, _))| {
+            .filter(move |(_, (_, label, prefix))| {
                 q.is_empty()
                     || prefix[1..].starts_with(&q)
                     || label.to_lowercase().contains(&q)
@@ -705,33 +714,6 @@ impl AiState {
         true
     }
 
-    pub fn expand_prompt(&mut self, raw: &str) -> String {
-        let mut out = raw.to_string();
-        for (_, _, prefix, expanded) in AI_SLASH_COMMANDS {
-            if raw == prefix {
-                out = expanded.to_string();
-                break;
-            } else if let Some(rest) = raw.strip_prefix(&format!("{prefix} ")) {
-                let rest = rest.trim();
-                out = if rest.is_empty() {
-                    expanded.to_string()
-                } else {
-                    format!("{expanded}\n{rest}")
-                };
-                break;
-            }
-        }
-        if !self.attachments.is_empty() {
-            for att in self.attachments.drain(..) {
-                if !out.is_empty() {
-                    out.push_str("\n\n");
-                }
-                out.push_str(&format!("[Attached: {}]\n{}", att.label, att.content));
-            }
-        }
-        out
-    }
-
     fn park_draft(&mut self) {
         self.drafts.retain(|id, _| {
             id.as_ref()
@@ -740,7 +722,11 @@ impl AiState {
         if self.is_waiting_auth_code() {
             return;
         }
-        if self.scroll > 0 || !self.input.text.is_empty() || !self.attachments.is_empty() {
+        if self.retry.is_some()
+            || self.scroll > 0
+            || !self.input.text.is_empty()
+            || !self.attachments.is_empty()
+        {
             self.drafts.insert(
                 self.active_session_id.clone(),
                 Draft {
@@ -748,6 +734,7 @@ impl AiState {
                     files: std::mem::take(&mut self.attachments),
                     scroll: self.input_scroll,
                     conversation_scroll: self.scroll,
+                    retry: self.retry.take(),
                 },
             );
         }
@@ -759,6 +746,7 @@ impl AiState {
             self.attachments = draft.files;
             self.input_scroll = draft.scroll;
             self.scroll = draft.conversation_scroll;
+            self.retry = draft.retry;
         }
     }
 
@@ -769,6 +757,8 @@ impl AiState {
     }
 
     pub fn clear_conversation(&mut self) {
+        self.panel = None;
+        self.retry = None;
         self.pending_terminal_copy = None;
         self.input = rice_input::InputBuffer::new();
         self.dismissed_slash = None;
@@ -792,7 +782,9 @@ impl AiState {
     }
 
     pub fn apply_quick_prompt(&mut self, idx: usize) {
-        let Some(&(_, _, prefix, _)) = AI_SLASH_COMMANDS.get(idx) else { return; };
+        let Some(&(_, _, prefix)) = AI_SLASH_COMMANDS.get(idx) else {
+            return;
+        };
         let text = &self.input.text;
         // Complete a partial command, or replace only a known command prefix.
         let end = if self.slash_query() && self.palette_actions().any(|a| a == ClickAction::AiQuickPrompt(idx)) {
@@ -808,11 +800,30 @@ impl AiState {
     }
 
     pub fn cancel_streaming(&mut self) {
+        self.gen_id = self.gen_id.wrapping_add(1);
+        self.interrupt_before_reset();
+    }
+
+    // Switching conversations invalidates gen_id in clear_conversation.
+    // Save partial text before archiving the previous conversation.
+    pub fn interrupt_before_reset(&mut self) {
+        if !self.generating {
+            return;
+        }
+        if let Some(meta) = self
+            .messages
+            .last_mut()
+            .filter(|m| m.is_user)
+            .and_then(|m| m.meta.as_mut())
+        {
+            meta.incomplete = true;
+        }
         self.generating = false;
         self.auth_prompt = None;
         let partial = self.streaming.trim().to_string();
         if !partial.is_empty() {
             self.messages.push(ChatMessage {
+                meta: self.reply_meta(true, None),
                 model: self.conversation_model.clone(),
                 is_user: false,
                 content: format!("{partial}\n[중단됨]"),
@@ -825,7 +836,7 @@ impl AiState {
     }
 
     pub fn push_chunk(&mut self, gen_id: u64, text: &str) -> bool {
-        if gen_id != self.gen_id {
+        if gen_id != self.gen_id || !self.generating {
             return false;
         }
         let detected_auth = self.inspect_auth_output(text);
@@ -850,8 +861,23 @@ impl AiState {
         true
     }
 
+    fn reply_meta(&self, incomplete: bool, report: Option<Report>) -> Option<Box<MessageMeta>> {
+        let route = self.messages.last()?.meta.as_ref()?.route.clone();
+        Some(Box::new(MessageMeta {
+            route,
+            files: vec![],
+            incomplete,
+            report,
+        }))
+    }
+
+    #[cfg(test)]
     pub fn finish_stream(&mut self, gen_id: u64, ok: bool, err: Option<String>) -> bool {
-        if gen_id != self.gen_id {
+        self.complete(gen_id, ok, err, Report::default())
+    }
+
+    pub fn complete(&mut self, gen_id: u64, ok: bool, err: Option<String>, report: Report) -> bool {
+        if gen_id != self.gen_id || !self.generating {
             return false;
         }
         self.generating = false;
@@ -866,16 +892,46 @@ impl AiState {
             }
             self.mark_auth_process_exited();
         }
+        let lang = crate::config::UiLanguage::current();
+        if !ok {
+            if let Some(last) = self.messages.last_mut().filter(|m| m.is_user)
+                && let Some(meta) = last.meta.as_mut()
+            {
+                meta.incomplete = true;
+                if out.is_empty() {
+                    meta.report = Some(report.clone());
+                }
+                let draft = (last.content.clone(), meta.files.clone());
+                if self.input.text.is_empty() && self.attachments.is_empty() {
+                    self.input.text = draft.0;
+                    self.input.cursor = self.input.text.len();
+                    self.attachments = draft.1;
+                } else {
+                    self.retry = Some(draft);
+                }
+            }
+            let reason = err.unwrap_or_else(|| lang.pick("응답 실패", "Request failed").into());
+            self.error = format!(
+                "{reason}\n{}",
+                lang.pick(
+                    "입력과 첨부를 확인한 뒤 다시 전송하세요.",
+                    "Review the draft and attachments before resending."
+                )
+            );
+            self.last_msg_marks.clear();
+        }
         if !out.is_empty() {
             self.messages.push(ChatMessage {
+                meta: self.reply_meta(!ok, Some(report)),
                 model: self.conversation_model.clone(),
                 is_user: false,
-                content: out,
+                content: if ok {
+                    out
+                } else {
+                    format!("{out}\n{}", lang.pick("[미완료]", "[Incomplete]"))
+                },
             });
             self.sync_md_cache();
-        } else if !ok && let Some(e) = err {
-            self.error = e;
-            self.last_msg_marks.clear();
         }
         true
     }
@@ -914,6 +970,7 @@ mod tests {
     fn switching_conversations_isolates_files_and_rejects_old_chunks() {
         let mut ai = AiState::new("agy".into());
         ai.messages.push(ChatMessage {
+            meta: None,
             model: None,
             is_user: true,
             content: "history".into(),
@@ -932,7 +989,7 @@ mod tests {
         assert!(ai.load_session(0));
         assert!(!ai.push_chunk(old, "late"));
         assert!(ai.input.text.is_empty());
-        assert_eq!(ai.expand_prompt("new"), "new");
+        assert!(ai.attachments.is_empty());
         ai.input.text = "second".into();
         ai.new_conversation();
         assert_eq!(ai.input.text, "unsent");
@@ -948,6 +1005,7 @@ mod tests {
         for title in ["first", "second"] {
             ai.new_conversation();
             ai.messages.push(ChatMessage {
+                meta: None,
                 model: None,
                 is_user: true,
                 content: title.into(),
@@ -958,6 +1016,7 @@ mod tests {
         ai.toggle_history();
         ai.move_history(1);
         ai.messages.push(ChatMessage {
+            meta: None,
             model: None,
             is_user: false,
             content: "late reply".into(),
@@ -1009,7 +1068,7 @@ mod tests {
     }
 
     #[test]
-    fn push_attachment_enforces_limit_and_expand_prompt_drains() {
+    fn push_attachment_enforces_limit_and_preserves_snapshots() {
         let mut ai = AiState::new("agy".into());
         for i in 0..4 {
             assert!(ai.can_add_attachment());
@@ -1027,7 +1086,21 @@ mod tests {
         }));
         assert_eq!(ai.attachments.len(), 4);
 
-        let expanded = ai.expand_prompt("코드 리뷰해줘");
+        let msg = ChatMessage {
+            is_user: true,
+            model: None,
+            content: "코드 리뷰해줘".into(),
+            meta: Some(Box::new(MessageMeta {
+                route: crate::services::ai_backend::policy::Selection::default_for(
+                    "agy",
+                    crate::services::ai_backend::policy::Task::Review,
+                ),
+                files: std::mem::take(&mut ai.attachments),
+                incomplete: false,
+                report: None,
+            })),
+        };
+        let expanded = msg.body();
         assert!(expanded.starts_with("코드 리뷰해줘\n\n[Attached: f0.txt]\nbody-0"));
         assert!(expanded.contains("[Attached: f3.txt]\nbody-3"));
         assert!(!expanded.contains("f4.txt"));

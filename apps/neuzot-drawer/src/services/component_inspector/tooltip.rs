@@ -7,7 +7,7 @@ pub(super) fn draw(
     scene: &mut DrawerScene,
     d: &DomainState,
     [px, py]: [f32; 2],
-    name: Option<Name>,
+    name: Option<&Name>,
     measurer: &mut dyn TextMeasurer,
 ) {
     let lang = d.theme.ui_config.language;

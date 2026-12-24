@@ -2,6 +2,7 @@ pub use neuzot_shell_common::services::{process, translate_provider, translate_s
 pub mod agent_metrics;
 pub mod ai_backend;
 pub mod ai_history;
+pub mod ai_materials;
 pub mod clipboard_store;
 pub mod component_inspector;
 pub mod control_backend;

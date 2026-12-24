@@ -20,6 +20,14 @@ pub(crate) fn period(week: bool, lang: UiLanguage) -> &'static str {
 pub(crate) fn page_title(page: Page, lang: UiLanguage) -> &'static str {
     match page {
         Page::Overview => lang.pick("개요", "Overview"),
+        Page::Usage => lang.pick("사용량", "Usage"),
+        Page::Quotas(Some(0)) => lang.pick("OpenAI 한도", "OpenAI limits"),
+        Page::Quotas(Some(1)) => lang.pick("Google 한도", "Google limits"),
+        Page::Quotas(Some(2)) => lang.pick("OpenCode 한도", "OpenCode limits"),
+        Page::Quotas(_) => lang.pick("한도", "Limits"),
+        Page::Billing => lang.pick("비용", "Cost"),
+        Page::Outcomes => lang.pick("활동", "Activity"),
+        Page::Local => lang.pick("로컬 그래프", "Local charts"),
         Page::Status => "Git",
         Page::Limits => lang.pick("한도", "Limits"),
         Page::Activity => lang.pick("최근 활동", "Recent activity"),
@@ -173,6 +181,13 @@ pub(super) fn detail_rows(
 
 pub(crate) fn accessible(control: &ControlState, lang: UiLanguage) -> Vec<Row> {
     let page = control.dashboard_page;
+    match page {
+        Page::Overview => return overview::accessible(control, lang),
+        Page::Usage | Page::Quotas(_) | Page::Billing | Page::Outcomes => {
+            return details::accessible(control, lang);
+        }
+        _ => {}
+    }
     if page == Page::Activity {
         return activity::accessible(control, lang);
     }

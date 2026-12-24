@@ -31,6 +31,11 @@ pub(crate) struct TabDrawCtx<'a> {
 }
 
 pub(crate) fn draw_tab_body(domain: &mut DomainState, mut ctx: TabDrawCtx<'_>) {
+    if matches!(domain.drawer.active_tab, TabId::Ai | TabId::Translate) && domain.ai.panel.is_some()
+    {
+        ui::request::draw(domain, &mut ctx);
+        return;
+    }
     match domain.drawer.active_tab {
         TabId::Ai => ui::ai_tab::draw_ai_tab(domain, &mut ctx),
         TabId::Translate => ui::translate_tab::draw_translate_tab(domain, &mut ctx),

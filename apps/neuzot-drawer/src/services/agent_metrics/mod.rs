@@ -1,6 +1,8 @@
 //! On-demand usage history and dashboard graphics.
 pub mod activity;
 mod agy;
+pub mod analytics;
+mod credit;
 mod codex;
 mod plots;
 mod pricing;
@@ -14,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
-pub use summary::{Report, local_clock, local_stamp};
+pub use summary::{Report, local_clock, local_date, local_stamp};
 
 pub const ASTRA: usize = 0;
 pub const NEON: usize = 1;
@@ -162,7 +164,12 @@ impl Monitor {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        self.collect(&codex, &agy, &rates, query, now)
+        let mut report = self.collect(&codex, &agy, &rates, query, now);
+        // These sources can include the same sessions as the local monitor.
+        // Keep their observation times and totals separate.
+        report.analytics = analytics::read(query.week, now);
+        report.credit = credit::read();
+        report
     }
 
     pub(crate) fn weekly_costs(

@@ -148,6 +148,20 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
         IpcCommand::ThemeLight => state.dispatch(AppCommand::SetThemeMode(ThemeMode::Light)),
         IpcCommand::AdjustLevel(action) => state.dispatch(AppCommand::AdjustLevel(action)),
         IpcCommand::Toast(msg) => state.dispatch(AppCommand::Toast(msg)),
+        IpcCommand::WallpaperFolderPicked { dir, files, first } => {
+            state.domain.kbd.wallpapers = files;
+            let pick = first.clone().or_else(|| state.domain.kbd.wallpapers.first().cloned());
+            if let Some(p) = pick {
+                state.domain.kbd.wallpaper_path_input = p.clone();
+                state.domain.kbd.wallpaper_current = p.clone();
+                state.dispatch(AppCommand::Click(crate::ui::ClickAction::SettingsWallpaperPick(
+                    state.domain.kbd.wallpapers.iter().position(|x| x == &p).unwrap_or(0),
+                )));
+            } else {
+                state.domain.kbd.wallpaper_path_input = dir;
+                state.dispatch(AppCommand::Toast(state.domain.theme.ui_config.language.pick("선택한 폴더에 이미지가 없습니다", "No images in selected folder").into()));
+            }
+        }
         IpcCommand::Quit(reply) => {
             state.dispatch(AppCommand::Quit);
             let _ = reply.send(state.domain.drawer.should_quit);

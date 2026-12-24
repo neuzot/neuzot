@@ -57,6 +57,11 @@ pub enum IpcCommand {
     ThemeLight,
     AdjustLevel(crate::osd::LevelAction),
     Toast(String),
+    WallpaperFolderPicked {
+        dir: String,
+        files: Vec<String>,
+        first: Option<String>,
+    },
     Quit(mpsc::SyncSender<bool>),
 }
 

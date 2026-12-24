@@ -7,7 +7,7 @@ use crate::cheatsheet::load_keybinds;
 use crate::comp_ipc;
 use crate::paths;
 use crate::services::{
-    ai_backend::{self, policy::{Selection, Task}},
+    ai_backend,
     drawer_persistence::{
         PersistedDrawerState, detect_system_font_size, save_persisted_drawer_state,
     },
@@ -245,6 +245,39 @@ impl AppState {
         ) {
             self.commit_ime_preedit();
         }
+        // The popup writes the same translation profile and consent. A
+        // confirmation must never be reused after its recipient changes.
+        if matches!(cmd, AppCommand::TriggerTranslate(_))
+            || (self.domain.drawer.active_tab == TabId::Translate
+                && matches!(
+                    cmd,
+                    AppCommand::SubmitActiveInput
+                        | AppCommand::Click(
+                            ClickAction::TranslateRun
+                                | ClickAction::TranslateRetryDeep
+                                | ClickAction::TranslateToggleSettings
+                                | ClickAction::TranslateToggleMode
+                                | ClickAction::TranslateCycleTone
+                                | ClickAction::TranslateCycleTarget
+                                | ClickAction::TranslateToggleAlt
+                                | ClickAction::TranslateSwap
+                                | ClickAction::Request(_)
+                        )
+                ))
+        {
+            let latest = crate::state::translate_state::routing::Setup::load();
+            if latest != self.domain.translate.setup {
+                self.domain.translate.setup = latest;
+                if self.domain.ai.panel.take().is_some() {
+                    self.domain.drawer.dirty = true;
+                    self.show_toast(self.domain.theme.ui_config.language.pick(
+                        "번역 설정이 변경되었습니다. 다시 확인하세요.",
+                        "Translation preferences changed. Review and try again.",
+                    ));
+                    return;
+                }
+            }
+        }
         let effects = reducer::reduce(&mut self.domain, cmd);
         self.execute_effects(effects);
     }
@@ -316,6 +349,24 @@ impl AppState {
                         let _ = tx.send(crate::state::keyhub::execute(action, &id, section));
                     });
                 }
+                SideEffect::Gather { gen_id, job } => {
+                    let tx = self.runtime.ai_tx.clone();
+                    let lang = self.domain.theme.ui_config.language;
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::services::ai_materials::collect(*job, gen_id, lang));
+                    });
+                }
+                SideEffect::SaveConsent => {
+                    if let Some(pair) = &self.domain.translate.setup.consent
+                        && pair.save().is_err()
+                    {
+                        self.domain.translate.setup.consent = None;
+                        self.show_toast(self.domain.theme.ui_config.language.pick(
+                            "자동 번역 동의를 저장할 수 없습니다.",
+                            "Could not save consent.",
+                        ));
+                    }
+                }
                 SideEffect::LoadAgyModels => {
                     if !self.domain.ai.agy_loading {
                         self.domain.ai.agy_loading = true;
@@ -323,15 +374,46 @@ impl AppState {
                         ai_backend::fetch_agy_models(self.runtime.ai_tx.clone());
                     }
                 }
-                SideEffect::SaveAppConfig => {
-                    let mut cfg = crate::config::load_app_config();
-                    cfg.apps.view_mode = self.domain.apps.view_mode.into();
-                    cfg.apps.show_search = self.domain.files.show_search;
-                    cfg.apps.show_hidden = self.domain.files.show_hidden;
-                    cfg.apps.preview = self.domain.files.preview.enabled;
-                    cfg.ai.codex_model = self.domain.ai.codex_model.clone();
-                    cfg.ai.backend = self.domain.ai.cli_backend.clone();
-                    crate::config::save_app_config(&cfg);
+                kind @ (SideEffect::SaveAppConfig
+                | SideEffect::SaveChatConfig
+                | SideEffect::SaveTranslationConfig) => {
+                    let saved = crate::config::update_app_config(|cfg| match kind {
+                        SideEffect::SaveChatConfig => {
+                            let mut profiles = cfg.ai.profiles();
+                            profiles.chat.clone_from(&self.domain.ai.profile);
+                            cfg.ai.set_profiles(profiles);
+                            if cfg.ai.backend != self.domain.ai.cli_backend
+                                && cfg.translate.legacy_backend.is_none()
+                            {
+                                cfg.translate.legacy_backend = Some(cfg.ai.backend.clone());
+                            }
+                            cfg.ai.backend.clone_from(&self.domain.ai.cli_backend);
+                        }
+                        SideEffect::SaveTranslationConfig => {
+                            let mut profiles = cfg.ai.profiles();
+                            profiles
+                                .translation
+                                .clone_from(&self.domain.translate.setup.profile);
+                            cfg.ai.set_profiles(profiles);
+                            cfg.translate.drawer_mode =
+                                Some(self.domain.translate.force_mode.as_str().into());
+                        }
+                        _ => {
+                            cfg.apps.view_mode = self.domain.apps.view_mode.into();
+                            cfg.apps.show_search = self.domain.files.show_search;
+                            cfg.apps.show_hidden = self.domain.files.show_hidden;
+                            cfg.apps.preview = self.domain.files.preview.enabled;
+                        }
+                    });
+                    if saved.is_err() {
+                        self.show_toast(
+                            self.domain
+                                .theme
+                                .ui_config
+                                .language
+                                .pick("설정을 저장할 수 없습니다.", "Could not save settings."),
+                        );
+                    }
                 }
                 SideEffect::SaveUiConfig => {
                     self.domain.theme.ui_config_mtime =
@@ -395,20 +477,17 @@ impl AppState {
                 SideEffect::SpawnAiChat {
                     gen_id,
                     prompt,
-                    history,
-                    backend,
-                    model_id,
+                    selection,
                     sandbox,
                 } => {
                     let (stdin_tx, stdin_rx) = std::sync::mpsc::channel();
-                    self.runtime.ai_stdin_tx = (backend != "codex").then_some(stdin_tx);
+                    self.runtime.ai_stdin_tx = (selection.provider != "codex"
+                        && !ai_backend::pipe_prompt(&prompt))
+                    .then_some(stdin_tx);
                     ai_backend::spawn_chat(
                         gen_id,
-                        ai_backend::build_chat_prompt(&prompt, &history, None),
-                        Selection {
-                            model: model_id,
-                            ..Selection::default_for(&backend, Task::Chat)
-                        },
+                        prompt,
+                        selection,
                         sandbox,
                         Arc::clone(&self.domain.ai.pid),
                         stdin_rx,
@@ -473,22 +552,14 @@ impl AppState {
                     self.runtime.ai_stdin_tx = None;
                     kill_pid(&self.domain.ai.pid);
                 }
-                SideEffect::SpawnTranslate { gen_id, mut req } => {
-                    req.cli_backend = neuzot_shell_common::keyhub::translation_backend();
-                    let provider = match req.mode.as_str() {
-                        "fast" => "google",
-                        "papago" => "papago",
-                        _ => &req.cli_backend,
-                    };
-                    let profile = crate::config::load_app_config().ai.profiles().translation;
-                    let selection = Selection {
-                        model: profile.model(provider).map(str::to_owned),
-                        effort: profile.effort(provider),
-                        ..Selection::default_for(provider, Task::Translation)
-                    };
+                SideEffect::SpawnTranslate {
+                    gen_id,
+                    req,
+                    selection,
+                } => {
                     spawn_translate(
                         gen_id,
-                        req,
+                        *req,
                         selection,
                         Arc::clone(&self.domain.translate.pid),
                         self.runtime.ai_tx.clone(),
@@ -622,6 +693,48 @@ impl AppState {
                     let _ = launch_detached(std::process::Command::new("sh")
                         .args(["-c", r#"command -v zed >/dev/null && exec zed "$1" || exec kitty -e ${EDITOR:-nano} "$1""#, "sh"])
                         .arg(path));
+                }
+                SideEffect::ApplyWallpaper(path) => {
+                    let tx = self.runtime.ipc_tx.clone();
+                    let lang = self.domain.theme.ui_config.language;
+                    std::thread::spawn(move || {
+                        let out = std::process::Command::new("neuzot-wallpaper").arg(&path).output();
+                        let msg = match out {
+                            Ok(o) if o.status.success() => lang.pick("배경화면이 적용되었습니다", "Wallpaper applied").to_string(),
+                            Ok(o) => {
+                                let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                                if err.is_empty() {
+                                    lang.pick("배경화면 적용에 실패했습니다", "Failed to apply wallpaper").to_string()
+                                } else {
+                                    format!("{}: {err}", lang.pick("배경화면 적용 실패", "Wallpaper failed"))
+                                }
+                            }
+                            Err(e) => format!("{}: {e}", lang.pick("배경화면 적용 실패", "Wallpaper failed")),
+                        };
+                        let _ = tx.send(crate::ipc::IpcCommand::Toast(msg));
+                    });
+                }
+                SideEffect::PickWallpaperFolder => {
+                    let tx = self.runtime.ipc_tx.clone();
+                    let start_dir = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("/")).join("Pictures/wallpapers");
+                    let start = start_dir.to_string_lossy().into_owned();
+                    std::thread::spawn(move || {
+                        let out = std::process::Command::new("kdialog")
+                            .args(["--getexistingdirectory", &start])
+                            .output();
+                        let Ok(out) = out else { return; };
+                        if !out.status.success() { return; }
+                        let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if dir.is_empty() { return; }
+                        let mut files: Vec<String> = std::fs::read_dir(&dir).ok().into_iter().flatten().flatten()
+                            .map(|e| e.path())
+                            .filter(|p| p.is_file() && reducer::is_wallpaper_path(p))
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect();
+                        files.sort();
+                        let first = files.first().cloned();
+                        let _ = tx.send(crate::ipc::IpcCommand::WallpaperFolderPicked { dir, files, first });
+                    });
                 }
                 SideEffect::AdjustLevel(act) => {
                     let id = self.runtime.level_id.wrapping_add(1);

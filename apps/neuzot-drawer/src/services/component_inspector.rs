@@ -8,11 +8,13 @@ use crate::ui::{
     layout::{Area, DrawerScene},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Name {
     section: &'static str,
     label: &'static str,
     symbol: &'static str,
+    detail: Option<String>,
+    copy: Option<String>,
 }
 
 impl Name {
@@ -21,15 +23,30 @@ impl Name {
             section,
             label,
             symbol,
+            detail: None,
+            copy: None,
         }
     }
 
-    fn path(self) -> String {
-        format!("{} › {}", self.section, self.label)
+    fn with_detail(mut self, detail: String, copy: String) -> Self {
+        self.detail = Some(detail);
+        self.copy = Some(copy);
+        self
     }
 
-    fn reference(self) -> String {
+    fn path(&self) -> String {
+        match &self.detail {
+            Some(detail) => format!("{} › {} > {}", self.section, self.label, detail),
+            None => format!("{} › {}", self.section, self.label),
+        }
+    }
+
+    fn reference(&self) -> String {
         format!("Neuzot Drawer › {} [{}]", self.path(), self.symbol)
+    }
+
+    fn copy_text(&self) -> String {
+        self.copy.clone().unwrap_or_else(|| self.reference())
     }
 }
 
@@ -77,6 +94,48 @@ fn area_name(lang: UiLanguage, area: &Area) -> Name {
             lang.pick("번역 결과", "Translation result"),
             "TranslateResult",
         ),
+    }
+}
+
+fn resolve_action_name(d: &DomainState, lang: UiLanguage, action: ClickAction) -> Option<Name> {
+    match action {
+        ClickAction::LaunchApp(index) => {
+            let mut name = names::action_name(lang, action)?;
+            if let Some(app) = d.apps.all_apps.get(index) {
+                let label = if !app.name.is_empty() {
+                    app.name.clone()
+                } else if !app.local_name.is_empty() {
+                    app.local_name.clone()
+                } else {
+                    app.exec_bin.clone()
+                };
+                let copy = if !app.desktop_file.as_os_str().is_empty() {
+                    app.desktop_file.display().to_string()
+                } else if !app.exec.is_empty() {
+                    app.exec.clone()
+                } else {
+                    label.clone()
+                };
+                name = name.with_detail(label, copy);
+            }
+            Some(name)
+        }
+        ClickAction::Files(action) => {
+            let mut name = names::action_name(lang, ClickAction::Files(action))?;
+            let crate::state::files::Action::Select(index) = action else {
+                return Some(name);
+            };
+            if let Some(row) = d.files.page.rows.get(index) {
+                let detail = row.name().to_string();
+                let copy = row
+                    .path()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| detail.clone());
+                name = name.with_detail(detail, copy);
+            }
+            Some(name)
+        }
+        _ => names::action_name(lang, action),
     }
 }
 
@@ -186,13 +245,13 @@ impl InspectFrame {
         frame
     }
 
-    fn at(&self, hits: &[HitBox], [x, y]: [f32; 2]) -> Option<Name> {
+    fn at(&self, d: &DomainState, hits: &[HitBox], [x, y]: [f32; 2]) -> Option<Name> {
         if !(0.0..self.size[0] as f32).contains(&x) || !(0.0..self.size[1] as f32).contains(&y) {
             return None;
         }
-        let area = || self.areas.iter().rev().find_map(|&([l, t, w, h], name)| {
-            (w > 0. && h > 0. && (l..=l + w).contains(&x) && (t..=t + h).contains(&y))
-                .then_some(name)
+        let area = || self.areas.iter().rev().find_map(|([l, t, w, h], name)| {
+            (*w > 0.0 && *h > 0.0 && x >= *l && x <= *l + *w && y >= *t && y <= *t + *h)
+                .then_some(name.clone())
         });
         if let Some(hit) = hits.iter().rev().find(|hit| hit.contains(x, y)) {
             if hit.action == ClickAction::ToggleSidebar && self.masked {
@@ -202,7 +261,7 @@ impl InspectFrame {
                     "ToggleSidebar",
                 ));
             }
-            return names::action_name(self.lang, hit.action);
+            return resolve_action_name(d, self.lang, hit.action);
         }
         area()
     }
@@ -245,9 +304,9 @@ impl ComponentInspector {
         if Self::active(domain, alt_only)
             && let Some(point) = self.pointer
         {
-            let name = frame.at(&scene.hitboxes, point);
+            let name = frame.at(domain, &scene.hitboxes, point);
             if name.is_some() || domain.drawer.inspect_once {
-                tooltip::draw(scene, domain, point, name, measurer);
+                tooltip::draw(scene, domain, point, name.as_ref(), measurer);
             }
         }
         frame
@@ -262,19 +321,21 @@ impl ComponentInspector {
         if !self.captured {
             return Press::Pass;
         }
-        let drawer = &mut d.drawer;
         let name = self
             .presented
             .as_ref()
             .filter(|f| {
-                f.size == [drawer.width, drawer.height]
-                    && f.masked == (drawer.menu_open || drawer.info_modal_open)
+                f.size == [d.drawer.width, d.drawer.height]
+                    && f.masked == (d.drawer.menu_open || d.drawer.info_modal_open)
             })
-            .and_then(|f| f.at(&drawer.hitboxes, point));
+            .and_then(|f| f.at(d, &d.drawer.hitboxes, point));
         if let Some(name) = name {
-            drawer.inspect_once = false;
-            drawer.dirty = true;
-            Press::Copy(name.reference())
+            d.drawer.inspect_once = false;
+            d.drawer.dirty = true;
+            // Only the static component identity is eligible for /improve.
+            // Dynamic detail can include paths, commands or user content.
+            d.ai.component = Some(format!("{} › {} [{}]", name.section, name.label, name.symbol));
+            Press::Copy(name.copy_text())
         } else {
             Press::Consume
         }

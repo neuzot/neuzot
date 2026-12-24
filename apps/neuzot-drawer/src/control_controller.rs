@@ -79,7 +79,11 @@ impl AppState {
                     && report.query.week == self.domain.control.dashboard_week
                     && self.domain.drawer.surface_mode == SurfaceMode::Drawer
                 {
-                    self.domain.control.report = Some(report);
+                    let c = &mut self.domain.control;
+                    if c.report.as_ref().map(|r| r.analytics.read_at) != Some(report.analytics.read_at) {
+                        c.dashboard_bucket = None;
+                    }
+                    c.report = Some(report);
                     self.domain.drawer.dirty = true;
                 }
             }

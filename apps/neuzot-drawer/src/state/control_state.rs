@@ -76,6 +76,11 @@ pub enum SidebarPage {
 pub enum DashboardPage {
     #[default]
     Overview,
+    Usage,
+    Quotas(Option<usize>),
+    Billing,
+    Outcomes,
+    Local,
     Chart(Metric),
     Limits,
     Status,
@@ -83,17 +88,39 @@ pub enum DashboardPage {
 }
 
 impl DashboardPage {
-    pub fn step(self, forward: bool) -> Self {
-        let count = Metric::ALL.len() + 1;
-        let index = match self {
-            Self::Chart(m) => m as usize + 1,
-            _ => 0,
-        };
-        match (index + if forward { 1 } else { count - 1 }) % count {
-            0 => Self::Overview,
-            n => Self::Chart(Metric::ALL[n - 1]),
+    pub const MAIN: [Self; 5] = [
+        Self::Overview,
+        Self::Usage,
+        Self::Quotas(None),
+        Self::Billing,
+        Self::Outcomes,
+    ];
+
+    pub fn section(self) -> Self {
+        match self {
+            Self::Quotas(_) | Self::Limits => Self::Quotas(None),
+            Self::Chart(Metric::Cost) => Self::Billing,
+            Self::Chart(Metric::Runs | Metric::Hours) | Self::Activity => Self::Outcomes,
+            Self::Chart(_) | Self::Local => Self::Usage,
+            Self::Status => Self::Overview,
+            _ => self,
         }
     }
+
+    pub fn step(self, forward: bool) -> Self {
+        if matches!(self, Self::Local | Self::Chart(_)) {
+            let count = Metric::ALL.len() + 1;
+            let index = if let Self::Chart(m) = self { m as usize + 1 } else { 0 };
+            return match (index + if forward { 1 } else { count - 1 }) % count {
+                0 => Self::Local,
+                n => Self::Chart(Metric::ALL[n - 1]),
+            };
+        }
+        let index = Self::MAIN.iter().position(|p| *p == self.section()).unwrap_or(0);
+        let count = Self::MAIN.len();
+        Self::MAIN[(index + if forward { 1 } else { count - 1 }) % count]
+    }
+
 }
 
 /// Notification IDs can be reused across replacements and daemon restarts.
@@ -143,6 +170,7 @@ pub struct ControlState {
     pub quotas: crate::services::quota::Snapshot,
     pub dashboard_page: DashboardPage,
     pub dashboard_week: bool,
+    pub dashboard_bucket: Option<usize>,
     pub dashboard_offset: usize,
     pub activity: ActivityView,
     pub section: ControlSection,
@@ -177,6 +205,7 @@ impl ControlState {
             quotas: Default::default(),
             dashboard_page: DashboardPage::default(),
             dashboard_week: false,
+            dashboard_bucket: None,
             dashboard_offset: 0,
             activity: ActivityView::default(),
             section: ControlSection::Audio,

@@ -158,11 +158,13 @@ fn shell_copy_targets_fit_the_narrow_ai_header() {
     d.drawer.sidebar_open = false;
     d.drawer.width = 320;
     d.drawer.height = 800;
-    d.ai.messages.push(crate::services::ai_backend::ChatMessage {
-        model: None,
-        is_user: false,
-        content: "```bash\npwd\n```".into(),
-    });
+    d.ai.messages
+        .push(crate::services::ai_backend::ChatMessage {
+            meta: None,
+            model: None,
+            is_user: false,
+            content: "```bash\npwd\n```".into(),
+        });
     for lang in [UiLanguage::Ko, UiLanguage::En] {
         d.theme.ui_config.language = lang;
         for (pad, label) in [
@@ -204,6 +206,7 @@ fn ai_send_anchor_survives_first_message_and_attachment() {
     let before = anchor(&mut d);
     d.ai.messages
         .push(crate::services::ai_backend::ChatMessage {
+            meta: None,
             model: None,
             is_user: true,
             content: "hello".into(),
@@ -286,7 +289,7 @@ fn ai_selectors_have_distinct_targets_and_menus() {
     d.drawer.active_tab = TabId::Ai;
     d.drawer.height = 720;
     d.ai.cli_backend = "codex".into();
-    d.ai.codex_model = Some("a-long-model-name".repeat(5));
+    d.ai.profile.codex_model = Some("a-long-model-name".repeat(5));
     for (width, sidebar) in [(320, false), (360, true), (480, false), (1400, true)] {
         d.drawer.width = width;
         d.drawer.sidebar_open = sidebar;
@@ -326,7 +329,7 @@ fn model_button_fits_label_without_shifting_selectors() {
     d.drawer.height = 800;
     d.ai.cli_backend = "codex".into();
     let mut targets = |label: &str| {
-        d.ai.codex_model = Some(label.into());
+        d.ai.profile.codex_model = Some(label.into());
         let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
         [Provider, Model, Permission].map(|kind| {
             let action = if kind == Permission {
@@ -407,7 +410,7 @@ fn activity_footer_targets_pages_and_accessible_rows() {
 #[test]
 fn dashboard_exposes_localized_graphs_once_and_preserves_the_draft() {
     use crate::config::UiLanguage;
-    use crate::services::agent_metrics::{Metric, sample_report};
+    use crate::services::agent_metrics::sample_report;
     use crate::state::control_state::DashboardPage;
     use neuzot_ui::accessibility::{Frame, Rect, Role};
     let mut d = test_domain();
@@ -428,8 +431,7 @@ fn dashboard_exposes_localized_graphs_once_and_preserves_the_draft() {
         let mut frame = Frame::window("dashboard", Rect::ZERO);
         crate::accessibility::build(&d, &scene, &mut frame);
         let panel = frame.node(frame.id("panel.Ai").unwrap());
-        for metric in Metric::ALL {
-            let page = DashboardPage::Chart(metric);
+        for page in DashboardPage::MAIN {
             let id = frame.id(&format!("DashboardPage({page:?})")).unwrap();
             assert_eq!(panel.children().iter().filter(|child| **child == id).count(), 1);
             assert_eq!(frame.node(id).role(), Role::Tab);
@@ -1635,8 +1637,21 @@ fn selected_folder_attaches_one_path_to_the_current_ai_draft() {
         crate::state::ai_state::AttachmentKind::FolderPath
     );
     assert_eq!(d.ai.attachments[0].label, "src");
+    d.ai.cli_backend = "gemini".into();
+    let effects = reduce(&mut d, AppCommand::SubmitActiveInput);
+    let prompt = effects
+        .iter()
+        .find_map(|e| match e {
+            SideEffect::SpawnAiChat { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(prompt.matches("[첨부]").count(), 1);
+    assert!(prompt.contains(&format!("[Attached folder path: {}]", folder.display())));
+    assert!(!prompt.contains("main.rs"));
+    assert!(d.ai.attachments.is_empty());
     assert_eq!(
-        d.ai.expand_prompt("검토해 줘"),
+        d.ai.messages.last().unwrap().body(),
         format!(
             "검토해 줘\n\n[Attached: src]\n[Attached folder path: {}]",
             folder.display()
@@ -1883,5 +1898,112 @@ fn memo_format_grid_and_modes_fit_compact_korean_and_english_drawers() {
                 && h.x + h.w <= width as f32 + 0.01 && h.y + h.h <= 560.01,
                 "{format:?} at {width} {},{} {}×{}",h.x,h.y,h.w,h.h);
         }
+    }
+}
+
+#[test]
+fn chat_confirmation_names_both_actions_before_sending() {
+    use crate::{
+        app::{AppCommand, reducer::reduce},
+        config::UiLanguage,
+        services::ai_backend::{self, AiEffort},
+        state::request::Action,
+    };
+    use neuzot_ui::accessibility::{Frame, Rect};
+    for lang in [UiLanguage::Ko, UiLanguage::En] {
+        let mut d = test_domain();
+        d.drawer.active_tab = TabId::Ai;
+        d.drawer.anim_tab_pos = TabId::Ai.index() as f32;
+        d.drawer.scale = 1;
+        d.drawer.sidebar_open = false;
+        d.drawer.width = 320;
+        d.drawer.height = 560;
+        d.drawer.font_size = 17.0;
+        d.theme.ui_config.language = lang;
+        d.ai.cli_backend = "agy".into();
+        d.ai.agy_models = ai_backend::parse_agy_models("gemini-4-hydrogen-low\tHydrogen (Low)");
+        d.ai.profile.agy_id = "gemini-4-hydrogen-low".into();
+        d.ai.profile.agy_effort = Some(AiEffort::High);
+        d.ai.input.text = "hello".into();
+        let _ = reduce(&mut d, AppCommand::SubmitActiveInput);
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        let mut frame = Frame::window("confirmation", Rect::ZERO);
+        crate::accessibility::build(&d, &scene, &mut frame);
+        for (action, label) in [
+            (Action::Save, lang.pick("저장·전송", "Save & send")),
+            (Action::Once, lang.pick("이번만 전송", "Send once")),
+        ] {
+            let key = ClickAction::Request(action);
+            let node = frame.node(frame.id(&format!("{key:?}")).unwrap());
+            assert_eq!(node.label(), Some(label));
+            let text = scene.texts.iter().find(|t| t.text == label).unwrap();
+            let glyphs = StubTextMeasurer.text_clusters(text);
+            assert_eq!(glyphs.last().unwrap().bytes.end, label.len(), "{label}");
+            assert!(glyphs.iter().all(|g| g.top == glyphs[0].top), "{label}");
+            assert!(scene.hitboxes.iter().any(|b| b.action == key));
+        }
+    }
+}
+
+#[test]
+fn translation_confirmation_keeps_recipient_and_actions_in_a_narrow_drawer() {
+    use crate::{
+        app::{AppCommand, reducer::reduce},
+        config::UiLanguage,
+        state::{request::Action, translate_state::TranslateMode},
+    };
+    for lang in [UiLanguage::Ko, UiLanguage::En] {
+        let mut d = test_domain();
+        d.drawer.active_tab = TabId::Translate;
+        d.drawer.anim_tab_pos = TabId::Translate.index() as f32;
+        d.drawer.scale = 1;
+        d.drawer.sidebar_open = false;
+        d.drawer.width = 320;
+        d.drawer.height = 560;
+        d.drawer.font_size = 17.0;
+        d.theme.ui_config.language = lang;
+        d.translate.setup.backend = "gemini".into();
+        d.translate.force_mode = TranslateMode::Auto;
+        d.translate.input.text = "hello".into();
+        d.translate.setup.consent = None;
+        let _ = reduce(&mut d, AppCommand::SubmitActiveInput);
+        assert!(d.active_input().is_none());
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        let labels = scene
+            .texts
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<String>();
+        assert!(
+            labels.contains("Google") && labels.contains("Gemini"),
+            "{labels}"
+        );
+        let review = d.ai.panel.as_mut().unwrap();
+        assert_eq!(review.key(28, false), None);
+        assert_eq!(review.key(15, false), None);
+        assert_eq!(review.key(28, false), Some(Action::View(0)));
+        assert_eq!(review.key(1, false), Some(Action::Cancel));
+        let mut right = 0.;
+        for a in [Action::Cancel, Action::Save, Action::Once] {
+            let b = scene
+                .hitboxes
+                .iter()
+                .find(|h| h.action == ClickAction::Request(a))
+                .unwrap();
+            assert!(b.x >= right && b.y > 0. && b.w > 30. && b.h > 16.);
+            assert!(b.x + b.w <= 320. && b.y + b.h <= 560.);
+            right = b.x + b.w;
+        }
+        let _ = reduce(
+            &mut d,
+            AppCommand::Click(ClickAction::Request(Action::Cancel)),
+        );
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        assert!(
+            !scene
+                .hitboxes
+                .iter()
+                .any(|h| h.action == ClickAction::Request(Action::Once))
+        );
     }
 }

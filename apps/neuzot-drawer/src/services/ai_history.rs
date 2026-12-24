@@ -120,7 +120,12 @@ mod tests {
     #[test]
     fn separate_chats_with_same_message_count_have_distinct_ids() {
         let mut sessions = Vec::new();
-        let msgs = [ChatMessage { model: None, is_user: true, content: "draft".into() }];
+        let msgs = [ChatMessage {
+            meta: None,
+            model: None,
+            is_user: true,
+            content: "draft".into(),
+        }];
         for _ in 0..3 {
             assert!(upsert_session(&mut sessions, &mut None, "test", &msgs));
         }
@@ -133,11 +138,13 @@ mod tests {
         let mut active_id = None;
         let msgs = vec![
             ChatMessage {
+                meta: None,
                 model: None,
                 is_user: true,
                 content: "How does Wayland layer-shell work?".to_string(),
             },
             ChatMessage {
+                meta: None,
                 model: None,
                 is_user: false,
                 content: "It anchors surfaces to compositor layers.".to_string(),
@@ -151,6 +158,7 @@ mod tests {
         // Updating same session does not duplicate
         let mut msgs2 = msgs.clone();
         msgs2.push(ChatMessage {
+            meta: None,
             model: None,
             is_user: true,
             content: "Follow up".to_string(),

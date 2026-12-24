@@ -1,6 +1,7 @@
 use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 use crate::renderer::{CapsuleInstance, TextAlign, TextItem};
 use crate::state::DomainState;
+use crate::state::request::Action as RequestAction;
 use crate::state::translate_state::{TargetLang, TranslateMode, TranslateTone};
 use crate::ui::tabs::TabDrawCtx;
 use crate::ui::{ButtonStyle, ClickAction, UiFrame, selection_range_for_display};
@@ -70,7 +71,9 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
     let ctrl_fs = ctx.metrics.label;
     let pal = neuzot_ui::GlassPalette::for_mode(domain.theme.theme.is_light > 0.5);
     let has_input = !domain.translate.input.text.is_empty();
-    let has_result = !domain.translate.result.trim().is_empty() && !domain.translate.running;
+    let has_result = !domain.translate.result.trim().is_empty()
+        && !domain.translate.running
+        && domain.translate.error.is_empty();
     let settings = domain.translate.settings_open;
     let glossary = domain.translate.glossary_open;
     let right = body_x + avail_w;
@@ -262,9 +265,9 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
         let cfg_pad = gap;
         let cfg_row_gap = 4.0 * s;
         // Seven control rows and two section headings, scaled down together on short screens.
-        let cfg_row_h =
-            (26.0 * s * ui).min(((body_h - ctrl_h - 4.0 * gap - 7.0 * cfg_row_gap) / 9.0).max(1.0));
-        let cfg_h = cfg_pad * 2.0 + cfg_row_h * 9.0 + cfg_row_gap * 7.0;
+        let cfg_row_h = (26.0 * s * ui)
+            .min(((body_h - ctrl_h - 4.0 * gap - 8.0 * cfg_row_gap) / 10.0).max(1.0));
+        let cfg_h = cfg_pad * 2.0 + cfg_row_h * 10.0 + cfg_row_gap * 8.0;
         let panel_h = if settings { cfg_h } else { hist_h };
         let toolbar_w = (72.0 * s * ui).min(avail_w * 0.26);
         let src_fs = ctx.metrics.body;
@@ -490,7 +493,17 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
             let meta_h = 18.0 * s * ui;
             let failed = !domain.translate.error.is_empty();
             let res_disp = if failed {
-                format!("{} · {}", lang.pick("번역 실패", "Translation failed"), domain.translate.error)
+                let cause = format!(
+                    "{} · {}",
+                    lang.pick("번역 실패", "Translation failed"),
+                    domain.translate.error
+                );
+                if domain.translate.last_run.is_some() && !domain.translate.result.trim().is_empty()
+                {
+                    format!("{cause}\n{}", domain.translate.result.trim())
+                } else {
+                    cause
+                }
             } else {
                 domain.translate.result.trim().to_string()
             };
@@ -588,17 +601,30 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                 );
             }
             let reserved = copy_w + if has_result { toolbar_w } else { 0.0 };
-            if has_result && !tr_copied {
+            if (has_result || domain.translate.last_run.is_some()) && !tr_copied {
                 let engine = match domain.translate.active_mode.as_str() {
                     "papago" => "Papago",
                     "fast" => "Google",
+                    "wiki" => "Wiki",
                     _ => "LLM",
                 };
                 let room = avail_w - target_w - reserved - 4.0 * gap;
                 if room >= 76.0 * s * ui {
+                    let label = if let Some((route, report)) = &domain.translate.last_run {
+                        ui_frame.hitbox_px(
+                            body_x + target_w + 2.0 * gap,
+                            row_y,
+                            room,
+                            ctrl_h,
+                            ClickAction::Request(RequestAction::TranslationInfo),
+                        );
+                        super::popover::fit_label(&report.summary(route, lang), room, ctrl_fs)
+                    } else {
+                        format!("{engine} · {}", domain.translate.target_lang.to_uppercase())
+                    };
                     texts.push(TextItem {
                         spans: Vec::new(),
-                        text: format!("{engine} · {}", domain.translate.target_lang.to_uppercase()),
+                        text: label,
                         left: body_x + target_w + 2.0 * gap,
                         top: row_y + (ctrl_h - ctrl_fs * 1.25) * 0.5,
                         width: room,
@@ -757,7 +783,14 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                 } else {
                     lang.pick("번역", "Translate")
                 },
-                ClickAction::TranslateRun,
+                if !running
+                    && !domain.translate.error.is_empty()
+                    && domain.translate.last_run.is_some()
+                {
+                    ClickAction::Request(RequestAction::RetryTranslation)
+                } else {
+                    ClickAction::TranslateRun
+                },
                 true,
                 false,
             ),
@@ -1011,7 +1044,10 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                 0.0,
                 0.0,
             );
-            let p_mode = TranslateMode::parse_or_default(&pcfg.mode).short_label();
+            let p_mode = match TranslateMode::parse_or_default(&pcfg.mode) {
+                TranslateMode::Deep => "LLM",
+                other => other.short_label(),
+            };
             let p_lang = TargetLang::parse_or_default(&pcfg.target).short_label();
             let tone = TranslateTone::parse_or_default(&pcfg.tone);
             let p_tone = lang.pick(tone.short_label(), tone.english_label());
@@ -1023,8 +1059,20 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
             let col_w = (avail_w - cfg_pad * 2.0 - col_gap) * 0.5;
             let step = cfg_row_h + cfg_row_gap;
             let first = cfg_y + cfg_pad;
-            let second = first + step * 3.0;
-            for (title, y) in [(lang.pick("드로어 번역", "Drawer"), first), (lang.pick("커서 옆 팝업", "Cursor popup"), second)] {
+            let second = first + step * 4.0;
+            let setup = &domain.translate.setup;
+            let model = setup
+                .profile
+                .model(&setup.backend)
+                .unwrap_or(lang.pick("자동", "Auto"));
+            let effort = setup
+                .profile
+                .effort(&setup.backend)
+                .map_or(lang.pick("자동", "Auto"), |e| e.display_name());
+            for (title, y) in [
+                (lang.pick("드로어 번역", "Drawer"), first),
+                (lang.pick("커서 옆 팝업", "Cursor popup"), second),
+            ] {
                 cfg_ui.texts.push(TextItem {
                     spans: Vec::new(),
                     text: title.into(),
@@ -1055,6 +1103,18 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                 (
                     format!("{} · {}", lang.pick("내 사전", "Glossary"), domain.translate.glossary.len()),
                     ClickAction::TranslateToggleGlossary,
+                ),
+                (
+                    super::popover::fit_label(
+                        &format!("{} · {model}", setup.backend),
+                        col_w - 12.0 * s,
+                        11.0 * s * ui,
+                    ),
+                    ClickAction::Request(RequestAction::TranslationModel),
+                ),
+                (
+                    format!("{} · {effort}", lang.pick("추론", "Effort")),
+                    ClickAction::Request(RequestAction::TranslationEffort),
                 ),
             ];
             for (idx, (label, action)) in drawer_items.into_iter().enumerate() {

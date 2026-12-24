@@ -30,6 +30,8 @@ pub struct Execution {
 #[derive(Debug, Clone)]
 pub struct Report {
     pub now: u64,
+    pub analytics: super::analytics::Analytics,
+    pub credit: super::credit::Credit,
     pub query: Query,
     pub partial: bool,
     pub agents: [Agent; 2],
@@ -59,6 +61,10 @@ fn local(at: u64) -> Option<(NaiveDate, usize, i32)> {
     Some((day, t.tm_hour as usize, t.tm_min))
 }
 
+pub fn local_date(at: u64) -> Option<NaiveDate> {
+    local(at).map(|(day, _, _)| day)
+}
+
 pub fn local_clock(at: u64) -> String {
     local(at).map_or_else(|| "—".into(), |(_, h, m)| format!("{h:02}:{m:02}"))
 }
@@ -78,6 +84,8 @@ impl Report {
         Self {
             now,
             query,
+            analytics: Default::default(),
+            credit: Default::default(),
             partial: false,
             agents: Default::default(),
             cost_trend: vec![[Some(0.); 2]; if query.week { 56 } else { 24 }],

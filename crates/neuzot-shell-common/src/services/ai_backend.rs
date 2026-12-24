@@ -167,6 +167,8 @@ pub fn fetch_agy_models(tx: Sender<AiEvent>) {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ChatMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Box<context::MessageMeta>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub is_user: bool,
     pub content: String,
@@ -175,6 +177,12 @@ pub struct ChatMessage {
 #[derive(Debug, Clone)]
 pub enum AiEvent {
     AgyModels(Vec<AgyModel>),
+    Materials {
+        gen_id: u64,
+        references: Vec<context::Reference>,
+        notice: String,
+        local: Option<String>,
+    },
     Catalog {
         request: u64,
         catalog: AiCatalog,
@@ -632,31 +640,6 @@ pub fn try_spawn_auth_terminal(backend_id: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn build_chat_prompt(prompt: &str, history: &[ChatMessage], env_context: Option<&str>) -> String {
-    let mut full_prompt = String::new();
-    if let Some(ctx) = env_context {
-        full_prompt.push_str(ctx);
-    }
-    let recent: Vec<&ChatMessage> = history
-        .iter()
-        .rev()
-        .take(6)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    if !recent.is_empty() {
-        full_prompt.push_str("[이전 대화 맥락]\n");
-        for m in recent {
-            let role = if m.is_user { "User" } else { "Assistant" };
-            full_prompt.push_str(&format!("{role}: {}\n", m.content));
-        }
-        full_prompt.push_str("\n[질문 / 지시사항]\n");
-    }
-    full_prompt.push_str(prompt);
-    full_prompt
-}
-
 pub fn spawn_chat(
     gen_id: u64,
     full_prompt: String,
@@ -923,18 +906,29 @@ mod tests {
     fn chat_prompt_keeps_last_six_messages_in_order() {
         let history: Vec<ChatMessage> = (0..8)
             .map(|i| ChatMessage {
+                meta: None,
                 model: None,
                 is_user: i % 2 == 0,
                 content: format!("msg-{i}"),
             })
             .collect();
-        let built = build_chat_prompt("now", &history, Some("[CTX]\n"));
-        assert!(built.starts_with("[CTX]\n[이전 대화 맥락]\n"));
-        assert!(!built.contains("msg-0"));
-        assert!(!built.contains("msg-1"));
-        assert!(built.contains("User: msg-2"));
-        assert!(built.contains("Assistant: msg-7"));
-        assert!(built.ends_with("[질문 / 지시사항]\nnow"));
+        let selection = policy::Selection::default_for("gemini", policy::Task::Chat);
+        let built = context::ChatInput {
+            request: "now",
+            attachments: &[],
+            references: &[],
+            history: &history,
+            selection: &selection,
+            language: crate::config::UiLanguage::Ko,
+        }
+        .compose()
+        .unwrap();
+        assert!(built.confirm_transfer);
+        let text = built.text;
+        assert!(!text.contains("msg-0"));
+        assert!(!text.contains("msg-1"));
+        assert!(text.find("msg-2").unwrap() < text.find("msg-7").unwrap());
+        assert!(text.ends_with("[사용자 요청]\nnow"));
     }
 
 }

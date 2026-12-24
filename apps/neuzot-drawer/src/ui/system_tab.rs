@@ -2,7 +2,6 @@ use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 mod files;
 mod keyhub;
 mod pointer;
-pub(crate) use pointer::action_label as pointer_action_label;
 use crate::config::{UiColorField, UiLanguage, UiNumField};
 use crate::renderer::{TextAlign, TextItem};
 use crate::services::qmk_service::KbdOption;
@@ -12,6 +11,7 @@ use crate::theme;
 use crate::ui::popover::{PopoverAnchor, PopoverItem, PopoverList, PopoverRenderCtx};
 use crate::ui::tabs::TabDrawCtx;
 use crate::ui::{self, ButtonStyle, ClickAction, UiFrame};
+pub(crate) use pointer::action_label as pointer_action_label;
 
 pub(crate) fn settings_section(lang: UiLanguage, index: u8) -> &'static str {
     match index {
@@ -83,14 +83,28 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
     let sys_cfg = &domain.theme.ui_config.system;
     let bar_h = (sys_cfg.sub_bar_h.clamp(20.0, 48.0) * s * ui).max(24.0 * s);
     let count = SystemSubTab::ALL.len();
-    let cols = if avail_w < 284. * s { 3 } else if avail_w < 450. * s { 4 } else { count };
+    let cols = if avail_w < 284. * s {
+        3
+    } else if avail_w < 450. * s {
+        4
+    } else {
+        count
+    };
     let bar_step = bar_h + 3. * s;
     let top_div_y = body_y + count.div_ceil(cols) as f32 * bar_step;
     let btn_w = (avail_w - 4. * s * (cols - 1) as f32) / cols as f32;
     // Reserve the moving underline for the main navigation.
     ui_frame.surface(
-        body_x, body_y, avail_w, top_div_y - body_y - 3. * s,
-        ui_frame.radius_sm, 0., domain.theme.theme.bg_elevated, [0.; 4], 0., 0.,
+        body_x,
+        body_y,
+        avail_w,
+        top_div_y - body_y - 3. * s,
+        ui_frame.radius_sm,
+        0.,
+        domain.theme.theme.bg_elevated,
+        [0.; 4],
+        0.,
+        0.,
     );
 
     for (index, sub) in SystemSubTab::ALL.into_iter().enumerate() {
@@ -98,14 +112,35 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
         let cx = body_x + (index % cols) as f32 * (btn_w + 4. * s);
         let cy = body_y + (index / cols) as f32 * bar_step;
         let label = match sub {
-            SystemSubTab::Control if btn_w < ctx.metrics.caption * 9. => lang.pick("제어", "Control"),
-            SystemSubTab::Keyboard if btn_w < ctx.metrics.caption * 5. => lang.pick("키보드", "Keys"),
+            SystemSubTab::Control if btn_w < ctx.metrics.caption * 9. => {
+                lang.pick("제어", "Control")
+            }
+            SystemSubTab::Keyboard if btn_w < ctx.metrics.caption * 5. => {
+                lang.pick("키보드", "Keys")
+            }
             SystemSubTab::Graphic if btn_w < ctx.metrics.caption * 5. => lang.pick("그래픽", "GPU"),
-            SystemSubTab::Files if btn_w < ctx.metrics.caption * 8.5 => lang.pick("파일 설정", "File prefs"),
+            SystemSubTab::Files if btn_w < ctx.metrics.caption * 8.5 => {
+                lang.pick("파일 설정", "File prefs")
+            }
             _ => sub.label(lang),
         };
-        let units: f32 = label.chars().map(|ch| if ch == ' ' { 0.35 } else if ch.is_ascii() { 0.58 } else { 1.05 }).sum();
-        let font_size = ctx.metrics.caption.min((btn_w - 4. * s) / units).max(11. * s);
+        let units: f32 = label
+            .chars()
+            .map(|ch| {
+                if ch == ' ' {
+                    0.35
+                } else if ch.is_ascii() {
+                    0.58
+                } else {
+                    1.05
+                }
+            })
+            .sum();
+        let font_size = ctx
+            .metrics
+            .caption
+            .min((btn_w - 4. * s) / units)
+            .max(11. * s);
         let action = ClickAction::SetSystemSubTab(sub);
         ui_frame.menu_highlight([cx, cy, btn_w, bar_h], action, active, false, 1.);
         ui_frame.button_styled(
@@ -142,8 +177,8 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
         0.0,
     );
 
-    let sub_pad_x = (sys_cfg.sub_pad_x.clamp(0.0, 200.0) * s)
-        .min(((avail_w - 160. * s) * 0.5).max(0.));
+    let sub_pad_x =
+        (sys_cfg.sub_pad_x.clamp(0.0, 200.0) * s).min(((avail_w - 160. * s) * 0.5).max(0.));
     let sub_x = body_x + sub_pad_x;
     let sub_w = (avail_w - sub_pad_x * 2.0).max(160.0 * s);
     let sub_gap = sys_cfg.sub_body_gap.clamp(0.0, 48.0) * s;
@@ -176,13 +211,24 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
     {
         let active = lang == choice;
         let x = sub_x + label_w + m.tight + index as f32 * (button_w + m.tight);
-        let style = if active { ButtonStyle::Primary } else { ButtonStyle::Secondary };
+        let style = if active {
+            ButtonStyle::Primary
+        } else {
+            ButtonStyle::Secondary
+        };
         ui_frame.button_styled(
             style,
             [x, language_y, button_w, m.button, ui_frame.radius_sm],
             label,
-            (m.caption.min(button_w / 5.3), domain.theme.theme.text_primary),
-            ui::ButtonFlags { active, force_hover: false, bold: active },
+            (
+                m.caption.min(button_w / 5.3),
+                domain.theme.theme.text_primary,
+            ),
+            ui::ButtonFlags {
+                active,
+                force_hover: false,
+                bold: active,
+            },
             ClickAction::SetLanguage(choice),
         );
     }
@@ -203,8 +249,13 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
         SystemSubTab::Control => {
             domain.kbd.term_scroll = 0.;
             domain.kbd.term_max_scroll = 0.;
-            ui::control_center::draw(&mut ui_frame, &mut domain.control, m,
-                [sub_x, sub_y, sub_w, sub_h], lang);
+            ui::control_center::draw(
+                &mut ui_frame,
+                &mut domain.control,
+                m,
+                [sub_x, sub_y, sub_w, sub_h],
+                lang,
+            );
         }
         SystemSubTab::Appearance => {
             draw_appearance_panel(
@@ -252,20 +303,25 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
             );
         }
         SystemSubTab::KeyHub => {
-            keyhub::draw(&mut ui_frame, &domain.hub, &mut domain.kbd, ctx.metrics,
-                         [sub_x, sub_y, sub_w, sub_h], lang);
+            keyhub::draw(
+                &mut ui_frame,
+                &domain.hub,
+                &mut domain.kbd,
+                ctx.metrics,
+                [sub_x, sub_y, sub_w, sub_h],
+                lang,
+            );
         }
         SystemSubTab::Graphic => {
             draw_graphic_panel(
                 &mut ui_frame,
                 &domain.theme.theme,
+                &mut domain.kbd,
                 s,
                 ui,
-                [sub_x, sub_y, sub_w],
+                [sub_x, sub_y, sub_w, sub_h],
                 lang,
             );
-            domain.kbd.term_max_scroll = 0.0;
-            domain.kbd.term_scroll = 0.0;
         }
     }
 
@@ -283,7 +339,10 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
             keyboards: &domain.kbd.keymap.keyboards,
         };
         let mut pop_ctx = PopoverRenderCtx {
-            progress: domain.drawer.menu_progress(ClickAction::ToggleKbdMenu).max(0.02),
+            progress: domain
+                .drawer
+                .menu_progress(ClickAction::ToggleKbdMenu)
+                .max(0.02),
             interactive: true,
             theme: &domain.theme.theme,
             scale: s,
@@ -368,52 +427,81 @@ fn draw_appearance_panel(
         *cur_y += 10.0 * s;
     };
 
-    let draw_section_header =
-        |ui_frame: &mut UiFrame<'_>, cur_y: &mut f32, sec_idx: u8| -> bool {
-            let collapsed = (collapsed_mask & (1u16 << sec_idx)) != 0;
-            let sy = body_y + *cur_y - scroll;
-            if row_visible(sy, sec_hdr_h) {
-                let action = ClickAction::SettingsToggleSection(sec_idx);
-                let hover = ui_frame.hover_factor(action, false);
-                if hover > 0.0 {
-                    let mut fill = theme.bg_elevated;
-                    fill[3] *= hover;
-                    ui_frame.surface(left_x, sy, inner_w, sec_hdr_h, ui_frame.radius_sm,
-                        0.0, fill, [0.0; 4], 0.0, 0.0);
-                }
-                // A drawn plus/minus keeps disclosure visible on fonts lacking triangles.
-                let cx = right_x - metrics.gap;
-                let cy = sy + sec_hdr_h * 0.5;
-                ui_frame.surface(cx - 5.0*s, cy - s, 10.0*s, 2.0*s, s,
-                    0.0, theme.accent, [0.0; 4], 0.0, 0.0);
-                if collapsed {
-                    ui_frame.surface(cx - s, cy - 5.0*s, 2.0*s, 10.0*s, s,
-                        0.0, theme.accent, [0.0; 4], 0.0, 0.0);
-                }
-                ui_frame.texts.push(TextItem {
-                    spans: Vec::new(),
-                    text: settings_section(lang, sec_idx).into(),
-                    left: left_x + metrics.tight,
-                    top: sy + (sec_hdr_h - sec_fs * 1.25) * 0.5,
-                    width: inner_w - metrics.inset - metrics.gap,
-                    height: sec_hdr_h,
-                    font_size: sec_fs,
-                    color: theme.text_accent,
-                    bold: true,
-                    align: TextAlign::Left,
-                    clip_y: clip,
-                });
-                ui_frame.hitbox_px(
+    let draw_section_header = |ui_frame: &mut UiFrame<'_>, cur_y: &mut f32, sec_idx: u8| -> bool {
+        let collapsed = (collapsed_mask & (1u16 << sec_idx)) != 0;
+        let sy = body_y + *cur_y - scroll;
+        if row_visible(sy, sec_hdr_h) {
+            let action = ClickAction::SettingsToggleSection(sec_idx);
+            let hover = ui_frame.hover_factor(action, false);
+            if hover > 0.0 {
+                let mut fill = theme.bg_elevated;
+                fill[3] *= hover;
+                ui_frame.surface(
                     left_x,
                     sy,
                     inner_w,
                     sec_hdr_h,
-                    ClickAction::SettingsToggleSection(sec_idx),
+                    ui_frame.radius_sm,
+                    0.0,
+                    fill,
+                    [0.0; 4],
+                    0.0,
+                    0.0,
                 );
             }
-            *cur_y += sec_hdr_h + 2.0 * s;
-            !collapsed
-        };
+            // A drawn plus/minus keeps disclosure visible on fonts lacking triangles.
+            let cx = right_x - metrics.gap;
+            let cy = sy + sec_hdr_h * 0.5;
+            ui_frame.surface(
+                cx - 5.0 * s,
+                cy - s,
+                10.0 * s,
+                2.0 * s,
+                s,
+                0.0,
+                theme.accent,
+                [0.0; 4],
+                0.0,
+                0.0,
+            );
+            if collapsed {
+                ui_frame.surface(
+                    cx - s,
+                    cy - 5.0 * s,
+                    2.0 * s,
+                    10.0 * s,
+                    s,
+                    0.0,
+                    theme.accent,
+                    [0.0; 4],
+                    0.0,
+                    0.0,
+                );
+            }
+            ui_frame.texts.push(TextItem {
+                spans: Vec::new(),
+                text: settings_section(lang, sec_idx).into(),
+                left: left_x + metrics.tight,
+                top: sy + (sec_hdr_h - sec_fs * 1.25) * 0.5,
+                width: inner_w - metrics.inset - metrics.gap,
+                height: sec_hdr_h,
+                font_size: sec_fs,
+                color: theme.text_accent,
+                bold: true,
+                align: TextAlign::Left,
+                clip_y: clip,
+            });
+            ui_frame.hitbox_px(
+                left_x,
+                sy,
+                inner_w,
+                sec_hdr_h,
+                ClickAction::SettingsToggleSection(sec_idx),
+            );
+        }
+        *cur_y += sec_hdr_h + 2.0 * s;
+        !collapsed
+    };
 
     let draw_num_row = |ui_frame: &mut UiFrame<'_>, cur_y: &mut f32, field: UiNumField| {
         let sy = body_y + *cur_y - scroll;
@@ -682,10 +770,20 @@ fn draw_appearance_panel(
         // Row: Accent Color swatches
         let sy = body_y + cur_y - scroll;
         if row_visible(sy, btn_h) {
-            draw_setting_label(ui_frame, theme, left_x, sy, btn_h, label_fs, lang.pick("강조색", "Accent"), clip);
+            draw_setting_label(
+                ui_frame,
+                theme,
+                left_x,
+                sy,
+                btn_h,
+                label_fs,
+                lang.pick("강조색", "Accent"),
+                clip,
+            );
             let chip_count = theme::ACCENT_PRESETS.len();
             let chip_gap = metrics.gap;
-            let chip_w = (24.0 * s * ui).min((inner_w - label_fs * 4.0) / chip_count as f32 - chip_gap);
+            let chip_w =
+                (24.0 * s * ui).min((inner_w - label_fs * 4.0) / chip_count as f32 - chip_gap);
             let chips_total_w =
                 (chip_count as f32) * chip_w + ((chip_count.saturating_sub(1)) as f32) * chip_gap;
             let chip_start_x = right_x - chips_total_w;
@@ -694,7 +792,11 @@ fn draw_appearance_panel(
                 let is_cur = theme_state.accent_override.as_deref() == Some(hex);
                 let chip_col = theme::srgb_hex_to_linear(r, g, b, 1.0);
                 let border = if is_cur {
-                    if theme.is_light > 0.5 { [0.0, 0.0, 0.0, 0.9] } else { [1.0, 1.0, 1.0, 0.9] }
+                    if theme.is_light > 0.5 {
+                        [0.0, 0.0, 0.0, 0.9]
+                    } else {
+                        [1.0, 1.0, 1.0, 0.9]
+                    }
                 } else {
                     theme.hairline_border
                 };
@@ -712,9 +814,13 @@ fn draw_appearance_panel(
                 );
                 let action = ClickAction::SettingsAccent(i);
                 if is_cur {
-                    ui_frame.lucide_icon("check", glyphon::Color::rgb(20, 20, 20),
-                        cx + (chip_w - metrics.icon) * 0.5, sy + (btn_h - metrics.icon) * 0.5,
-                        metrics.icon);
+                    ui_frame.lucide_icon(
+                        "check",
+                        glyphon::Color::rgb(20, 20, 20),
+                        cx + (chip_w - metrics.icon) * 0.5,
+                        sy + (btn_h - metrics.icon) * 0.5,
+                        metrics.icon,
+                    );
                 }
                 ui_frame.hitbox_px(cx - chip_gap * 0.5, sy, chip_w + chip_gap, btn_h, action);
             }
@@ -741,7 +847,11 @@ fn draw_appearance_panel(
                 sy,
                 toggle_w,
                 btn_h,
-                if on { lang.pick("켜짐", "On") } else { lang.pick("꺼짐", "Off") },
+                if on {
+                    lang.pick("켜짐", "On")
+                } else {
+                    lang.pick("꺼짐", "Off")
+                },
                 11.0 * s * ui,
                 if on {
                     theme.text_accent
@@ -839,7 +949,11 @@ fn draw_appearance_panel(
             (left_x, sample_y + sample_h, inner_w)
         } else {
             let offset = sample_w + metrics.gap;
-            (left_x + offset, sample_y + (sample_h - note_h) * 0.5, inner_w - offset)
+            (
+                left_x + offset,
+                sample_y + (sample_h - note_h) * 0.5,
+                inner_w - offset,
+            )
         };
         if sample_y < clip_bottom && sample_y + sample_h > clip_top {
             ui_frame.texts.push(TextItem {
@@ -859,7 +973,9 @@ fn draw_appearance_panel(
         if note_y < clip_bottom && note_y + note_h > clip_top {
             ui_frame.texts.push(TextItem {
                 spans: vec![],
-                text: lang.pick("드로어 폭에 맞춰 크기 조정", "Text fits the drawer width").into(),
+                text: lang
+                    .pick("드로어 폭에 맞춰 크기 조정", "Text fits the drawer width")
+                    .into(),
                 left: note_x,
                 top: note_y,
                 width: note_w,
@@ -1035,7 +1151,11 @@ fn draw_appearance_panel(
                 sy,
                 toggle_w,
                 btn_h,
-                if loop_on { lang.pick("켜짐", "On") } else { lang.pick("꺼짐", "Off") },
+                if loop_on {
+                    lang.pick("켜짐", "On")
+                } else {
+                    lang.pick("꺼짐", "Off")
+                },
                 11.0 * s * ui,
                 if loop_on {
                     theme.text_accent
@@ -1081,7 +1201,8 @@ fn draw_appearance_panel(
             let (inp_disp, inp_col) = if drawer.settings_word_input.is_empty() {
                 (
                     if focused_inp {
-                        lang.pick("| 문구 입력 후 Enter...", "| Type and press Enter").to_string()
+                        lang.pick("| 문구 입력 후 Enter...", "| Type and press Enter")
+                            .to_string()
                     } else {
                         lang.pick("새 문구 입력", "New greeting").to_string()
                     },
@@ -1230,12 +1351,23 @@ fn draw_appearance_panel(
         let sy = body_y + cur_y - scroll;
         if row_visible(sy, btn_h) {
             draw_setting_label(
-                ui_frame, theme, left_x, sy, btn_h, label_fs, lang.pick("제목 표시줄", "Title bar"), clip,
+                ui_frame,
+                theme,
+                left_x,
+                sy,
+                btn_h,
+                label_fs,
+                lang.pick("제목 표시줄", "Title bar"),
+                clip,
             );
             let deco_w = 132.0 * s * ui;
             let deco_label = match comp.decoration_mode {
-                neuzot_proto::WindowDecorationMode::ServerSide => lang.pick("테두리 없음", "Borderless"),
-                neuzot_proto::WindowDecorationMode::ClientSide => lang.pick("앱에서 표시", "App title bar"),
+                neuzot_proto::WindowDecorationMode::ServerSide => {
+                    lang.pick("테두리 없음", "Borderless")
+                }
+                neuzot_proto::WindowDecorationMode::ClientSide => {
+                    lang.pick("앱에서 표시", "App title bar")
+                }
                 neuzot_proto::WindowDecorationMode::Auto => lang.pick("자동", "Auto"),
             };
             ui_frame.pill_button(
@@ -1257,7 +1389,16 @@ fn draw_appearance_panel(
         // Row: Default Tiling Layout
         let sy = body_y + cur_y - scroll;
         if row_visible(sy, btn_h) {
-            draw_setting_label(ui_frame, theme, left_x, sy, btn_h, label_fs, lang.pick("창 배치", "Layout"), clip);
+            draw_setting_label(
+                ui_frame,
+                theme,
+                left_x,
+                sy,
+                btn_h,
+                label_fs,
+                lang.pick("창 배치", "Layout"),
+                clip,
+            );
             let lay_w = 112.0 * s * ui;
             let lay_label = match comp.default_layout {
                 neuzot_proto::CompLayoutMode::Floating => lang.pick("자유 배치", "Floating"),
@@ -1353,7 +1494,11 @@ fn draw_appearance_panel(
                 clip,
             );
             let blur_w = 72.0 * s * ui;
-            let blur_label = if comp.blur_enabled { lang.pick("켜짐", "On") } else { lang.pick("꺼짐", "Off") };
+            let blur_label = if comp.blur_enabled {
+                lang.pick("켜짐", "On")
+            } else {
+                lang.pick("꺼짐", "Off")
+            };
             ui_frame.pill_button(
                 right_x - blur_w,
                 sy,
@@ -1385,8 +1530,12 @@ fn draw_appearance_panel(
             body_x + avail_w + (6.0 * s),
             body_y,
             body_h,
-            ScrollBar::new(ScrollTarget::System(kbd.system_tab),
-                total.saturating_sub(visible), visible, offset),
+            ScrollBar::new(
+                ScrollTarget::System(kbd.system_tab),
+                total.saturating_sub(visible),
+                visible,
+                offset,
+            ),
         );
     }
 }
@@ -1394,9 +1543,10 @@ fn draw_appearance_panel(
 fn draw_graphic_panel(
     ui_frame: &mut UiFrame<'_>,
     theme: &theme::Theme,
+    kbd: &mut crate::state::kbd_state::KbdState,
     s: f32,
     ui: f32,
-    [body_x, body_y, avail_w]: [f32; 3],
+    [body_x, body_y, avail_w, body_h]: [f32; 4],
     lang: UiLanguage,
 ) {
     let pad = 8.0 * s;
@@ -1404,57 +1554,357 @@ fn draw_graphic_panel(
     let w = (avail_w - pad * 2.0).max(160.0 * s);
     let title_fs = 12.5 * s * ui;
     let row_fs = 11.5 * s * ui;
-    let mut y = body_y + pad;
+    let btn_h = (28.0 * s * ui).max(24.0 * s);
+    let clip = Some([body_y, body_y + body_h]);
+    let mut y = body_y + pad - kbd.term_scroll;
 
-    ui_frame.texts.push(TextItem {
-        spans: Vec::new(),
-        text: lang.pick("그래픽과 셰이더", "Graphics and shaders").to_string(),
-        left: x,
-        top: y,
-        width: w,
-        height: 22.0 * s * ui,
-        font_size: title_fs,
-        color: theme.text_primary,
-        bold: true,
-        align: TextAlign::Left,
-        clip_y: None,
-    });
+    let push = |ui_frame: &mut UiFrame<'_>,
+                text: String,
+                left: f32,
+                top: f32,
+                width: f32,
+                height: f32,
+                fs: f32,
+                color: glyphon::Color,
+                bold: bool| {
+        ui_frame.texts.push(TextItem {
+            spans: Vec::new(),
+            text,
+            left,
+            top,
+            width,
+            height,
+            font_size: fs,
+            color,
+            bold,
+            align: TextAlign::Left,
+            clip_y: clip,
+        });
+    };
+
+    push(
+        ui_frame,
+        lang.pick("그래픽과 셰이더", "Graphics and shaders")
+            .to_string(),
+        x,
+        y,
+        w,
+        22.0 * s * ui,
+        title_fs,
+        theme.text_primary,
+        true,
+    );
     y += 28.0 * s * ui;
 
     // Keep long backend names readable in the narrow sidebar layout.
     let rows = [
         (
             lang.pick("컴포지터", "Compositor"),
-            ["neuzot-comp", "Smithay GLES2"],
+            ["neuzot-comp".to_string(), "Smithay GLES2".to_string()],
         ),
-        (lang.pick("UI 도구", "UI toolkit"), ["neuzot-ui", "wgpu / Vulkan + glyphon"]),
+        (
+            lang.pick("UI 도구", "UI toolkit"),
+            [
+                "neuzot-ui".to_string(),
+                "wgpu / Vulkan + glyphon".to_string(),
+            ],
+        ),
         (
             lang.pick("후처리", "Post-processing"),
             [
-                "Dual Kawase Blur",
-                lang.pick("전역 셰이더 지원 예정", "Global shaders coming soon"),
+                "Dual Kawase Blur".to_string(),
+                lang.pick("전역 셰이더 지원 예정", "Global shaders coming soon")
+                    .to_string(),
             ],
         ),
     ];
 
     for (label, values) in rows {
-        for (index, line) in [label, values[0], values[1]].into_iter().enumerate() {
-            ui_frame.texts.push(TextItem {
-                spans: Vec::new(),
-                text: line.into(),
-                left: x,
-                top: y,
-                width: w,
-                height: 20.0 * s * ui,
-                font_size: row_fs,
-                color: if index == 0 { theme.text_primary } else { theme.text_secondary },
-                bold: index == 0,
-                align: TextAlign::Left,
-                clip_y: None,
-            });
+        for (index, line) in [label.to_string(), values[0].clone(), values[1].clone()]
+            .into_iter()
+            .enumerate()
+        {
+            push(
+                ui_frame,
+                line,
+                x,
+                y,
+                w,
+                20.0 * s * ui,
+                row_fs,
+                if index == 0 {
+                    theme.text_primary
+                } else {
+                    theme.text_secondary
+                },
+                index == 0,
+            );
             y += 20.0 * s * ui;
         }
         y += pad;
+    }
+
+    // Wallpaper section
+    y += 4.0 * s;
+    ui_frame.surface(
+        x,
+        y,
+        w,
+        1.0 * s,
+        0.0,
+        0.0,
+        if theme.is_light > 0.5 {
+            [0.0, 0.0, 0.0, 0.08]
+        } else {
+            [1.0, 1.0, 1.0, 0.08]
+        },
+        [0.0; 4],
+        0.0,
+        0.0,
+    );
+    y += 10.0 * s;
+    push(
+        ui_frame,
+        lang.pick("배경화면", "Wallpaper").to_string(),
+        x,
+        y,
+        w,
+        20.0 * s * ui,
+        title_fs,
+        theme.text_primary,
+        true,
+    );
+    y += 24.0 * s * ui;
+
+    let current = if kbd.wallpaper_current.is_empty() {
+        lang.pick("(기본 배경)", "(default)").to_string()
+    } else {
+        kbd.wallpaper_current.clone()
+    };
+    push(
+        ui_frame,
+        lang.pick("현재", "Current").to_string(),
+        x,
+        y,
+        w,
+        18.0 * s * ui,
+        row_fs,
+        theme.text_secondary,
+        false,
+    );
+    y += 18.0 * s * ui;
+    push(
+        ui_frame,
+        current,
+        x,
+        y,
+        w,
+        20.0 * s * ui,
+        row_fs,
+        theme.text_primary,
+        false,
+    );
+    y += 26.0 * s * ui;
+
+    let apply_w = (32.0 * s * ui).min(w * 0.32).max(56.0 * s);
+    let folder_w = apply_w;
+    let refresh_w = apply_w;
+    let input_w = (w - apply_w - folder_w - refresh_w - 12.0 * s).max(80.0 * s);
+    let focused = kbd.wallpaper_focused;
+    let inp_fill = if theme.is_light > 0.5 {
+        theme.bg_base
+    } else {
+        theme::srgb_hex_to_linear(0x28, 0x28, 0x2C, 0.85)
+    };
+    ui_frame.surface(
+        x,
+        y,
+        input_w,
+        btn_h,
+        ui_frame.radius_sm,
+        if focused { 1.5 * s } else { 1.0 * s },
+        inp_fill,
+        if focused {
+            theme.accent
+        } else {
+            theme.hairline_border
+        },
+        if focused { 0.35 } else { 0.0 },
+        0.0,
+    );
+    let (disp, col) = if kbd.wallpaper_path_input.is_empty() {
+        (
+            lang.pick(
+                "경로 입력 (~/Pictures/wallpapers/...)",
+                "Path (~/Pictures/wallpapers/...)",
+            )
+            .to_string(),
+            theme.text_secondary,
+        )
+    } else if focused {
+        (format!("{}|", kbd.wallpaper_path_input), theme.text_primary)
+    } else {
+        (kbd.wallpaper_path_input.clone(), theme.text_primary)
+    };
+    push(
+        ui_frame,
+        disp,
+        x + 8.0 * s,
+        y + (btn_h - row_fs * 1.25) * 0.5,
+        (input_w - 16.0 * s).max(20.0 * s),
+        btn_h,
+        row_fs,
+        col,
+        false,
+    );
+    ui_frame.hitbox_px(
+        x,
+        y,
+        input_w,
+        btn_h,
+        ClickAction::SettingsWallpaperFocusInput,
+    );
+    ui_frame.pill_button(
+        x + input_w + 4.0 * s,
+        y,
+        apply_w,
+        btn_h,
+        lang.pick("적용", "Apply"),
+        row_fs,
+        theme.text_accent,
+        false,
+        false,
+        true,
+        ClickAction::SettingsWallpaperApply,
+    );
+    ui_frame.pill_button(
+        x + input_w + 8.0 * s + apply_w,
+        y,
+        folder_w,
+        btn_h,
+        lang.pick("폴더 지정", "Folder"),
+        row_fs,
+        theme.text_accent,
+        false,
+        false,
+        true,
+        ClickAction::SettingsWallpaperPickFolder,
+    );
+    ui_frame.pill_button(
+        x + input_w + 12.0 * s + apply_w + folder_w,
+        y,
+        refresh_w,
+        btn_h,
+        lang.pick("새로고침", "Refresh"),
+        row_fs,
+        theme.text_primary,
+        false,
+        false,
+        true,
+        ClickAction::SettingsWallpaperRefresh,
+    );
+    y += btn_h + 10.0 * s;
+
+    push(
+        ui_frame,
+        lang.pick(
+            "목록 (~/Pictures/wallpapers)",
+            "List (~/Pictures/wallpapers)",
+        )
+        .to_string(),
+        x,
+        y,
+        w,
+        18.0 * s * ui,
+        row_fs,
+        theme.text_secondary,
+        false,
+    );
+    y += 22.0 * s * ui;
+
+    if kbd.wallpapers.is_empty() {
+        push(
+            ui_frame,
+            lang.pick(
+                "이미지 없음 (.jpg/.png/.webp/.gif)",
+                "No images (.jpg/.png/.webp/.gif)",
+            )
+            .to_string(),
+            x,
+            y,
+            w,
+            20.0 * s * ui,
+            row_fs,
+            theme.text_secondary,
+            false,
+        );
+        y += 24.0 * s * ui;
+    } else {
+        let row_h = (24.0 * s * ui).max(22.0 * s);
+        for (i, path) in kbd.wallpapers.iter().enumerate() {
+            let name = std::path::Path::new(path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(path.as_str());
+            let selected = !kbd.wallpaper_current.is_empty() && kbd.wallpaper_current == *path;
+            let row_y = y;
+            ui_frame.menu_highlight(
+                [x, row_y, w, row_h],
+                ClickAction::SettingsWallpaperPick(i),
+                selected,
+                false,
+                1.0,
+            );
+            if selected {
+                ui_frame.lucide_icon(
+                    "check",
+                    theme.text_accent,
+                    x + 4.0 * s,
+                    row_y + (row_h - 14.0 * s) * 0.5,
+                    14.0 * s,
+                );
+            }
+            push(
+                ui_frame,
+                name.to_string(),
+                x + 22.0 * s,
+                row_y + (row_h - row_fs * 1.25) * 0.5,
+                (w - 26.0 * s).max(20.0 * s),
+                row_h,
+                row_fs,
+                if selected {
+                    theme.text_accent
+                } else {
+                    theme.text_primary
+                },
+                selected,
+            );
+            ui_frame.hitbox_px(x, row_y, w, row_h, ClickAction::SettingsWallpaperPick(i));
+            y += row_h + 2.0 * s;
+        }
+    }
+
+    let content_h = (y - (body_y + pad - kbd.term_scroll)) + pad;
+    kbd.term_max_scroll = (content_h - body_h).max(0.0);
+    if kbd.term_scroll > kbd.term_max_scroll {
+        kbd.term_scroll = kbd.term_max_scroll;
+    }
+
+    if kbd.term_max_scroll > 1.0 {
+        let total = content_h.max(1.0) as usize;
+        let visible = body_h.max(1.0) as usize;
+        let offset = kbd.term_scroll as usize;
+        ui_frame.scroll_indicator(
+            body_x + avail_w + (6.0 * s),
+            body_y,
+            body_h,
+            ScrollBar::new(
+                ScrollTarget::System(kbd.system_tab),
+                total.saturating_sub(visible),
+                visible,
+                offset,
+            ),
+        );
     }
 }
 

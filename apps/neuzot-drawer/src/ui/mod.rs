@@ -8,6 +8,7 @@ pub mod markdown;
 pub(crate) mod memo_tab;
 pub mod modals;
 pub mod popover;
+mod request;
 pub mod system_tab;
 pub mod tabs;
 mod workspace;
@@ -78,6 +79,7 @@ pub enum ClickAction {
     DashboardPage(crate::state::control_state::DashboardPage),
     Quota(crate::services::quota::Command),
     DashboardPeriod(bool),
+    DashboardBucket(usize),
     DashboardOffset(usize),
     CloseDashboard,
     CycleLayout,
@@ -96,6 +98,11 @@ pub enum ClickAction {
     SettingsIconSizeDec,
     SettingsIconSizeInc,
     SettingsOpenConfig,
+    SettingsWallpaperFocusInput,
+    SettingsWallpaperApply,
+    SettingsWallpaperPickFolder,
+    SettingsWallpaperRefresh,
+    SettingsWallpaperPick(usize),
     SettingsWordFocusInput,
     SettingsWordSave,
     SettingsWordEdit(usize),
@@ -130,6 +137,7 @@ pub enum ClickAction {
     AiLoadSession(usize),
     AiDeleteSession(usize),
     AiSendOrStop,
+    Request(crate::state::request::Action),
     AiQuickPrompt(usize),
     AiInsertSkill(usize),
     AiPalettePage(isize),

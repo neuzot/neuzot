@@ -12,6 +12,7 @@ pub mod keyhub;
 pub mod locus_state;
 pub mod memo;
 pub mod notifications;
+pub mod request;
 pub mod scrollbar;
 pub mod theme_state;
 pub use neuzot_shell_common::translate_state;
@@ -219,6 +220,9 @@ impl DomainState {
     pub fn tab_escape_action(&self) -> Option<crate::ui::ClickAction> {
         use crate::ui::ClickAction::*;
         match self.drawer.active_tab {
+            TabId::Ai | TabId::Translate if self.ai.panel.is_some() => {
+                Some(Request(request::Action::Cancel))
+            }
             TabId::Ai if self.ai.dashboard_return.is_some() => Some(CloseDashboard),
             TabId::Ai if self.ai.history_open => Some(AiToggleHistory),
             TabId::Ai if self.ai.is_cmd_palette_visible() => Some(AiToggleCmdPalette),
@@ -263,8 +267,13 @@ impl DomainState {
             };
         }
         match self.drawer.active_tab {
-            TabId::Ai if self.ai.dashboard_return.is_some() => self.control.git.as_ref()
-                .filter(|view| view.searching).map(|view| &view.input),
+            TabId::Ai | TabId::Translate if self.ai.panel.is_some() => None,
+            TabId::Ai if self.ai.dashboard_return.is_some() => self
+                .control
+                .git
+                .as_ref()
+                .filter(|view| view.searching)
+                .map(|view| &view.input),
             TabId::Ai if self.ai.history_open => None,
             TabId::Ai => Some(&self.ai.input),
             TabId::Translate if self.translation_panel().is_some() => None,
@@ -291,8 +300,13 @@ impl DomainState {
             };
         }
         match self.drawer.active_tab {
-            TabId::Ai if self.ai.dashboard_return.is_some() => self.control.git.as_mut()
-                .filter(|view| view.searching).map(|view| &mut view.input),
+            TabId::Ai | TabId::Translate if self.ai.panel.is_some() => None,
+            TabId::Ai if self.ai.dashboard_return.is_some() => self
+                .control
+                .git
+                .as_mut()
+                .filter(|view| view.searching)
+                .map(|view| &mut view.input),
             TabId::Ai if self.ai.history_open => None,
             TabId::Ai => Some(&mut self.ai.input),
             TabId::Translate if self.translation_panel().is_some() => None,

@@ -88,7 +88,7 @@ fn output(cmd: &mut Command, limit: usize) -> Result<Vec<u8>, Diff> {
     }
 }
 
-pub(super) fn repository(root: &Path, git_dir: &'static str, name: Option<String>) -> Repository {
+pub(crate) fn repository(root: &Path, git_dir: &'static str, name: Option<String>) -> Repository {
     let sample = output(
         command(root, git_dir).args([
             "status",

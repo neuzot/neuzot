@@ -1,7 +1,8 @@
 use crate::app::{AppCommand, MemoCommand, SideEffect, SystemThemeOp};
-use crate::services::ai_backend::{AiEffort, ChatMessage};
+use crate::services::ai_backend::AiEffort;
+#[cfg(test)]
+use crate::services::ai_backend::ChatMessage;
 use crate::services::qmk_service;
-use crate::services::translate_provider::TranslateRequest;
 use crate::state::drawer::SurfaceMode;
 use crate::state::ai_state::PendingTerminalCopy;
 use crate::state::apps_state::AppsViewMode;
@@ -9,11 +10,74 @@ use crate::state::files::{Action as FileAction, Preference};
 use crate::state::control_state::{ControlSection, DashboardPage, ReturnTo};
 use crate::state::kbd_state::SystemSubTab;
 use crate::state::git_files::{Action as GitAction, GitView};
-use crate::state::translate_state::{TargetLang, TranslateMode, TranslatePolicy};
+use crate::state::translate_state::{TargetLang, TranslateMode};
 use crate::state::{DomainState, TabId};
 use crate::theme;
 use crate::ui::ClickAction;
 use crate::ui::markdown::{MdBlock, terminal_command};
+use std::path::{Path, PathBuf};
+
+fn wallpaper_config_path() -> PathBuf {
+    crate::paths::config_home().join("neuzot/current_wallpaper")
+}
+
+fn wallpaper_dir() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/")).join("Pictures/wallpapers")
+}
+
+fn read_current_wallpaper() -> String {
+    std::fs::read_to_string(wallpaper_config_path())
+        .ok()
+        .map(|s| s.trim_end_matches(['\r','\n']).to_string())
+        .unwrap_or_default()
+}
+
+pub(crate) fn is_wallpaper_path(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.to_ascii_lowercase())
+            .as_deref(),
+        Some("jpg" | "jpeg" | "png" | "webp" | "gif")
+    )
+}
+
+fn list_wallpapers() -> Vec<String> {
+    let dir = wallpaper_dir();
+    let mut out: Vec<String> = std::fs::read_dir(&dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && is_wallpaper_path(p))
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    out.sort();
+    out
+}
+
+fn refresh_wallpaper_state(state: &mut DomainState) {
+    state.kbd.wallpaper_current = read_current_wallpaper();
+    state.kbd.wallpapers = list_wallpapers();
+    if state.kbd.wallpaper_path_input.is_empty() {
+        state.kbd.wallpaper_path_input = state.kbd.wallpaper_current.clone();
+    }
+}
+
+fn resolve_wallpaper_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() { return None; }
+    let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+        std::env::var_os("HOME").map(PathBuf::from).map(|h| h.join(rest))
+    } else if trimmed == "~" {
+        std::env::var_os("HOME").map(PathBuf::from)
+    } else {
+        Some(PathBuf::from(trimmed))
+    }?;
+    let path = if expanded.is_absolute() { expanded } else { std::env::current_dir().ok()?.join(expanded) };
+    Some(path)
+}
 
 pub fn query_drawer_state(state: &DomainState) -> &'static str {
     state.drawer.ipc_state_str()
@@ -21,7 +85,7 @@ pub fn query_drawer_state(state: &DomainState) -> &'static str {
 
 pub fn reduce_smart_close(state: &mut DomainState) -> (bool, Vec<SideEffect>) {
     let handled = state.drawer.surface_mode != SurfaceMode::None && state.drawer.drawer_focused;
-    if handled && state.drawer.menu_open {
+    if handled && (state.drawer.menu_open || state.ai.panel.is_some()) {
         return (true, reduce(state, AppCommand::DismissOverlays));
     }
     if handled && state.ai.dashboard_return.is_some() {
@@ -379,6 +443,9 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
             submit_active_input(state, &mut effects);
         }
         AppCommand::DismissOverlays => {
+            if state.ai.panel.take().is_some() {
+                effects.push(SideEffect::Redraw);
+            }
             let palette = state.drawer.active_tab == TabId::Ai && state.ai.is_cmd_palette_visible();
             if state.drawer.menu_open
                 || state.drawer.info_modal_open
@@ -590,6 +657,9 @@ fn prepare_ai_send_or_cancel(state: &mut DomainState, effects: &mut Vec<SideEffe
         state.ai.cancel_streaming();
         effects.push(SideEffect::Redraw);
         effects.push(SideEffect::KillAiProcess);
+        if state.ai.archive_current_session() {
+            effects.push(SideEffect::SaveAiSessions);
+        }
         return;
     }
 
@@ -597,50 +667,9 @@ fn prepare_ai_send_or_cancel(state: &mut DomainState, effects: &mut Vec<SideEffe
     if raw_prompt.is_empty() && state.ai.attachments.is_empty() {
         return;
     }
-    if state.ai.cli_backend == "agy" && state.ai.agy_selection().is_none() {
-        let lang = state.theme.ui_config.language;
-        state.ai.error = if state.ai.agy_loading {
-            lang.pick("AGY 모델 목록을 조회하고 있습니다.", "Loading AGY models…")
-        } else if state.ai.agy_models.is_empty() {
-            lang.pick("AGY 모델 조회 실패 · 모델 버튼으로 다시 조회하세요.", "Could not load AGY models. Open the model menu to retry.")
-        } else {
-            lang.pick("현재 사용 가능한 AGY 모델을 선택하세요.", "Select an available AGY model.")
-        }.into();
-        effects.push(SideEffect::Redraw);
-        return;
+    if state.ai.panel.is_none() {
+        super::requests::chat(state, effects);
     }
-    state.ai.close_popups();
-    state.ai.auth_prompt = None;
-    let prompt = state.ai.expand_prompt(&raw_prompt);
-    state.ai.input.text.clear();
-    state.ai.input.cursor = 0;
-    state.ai.input.sel_anchor = None;
-    state.ai.input_scroll = 0.0;
-    state.ai.scroll = 0;
-    state.ai.error.clear();
-    state.ai.streaming.clear();
-    state.ai.gen_id += 1;
-    let gen_id = state.ai.gen_id;
-    let history = state.ai.messages.clone();
-
-    state.ai.messages.push(ChatMessage {
-        model: None,
-        is_user: true,
-        content: prompt.clone(),
-    });
-    state.ai.conversation_model = Some(state.ai.model_label().to_owned());
-    state.ai.generating = true;
-    effects.push(SideEffect::Redraw);
-
-    effects.push(SideEffect::ResetImeInput);
-    effects.push(SideEffect::SpawnAiChat {
-        gen_id,
-        prompt,
-        history,
-        backend: state.ai.cli_backend.clone(),
-        model_id: state.ai.resolved_model_id(),
-        sandbox: state.ai.sandbox,
-    });
 }
 
 fn prepare_drawer_translate(
@@ -661,57 +690,20 @@ fn prepare_drawer_translate(
         return;
     }
 
-    let target = TranslatePolicy::resolve_target(state.translate.force_target, &clean);
-    // Preserve the drawer's existing routing for Japanese and alternative renderings.
-    let req_mode = match override_mode.unwrap_or(state.translate.force_mode) {
-        TranslateMode::Auto if target == "ja" => TranslateMode::Deep,
-        TranslateMode::Fast if state.translate.alt_mode => TranslateMode::Deep,
-        mode => mode,
-    };
-    let mode = TranslatePolicy::resolve_mode(
-        req_mode,
-        state.translate.alt_mode,
-        !state.translate.glossary.is_empty(),
-        state.translate.tone,
-        &target,
-        &clean,
-    );
-
-    state.translate.result.clear();
-    state.translate.error.clear();
-    state.translate.active_mode = mode.clone();
-    state.translate.target_lang = target.clone();
-    state.translate.pending_source = Some(clean.clone());
-    state.translate.running = true;
-    state.translate.gen_id += 1;
-    let gen_id = state.translate.gen_id;
-    effects.push(SideEffect::Redraw);
-
-    effects.push(SideEffect::SpawnTranslate {
-        gen_id,
-        req: TranslateRequest {
-            source_text: clean,
-            mode,
-            target_lang: target,
-            tone: state.translate.tone.as_str().to_string(),
-            alt_mode: state.translate.alt_mode,
-            wiki_mode: false,
-            wiki_context: String::new(),
-            browser_context: None,
-            glossary: state.translate.glossary.clone(),
-            cli_backend: state.ai.cli_backend.clone(),
-        },
-    });
+    if state.ai.panel.is_none() {
+        super::requests::translate(state, clean, override_mode, effects);
+    }
 }
 
 pub(crate) fn apply_backend(state: &mut DomainState, backend: &str, effects: &mut Vec<SideEffect>) {
     if backend != "codex" {
         state.ai.sandbox = Default::default();
     }
-    if backend == "agy" {
+    if backend == "agy" && (state.ai.cli_backend != backend || state.ai.agy_models.is_empty()) {
         effects.push(SideEffect::LoadAgyModels);
     }
     if backend != state.ai.cli_backend {
+        state.ai.panel = None;
         state.ai.cli_backend = backend.to_owned();
         state.ai.invalidate_catalog();
         effects.push(SideEffect::LoadAiCatalog);
@@ -796,7 +788,21 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
     }
 
     match action {
+        ClickAction::Request(action) => super::requests::act(state, action, effects),
         ClickAction::SelectTab(idx) => {
+            state.ai.panel = None;
+            if TabId::from_index(idx) == TabId::Ai {
+                state.ai.selected_item = if state.files_active() {
+                    state.files.page.current().map(|r| r.name().into_owned())
+                } else {
+                    state
+                        .control
+                        .git
+                        .as_ref()
+                        .and_then(|g| g.rows.get(g.selected))
+                        .map(|row| row.path.display().to_string())
+                };
+            }
             state.ai.dashboard_return = None;
             state.control.git = None;
             state.control.activity.clear();
@@ -920,6 +926,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             reduce_click(state, ClickAction::SelectTab(TabId::Ai.index()), effects);
             state.control.return_to = control_return;
             state.ai.dashboard_return = Some(previous);
+            state.control.dashboard_bucket = None;
             state.control.dashboard_page = if action == ClickAction::OpenActivity {
                 DashboardPage::Activity
             } else {
@@ -931,9 +938,15 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             }
         }
         ClickAction::DashboardPage(page) => {
+            if (state.control.git.is_some() || state.control.dashboard_page == DashboardPage::Activity)
+                && let Some(report) = state.control.report.as_mut()
+            {
+                report.credit = Default::default();
+            }
             state.control.git = None;
             state.control.activity.clear();
             state.control.dashboard_page = page;
+            state.control.dashboard_bucket = None;
             state.control.dashboard_offset = 0;
             effects.push(SideEffect::Redraw);
         }
@@ -947,8 +960,19 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         }
         ClickAction::DashboardPeriod(week) => {
             state.control.dashboard_week = week;
+            state.control.dashboard_bucket = None;
             state.control.dashboard_offset = 0;
             effects.push(SideEffect::Redraw);
+        }
+        ClickAction::DashboardBucket(index) => {
+            let c = &mut state.control;
+            if matches!(c.dashboard_page, DashboardPage::Overview | DashboardPage::Usage)
+                && c.report.as_ref().is_some_and(|r| r.query.week == c.dashboard_week
+                    && index < r.analytics.series.len())
+            {
+                c.dashboard_bucket = (c.dashboard_bucket != Some(index)).then_some(index);
+                effects.push(SideEffect::Redraw);
+            }
         }
         ClickAction::DashboardOffset(index) => {
             state.control.dashboard_offset = index;
@@ -1110,14 +1134,15 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::Redraw);
         }
         ClickAction::AiSelectModel(idx) => {
-            if state.ai.cli_backend == "codex" {
-                if idx <= state.ai.codex_models.len() {
-                    state.ai.codex_model = idx.checked_sub(1)
-                        .map(|i| state.ai.codex_models[i].clone());
-                    effects.push(SideEffect::SaveAppConfig);
-                }
+            if state.ai.cli_backend == "codex" && idx <= state.ai.codex_models.len() {
+                let model = idx
+                    .checked_sub(1)
+                    .and_then(|i| state.ai.codex_models.get(i));
+                state.ai.profile.set_model("codex", model);
+                effects.push(SideEffect::SaveChatConfig);
             } else if state.ai.cli_backend == "agy" {
                 state.ai.select_agy_model(idx);
+                effects.push(SideEffect::SaveChatConfig);
             }
             state.ai.selector = None;
             effects.push(SideEffect::Redraw);
@@ -1129,12 +1154,24 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::Redraw);
         }
         ClickAction::AiSelectEffort(idx) => {
-            if state.ai.cli_backend == "agy"
-                && let Some((model, _)) = state.ai.agy_selection()
-                && let Some(&level) = AiEffort::ALL.get(idx)
-                && let Some(id) = model.variant(Some(level))
+            let ai = &mut state.ai;
+            if idx == AiEffort::ALL.len()
+                || ai
+                    .effort_choices(&ai.cli_backend, &ai.profile)
+                    .iter()
+                    .any(|(i, _)| *i == idx)
             {
-                state.ai.agy_id = id.to_owned();
+                let effort = AiEffort::ALL.get(idx).copied();
+                ai.profile.set_effort(&ai.cli_backend, effort);
+                if ai.cli_backend == "agy"
+                    && let Some(model) = ai
+                        .agy_models
+                        .iter()
+                        .find(|m| m.contains(&ai.profile.agy_id))
+                {
+                    ai.profile.set_model("agy", Some(model));
+                }
+                effects.push(SideEffect::SaveChatConfig);
             }
             state.ai.effort_menu_open = false;
             effects.push(SideEffect::Redraw);
@@ -1142,7 +1179,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         ClickAction::AiSelectBackend(idx) => {
             if let Some((backend, _)) = crate::services::ai_backend::AI_BACKENDS.get(idx) {
                 apply_backend(state, backend, effects);
-                effects.push(SideEffect::SaveAppConfig);
+                effects.push(SideEffect::SaveChatConfig);
             }
             state.ai.selector = None;
             effects.push(SideEffect::Redraw);
@@ -1167,6 +1204,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             }
         }
         ClickAction::AiClear => {
+            state.ai.interrupt_before_reset();
             effects.push(SideEffect::KillAiProcess);
             if state.ai.archive_current_session() {
                 effects.push(SideEffect::SaveAiSessions);
@@ -1197,7 +1235,16 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::Redraw);
         }
         ClickAction::AiDeleteSession(idx) => {
+            let active = state
+                .ai
+                .sessions
+                .get(idx)
+                .is_some_and(|s| state.ai.active_session_id.as_ref() == Some(&s.id));
             if state.ai.delete_session(idx) {
+                if active {
+                    effects.push(SideEffect::KillAiProcess);
+                    state.drawer.clear_output_selection();
+                }
                 effects.push(SideEffect::SaveAiSessions);
             }
             effects.push(SideEffect::Redraw);
@@ -1283,10 +1330,8 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             }
         }
         ClickAction::TranslateToggleMode => {
-            state.translate.force_mode = match state.translate.force_mode.cycle() {
-                TranslateMode::Wiki => TranslateMode::Auto,
-                mode => mode,
-            };
+            state.translate.force_mode = state.translate.force_mode.cycle();
+            effects.push(SideEffect::SaveTranslationConfig);
             if !state.translate.input.text.trim().is_empty() {
                 prepare_drawer_translate(state, None, effects);
             } else {
@@ -1409,6 +1454,9 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::Redraw);
         }
         ClickAction::TranslateSwap => {
+            if state.translate.running || !state.translate.error.is_empty() {
+                return;
+            }
             let res = state.translate.result.trim().to_string();
             if !res.is_empty() {
                 state.translate.input.text = res;
@@ -1511,6 +1559,10 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 });
             }
             state.kbd.system_tab = sub;
+            state.kbd.wallpaper_focused = false;
+            if sub == SystemSubTab::Graphic {
+                refresh_wallpaper_state(state);
+            }
             if sub == SystemSubTab::Pointer {
                 super::pointer::reduce(
                     state, super::pointer::Input::Refresh, effects,
@@ -1801,8 +1853,55 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         ClickAction::SettingsWordFocusInput => {
             state.kbd.color_edit_field = None;
             state.kbd.color_edit_buf.clear();
+            state.kbd.wallpaper_focused = false;
             state.drawer.settings_word_focused = true;
             effects.push(SideEffect::Redraw);
+        }
+        ClickAction::SettingsWallpaperFocusInput => {
+            state.kbd.color_edit_field = None;
+            state.kbd.color_edit_buf.clear();
+            state.drawer.settings_word_focused = false;
+            state.drawer.settings_word_editing = None;
+            state.kbd.wallpaper_focused = true;
+            if state.kbd.wallpaper_path_input.is_empty() {
+                state.kbd.wallpaper_path_input = read_current_wallpaper();
+            }
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::SettingsWallpaperApply => {
+            let raw = state.kbd.wallpaper_path_input.trim().to_string();
+            let Some(path) = resolve_wallpaper_path(&raw) else {
+                effects.push(SideEffect::TriggerOsdToast(
+                    state.theme.ui_config.language.pick("배경화면 경로를 입력하세요", "Enter a wallpaper path").into(),
+                ));
+                return;
+            };
+            if !path.is_file() {
+                effects.push(SideEffect::TriggerOsdToast(
+                    state.theme.ui_config.language.pick("배경화면 파일을 찾을 수 없습니다", "Wallpaper file not found").into(),
+                ));
+                return;
+            }
+            state.kbd.wallpaper_focused = false;
+            let path = path.to_string_lossy().into_owned();
+            state.kbd.wallpaper_path_input = path.clone();
+            state.kbd.wallpaper_current = path.clone();
+            effects.push(SideEffect::ApplyWallpaper(path));
+        }
+        ClickAction::SettingsWallpaperPickFolder => {
+            effects.push(SideEffect::PickWallpaperFolder);
+        }
+        ClickAction::SettingsWallpaperRefresh => {
+            refresh_wallpaper_state(state);
+            effects.push(SideEffect::Redraw);
+        }
+        ClickAction::SettingsWallpaperPick(idx) => {
+            if let Some(path) = state.kbd.wallpapers.get(idx).cloned() {
+                state.kbd.wallpaper_focused = false;
+                state.kbd.wallpaper_path_input = path.clone();
+                state.kbd.wallpaper_current = path.clone();
+                effects.push(SideEffect::ApplyWallpaper(path));
+            }
         }
         ClickAction::SettingsWordSave => {
             let trimmed = state.drawer.settings_word_input.trim().to_string();
@@ -1864,9 +1963,17 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::comp_ipc::CompState;
+
+    #[test]
+    fn gif_is_a_selectable_wallpaper_extension() {
+        assert!(is_wallpaper_path(&PathBuf::from("/tmp/live.gif")));
+        assert!(is_wallpaper_path(&PathBuf::from("/tmp/live.GIF")));
+        assert!(!is_wallpaper_path(&PathBuf::from("/tmp/notes.txt")));
+    }
+
     use crate::services::qmk_service::{KbdKeymapData, KbdLayer};
     use crate::state::{
         ai_state::AiState,
@@ -1993,6 +2100,7 @@ mod tests {
         st.drawer.active_tab = TabId::Ai;
         st.ai.input.insert_text("draft");
         st.ai.messages.push(ChatMessage {
+            meta: None,
             is_user: false,
             model: None,
             content: "```sh\npwd\n```".into(),
@@ -2128,7 +2236,7 @@ mod tests {
         assert!(kbd.term_mouse_pending.is_none());
     }
 
-    fn mock_domain() -> DomainState {
+    pub(in crate::app) fn mock_domain() -> DomainState {
         DomainState {
             memo: Default::default(),
             drawer: DrawerWindowState::new(20.0, 440, 0),
@@ -2338,6 +2446,27 @@ mod tests {
         assert!(reduce(&mut state, send()).contains(&connect));
         reduce(&mut state, AppCommand::Click(ClickAction::CloseDashboard));
         assert!(!reduce(&mut state, send()).contains(&connect));
+    }
+
+    #[test]
+    fn dashboard_bucket_toggles_and_resets_when_scope_changes() {
+        let mut state = mock_domain();
+        reduce(&mut state, AppCommand::Click(ClickAction::OpenDashboard));
+        let mut r = crate::services::agent_metrics::sample_report();
+        r.analytics.series = vec![[1, 2, 3, 4]; 12];
+        state.control.report = Some(Box::new(r));
+        let pick = AppCommand::Click(ClickAction::DashboardBucket(3));
+        for value in [Some(3), None, Some(3)] {
+            reduce(&mut state, AppCommand::Click(ClickAction::DashboardBucket(3)));
+            assert_eq!(state.control.dashboard_bucket, value);
+        }
+        reduce(&mut state, AppCommand::Click(ClickAction::DashboardPage(DashboardPage::Usage)));
+        assert_eq!(state.control.dashboard_bucket, None);
+        reduce(&mut state, pick);
+        reduce(&mut state, AppCommand::Click(ClickAction::DashboardPeriod(true)));
+        assert_eq!(state.control.dashboard_bucket, None);
+        reduce(&mut state, AppCommand::Click(ClickAction::DashboardBucket(10)));
+        assert_eq!(state.control.dashboard_bucket, None);
     }
 
     #[test]
@@ -2870,7 +2999,23 @@ mod tests {
         let mut st = mock_domain();
         st.drawer.active_tab = TabId::Translate;
         st.translate.input.text = "original".into();
-        reduce(&mut st, AppCommand::SubmitActiveInput);
+        let initial = reduce(&mut st, AppCommand::SubmitActiveInput);
+        assert!(
+            !initial
+                .iter()
+                .any(|effect| matches!(effect, SideEffect::SpawnTranslate { .. }))
+        );
+        assert!(st.ai.panel.is_some());
+        let submit = reduce(
+            &mut st,
+            AppCommand::Click(ClickAction::Request(crate::state::request::Action::Once)),
+        );
+        assert!(
+            submit
+                .iter()
+                .any(|effect| matches!(effect, SideEffect::SpawnTranslate { .. }))
+        );
+        assert!(st.translate.setup.consent.is_none());
         let id = st.translate.gen_id;
         st.translate.input.text = "edited".into();
         assert_eq!(st.translate.pending_source.as_deref(), Some("original"));
@@ -2937,10 +3082,10 @@ mod tests {
         assert_eq!(st.ai.messages[0].content, "Explain Wayland");
         assert!(effs.iter().any(|e| matches!(
             e,
-            SideEffect::SpawnAiChat { prompt, backend, model_id, .. }
-            if prompt == "Explain Wayland"
-                && backend == "gemini"
-                && model_id.is_none()
+            SideEffect::SpawnAiChat { prompt, selection, .. }
+            if prompt.ends_with("Explain Wayland")
+                && selection.provider == "gemini"
+                && selection.model.is_none()
         )));
 
         // Calling submit while generating cancels streaming
@@ -2949,7 +3094,18 @@ mod tests {
         assert!(!st.ai.generating);
         assert_eq!(
             cancel_effs,
-            vec![SideEffect::Redraw, SideEffect::KillAiProcess]
+            vec![
+                SideEffect::Redraw,
+                SideEffect::KillAiProcess,
+                SideEffect::SaveAiSessions
+            ]
+        );
+        assert_eq!(st.ai.sessions[0].messages, st.ai.messages);
+        assert!(
+            st.ai
+                .messages
+                .iter()
+                .all(|m| m.meta.as_ref().unwrap().incomplete)
         );
         assert_eq!(st.ai.messages.len(), 2);
         assert!(st.ai.messages[1].content.contains("[중단됨]"));
@@ -2962,14 +3118,14 @@ mod tests {
         st.ai.input.text = "draft".into();
         let effects = reduce(&mut st, AppCommand::Click(ClickAction::AiSelectBackend(1)));
         assert!(effects.contains(&SideEffect::LoadAgyModels));
-        st.ai.agy_id = "removed".into();
+        st.ai.profile.agy_id = "removed".into();
         st.ai.agy_models = crate::services::ai_backend::parse_agy_models("only\tOnly");
         let effects = reduce(&mut st, AppCommand::SubmitActiveInput);
         assert!(!effects.iter().any(|e| matches!(e, SideEffect::SpawnAiChat { .. })));
         assert_eq!(st.ai.input.text, "draft");
         reduce(&mut st, AppCommand::Click(ClickAction::AiSelectModel(0)));
         let effects = reduce(&mut st, AppCommand::SubmitActiveInput);
-        assert!(effects.iter().any(|e| matches!(e, SideEffect::SpawnAiChat { model_id: Some(id), .. } if id == "only")));
+        assert!(effects.iter().any(|e| matches!(e, SideEffect::SpawnAiChat { selection, .. } if selection.model.as_deref()==Some("only"))));
     }
 
     #[test]
@@ -2977,7 +3133,7 @@ mod tests {
         let mut st = mock_domain();
         let select_effects = reduce(&mut st, AppCommand::Click(ClickAction::AiSelectBackend(3)));
         assert_eq!(st.ai.cli_backend, "codex");
-        assert!(select_effects.contains(&SideEffect::SaveAppConfig));
+        assert!(select_effects.contains(&SideEffect::SaveChatConfig));
 
         use crate::services::ai_backend::CodexSandbox;
         assert_eq!(st.ai.sandbox, CodexSandbox::ReadOnly);
@@ -2986,17 +3142,19 @@ mod tests {
             AppCommand::Click(ClickAction::AiSelectSandbox(CodexSandbox::WorkspaceWrite)),
         );
         assert_eq!(st.ai.resolved_model_id(), None);
-        st.ai.codex_models.push("test-model".into());
+        st.ai.codex_models = crate::services::ai_backend::parse_codex_catalog(
+            br#"{"models":[{"slug":"test-model","visibility":"list"}]}"#,
+        );
         st.ai.input.text = "Explain this project".into();
         let effects = reduce(&mut st, AppCommand::Click(ClickAction::AiSelectModel(1)));
-        assert!(effects.contains(&SideEffect::SaveAppConfig));
+        assert!(effects.contains(&SideEffect::SaveChatConfig));
         assert_eq!(st.ai.input.text, "Explain this project");
         st.ai.input.cursor = st.ai.input.text.len();
         let send_effects = reduce(&mut st, AppCommand::SubmitActiveInput);
         assert!(send_effects.iter().any(|effect| matches!(
             effect,
-            SideEffect::SpawnAiChat { backend, model_id, sandbox: CodexSandbox::WorkspaceWrite, .. }
-                if backend == "codex" && model_id.as_deref() == Some("test-model")
+            SideEffect::SpawnAiChat { selection, sandbox: CodexSandbox::WorkspaceWrite, .. }
+                if selection.provider == "codex" && selection.model.as_deref() == Some("test-model")
         )));
 
         reduce(&mut st, AppCommand::Click(ClickAction::AiSelectModel(0)));
@@ -3007,22 +3165,6 @@ mod tests {
         assert_eq!(st.ai.messages[1].model.as_deref(), Some("test-model"));
         reduce(&mut st, AppCommand::Click(ClickAction::AiSelectBackend(1)));
         assert_eq!(st.ai.sandbox, CodexSandbox::ReadOnly);
-    }
-
-    #[test]
-    fn popup_wiki_is_independent_of_the_drawer_translation_mode() {
-        let mut st = mock_domain();
-        st.translate.popup_cfg.mode = "deep".into();
-        st.translate.force_mode = TranslateMode::Deep;
-        let effects = reduce(&mut st, AppCommand::Click(ClickAction::PopupCycleMode));
-        assert!(effects.contains(&SideEffect::SavePopupConfig));
-        assert_eq!(st.translate.popup_cfg.mode, "wiki");
-        assert_eq!(st.translate.force_mode, TranslateMode::Deep);
-        reduce(&mut st, AppCommand::Click(ClickAction::TranslateToggleMode));
-        assert_eq!(st.translate.force_mode, TranslateMode::Auto);
-        assert_eq!(st.translate.popup_cfg.mode, "wiki");
-        reduce(&mut st, AppCommand::Click(ClickAction::PopupCycleMode));
-        assert_eq!(st.translate.popup_cfg.mode, "auto");
     }
 
     #[test]
@@ -3037,12 +3179,16 @@ mod tests {
         assert_eq!(g_effs, vec![SideEffect::SaveGlossary, SideEffect::Redraw]);
         assert_eq!(st.translate.glossary.len(), 1);
 
+        st.translate.setup.consent = Some(crate::state::translate_state::routing::Consent::pair(
+            "gemini",
+            &Default::default(),
+        ));
         let swap_effs = reduce(&mut st, AppCommand::Click(ClickAction::TranslateSwap));
         assert_eq!(st.translate.input.text, "드로어");
         assert_eq!(st.translate.force_target, TargetLang::En);
         assert!(swap_effs.iter().any(|e| matches!(
             e,
-            SideEffect::SpawnTranslate { req, .. } if req.target_lang == "en" && req.mode == "deep"
+            SideEffect::SpawnTranslate { req, .. } if req.target_lang == "en" && req.mode == "fast" && req.glossary.is_empty()
         )));
     }
 
@@ -3490,6 +3636,7 @@ mod tests {
     fn copy_code_block_and_slash_palette_filtering_work() {
         let mut st = mock_domain();
         st.ai.messages.push(ChatMessage {
+            meta: None,
             model: None,
             is_user: false,
             content: "Here is code:\n\n```rust\nlet x = 42;\n```".into(),

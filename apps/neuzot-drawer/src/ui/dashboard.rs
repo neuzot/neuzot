@@ -1,5 +1,8 @@
 //! Sidebar shortcuts lead to recent tasks and the separate statistics dashboard.
 mod activity;
+mod details;
+mod overview;
+pub(crate) use overview::bucket_label;
 mod cost;
 pub(crate) use cost::cost_offset_label;
 mod limits;
@@ -453,10 +456,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn overview_pairs_astra_with_gpt_and_neon_with_agy() {
+    fn local_charts_pair_astra_with_gpt_and_neon_with_agy() {
         use crate::theme::{Theme, ThemeMode};
         let theme = Theme::from_mode(ThemeMode::Dark);
-        let control = ControlState::new();
+        let mut control = ControlState::new();
+        control.dashboard_page = Page::Local;
         for (lang, astra, neon) in [
             (UiLanguage::Ko, "아스트라 · GPT", "네온 · AGY"),
             (UiLanguage::En, "Astra · GPT", "Neon · AGY"),
@@ -470,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn overview_and_every_detail_have_localized_controls_actual_values_and_fitted_bounds() {
+    fn local_charts_and_every_detail_have_localized_controls_actual_values_and_fitted_bounds() {
         use crate::renderer::IconSource;
         use crate::theme::{Theme, ThemeMode};
         let mut control = ControlState::new();
@@ -485,7 +489,7 @@ mod tests {
                 (324., 640., 2., 1.1),
                 (1012., 1850., 1., 1.8),
             ] {
-                for page in std::iter::once(Page::Overview).chain(Metric::ALL.map(Page::Chart)) {
+                for page in std::iter::once(Page::Local).chain(Metric::ALL.map(Page::Chart)) {
                     control.dashboard_page = page;
                     let mut frame = UiFrame::new(scale, &theme, None);
                     panel::draw(
@@ -526,7 +530,7 @@ mod tests {
                         .len();
                     // Cost draws the hourly series directly, without a raster chart.
                     let expected = match page {
-                        Page::Overview => 8,
+                        Page::Local => 8,
                         Page::Chart(Metric::Cost) => 2,
                         _ => 3,
                     };

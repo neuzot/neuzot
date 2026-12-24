@@ -1,6 +1,6 @@
 //! Serialize audio and brightness keys away from the Wayland loop. Never retry a mutation.
 use crate::osd::{LevelAction, OsdKind, VolumeInfo};
-use neuzot_shell_common::devices::{Tool, brightness_percent};
+use neuzot_shell_common::devices::{Tool, brightness_percent, ddcutil_brightness_percent};
 use smithay_client_toolkit::reexports::calloop::channel;
 use std::sync::{
     Arc,
@@ -156,18 +156,11 @@ fn apply(
             run(Tool::Wpctl, &["set-mute", target, "toggle"])?;
         }
         LevelAction::BrightnessUp | LevelAction::BrightnessDown | LevelAction::BrightnessShow => {
-            if action != LevelAction::BrightnessShow {
-                let step = if action == LevelAction::BrightnessUp {
-                    "+5%"
-                } else {
-                    "5%-"
-                };
-                run(Tool::Brightnessctl, &["-c", "backlight", "set", step])?;
-            }
-            let raw = run(Tool::Brightnessctl, &["-c", "backlight", "-m", "info"])?;
+            let pct = apply_backlight_brightness(action, &mut run)
+                .or_else(|| apply_ddcutil_brightness(action, &mut run))?;
             return Some(VolumeInfo {
                 kind,
-                level: f32::from(brightness_percent(&raw)?) / 100.0,
+                level: f32::from(pct) / 100.0,
                 muted: false,
                 unavailable: false,
             });
@@ -175,6 +168,41 @@ fn apply(
         LevelAction::VolumeShow => {}
     }
     read_level(kind, &run(Tool::Wpctl, &["get-volume", target])?)
+}
+
+fn apply_backlight_brightness(
+    action: LevelAction,
+    run: &mut impl FnMut(Tool, &[&str]) -> Option<String>,
+) -> Option<u8> {
+    if action != LevelAction::BrightnessShow {
+        let step = if action == LevelAction::BrightnessUp {
+            "+5%"
+        } else {
+            "5%-"
+        };
+        run(Tool::Brightnessctl, &["-c", "backlight", "set", step])?;
+    }
+    let raw = run(Tool::Brightnessctl, &["-c", "backlight", "-m", "info"])?;
+    brightness_percent(&raw)
+}
+
+fn apply_ddcutil_brightness(
+    action: LevelAction,
+    run: &mut impl FnMut(Tool, &[&str]) -> Option<String>,
+) -> Option<u8> {
+    let raw = run(Tool::Ddcutil, &["getvcp", "10", "--terse"])?;
+    let cur = ddcutil_brightness_percent(&raw)?;
+    let target = match action {
+        LevelAction::BrightnessUp => cur.saturating_add(5).min(100),
+        LevelAction::BrightnessDown => cur.saturating_sub(5),
+        LevelAction::BrightnessShow => return Some(cur),
+        _ => return None,
+    };
+    if target != cur {
+        let val = target.to_string();
+        run(Tool::Ddcutil, &["setvcp", "10", &val])?;
+    }
+    Some(target)
 }
 
 #[cfg(test)]
@@ -230,15 +258,33 @@ mod tests {
             assert_eq!(info.kind, OsdKind::Brightness);
             assert_eq!(info.level, 0.42);
         }
-        let mut calls = 0;
+        let mut calls = Vec::new();
         assert!(
-            apply(LevelAction::BrightnessUp, |_, _| {
-                calls += 1;
+            apply(LevelAction::BrightnessUp, |tool, _| {
+                calls.push(tool);
                 None
             })
             .is_none()
         );
-        assert_eq!(calls, 1);
+        assert_eq!(calls, [Tool::Brightnessctl, Tool::Ddcutil]);
+    }
+
+    #[test]
+    fn brightness_falls_back_to_ddcutil_for_external_monitors() {
+        let mut set_value = None;
+        let info = apply(LevelAction::BrightnessDown, |tool, args| match (tool, args) {
+            (Tool::Brightnessctl, _) => None,
+            (Tool::Ddcutil, ["getvcp", "10", "--terse"]) => Some("VCP 10 C 80 100\n".into()),
+            (Tool::Ddcutil, ["setvcp", "10", val]) => {
+                set_value = Some((*val).to_string());
+                Some(String::new())
+            }
+            _ => panic!("unexpected call: {tool:?} {args:?}"),
+        })
+        .unwrap();
+        assert_eq!(set_value.as_deref(), Some("75"));
+        assert_eq!(info.kind, OsdKind::Brightness);
+        assert_eq!(info.level, 0.75);
     }
 
     #[test]

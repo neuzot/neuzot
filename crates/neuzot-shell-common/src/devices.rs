@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 pub enum Tool {
     Wpctl,
     Brightnessctl,
+    Ddcutil,
 }
 
 impl Tool {
@@ -13,6 +14,7 @@ impl Tool {
         let (program, timeout) = match self {
             Self::Wpctl => ("wpctl", "0.5s"),
             Self::Brightnessctl => ("brightnessctl", "1.5s"),
+            Self::Ddcutil => ("ddcutil", "3s"),
         };
         let output = Command::new("timeout")
             .args(["-k", "0.1s", timeout, program])
@@ -39,12 +41,33 @@ fn observe_with(mut read: impl FnMut(Tool, &[&str]) -> Option<String>) -> Device
         .map(|raw| parse_wpctl_status(&raw))
         .unwrap_or_default();
     let brightness = read(Tool::Brightnessctl, &["-c", "backlight", "-m", "info"])
-        .and_then(|raw| brightness_percent(&raw));
+        .and_then(|raw| brightness_percent(&raw))
+        .or_else(|| {
+            read(Tool::Ddcutil, &["getvcp", "10", "--terse"])
+                .and_then(|raw| ddcutil_brightness_percent(&raw))
+        });
     Devices {
         sinks,
         sources,
         brightness,
     }
+}
+
+pub fn ddcutil_brightness_percent(raw: &str) -> Option<u8> {
+    for line in raw.lines() {
+        let mut parts = line.split_whitespace();
+        if parts.next() != Some("VCP") || parts.next() != Some("10") || parts.next() != Some("C") {
+            continue;
+        }
+        let cur: u32 = parts.next()?.parse().ok()?;
+        let max: u32 = parts.next()?.parse().ok()?;
+        if max == 0 || cur > max {
+            return None;
+        }
+        let pct = ((cur * 100) + (max / 2)) / max;
+        return u8::try_from(pct).ok().filter(|v| *v <= 100);
+    }
+    None
 }
 
 pub fn brightness_percent(raw: &str) -> Option<u8> {
@@ -222,5 +245,18 @@ Video
         assert_eq!(devices.brightness, Some(50));
         assert_eq!(brightness_percent("kbd,leds,1,50%,2"), None);
         assert_eq!(brightness_percent("panel,backlight,12,120%,10"), None);
+    }
+
+    #[test]
+    fn falls_back_to_ddcutil_when_backlight_is_absent() {
+        let devices = observe_with(|program, args| match (program, args) {
+            (Tool::Ddcutil, ["getvcp", "10", "--terse"]) => Some("VCP 10 C 75 100\n".into()),
+            _ => None,
+        });
+        assert_eq!(devices.brightness, Some(75));
+        assert_eq!(ddcutil_brightness_percent("VCP 10 C 0 100"), Some(0));
+        assert_eq!(ddcutil_brightness_percent("VCP 10 C 50 200"), Some(25));
+        assert_eq!(ddcutil_brightness_percent("VCP 10 C 120 100"), None);
+        assert_eq!(ddcutil_brightness_percent("VCP 10 C 10 0"), None);
     }
 }

@@ -1,7 +1,7 @@
 use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 use crate::OutputTextBox;
 use crate::renderer::{CapsuleInstance, IconItem, TextAlign, TextItem};
-use crate::services::ai_backend::{AI_BACKENDS, AgyModel, AiEffort, backend_display_name};
+use crate::services::ai_backend::{AI_BACKENDS, AiEffort, backend_display_name};
 use crate::state::DomainState;
 use crate::state::ai_state::{AI_SLASH_COMMANDS, AiSelector, AiState, AuthPromptStatus};
 use crate::ui::markdown::{
@@ -60,19 +60,32 @@ pub(crate) fn selector_items(ai: &AiState, selector: AiSelector, lang: crate::co
         AiSelector::Model => {}
     }
     if ai.cli_backend == "codex" {
-        items.push(PopoverItem::new(lang.pick("Codex 기본값", "Codex default"), ClickAction::AiSelectModel(0))
-            .selected(ai.codex_model.is_none()));
+        items.push(
+            PopoverItem::new(lang.pick("자동", "Auto"), ClickAction::AiSelectModel(0))
+                .selected(ai.profile.codex_model.is_none()),
+        );
         items.extend(ai.codex_models.iter().enumerate().map(|(idx, id)| {
-            PopoverItem::new(id.clone(), ClickAction::AiSelectModel(idx + 1))
-                .selected(ai.codex_model.as_ref() == Some(id))
+            PopoverItem::new(id.name.clone(), ClickAction::AiSelectModel(idx + 1))
+                .selected(ai.profile.codex_model.as_ref() == Some(&id.name))
         }));
     } else if ai.cli_backend == "agy" {
         if ai.agy_models.is_empty() {
             return info(if ai.agy_loading { lang.pick("모델 조회 중…", "Loading models…") } else { lang.pick("조회 실패 · 다시 열어 재시도", "Reopen to retry") });
         }
+        items.push(
+            PopoverItem::new(
+                lang.pick("자동", "Auto"),
+                ClickAction::AiSelectModel(ai.agy_models.len()),
+            )
+            .selected(ai.profile.agy_id.is_empty()),
+        );
         items.extend(ai.agy_models.iter().enumerate().map(|(idx, model)| {
-            PopoverItem::new(model.name.clone(), ClickAction::AiSelectModel(idx))
-                .selected(model.variants.iter().any(|(_, id)| id == &ai.agy_id))
+            PopoverItem::new(model.name.clone(), ClickAction::AiSelectModel(idx)).selected(
+                model
+                    .variants
+                    .iter()
+                    .any(|(_, id)| id == &ai.profile.agy_id),
+            )
         }));
     } else {
         return info(lang.pick("CLI 기본 모델을 사용합니다", "Using the CLI default"));
@@ -103,16 +116,15 @@ fn effort_label(effort: AiEffort, lang: crate::config::UiLanguage) -> &'static s
         AiEffort::Low => lang.pick("낮음", "Low"),
         AiEffort::Medium => lang.pick("보통", "Medium"),
         AiEffort::High => lang.pick("높음", "High"),
-        AiEffort::XHigh => lang.pick("최고", "Extra high"),
-        AiEffort::Max | AiEffort::Ultra | AiEffort::Persistent => effort.display_name(),
+        AiEffort::XHigh => lang.pick("매우 높음", "Extra high"),
+        _ => effort.display_name(),
     }
 }
 
 struct EffortPopover<'a> {
     lang: crate::config::UiLanguage,
     anchor: PopoverAnchor,
-    selected: AiEffort,
-    model: &'a AgyModel,
+    ai: &'a AiState,
 }
 
 impl PopoverList for EffortPopover<'_> {
@@ -121,16 +133,28 @@ impl PopoverList for EffortPopover<'_> {
     }
 
     fn items(&self) -> Vec<PopoverItem> {
-        AiEffort::ALL
-            .iter()
-            .enumerate()
-            .filter(|(_, eff)| self.model.variant(Some(**eff)).is_some())
-            .map(|(idx, &eff)| {
-                PopoverItem::new(effort_label(eff, self.lang), ClickAction::AiSelectEffort(idx))
-                    .selected(eff == self.selected)
+        let selected = self.ai.profile.effort(&self.ai.cli_backend);
+        let mut items = vec![
+            PopoverItem::new(
+                self.lang.pick("자동", "Auto"),
+                ClickAction::AiSelectEffort(AiEffort::ALL.len()),
+            )
+            .selected(selected.is_none()),
+        ];
+        items.extend(
+            self.ai
+                .effort_choices(&self.ai.cli_backend, &self.ai.profile)
+                .into_iter()
+                .map(|(idx, eff)| {
+                    PopoverItem::new(
+                        effort_label(eff, self.lang),
+                        ClickAction::AiSelectEffort(idx),
+                    )
+                    .selected(Some(eff) == selected)
                     .accent(eff.is_high_tier())
-            })
-            .collect()
+                }),
+        );
+        items
     }
 
     fn width_bounds(&self, scale: f32) -> (f32, f32) {
@@ -365,6 +389,27 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         ClickAction::AiClear,
     );
 
+    if domain.ai.retry.is_some() && !domain.ai.generating && !domain.ai.history_open {
+        let action = crate::state::request::Action::Retry;
+        ui_frame.button_styled(
+            ButtonStyle::Ghost,
+            [
+                body_x + hist_w,
+                body_y,
+                (avail_w - hist_w - new_w).max(1.0),
+                top_bar_h,
+                6.0 * s,
+            ],
+            action.label(lang),
+            (ctx.metrics.caption, domain.theme.theme.text_accent),
+            crate::ui::ButtonFlags {
+                active: false,
+                force_hover: false,
+                bold: false,
+            },
+            ClickAction::Request(action),
+        );
+    }
     let top_div_y = body_y + top_bar_h + 3.0 * s;
     ui_frame.surface(
         body_x,
@@ -879,14 +924,27 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     let chip_fs = m.label.min(btn_h * 0.46).min(19.0 * s);
     let effort_btn_x = tx;
     let effort_w = (left_limit_x - tx).clamp(0.0, 8.0 * chip_fs);
-    let agy_effort = domain.ai.agy_selection().and_then(|(model, level)| level.map(|e| (model, e)));
-    let effort = agy_effort.map(|(_, e)| format!("{} · {}", lang.pick("추론", "Effort"), effort_label(e, lang))).unwrap_or_default();
+    let show_effort = matches!(domain.ai.cli_backend.as_str(), "agy" | "codex")
+        && (domain.ai.profile.effort(&domain.ai.cli_backend).is_some()
+            || !domain
+                .ai
+                .effort_choices(&domain.ai.cli_backend, &domain.ai.profile)
+                .is_empty());
+    let effort = format!(
+        "{} · {}",
+        lang.pick("추론", "Effort"),
+        domain
+            .ai
+            .profile
+            .effort(&domain.ai.cli_backend)
+            .map_or(lang.pick("자동", "Auto"), |e| effort_label(e, lang))
+    );
 
     // The middle slot stays fixed as its model button changes width.
     use AiSelector::{Model, Permission, Provider, Plugins};
     let provider = backend_display_name(&domain.ai.cli_backend);
     let model = match domain.ai.cli_backend.as_str() {
-        "codex" => domain.ai.codex_model.as_deref().unwrap_or(lang.pick("기본 모델", "Default")),
+        "codex" => domain.ai.localized_model_label(lang),
         "agy" => domain.ai.localized_model_label(lang),
         _ => lang.pick("기본 모델", "Default"),
     };
@@ -958,7 +1016,7 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             let active = domain.ai.selector == Some(kind);
             (ClickAction::AiToggleSelector(kind), active, selector_y, m.button)
         } else {
-            if domain.ai.cli_backend != "agy" || agy_effort.is_none() || width < 30.0 * s {
+            if !show_effort || width < 30.0 * s {
                 continue;
             }
             (ClickAction::AiToggleEffortMenu, domain.ai.effort_menu_open, btn_y, btn_h)
@@ -1507,9 +1565,12 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
             header: if m.is_user {
                 String::new()
             } else {
-                m.model.clone().unwrap_or_else(|| ai_label.clone())
+                m.meta
+                    .as_ref()
+                    .and_then(|meta| meta.report.as_ref().map(|r| r.summary(&meta.route, lang)))
+                    .unwrap_or_else(|| m.model.clone().unwrap_or_else(|| ai_label.clone()))
             },
-            body: m.content.trim().to_string(),
+            body: m.body().trim().to_string(),
             md_blocks,
         });
     }
@@ -1536,13 +1597,23 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
         });
     }
     if !domain.ai.error.trim().is_empty() {
+        let failed = last_msg_idx.filter(|i| {
+            let m = &domain.ai.messages[*i];
+            m.is_user
+                && m.meta
+                    .as_ref()
+                    .is_some_and(|meta| meta.incomplete && meta.report.is_some())
+        });
         cards.push(ChatCard {
-            msg_idx: None,
+            msg_idx: failed,
             is_user: false,
             is_error: true,
             is_streaming_card: false,
             use_last_msg_fade: false,
-            header: "󰀦 Error".to_string(),
+            header: failed
+                .and_then(|i| domain.ai.messages[i].meta.as_ref())
+                .and_then(|meta| meta.report.as_ref().map(|r| r.summary(&meta.route, lang)))
+                .unwrap_or_else(|| lang.pick("󰀦 오류", "󰀦 Error").to_string()),
             body: domain.ai.error.trim().to_string(),
             md_blocks: None,
         });
@@ -1816,11 +1887,26 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
                 }
 
                 if let Some(m_idx) = c.msg_idx {
+                    if domain.ai.messages[m_idx]
+                        .meta
+                        .as_ref()
+                        .is_some_and(|m| m.report.is_some())
+                        && head_y >= clip_top
+                        && head_y + ai_header_h <= clip_bottom
+                    {
+                        card_ui.hitbox_px(
+                            cx,
+                            head_y,
+                            (cw - 36.0 * s).max(0.0),
+                            ai_header_h,
+                            ClickAction::Request(crate::state::request::Action::ChatInfo(m_idx)),
+                        );
+                    }
                     let is_copied = copy_active_now && domain.drawer.copied_msg_idx == Some(m_idx);
                     let cp_sz = (ai_header_h + 2.0 * s).clamp(20.0 * s, 26.0 * s);
                     let cp_x = cx + cw - cp_sz;
                     let cp_y = card_top + (ai_header_h - cp_sz) * 0.5;
-                    if cp_y >= clip_top && cp_y + cp_sz <= clip_bottom {
+                    if !c.is_error && cp_y >= clip_top && cp_y + cp_sz <= clip_bottom {
                         let cp_t = if is_copied {
                             domain.drawer.anim_copy_t.max(0.01)
                         } else {
@@ -2009,13 +2095,11 @@ pub(crate) fn draw_ai_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>) {
     }
 
     // 추론 깊이(Effort) 선택 드롭다운 (PopoverList 상속 + Auto 배치 + 오버레이 패스)
-    if domain.ai.cli_backend == "agy" && domain.ai.effort_menu_open
-        && let Some((model, Some(selected))) = domain.ai.agy_selection()
-    {
+    if show_effort && domain.ai.effort_menu_open {
         let popover = EffortPopover {
             lang,
             anchor: PopoverAnchor::new(effort_btn_x, btn_y, effort_w, btn_h),
-            selected, model,
+            ai: &domain.ai,
         };
         let mut pop_ctx = PopoverRenderCtx {
             progress: domain.drawer.menu_progress(ClickAction::AiToggleEffortMenu).max(0.02),
