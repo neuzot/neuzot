@@ -44,4 +44,4 @@ Markdown 메모는 UTF-8 `.md` 파일로 저장한다. [데이터·코드 파일
 
 기존 로컬 이미지도 표시한다. 상대 경로는 메모 폴더에서 찾고 원격 이미지는 자동으로 내려받지 않는다. 여러 메모에서 같은 파일을 가리킬 수 있으므로 참조를 지우거나 붙여넣기를 취소해도 이미지 파일은 남는다. 다른 기기로 옮길 때는 `.md` 파일과 `assets/`를 함께 복사한다.
 
-[보기 방식 결정](adr/0001-memo-markdown-modes.md) · [격리 검증](../LAB.md#choosing-a-check)
+[보기 방식 결정](https://github.com/neuzot/devlog/blob/main/adr/ADR-004-memo-markdown-modes.md) · [격리 검증](../LAB.md#choosing-a-check)
