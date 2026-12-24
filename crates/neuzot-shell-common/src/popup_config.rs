@@ -6,7 +6,7 @@ pub const POPUP_HEIGHT: u32 = 320;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PopupTranslateConfig {
-    pub mode: String,   // "auto" | "fast" | "deep"
+    pub mode: String,   // "auto" | "fast" | "papago" | "deep" | "wiki"
     pub target: String, // "auto" | "en" | "ko" | "ja"
     pub tone: String,   // "default" | "formal" | "tech" | "casual"
     pub alt_mode: bool,

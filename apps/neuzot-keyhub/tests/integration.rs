@@ -102,7 +102,10 @@ fn run_client() {
 
 fn check_translation() {
     use neuzot_shell_common::services::{
-        ai_backend::AiEvent,
+        ai_backend::{
+            AiEvent, parse_codex_catalog,
+            policy::{self, Task},
+        },
         translate_provider::{TranslateRequest, spawn_translate},
     };
     let home = paths::home_dir();
@@ -112,7 +115,7 @@ fn check_translation() {
         r#"#!/bin/sh
 printf '%s' "$*" > "$HOME/options"
 /bin/cat > "$HOME/prompt"
-printf '모의 번역'
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"모의 번역"}}' '{"type":"turn.completed","usage":{"input_tokens":11,"output_tokens":3}}'
 "#,
     )
     .unwrap();
@@ -129,7 +132,10 @@ printf '모의 번역'
         glossary: Vec::new(),
     };
     let (tx, rx) = calloop::channel::channel();
-    spawn_translate(42, req, Default::default(), tx);
+    let catalog = parse_codex_catalog(br#"{"models":[{"visibility":"list","slug":"test","supported_reasoning_levels":[{"effort":"low"}]}]}"#);
+    let profile = config::load_app_config().ai.profiles().translation;
+    let choice = policy::select("codex", Task::Translation, &profile, &catalog).unwrap();
+    spawn_translate(42, req, choice, Default::default(), tx);
     let mut output = String::new();
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
@@ -143,7 +149,10 @@ printf '모의 번역'
                 gen_id: 42,
                 ok,
                 err,
+                report,
             }) => {
+                assert_eq!(report.input, Some(11));
+                assert!(report.model.is_none());
                 assert!(ok, "{err:?}");
                 break;
             }
@@ -154,6 +163,7 @@ printf '모의 번역'
     assert_eq!(output, "모의 번역");
     let args = fs::read_to_string(home.join("options")).unwrap();
     assert!(args.contains("--model test"));
+    assert!(args.contains(r#"model_reasoning_effort="low""#));
     assert!(!args.contains("example selection"));
     assert!(
         fs::read_to_string(home.join("prompt"))

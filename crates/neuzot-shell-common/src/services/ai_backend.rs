@@ -3,11 +3,16 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, atomic::AtomicU32, mpsc};
 
-use crate::services::process::{
-    CommandSpec, ProviderEnv, kill_pid, spawn_streaming_command_with_io,
-};
+use crate::services::process::{CommandSpec, ProviderEnv};
 
+#[cfg(test)]
+use crate::services::process::spawn_streaming_command_with_io;
 mod catalog;
+pub mod context;
+pub mod execution;
+pub mod policy;
+mod wire;
+pub use wire::{PromptInput, agy_turns, prompt_input, split_notice};
 pub use catalog::{AiCatalog, installed_catalog};
 
 pub const DEFAULT_BACKEND_ID: &str = "gemini";
@@ -30,32 +35,46 @@ pub fn backend_display_name(id: &str) -> &'static str {
 pub const MAX_TEXT_ATTACHMENT_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgyModel {
+pub struct AvailableModel {
+    pub input_limit: Option<usize>,
     pub name: String,
     pub variants: Vec<(Option<AiEffort>, String)>,
 }
 
-impl AgyModel {
+pub type AgyModel = AvailableModel;
+
+impl AvailableModel {
     pub fn variant(&self, effort: Option<AiEffort>) -> Option<&str> {
         self.variants.iter().find(|(level, _)| *level == effort).map(|(_, id)| id.as_str())
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum AiEffort {
     Low,
     Medium,
     High,
     XHigh,
+    Max,
+    Ultra,
+    Persistent,
 }
 
 impl AiEffort {
-    pub const ALL: [AiEffort; 4] = [
+    pub const ALL: [AiEffort; 7] = [
         AiEffort::Low,
         AiEffort::Medium,
         AiEffort::High,
         AiEffort::XHigh,
+        AiEffort::Max,
+        AiEffort::Ultra,
+        AiEffort::Persistent,
     ];
+
+    pub fn parse(level: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|e| e.suffix() == level)
+    }
 
     pub const fn display_name(self) -> &'static str {
         match self {
@@ -63,6 +82,9 @@ impl AiEffort {
             Self::Medium => "Medium",
             Self::High => "High",
             Self::XHigh => "XHigh",
+            Self::Max => "Max",
+            Self::Ultra => "Ultra",
+            Self::Persistent => "Persistent",
         }
     }
 
@@ -72,11 +94,14 @@ impl AiEffort {
             Self::Medium => "medium",
             Self::High => "high",
             Self::XHigh => "xhigh",
+            Self::Max => "max",
+            Self::Ultra => "ultra",
+            Self::Persistent => "persistent",
         }
     }
 
     pub const fn is_high_tier(self) -> bool {
-        matches!(self, Self::High | Self::XHigh)
+        !matches!(self, Self::Low | Self::Medium)
     }
 
 }
@@ -106,27 +131,35 @@ pub fn parse_agy_models(output: &str) -> Vec<AgyModel> {
         if let Some((_, model)) = existing {
             model.variants.push((effort, id.into()));
         } else {
-            groups.push((base.into(), AgyModel {
-                name: name.into(),
-                variants: vec![(effort, id.into())],
-            }));
+            groups.push((
+                base.into(),
+                AgyModel {
+                    name: name.into(),
+                    input_limit: None,
+                    variants: vec![(effort, id.into())],
+                },
+            ));
         }
     }
     groups.into_iter().map(|(_, model)| model).collect()
 }
 
+pub fn agy_catalog(env: &ProviderEnv) -> Vec<AvailableModel> {
+    Command::new("timeout")
+        .args(["15s", "agy", "models"])
+        .env("HOME", &env.agy_home)
+        .envs(agy_rust_toolchain_env())
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| parse_agy_models(&String::from_utf8_lossy(&out.stdout)))
+        .unwrap_or_default()
+}
+
 pub fn fetch_agy_models(tx: Sender<AiEvent>) {
     std::thread::spawn(move || {
-        let env = ProviderEnv::from_system();
-        let models = Command::new("timeout")
-            .args(["15s", "agy", "models"])
-            .env("HOME", &env.agy_home)
-            .envs(agy_rust_toolchain_env())
-            .stdin(Stdio::null())
-            .output().ok()
-            .filter(|out| out.status.success())
-            .map(|out| parse_agy_models(&String::from_utf8_lossy(&out.stdout)))
-            .unwrap_or_default();
+        let models = agy_catalog(&ProviderEnv::from_system());
         let _ = tx.send(AiEvent::AgyModels(models));
     });
 }
@@ -142,13 +175,38 @@ pub struct ChatMessage {
 #[derive(Debug, Clone)]
 pub enum AiEvent {
     AgyModels(Vec<AgyModel>),
-    Catalog { request: u64, catalog: AiCatalog },
-    ChatChunk { gen_id: u64, text: String },
-    ChatStderr { gen_id: u64, text: String },
-    ChatDone { gen_id: u64, ok: bool, err: Option<String> },
-    FilePicked { gen_id: u64, path: PathBuf },
-    TranslateChunk { gen_id: u64, text: String },
-    TranslateDone { gen_id: u64, ok: bool, err: Option<String> },
+    Catalog {
+        request: u64,
+        catalog: AiCatalog,
+    },
+    ChatChunk {
+        gen_id: u64,
+        text: String,
+    },
+    ChatStderr {
+        gen_id: u64,
+        text: String,
+    },
+    ChatDone {
+        gen_id: u64,
+        ok: bool,
+        err: Option<String>,
+        report: execution::Report,
+    },
+    FilePicked {
+        gen_id: u64,
+        path: PathBuf,
+    },
+    TranslateChunk {
+        gen_id: u64,
+        text: String,
+    },
+    TranslateDone {
+        gen_id: u64,
+        ok: bool,
+        err: Option<String>,
+        report: execution::Report,
+    },
     PopupTarget {
         gen_id: u64,
         context: Option<Box<super::translate_provider::BrowserContext>>,
@@ -190,7 +248,7 @@ impl AiBackendAdapter for GeminiAdapter {
                 "-eL".into(),
                 "gemini".into(),
                 "-p".into(),
-                full_prompt.to_string(),
+                prompt_arg(full_prompt),
             ],
             cwd: None,
             env: Vec::new(),
@@ -249,17 +307,19 @@ impl AiBackendAdapter for AgyAdapter {
             .unwrap_or(env.agy_model.as_str());
         let mut proc_env = vec![("HOME".into(), env.agy_home.to_string_lossy().into_owned())];
         proc_env.extend(agy_rust_toolchain_env());
+        let mut args = ["-oL", "-eL", "agy"].map(String::from).to_vec();
+        if !effective_model.is_empty() {
+            args.extend(["--model".into(), effective_model.to_owned()]);
+        }
+        args.extend(["--output-format".into(), "stream-json".into()]);
+        if pipe_prompt(full_prompt) {
+            args.extend(["--input-format".into(), "stream-json".into()]);
+        } else {
+            args.extend(["-p".into(), full_prompt.into()]);
+        }
         Ok(CommandSpec {
-            program: PathBuf::from("stdbuf"),
-            args: vec![
-                "-oL".into(),
-                "-eL".into(),
-                "agy".into(),
-                "--model".into(),
-                effective_model.to_string(),
-                "-p".into(),
-                full_prompt.to_string(),
-            ],
+            program: "stdbuf".into(),
+            args,
             cwd: None,
             env: proc_env,
         })
@@ -302,7 +362,7 @@ impl AiBackendAdapter for ClaudeAdapter {
                 "-eL".into(),
                 "claude".into(),
                 "-p".into(),
-                full_prompt.to_string(),
+                prompt_arg(full_prompt),
             ],
             cwd: None,
             env: Vec::new(),
@@ -349,22 +409,49 @@ impl CodexSandbox {
 
 pub struct CodexAdapter(CodexSandbox);
 
-fn listed_models(cache: &[u8]) -> Vec<String> {
-    let mut ids = Vec::new();
-    if let Ok(data) = serde_json::from_slice::<serde_json::Value>(cache)
-        && let Some(models) = data["models"].as_array()
-    {
-        for model in models {
-            if model["visibility"] == "list"
-                && let Some(id) = model["slug"].as_str()
-                && !id.is_empty() && !id.starts_with('-')
-                && !ids.iter().any(|other| other == id)
-            {
-                ids.push(id.to_owned());
+pub fn parse_codex_catalog(cache: &[u8]) -> Vec<AvailableModel> {
+    let mut result = Vec::new();
+    let Ok(data) = serde_json::from_slice::<serde_json::Value>(cache) else {
+        return result;
+    };
+    let Some(models) = data["models"].as_array() else {
+        return result;
+    };
+    let mut seen = std::collections::HashSet::new();
+    for model in models {
+        let Some(id) = model["slug"].as_str() else {
+            continue;
+        };
+        if model["visibility"] != "list"
+            || !id.starts_with(|c: char| c.is_ascii_alphanumeric())
+            || id.contains(char::is_whitespace)
+            || id.contains(char::is_control)
+            || !seen.insert(id)
+        {
+            continue;
+        }
+        let mut variants = Vec::new();
+        if let Some(levels) = model["supported_reasoning_levels"].as_array() {
+            for level in levels {
+                if let Some(e) = level["effort"].as_str().and_then(AiEffort::parse) {
+                    variants.push((Some(e), id.to_string()));
+                }
             }
         }
+        if variants.is_empty() {
+            variants.push((None, id.to_string()));
+        }
+        let input_limit = model["context_window"]
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|v| *v > 0);
+        result.push(AvailableModel {
+            name: id.into(),
+            variants,
+            input_limit,
+        });
     }
-    ids
+    result
 }
 
 fn codex_home() -> PathBuf {
@@ -374,10 +461,9 @@ fn codex_home() -> PathBuf {
         .unwrap_or_else(|| crate::paths::home_dir().join(".codex"))
 }
 
-pub fn codex_models() -> Vec<String> {
-    let home = codex_home();
-    std::fs::read(home.join("models_cache.json"))
-        .map(|cache| listed_models(&cache))
+pub fn codex_catalog() -> Vec<AvailableModel> {
+    std::fs::read(codex_home().join("models_cache.json"))
+        .map(|cache| parse_codex_catalog(&cache))
         .unwrap_or_default()
 }
 
@@ -399,18 +485,24 @@ fn codex_path_env() -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-// codex exec reads the entire prompt until EOF, unlike interactive OAuth CLIs.
-pub(super) fn prompt_input(backend: &str, prompt: String) -> Option<mpsc::Receiver<String>> {
-    if backend != "codex" {
-        return None;
-    }
-    let (tx, rx) = mpsc::channel();
-    let _ = tx.send(prompt);
-    Some(rx)
+// Keep small interactive OAuth prompts working, but keep large requests well
+// below Linux MAX_ARG_STRLEN. The command and pipe always use the same test.
+pub fn pipe_prompt(prompt: &str) -> bool {
+    prompt.len() >= 48 * 1024 || prompt.contains('\0')
 }
 
-fn chat_input(backend: &str, prompt: String, interactive: mpsc::Receiver<String>) -> mpsc::Receiver<String> {
-    prompt_input(backend, prompt).unwrap_or(interactive)
+fn prompt_arg(prompt: &str) -> String {
+    if pipe_prompt(prompt) {
+        "Follow the request supplied on standard input.".into()
+    } else {
+        prompt.to_owned()
+    }
+}
+
+fn chat_input(backend: &str, prompt: String, interactive: mpsc::Receiver<String>) -> PromptInput {
+    let mut input = prompt_input(backend, prompt);
+    input.stdin.get_or_insert(interactive);
+    input
 }
 
 impl AiBackendAdapter for CodexAdapter {
@@ -422,14 +514,29 @@ impl AiBackendAdapter for CodexAdapter {
         &self,
         _full_prompt: &str,
         model_id: Option<&str>,
-        _env: &ProviderEnv,
+        env: &ProviderEnv,
     ) -> Result<CommandSpec, String> {
         let mut args = [
-            "-oL", "-eL", "codex", "exec", "--skip-git-repo-check",
-            "--sandbox", self.0.label(), "--ephemeral",
-        ].map(String::from).to_vec();
+            "-oL",
+            "-eL",
+            "codex",
+            "exec",
+            "--skip-git-repo-check",
+            "--sandbox",
+            self.0.label(),
+            "--ephemeral",
+            "--json",
+        ]
+        .map(String::from)
+        .to_vec();
         if let Some(id) = model_id.filter(|id| !id.is_empty()) {
             args.extend(["--model".into(), id.into()]);
+        }
+        if let Some(effort) = env.codex_effort {
+            args.extend([
+                "-c".to_string(),
+                format!("model_reasoning_effort=\"{}\"", effort.suffix()),
+            ]);
         }
         args.push("-".into());
         Ok(CommandSpec {
@@ -550,56 +657,42 @@ pub fn build_chat_prompt(prompt: &str, history: &[ChatMessage], env_context: Opt
     full_prompt
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_chat(
     gen_id: u64,
-    prompt: String,
-    history: Vec<ChatMessage>,
-    backend_id: String,
-    model_id: Option<String>,
+    full_prompt: String,
+    selection: policy::Selection,
     sandbox: CodexSandbox,
     pid_slot: Arc<AtomicU32>,
     stdin_rx: mpsc::Receiver<String>,
     tx: Sender<AiEvent>,
 ) {
-    kill_pid(&pid_slot);
-
-    let full_prompt = build_chat_prompt(&prompt, &history, None);
-    let env = ProviderEnv::from_system();
+    let sink = execution::Sink::Chat(gen_id);
+    let mut env = ProviderEnv::from_system();
+    env.select(&selection);
     let registry = AiBackendRegistry::with_sandbox(sandbox);
-    let backend = registry.resolve(&backend_id);
-
-    let spec = match backend.build_chat_command(&full_prompt, model_id.as_deref(), &env) {
-        Ok(s) => s,
+    if !registry.contains(&selection.provider) {
+        let _ = tx.send(sink.done(
+            false,
+            Some("Unsupported AI provider".into()),
+            Default::default(),
+        ));
+        return;
+    }
+    let backend = registry.resolve(&selection.provider);
+    match backend.build_chat_command(&full_prompt, selection.model.as_deref(), &env) {
+        Ok(spec) => execution::run(
+            sink,
+            spec,
+            backend.id(),
+            env,
+            pid_slot,
+            chat_input(backend.id(), full_prompt, stdin_rx),
+            tx,
+        ),
         Err(e) => {
-            let _ = tx.send(AiEvent::ChatDone {
-                gen_id,
-                ok: false,
-                err: Some(e),
-            });
-            return;
+            let _ = tx.send(sink.done(false, Some(e), Default::default()));
         }
-    };
-
-    let tx_chunk = tx.clone();
-    let tx_err = tx.clone();
-    spawn_streaming_command_with_io(
-        spec,
-        env.secrets_path,
-        Some(backend.id()),
-        "CLI",
-        pid_slot,
-        Some(chat_input(backend.id(), full_prompt, stdin_rx)),
-        move |text| {
-            let _ = tx_chunk.send(AiEvent::ChatChunk { gen_id, text });
-        },
-        Some(move |text| {
-            let _ = tx_err.send(AiEvent::ChatStderr { gen_id, text });
-        }),
-        move |ok, err| {
-            let _ = tx.send(AiEvent::ChatDone { gen_id, ok, err });
-        },
-    );
+    }
 }
 
 #[cfg(test)]
@@ -612,6 +705,7 @@ mod tests {
             agy_home: PathBuf::from("/tmp/agy-home"),
             agy_model: "test-model".into(),
             codex_model: None,
+            codex_effort: None,
             papago_dir: PathBuf::from("/tmp/papago"),
             node_bin: Some(PathBuf::from("/usr/bin/node")),
             has_trans: true,
@@ -641,8 +735,14 @@ mod tests {
         let cache = br#"{"models":[{"slug":"first","visibility":"list"},
             {"slug":"internal","visibility":"hide"},{"slug":"first","visibility":"list"},
             {"slug":"second","visibility":"list"}]}"#;
-        assert_eq!(listed_models(cache), ["first", "second"]);
-        assert!(listed_models(b"invalid").is_empty());
+        assert_eq!(
+            parse_codex_catalog(cache)
+                .iter()
+                .map(|m| m.name.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert!(parse_codex_catalog(b"invalid").is_empty());
     }
 
     #[test]
@@ -661,7 +761,7 @@ mod tests {
                 cwd: None,
                 env: vec![],
             },
-            None, None, "test", Arc::new(AtomicU32::new(0)), Some(input),
+            None, None, "test", Arc::new(AtomicU32::new(0)), input.stdin,
             move |chunk| { let _ = output.send(Some(chunk)); },
             None::<fn(String)>,
             move |ok, _| { if ok { let _ = tx.send(None); } },
@@ -690,7 +790,17 @@ mod tests {
         let a_default = agy.build_chat_command("hi", None, &env).unwrap();
         assert_eq!(
             a_default.args,
-            vec!["-oL", "-eL", "agy", "--model", "test-model", "-p", "hi"]
+            vec![
+                "-oL",
+                "-eL",
+                "agy",
+                "--model",
+                "test-model",
+                "--output-format",
+                "stream-json",
+                "-p",
+                "hi"
+            ]
         );
         assert_eq!(
             a_default.env.first(),
@@ -730,6 +840,8 @@ mod tests {
                 "agy",
                 "--model",
                 "claude-opus-5-5-high",
+                "--output-format",
+                "stream-json",
                 "-p",
                 "hi",
             ]
@@ -747,7 +859,21 @@ mod tests {
         assert!(selected.args.windows(2).any(|args| args == ["--sandbox", "workspace-write"]));
         assert!(selected.args.ends_with(&["--model".into(), "test-model".into(), "-".into()]));
         let x_spec = codex.build_chat_command("hi", None, &env).unwrap();
-        assert_eq!(x_spec.args, vec!["-oL", "-eL", "codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral", "-"]);
+        assert_eq!(
+            x_spec.args,
+            vec![
+                "-oL",
+                "-eL",
+                "codex",
+                "exec",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "--ephemeral",
+                "--json",
+                "-"
+            ]
+        );
 
         // Unknown falls back to default (gemini)
         assert_eq!(reg.resolve("unknown").id(), "gemini");

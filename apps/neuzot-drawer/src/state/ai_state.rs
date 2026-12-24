@@ -288,7 +288,8 @@ impl AiState {
         let config = crate::config::load_app_config().ai;
         let mut ai = Self::new(config.backend);
         ai.agy_id = config.agy_model;
-        ai.codex_models = crate::services::ai_backend::codex_models();
+        ai.codex_models = crate::services::ai_backend::codex_catalog()
+            .into_iter().map(|model| model.name).collect();
         ai.codex_model = config.codex_model.filter(|id| ai.codex_models.contains(id));
         ai
     }

@@ -909,7 +909,7 @@ fn run_daemon() {
                             state.domain.drawer.dirty = true;
                         }
                     }
-                    AiEvent::ChatDone { gen_id, ok, err } => {
+                    AiEvent::ChatDone { gen_id, ok, err, .. } => {
                         if gen_id == state.domain.ai.gen_id {
                             state.runtime.ai_stdin_tx = None;
                         }
@@ -960,7 +960,7 @@ fn run_daemon() {
                             state.domain.drawer.dirty = true;
                         }
                     }
-                    AiEvent::TranslateDone { gen_id, ok, err }
+                    AiEvent::TranslateDone { gen_id, ok, err, .. }
                         if gen_id == state.domain.translate.gen_id =>
                     {
                         state.domain.translate.running = false;

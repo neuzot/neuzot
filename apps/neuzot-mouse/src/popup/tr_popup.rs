@@ -1,8 +1,12 @@
 use crate::ipc::IpcCommand;
+use crate::theme::Theme;
+use neuzot_shell_common::{
+    popup_config::{POPUP_HEIGHT, POPUP_WIDTH, PopupTranslateConfig},
+    services::{ai_backend::{execution::Report, policy::Selection}, translate_provider::TranslateRequest},
+    translate_state::routing::Plan,
+};
 use neuzot_ui::UiLanguage;
 use neuzot_ui::glass::{CapsuleInstance, GlassRenderer, TextAlign, TextItem};
-use crate::theme::Theme;
-use neuzot_shell_common::popup_config::*;
 use smithay_client_toolkit::reexports::calloop::channel::Sender as CalloopSender;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::reexports::client::{Connection, Proxy};
@@ -37,6 +41,10 @@ pub const WIKI_PRESET_TAGS: [&str; 6] = ["OS/Linux", "Rust", "Wayland", "AI/ML",
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopupHitAction {
+    Confirm(bool),
+    Cancel,
+    Retry,
+    Details,
     ToggleTag(usize),
     FocusContextInput,
     SaveMyDic,
@@ -212,6 +220,10 @@ pub struct TranslatePopup {
     pub mode: String,
     pub target_lang: String,
     pub running: bool,
+    pub pending: Option<Box<Plan>>,
+    pub waiting_catalog: Option<TranslateRequest>,
+    pub run: Option<(Selection, Report)>,
+    pub details: bool,
     pub gen_id: u64,
     anchor: Option<PopupAnchor>,
     watch_rect: Arc<std::sync::Mutex<[i32; 4]>>,
@@ -258,6 +270,10 @@ impl TranslatePopup {
             mode: "fast".to_string(),
             target_lang: "ko".to_string(),
             running: false,
+            pending: None,
+            waiting_catalog: None,
+            run: None,
+            details: false,
             gen_id: 1_000_000,
             anchor: None,
             watch_rect: Arc::default(),
@@ -287,11 +303,55 @@ impl TranslatePopup {
     }
 
     pub fn ready_to_copy(&self) -> bool {
-        !self.running && self.error.is_empty() && !self.result.trim().is_empty()
+        !self.running
+            && self.pending.is_none()
+            && !self.details
+            && self.error.is_empty()
+            && !self.result.trim().is_empty()
     }
 
     pub fn is_wiki(&self) -> bool {
-        self.mode != "papago" && self.mode != "fast"
+        self.mode == "wiki" && self.pending.is_none() && !self.details && self.error.is_empty()
+    }
+
+    pub fn presentation(&self) -> String {
+        let lang = self.language;
+        if self.details
+            && let Some((route, report)) = &self.run
+        {
+            return report.details(route, lang);
+        }
+        if let Some(plan) = &self.pending {
+            return plan.explanation(lang);
+        }
+        if !self.error.is_empty() {
+            let partial = if self.result.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "{}\n{}\n",
+                    self.result.trim(),
+                    lang.pick("[미완료]", "[Incomplete]")
+                )
+            };
+            return format!(
+                "{partial}{} · {}",
+                lang.pick("번역 실패", "Translation failed"),
+                self.error
+            );
+        }
+        if self.running && self.result.trim().is_empty() {
+            if self.waiting_catalog.is_some() {
+                return lang.pick("모델 목록 조회 중…", "Loading models…").into();
+            }
+            return if self.is_wiki() {
+                lang.pick("용어·개념 정리 중…", "Explaining terms…")
+            } else {
+                lang.pick("번역 중…", "Translating…")
+            }
+            .into();
+        }
+        self.result.trim().to_string()
     }
 
     pub fn composed_wiki_context(&self) -> String {
@@ -530,13 +590,10 @@ impl TranslatePopup {
         let min_w = 340_u32.min(max_w);
         let pad = 18.0_f32;
 
-        let active_text = if !self.error.trim().is_empty() {
-            format!("{} · {}", self.language.pick("번역 실패", "Translation failed"), self.error.trim())
-        } else if !self.result.trim().is_empty() {
-            self.result.trim().to_string()
-        } else {
-            self.source.trim().to_string()
-        };
+        let mut active_text = self.presentation();
+        if active_text.is_empty() {
+            active_text = self.source.trim().into();
+        }
 
         let res_max_line_w = active_text
             .lines()
@@ -751,6 +808,11 @@ impl TranslatePopup {
     }
 
     pub fn invalidate_request(&mut self) {
+        self.pending = None;
+        self.waiting_catalog = None;
+        self.run = None;
+        self.details = false;
+        self.hitboxes.clear();
         self.cache.cancel();
         self.lookup_cancelled.store(true, Ordering::Release);
         self.gen_id = self.gen_id.wrapping_add(1).max(1_000_000);
@@ -794,7 +856,9 @@ impl TranslatePopup {
         let eng_disp = match self.mode.as_str() {
             "papago" => "Papago",
             "fast" => "Google",
-            _ => "LLM Wiki",
+            "wiki" => "Wiki",
+            "deep" => "LLM",
+            _ => "Auto",
         };
         let language = match self.target_lang.as_str() {
             "ko" => lang.pick("한국어", "Korean"),
@@ -808,6 +872,12 @@ impl TranslatePopup {
             "casual" => lang.pick(" · 일상체", " · Casual"),
             _ => "",
         };
+        if let Some((route, report)) = &self.run {
+            return format!(
+                "{eng_disp} · {language} · {} ⓘ",
+                report.summary(route, lang)
+            );
+        }
         format!("{origin}  ·  {language}  ·  {eng_disp}{tone}{alt_tag}")
     }
 
@@ -895,17 +965,16 @@ impl TranslatePopup {
         } else {
             src_preview
         };
-        let res_disp = if self.running && self.result.trim().is_empty() {
-            if is_wiki {
-                lang.pick("용어·개념 정리 중...", "Explaining terms…").to_string()
-            } else {
-                lang.pick("번역 중...", "Translating…").to_string()
-            }
-        } else if !self.error.is_empty() {
-            format!("{} · {}", lang.pick("번역 실패", "Translation failed"), self.error)
-        } else {
-            self.result.trim().to_string()
-        };
+        let res_disp = self.presentation();
+        if self.run.is_some() {
+            self.hitboxes.push((
+                pad / s,
+                pad / s,
+                (w - 2.0 * pad) / s,
+                22.0 * c / s,
+                PopupHitAction::Details,
+            ));
+        }
         let res_top = div1_y + 10.0 * s;
         let res_bottom = (if is_wiki {
             wiki_bar_y - 8.0 * s
@@ -1301,7 +1370,72 @@ impl TranslatePopup {
         }
 
         let compact = w - pad * 2.0 < footer_fs * 40.0;
-        let footer_text = if self.running {
+        let footer_text = if let Some(plan) = &self.pending {
+            let save = plan.can_save();
+            let action_w = (w - 2.0 * pad) / if save { 3.0 } else { 2.0 };
+            for (i, (label, action)) in [
+                Some((
+                    lang.pick("1 이번만", "1 Once"),
+                    PopupHitAction::Confirm(false),
+                )),
+                save.then_some((
+                    lang.pick("2 저장·전송", "2 Save & send"),
+                    PopupHitAction::Confirm(true),
+                )),
+                Some((lang.pick("Esc 취소", "Esc Cancel"), PopupHitAction::Cancel)),
+            ]
+            .into_iter()
+            .flatten()
+            .enumerate()
+            {
+                let x = pad + i as f32 * action_w;
+                let fs = footer_fs.min(action_w / 8.6);
+                capsules.push(CapsuleInstance {
+                    rect: [x + 2.0 * s, footer_y, action_w - 4.0 * s, footer_h],
+                    params: [6.0 * s, 0.0, 0.0, 0.0],
+                    bg_color: [theme.accent[0], theme.accent[1], theme.accent[2], 0.14],
+                    border_color: [0.; 4],
+                    accent_color: theme.accent,
+                });
+                texts.push(TextItem {
+                    spans: vec![],
+                    text: label.into(),
+                    left: x,
+                    top: footer_y + (footer_h - fs * 1.25) * 0.5,
+                    width: action_w,
+                    height: footer_h,
+                    font_size: fs,
+                    color: theme.text_primary,
+                    bold: true,
+                    align: TextAlign::Center,
+                    clip_y: None,
+                });
+                self.hitboxes
+                    .push((x / s, footer_y / s, action_w / s, footer_h / s, action));
+            }
+            ""
+        } else if self.details {
+            self.hitboxes.push((
+                pad / s,
+                footer_y / s,
+                (w - 2.0 * pad) / s,
+                footer_h / s,
+                PopupHitAction::Details,
+            ));
+            lang.pick("I 결과로 돌아가기", "I Back to result")
+        } else if !self.error.is_empty() {
+            self.hitboxes.push((
+                pad / s,
+                footer_y / s,
+                (w - 2.0 * pad) / s,
+                footer_h / s,
+                PopupHitAction::Retry,
+            ));
+            lang.pick(
+                "R 다시 시도  ·  M 모드 변경  ·  Esc 닫기",
+                "R Retry  ·  M mode  ·  Esc close",
+            )
+        } else if self.running {
             lang.pick("완료 후 복사 가능   ·   Esc 닫기", "Copy when ready   ·   Esc close")
         } else if !self.ready_to_copy() {
             lang.pick("M 모드 변경   ·   Esc 닫기", "M mode   ·   Esc close")
@@ -1452,9 +1586,63 @@ mod tests {
     }
 
     #[test]
+    fn popup_confirmation_failure_and_details_cannot_be_copied_as_a_result() {
+        use neuzot_shell_common::translate_state::routing::{Setup, prepare};
+        let mut p = TranslatePopup::new();
+        p.language = UiLanguage::Ko;
+        let setup = Setup {
+            backend: "claude".into(),
+            ..Default::default()
+        };
+        let req = TranslateRequest {
+            mode: "auto".into(),
+            source_text: "hello".into(),
+            target_lang: "ja".into(),
+            tone: "default".into(),
+            alt_mode: false,
+            cli_backend: "".into(),
+            wiki_mode: false,
+            wiki_context: String::new(),
+            browser_context: None,
+            glossary: vec![],
+        };
+        let plan = prepare(req.clone(), &setup, &[]).unwrap();
+        let route = plan.selection.clone();
+        p.pending = Some(Box::new(plan));
+        p.result = "이전 결과".into();
+        assert!(p.presentation().contains("Google"));
+        assert!(p.presentation().contains("Claude"));
+        assert!(!p.ready_to_copy());
+        p.waiting_catalog = Some(req);
+        p.invalidate_request();
+        assert!(p.pending.is_none() && p.waiting_catalog.is_none());
+        p.result = "부분 번역".into();
+        p.error = "timeout".into();
+        assert!(p.presentation().contains("부분 번역"));
+        assert!(p.presentation().contains("미완료"));
+        assert!(!p.ready_to_copy());
+        p.run = Some((
+            route,
+            Report {
+                local_cache: true,
+                ..Default::default()
+            },
+        ));
+        p.details = true;
+        p.error.clear();
+        assert!(p.presentation().contains("로컬 적중"));
+        assert!(!p.ready_to_copy());
+        p.invalidate_request();
+        assert!(!p.details && p.run.is_none());
+    }
+
+    #[test]
     fn wiki_tags_context_and_selection_highlight_work() {
         let mut p = TranslatePopup::new();
         p.mode = "deep".into();
+        assert!(!p.is_wiki());
+        assert!(!p.header().contains("Wiki"));
+        p.mode = "wiki".into();
         assert!(p.is_wiki());
         p.toggle_wiki_tag(0); // OS/Linux
         p.toggle_wiki_tag(2); // Wayland

@@ -662,7 +662,12 @@ fn prepare_drawer_translate(
     }
 
     let target = TranslatePolicy::resolve_target(state.translate.force_target, &clean);
-    let req_mode = override_mode.unwrap_or(state.translate.force_mode);
+    // Preserve the drawer's existing routing for Japanese and alternative renderings.
+    let req_mode = match override_mode.unwrap_or(state.translate.force_mode) {
+        TranslateMode::Auto if target == "ja" => TranslateMode::Deep,
+        TranslateMode::Fast if state.translate.alt_mode => TranslateMode::Deep,
+        mode => mode,
+    };
     let mode = TranslatePolicy::resolve_mode(
         req_mode,
         state.translate.alt_mode,
@@ -1249,7 +1254,10 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             }
         }
         ClickAction::TranslateToggleMode => {
-            state.translate.force_mode = state.translate.force_mode.cycle();
+            state.translate.force_mode = match state.translate.force_mode.cycle() {
+                TranslateMode::Wiki => TranslateMode::Auto,
+                mode => mode,
+            };
             if !state.translate.input.text.trim().is_empty() {
                 prepare_drawer_translate(state, None, effects);
             } else {
@@ -2955,6 +2963,22 @@ mod tests {
         assert_eq!(st.ai.messages[1].model.as_deref(), Some("test-model"));
         reduce(&mut st, AppCommand::Click(ClickAction::AiSelectBackend(1)));
         assert_eq!(st.ai.sandbox, CodexSandbox::ReadOnly);
+    }
+
+    #[test]
+    fn popup_wiki_is_independent_of_the_drawer_translation_mode() {
+        let mut st = mock_domain();
+        st.translate.popup_cfg.mode = "deep".into();
+        st.translate.force_mode = TranslateMode::Deep;
+        let effects = reduce(&mut st, AppCommand::Click(ClickAction::PopupCycleMode));
+        assert!(effects.contains(&SideEffect::SavePopupConfig));
+        assert_eq!(st.translate.popup_cfg.mode, "wiki");
+        assert_eq!(st.translate.force_mode, TranslateMode::Deep);
+        reduce(&mut st, AppCommand::Click(ClickAction::TranslateToggleMode));
+        assert_eq!(st.translate.force_mode, TranslateMode::Auto);
+        assert_eq!(st.translate.popup_cfg.mode, "wiki");
+        reduce(&mut st, AppCommand::Click(ClickAction::PopupCycleMode));
+        assert_eq!(st.translate.popup_cfg.mode, "auto");
     }
 
     #[test]
