@@ -33,7 +33,7 @@
 
 ## 텍스트 추출기 연결
 
-사용자 서비스 `neuzot-text-extractor.service`가 `$XDG_RUNTIME_DIR/neuzot-text/extractor.sock`에서 요청을 받는다. 서비스 파일과 실행 파일 소스는 별도 `neuzot-text-extractor` 프로젝트에 있다.
+[사용자 서비스](../../os/user/systemd/neuzot-text-extractor.service)가 같은 워크스페이스의 [텍스트 추출기](../neuzot-text-extractor/README.md) `neuzot-extractord`를 실행한다. 팝업은 `$XDG_RUNTIME_DIR/neuzot-text/extractor.sock`으로 요청을 보낸다.
 컴포지터가 `text_target_version = 1`을 제공하면 브라우저 확장, 접근성 인터페이스(AT-SPI), 드로어 터미널의 텍스트를 추출기로 조회한다.
 
 - XWayland 또는 같은 연결을 공유하는 여러 창 때문에 선택을 특정 창에 연결할 수 없을 때는 현재 PRIMARY 선택만 읽는다. 드로어 터미널이 활성화돼 있으면 터미널의 선택을 따른다. 읽는 도중 선택이 바뀌면 결과를 버린다.

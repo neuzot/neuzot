@@ -4,6 +4,7 @@ pub fn list() {
     println!("tools/lab run <stage> [more stages...] --goal <goal>");
     println!("Graphical checks (each runs in a fresh sandbox):");
     println!("quick               Wayland and X11 clients, focus and capture");
+    println!("extractor-gui       AT-SPI selection, pointer targeting and translation popup");
     println!("session-recovery    Desktop launch and placement across logout and compositor crash");
     println!("desktop-state       Shared desktop snapshots, idle IPC and Store recovery");
     println!("drawer-stress       IPC latency, resource lifetime and idle lock");
@@ -18,6 +19,7 @@ pub fn graphical(stage: &str) -> bool {
     matches!(
         stage,
         "quick"
+            | "extractor-gui"
             | "desktop-state"
             | "native-ime"
             | "memo-markdown"

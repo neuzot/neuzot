@@ -386,6 +386,7 @@ fn evidence(stage: &str, out: &Path, log: &str) -> bool {
     }
     let marker = match stage {
         "desktop-state" => return quick::desktop_state::evidence(&dir, log),
+        "extractor-gui" => return quick::extractor::evidence(&dir, log),
         "memo-formats" => return quick::memo_markdown::formats::evidence(&dir, log),
         "memo-markdown" => return quick::memo_markdown::evidence(&dir, log),
         "quick" => "PASS quick Wayland",

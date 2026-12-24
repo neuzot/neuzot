@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset NEUZOT_TEST_CHILD
-if [[ $# != 1 || ( $1 != --quick && $1 != --desktop-state && $1 != --drawer-stress && $1 != --keyhub-gui && $1 != --notify-osd && $1 != --native-ime && $1 != --memo-formats && $1 != --memo-markdown && $1 != --session-recovery ) ]]; then
-    echo "usage: $0 [--quick|--desktop-state|--drawer-stress|--keyhub-gui|--notify-osd|--native-ime|--memo-markdown|--memo-formats|--session-recovery]. See tools/lab suites" >&2
+if [[ $# != 1 || ( $1 != --quick && $1 != --extractor-gui && $1 != --desktop-state && $1 != --drawer-stress && $1 != --keyhub-gui && $1 != --notify-osd && $1 != --native-ime && $1 != --memo-formats && $1 != --memo-markdown && $1 != --session-recovery ) ]]; then
+    echo "usage: $0 [--quick|--extractor-gui|--desktop-state|--drawer-stress|--keyhub-gui|--notify-osd|--native-ime|--memo-markdown|--memo-formats|--session-recovery]. See tools/lab suites" >&2
     exit 2
 fi
 if [[ ${NEUZOT_LAB:-} != 1 ]]; then
@@ -19,7 +19,13 @@ runner=(/opt/lab)
 args=(clients)
 screen=1280x800x24
 disable_clipboard=1
-if [[ $1 == --desktop-state ]]; then
+if [[ $1 == --extractor-gui ]]; then
+    packages+=(-p neuzot-keymap -p neuzot-mouse -p neuzot-text-extractor
+        --bin neuzot-comp --bin neuzot-keymap --bin neuzot-mouse-popup
+        --bin neuzot-extract --bin neuzot-extractord)
+    runner=(dbus-run-session -- bash apps/neuzot-text-extractor/integration/desktop.sh /opt/lab)
+    args+=(--extractor-gui)
+elif [[ $1 == --desktop-state ]]; then
     packages+=(-p neuzot-drawer -p neuzot-store -p neuzot-notify -p neuzot-keyhub)
     runner=(dbus-run-session -- /opt/lab)
     args+=(--desktop-state)

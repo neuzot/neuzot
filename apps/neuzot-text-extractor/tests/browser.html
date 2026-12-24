@@ -1,0 +1,78 @@
+<!doctype html><meta charset="utf-8">
+<style>body{font:30px monospace;margin:30px}iframe{display:block}</style>
+<a href="https://example.invalid/"><code class="language-rust">alpha bravo</code></a>
+<input type="password"><iframe></iframe>
+<script src="../browser/content.js"></script>
+<script>
+function check(value) { if (!value) throw Error("failed"); }
+function center(node,i){
+  const r=document.createRange(); r.setStart(node,i); r.setEnd(node,i+1);
+  const b=r.getBoundingClientRect(); return [b.left+b.width/2,b.top+b.height/2];
+}
+const code=document.querySelector("code");
+for (const zoom of [1,1.5]) {
+  document.body.style.zoom=zoom;
+  const word=extractAt(document,"word",...center(code.firstChild,8)).Ok;
+  check(word.text==="bravo" && word.metadata.code_language==="rust" && word.metadata.url==="https://example.invalid/");
+  check(extractAt(document,"word",...center(code.firstChild,5)).Err==="no_target");
+  const input=document.querySelector("input").getBoundingClientRect();
+  check(extractAt(document,"word",input.left+5,input.top+5).Err==="forbidden");
+}
+document.body.style.zoom=1;
+const s=getSelection();s.selectAllChildren(code);
+check(extractAt(document,"selection").Ok.text==="alpha bravo");
+const frame=document.querySelector("iframe"), rect=frame.getBoundingClientRect();
+frame.contentDocument.body.textContent="inside";
+const [x,y]=center(frame.contentDocument.body.firstChild,2);
+check(extractAt(document,"word",x+rect.left+frame.clientLeft,y+rect.top+frame.clientTop).Ok.text==="inside");
+const para = document.createElement("p");
+para.lang = "en";
+para.innerHTML = 'Please <em>commit</em> your changes.<span hidden>SECRET</span>IGNORE';
+document.body.append(para);
+const term = para.querySelector("em");
+s.selectAllChildren(term);
+const m = extractAt(document,"selection").Ok.metadata;
+check(m.role==="p" && m.language==="en" && m.context.before==="Please" && m.context.after==="your changes.");
+const pointer = extractAt(document,"word",...center(term.firstChild,2)).Ok;
+check(pointer.text==="commit" && pointer.metadata.context.before==="Please" && pointer.metadata.context.after==="your changes.");
+para.innerHTML = '<span data-sensitive>SECRET</span><em>commit</em><input value="SECRET">';
+s.selectAllChildren(para.querySelector("em"));
+check(!extractAt(document,"selection").Ok.metadata.context);
+s.selectAllChildren(para);
+check(extractAt(document,"selection").Err==="forbidden");
+para.innerHTML = '한'.repeat(200)+'<em>commit</em>'+'글'.repeat(200);
+s.selectAllChildren(para.querySelector("em"));
+const limited=extractAt(document,"selection").Ok.metadata.context;
+check(limited.before.length===120 && limited.after.length===120);
+// Inline markup should not split a word or consume adjacent whitespace.
+para.innerHTML = '<b>They</b> co<em>m</em><i>mit</i> <b>changes</b>';
+const mid = para.querySelector("em").firstChild;
+const joined = extractAt(document,"word",...center(mid,0)).Ok;
+check(joined.text==="commit" && joined.metadata.context.before==="They" && joined.metadata.context.after==="changes");
+const selected = document.createRange();
+selected.setStart(para.childNodes[1],1);
+selected.setEnd(para.querySelector("i").firstChild,3);
+s.removeAllRanges();
+s.addRange(selected);
+const split = extractAt(document,"selection").Ok;
+check(split.text==="commit" && split.metadata.context.before==="They" && split.metadata.context.after==="changes");
+for (const attr of ['aria-hidden="true"', 'style="opacity:0"', 'style="visibility:hidden"', 'style="display:none"', 'data-sensitive', 'role="searchbox"']) {
+  para.innerHTML = '<span '+attr+'><b>SECRET</b></span><em>commit</em><span style="display:block">OTHER</span>';
+  s.selectAllChildren(para.querySelector("em"));
+  check(!extractAt(document,"selection").Ok.metadata.context);
+  check(extractAt(document,"paragraph",...center(para.querySelector("em").firstChild,1)).Err==="forbidden");
+  s.selectAllChildren(para.querySelector("b"));
+  check(extractAt(document,"selection").Err==="forbidden");
+  s.selectAllChildren(para);
+  check(extractAt(document,"selection").Err==="forbidden");
+}
+// A selection inside a massive DOM should never query all document fields.
+para.innerHTML = 'a '.repeat(10000)+'<em>commit</em> '+'😀'.repeat(240);
+s.selectAllChildren(para.querySelector("em"));
+const queryAll = document.querySelectorAll;
+document.querySelectorAll = () => {throw Error("unexpected document scan")};
+const scoped = extractAt(document,"selection").Ok.metadata.context;
+document.querySelectorAll = queryAll;
+check(scoped.before.length<=120 && scoped.after==='😀'.repeat(119));
+document.documentElement.style.background="#007700";
+</script>

@@ -2,7 +2,13 @@
 
 Run from the project root. Nothing starts at login. Kun and other clients can use the same commands.
 
-`tools/lab` launches the standalone Rust crate in `tools/neuzot-lab` through offline, locked Cargo. The lab has its own lockfile. The launcher builds into `~/.cache/neuzot-test/managed-v1/<checkout>/runner` so a different checkout cannot replace the runner between sandbox stages. The runner, sandbox probe, recovery tests and graphical checks (`quick`, `memo-markdown`, `memo-formats`, `desktop-state`, `session-recovery`, `drawer-stress`, `keyhub-gui`, `native-ime`, `notify-osd`) use Rust. Historical run IDs remain readable. A source fingerprint change requires a fresh run.
+`tools/lab` launches the standalone Rust crate in `tools/neuzot-lab` through offline, locked Cargo. The lab has its own lockfile. The launcher builds into `~/.cache/neuzot-test/managed-v1/<checkout>/runner` so a different checkout cannot replace the runner between sandbox stages. The runner, sandbox probe, recovery tests and graphical checks (`quick`, `extractor-gui`, `memo-markdown`, `memo-formats`, `desktop-state`, `session-recovery`, `drawer-stress`, `keyhub-gui`, `native-ime`, `notify-osd`) use Rust. Historical run IDs remain readable. A source fingerprint change requires a fresh run.
+
+## Where checks live
+
+Keep the runner and scenarios that exercise several components in [tools/neuzot-lab](tools/neuzot-lab/). For example, [extractor-gui](tools/neuzot-lab/src/quick/extractor.rs) drives the compositor, text extractor and translation popup together and checks the resulting screenshots and command logs.
+
+Keep tests for one application in its own package. The [extractor tests](apps/neuzot-text-extractor/tests/) cover IPC, terminal selection and browser integration. Its [desktop fixture](apps/neuzot-text-extractor/integration/desktop.sh) sets up shortcuts and a local translator inside the lab. Run logs and screenshots stay in the local [run directory](#execution-and-recovery).
 
 ## Build cache
 
@@ -28,6 +34,7 @@ git status --short -uall
 tools/lab status
 tools/lab run                         # namespace, Unix socket and private bus probe
 tools/lab run neuzot-comp quick --goal "Reproduce X11 focus"
+tools/lab run neuzot-text-extractor extractor-gui --goal "Read a GTK selection and pointer word through the popup with a local translator"
 tools/lab run neuzot-comp session-recovery os --goal "Recover the desktop after clean exit and compositor loss"
 tools/lab run neuzot-formats neuzot-drawer memo-formats --goal "메모 데이터·코드·프로토콜과 Mermaid 검증"
 tools/lab run neuzot-drawer memo-markdown --goal "메모 Markdown 수정·프리뷰 및 기존 저장과 입력 동작 검증"
@@ -48,6 +55,7 @@ Use the run directory basename as RUN_ID. Omitting it selects the most recently 
 | doctor (always first) | Compares host and child namespaces, checks device and environment separation, exercises Unix bind/connect/data and a private session bus. |
 | One or more crate names | Calls `tools/verify.sh`. Invariants, locked check, Clippy and tests. Use `neuzot-lab` for the runner's separate manifest. See `out/{invariants,check,clippy,test}.log`. |
 | quick | Rust and Zenity, real nested compositor, native and X11 client mapping, focus, capture, close and exit. A GTK3 helper (Python 3 and libgtk-3) checks the compositor IM policy reaches X11 but not native Wayland. Does not test IME composition. |
+| extractor-gui | Runs the extractor daemon and mouse popup on private Wayland and D-Bus. Lab-only Ctrl+Shift+Space and Ctrl+Space must send the pointer word and selection from a GTK3 label to a local `trans` stub exactly once each. Checks independent keyboard focus and an unchanged popup on empty selection. Direct PRIMARY reads and OCR captures fail this check. Inspect `word.png`, `empty.png`, `selection.png`, `commands` and `translations` under `out/neuzot-gui-*/`. Requires Xvfb, xdotool, Zenity, grim, PyGObject, GTK3 and AT-SPI2. |
 | memo-formats | Opens synthetic files for all 20 memo formats in the same isolated graphical environment as `memo-markdown`. Checks automatic and explicit formats, exact file bytes after folding, formatting, undo and error recovery, Fcitx Hangul, fenced blocks, protocol previews and Mermaid diagrams across theme changes. Checks for unexpected requests using a private loopback listener. See `out/neuzot-gui-*/` for the screenshots, log and saved documents. |
 | memo-markdown | Starts `neuzot-memo` and a private Drawer on a nested desktop with synthetic UTF-8 files in `NEUZOT_MEMO_DIR`. Checks mode changes, preview write protection, a task toggle, link dispatch to a local recorder, raw search, selection, toolbar, scroll, real Fcitx Hangul, clipboard and GTK file drop, and preferences across a private Drawer restart. After removing a reference, opens a second memo sharing the image in dark and light themes. A reachable loopback listener detects any attempt to fetch its HTTP image. Inspect `out/neuzot-gui-*/` for screenshots, Wayland logs, `unchanged.md`, `checked.md`, `images.md`, `removed.md`, `memos/공유.md` and `preferences.json`. Requires Xvfb, xdotool, grim, wl-clipboard, Fcitx5 with Hangul, GTK3 with PyGObject and the image decoder. |
 | native-ime | Real Fcitx with Hangul addon and GTK3 editor (PyGObject), isolated Wayland seat/private D-Bus. Two synthetic text fields, protocol traces, exact punctuation/English and shortcut delivery. Does not check XWayland or Electron. |

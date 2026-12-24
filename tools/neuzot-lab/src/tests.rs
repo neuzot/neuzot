@@ -117,6 +117,19 @@ fn drawer_stress_is_an_independent_stage() -> Result<()> {
 }
 
 #[test]
+fn extractor_gui_is_an_independent_stage() -> Result<()> {
+    validate("extractor-gui")?;
+    assert!(gui::graphical("extractor-gui"));
+    assert!(matches!(
+        Cli::try_parse_from(["lab", "clients", "--extractor-gui"])?.action,
+        Action::Clients {
+            check: Some(quick::Check::ExtractorGui)
+        }
+    ));
+    Ok(())
+}
+
+#[test]
 fn keyhub_gui_is_a_distinct_graphical_stage() -> Result<()> {
     validate("keyhub-gui")?;
     assert!(gui::graphical("keyhub-gui"));

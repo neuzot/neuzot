@@ -97,6 +97,7 @@ flowchart TB
 | `neuzot-tray` | 시스템 트레이 호스트 | StatusNotifierWatcher (D-Bus) | `neuzot-tray.service` |
 | `neuzot-lock` | 네이티브 화면 잠금 & 유휴 데몬 | `ext-session-lock-v1`, `ext-idle-notify-v1` | `neuzot-idle.service` |
 | `neuzot-mouse` | 우클릭 8방향 방사형 Ping Dial 마우스 제스처 데몬 | `evdev` / `uinput`, `wlr-layer-shell` | `neuzot-mouse.service` |
+| [`neuzot-extractord`](./apps/neuzot-text-extractor/README.md) | 팝업의 선택 영역과 포인터 아래 텍스트 추출 | Unix 소켓, AT-SPI, 브라우저 Native Messaging, OCR | `neuzot-text-extractor.service` |
 | `neuzot-comp` | 기본 Rust `Smithay` 네이티브 Wayland 컴포지터 (DRM-KMS/Nested, XWayland, Dual Kawase 블러, Unix Socket IPC) | `xdg-shell`, `wlr-layer-shell`, `dmabuf`, `text-input-v3`, `session-lock`, `data-control`, Unix Socket | — |
 | `neuzot-keymap` | QMK(Corne v4) × Neuzot 키맵 SSOT 검증·생성기 | CLI 도구 ([README](./apps/neuzot-keymap/README.md)) | — |
 
@@ -127,12 +128,11 @@ flowchart TB
   - `neuzot-comp` 내장 또는 독립 `input-method-v2` Rust 데몬으로 두벌식 오토마타 + `text-input-v3`를 직접 구현해 `fcitx5` 의존성을 제거한다.
   - Tacit 컨셉(한/영 키 없는 단어 단위 영어·한글 자동 판별, 영어+조사 분리, `Esc` 읽기 순환 및 로컬 학습)을 결합해 개발자 친화적 무전환 입력 경험을 제공한다. (XWayland XIM 호환은 선택적 브릿지 또는 단계적 대응)
 
-### 4.3 운영 · 진단 · 긴급 복구 CLI (`~/.local/bin/`)
+### 4.3 운영 · 진단 CLI (`~/.local/bin/`)
 | 도구 | 역할 |
 |---|---|
 | `neuzot-ctl` | Neuzot 서비스 및 No-FS 저장소 통합 제어 CLI |
-| `neuzot-doctor` | 안전모드, systemd 실패 유닛, `/dev/input` 점유, 최근 에러 로그 원커맨드 진단 |
-| `neuzot-panic` | 긴급 탈출 / 안전모드 제어 (`on`: 모든 입력 훅 중지 + `~/.config/neuzot/safe-mode` 생성 / `off`: 정상 복구 / `status`) |
+| `neuzot-doctor` | systemd 실패 유닛, `/dev/input` 점유, 최근 에러 로그 원커맨드 진단 |
 
 ---
 
@@ -155,7 +155,9 @@ flowchart TB
   - 메인 모노레포: `~/Projects/neuzot` (`proj/*` 브랜치)
   - 시스템 스냅샷: `~/.local/share/system-backup/` (`system` 브랜치)
   - 개발일지: `~/Documents/Obsidian Vault/DE-Devlog/` (`devlog` 브랜치)
-- **애플리케이션 설치 표준**: `Flatpak` 고정.
+- **애플리케이션 설치 표준**
+  - 일반 GUI 앱은 Flatpak으로 설치한다.
+  - AI 에이전트와 개발 도구는 공식 패키지나 바이너리로 설치한다.
 - **Rust 개발 루프**:
   - 반복 개발·검증: `cargo check` / `cargo test`
   - 배포 바이너리 빌드: `cargo build --release` → `~/.local/bin/neuzot-*`

@@ -1,6 +1,7 @@
 use crate::output;
 pub(crate) mod desktop_state;
 mod drawer_stress;
+pub(crate) mod extractor;
 mod frame;
 pub(crate) mod keyhub_gui;
 pub(crate) mod memo_markdown;
@@ -106,6 +107,8 @@ pub enum Check {
     DrawerStress,
     #[command(long_flag = "desktop-state")]
     DesktopState,
+    #[command(long_flag = "extractor-gui")]
+    ExtractorGui,
     #[command(long_flag = "keyhub-gui")]
     KeyhubGui,
     #[command(long_flag = "notify-osd")]
@@ -155,6 +158,10 @@ pub fn clients(check: Check) -> Result<()> {
         Check::DesktopState => {
             desktop_state::run(socket)?;
             desktop_state::PASS
+        }
+        Check::ExtractorGui => {
+            extractor::run(socket)?;
+            extractor::PASS
         }
         Check::NotifyOsd => {
             notify_osd::run(socket)?;
