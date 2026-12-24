@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -eu
+
+case ${1:-status} in
+    status)
+        shopt -s nullglob
+        adapters=(/sys/class/bluetooth/hci*)
+        echo "Bluetooth 어댑터 수: ${#adapters[@]}"
+        found=0
+        for file in /sys/class/input/event*/device/name; do
+            read -r name < "$file" || continue
+            [[ ${name,,} == *d100h* ]] || continue
+            echo "$name ($file)"
+            found=1
+        done
+        if (( !found )); then echo "D100H 입력 장치 미감지"; fi
+        if pgrep -u "$UID" -af '^([^ ]*/)?xremap .*[/]xremap-d100h\.yml( |$)' >/dev/null; then
+            echo "xremap 실행 인자에 D100H 설정 포함"
+        else
+            echo "xremap 실행 인자에 D100H 설정 없음"
+        fi
+        exit $((1-found))
+        ;;
+    previous) method=Previous ;;
+    play-pause) method=PlayPause ;;
+    next) method=Next ;;
+    *) echo "Usage: neuzot-d100h [status|previous|play-pause|next]" >&2; exit 2 ;;
+esac
+
+path=/org/mpris/MediaPlayer2
+interface=org.mpris.MediaPlayer2.Player
+player=
+while read -r service _; do
+    [[ $service == org.mpris.MediaPlayer2.* ]] || continue
+    state=$(busctl --user --timeout=1s get-property "$service" "$path" "$interface" PlaybackStatus 2>/dev/null) || continue
+    case $state in
+        's "Playing"') player=$service; break ;;
+        's "Paused"') player=$service ;;
+        's "Stopped"') player=${player:-$service} ;;
+    esac
+done < <(busctl --user --no-legend --list)
+[[ -n $player ]] || { echo "MPRIS 재생 앱 없음" >&2; exit 1; }
+exec busctl --user --timeout=2s call "$player" "$path" "$interface" "$method"

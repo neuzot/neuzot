@@ -1,0 +1,11 @@
+# Volume and mute already use neuzot-comp bindings. Leave editing shortcuts intact.
+keymap:
+  - name: Ulanzi D100H playback
+    device:
+      only: ["D100H", "d100h"]
+    exact_match: true
+    remap:
+      KEY_PREVIOUSSONG: { launch: [neuzot-d100h, previous] }
+      KEY_PLAYPAUSE: { launch: [neuzot-d100h, play-pause] }
+      KEY_PLAY: { launch: [neuzot-d100h, play-pause] }
+      KEY_NEXTSONG: { launch: [neuzot-d100h, next] }
