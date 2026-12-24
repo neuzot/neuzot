@@ -2779,6 +2779,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-text-extractor"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "libc",
+ "rusto-core",
+ "rusto-rs",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "neuzot-tray"
 version = "0.1.0"
 dependencies = [
