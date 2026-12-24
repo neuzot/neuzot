@@ -761,7 +761,7 @@ action = "move-ws prev"
         check("super shift", "w", "spawn neuzot-wallpaper select");
         check("", "Print", "spawn neuzot-screenshot");
         check("ctrl", "Print", "spawn neuzot-screenshot full");
-        check("", "XF86Launch9", "toggle-fullscreen");
+        check("", "XF86Launch8", "toggle-fullscreen");
         check("super shift", "f", "toggle-fullscreen");
         check("super", "backslash", "toggle-floating");
         check("super ctrl", "n", "layout next");

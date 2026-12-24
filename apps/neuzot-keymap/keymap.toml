@@ -212,8 +212,8 @@ desc = "드로어 너비 프리셋 순환"
 [[bindings]]
 category = "window_state"
 id = "fullscreen_double_tap"
-physical = "RGUI 더블탭 / F18 (XF86Launch9)"
-wire = "NONE,XF86Launch9"
+physical = "RGUI 더블탭 / F17 (XF86Launch8)"
+wire = "NONE,XF86Launch8"
 action = "toggle-fullscreen"
 desc = "전체화면 토글"
 
