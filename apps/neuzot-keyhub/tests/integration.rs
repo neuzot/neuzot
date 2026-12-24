@@ -48,7 +48,7 @@ fn run_client() {
     fs::create_dir_all(cfg.parent().unwrap()).unwrap();
     fs::write(
         &cfg,
-        r#"{"cliBackend":"agy","extra":37,"ai":{"codex_model":"test"}}"#,
+        r#"{"cliBackend":"agy","agyModel":"gemini-4-neon-high","extra":37,"ai":{"codex_model":"test","future":{"keep":true}}}"#,
     )
     .unwrap();
     for id in ["agy", "codex", "kitty"] {
@@ -77,6 +77,7 @@ fn run_client() {
     keyhub::set_chat("agy").unwrap();
     assert_eq!(keyhub::translation_backend(), "codex");
     check_translation();
+    check_profile_updates();
     keyhub::login("codex").unwrap();
     for _ in 0..50 {
         if fs::read_to_string(home.join("args")).is_ok_and(|v| !v.is_empty()) {
@@ -170,4 +171,57 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"ë
             .unwrap()
             .contains("example selection")
     );
+}
+
+fn check_profile_updates() {
+    use neuzot_shell_common::{
+        services::ai_backend::AiEffort,
+        translate_state::routing::{Consent, Setup},
+    };
+    let before = config::load_app_config().ai.profiles();
+    assert_eq!(before.chat, before.translation);
+    assert_eq!(before.chat.agy_id, "gemini-4-neon-high");
+    assert_eq!(before.chat.agy_effort, Some(AiEffort::High));
+    let handles: Vec<_> = (0..2)
+        .map(|i| {
+            thread::spawn(move || {
+                config::update_app_config(|cfg| {
+                    let mut p = cfg.ai.profiles();
+                    if i == 0 {
+                        p.chat.codex_model = Some("manual".into());
+                        p.chat.codex_effort = Some(AiEffort::XHigh);
+                        p.chat.agy_id.clear();
+                        p.chat.agy_effort = None;
+                    } else {
+                        p.translation.codex_model = None;
+                        p.translation.codex_effort = Some(AiEffort::Medium);
+                    }
+                    cfg.ai.set_profiles(p);
+                })
+                .unwrap();
+            })
+        })
+        .collect();
+    for t in handles {
+        t.join().unwrap();
+    }
+    let reloaded = config::load_app_config();
+    let profiles = reloaded.ai.profiles();
+    assert_eq!(reloaded.ai.codex_model.as_deref(), Some("manual"));
+    assert_eq!(profiles.chat.codex_effort, Some(AiEffort::XHigh));
+    assert_eq!(profiles.chat.agy_id, "");
+    assert_eq!(profiles.translation.agy_id, "gemini-4-neon-high");
+    assert_eq!(profiles.translation.codex_model, None);
+    assert_eq!(profiles.translation.codex_effort, Some(AiEffort::Medium));
+    let snapshot = Setup::load();
+    assert_eq!(snapshot.profile, profiles.translation);
+    assert_eq!(snapshot.backend, "codex");
+    assert!(snapshot.consent.is_none());
+    let pair = Consent::pair(&snapshot.backend, &snapshot.profile);
+    pair.save().unwrap();
+    assert_eq!(Setup::load().consent, Some(pair));
+    let data: serde_json::Value =
+        serde_json::from_slice(&fs::read(config::config_path()).unwrap()).unwrap();
+    assert_eq!(data["extra"], 37);
+    assert_eq!(data["ai"]["future"]["keep"], true);
 }

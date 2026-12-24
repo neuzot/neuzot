@@ -8,7 +8,7 @@ use neuzot_shell_common::{
     services::ai_backend::try_spawn_auth_terminal,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     env, fs,
     io::{self, Read, Write},
@@ -16,35 +16,8 @@ use std::{
         fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
-    path::PathBuf,
     time::{Duration, Instant},
 };
-
-fn update(path: PathBuf, change: impl FnOnce(&mut Value) -> io::Result<()>) -> io::Result<()> {
-    let mut data = match fs::read(&path) {
-        Ok(b) => serde_json::from_slice::<Value>(&b)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
-        Err(e) => return Err(e),
-    };
-    if !data.is_object() {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    change(&mut data)?;
-    fs::create_dir_all(path.parent().unwrap())?;
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = fs::File::options()
-        .create_new(true)
-        .mode(0o600)
-        .write(true)
-        .open(&temp)?;
-    let result = file
-        .write_all(&serde_json::to_vec_pretty(&data)?)
-        .and_then(|_| fs::rename(&temp, &path));
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result
-}
 
 fn handle(req: Request) -> Result<Snapshot, String> {
     let mut state = keyhub::local_snapshot();
@@ -57,7 +30,7 @@ fn handle(req: Request) -> Result<Snapshot, String> {
         return Err("해당 CLI가 설치되어 있지 않습니다".into());
     }
     let save_translation = |id: &str| {
-        update(paths::rice_config_file("keyhub.json"), |v| {
+        config::update_json(paths::rice_config_file("keyhub.json"), |v| {
             v["translation"] = json!(id);
             Ok(())
         })
@@ -72,14 +45,7 @@ fn handle(req: Request) -> Result<Snapshot, String> {
             {
                 save_translation(&state.translation).map_err(|_| failed)?;
             }
-            update(config::config_path(), |v| {
-                serde_json::from_value::<config::AppConfig>(v.clone())?;
-                v.as_object_mut().unwrap().remove("cliBackend");
-                v["ai"]["backend"] = json!(id);
-                v["ai_backend_legacy"] = json!(id);
-                Ok(())
-            })
-            .map_err(|_| failed)?;
+            config::update_app_config(|cfg| cfg.ai.backend = id.clone()).map_err(|_| failed)?;
             state.chat = id.clone();
         }
         Request::Translation(_) => {
