@@ -17,6 +17,7 @@ members = [
     "apps/neuzot-keymap",
     "apps/neuzot-keyhub",
     "apps/neuzot-mouse",
+    "apps/neuzot-text-extractor",
     "apps/neuzot-comp",
 ]
 
