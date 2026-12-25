@@ -106,7 +106,9 @@ grep -q 'switch deferred' "$sandbox/error"
 echo '{"gap_inner":9}' > "$profiles/work/comp.json"
 echo '{"gap_inner":4}' > "$config/comp.json"
 printf '%s\n' 'QT_QPA_PLATFORMTHEME=$(touch "$HOME/executed")' >> "$profiles/work/session.env"
-cp "$config/keybinds.json" "$config/keybinds.base"
+# A legacy staged keymap must never override an explicitly selected profile.
+echo '{"bindings":[{"mods":["super"],"key":"t","action":"spawn-terminal"}]}' > "$profiles/work/keybinds.json"
+cp "$profiles/work/keybinds.json" "$config/keybinds.base"
 echo '{"bindings":[],"version":2}' > "$config/keybinds.pending"
 # Simulate a real session. The real systemd manager must never be contacted.
 for name in systemctl dbus-update-activation-environment neuzot-wallpaper neuzot-store neuzot-drawer; do
@@ -134,13 +136,16 @@ chmod +x "$bin/neuzot-comp"
 python3 -c 'import os,socket; socket.socket(socket.AF_UNIX).bind(os.environ["NEUZOT_COMP_SOCK"])'
 NEUZOT_SESSION_RESTORE=1 "$bin/neuzot-session"
 grep -Fx "work neuzot-test :99 112 fcitx @im=fcitx /usr/lib64/fcitx5:$HOME/.local/lib/fcitx5" "$HOME/start"
-[[ ! -e "$HOME/executed" && ! -e $config/keybinds.pending ]]
+[[ ! -e "$HOME/executed" ]]
+cmp "$profiles/work/keybinds.json" "$config/keybinds.json"
+grep -Fx '{"bindings":[],"version":2}' "$config/keybinds.pending"
 if grep -E 'neuzot-(store|drawer|wallpaper)' "$HOME/trace"; then exit 1; fi
 grep -Fx '{"gap_inner":9}' "$config/comp.json"
 grep -Fx '{"gap_inner":4}' "$profiles/default/comp.json"
 "$profile" use default
 "$profile" login | grep -Fx 'QT_FONT_DPI=140'
 grep -Fx '{"gap_inner":4}' "$config/comp.json"
+grep -Fx '{"bindings":[]}' "$config/keybinds.json"
 echo '{"bindings":[],"custom":true}' > "$config/keybinds.json"
 echo '{"bindings":[],"version":3}' > "$config/keybinds.pending"
 "$bin/neuzot-session"

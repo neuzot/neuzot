@@ -49,7 +49,7 @@ pub(super) fn action(bindings: &[KeyBinding]) -> Option<CompAction> {
     bindings
         .iter()
         .find(|b| {
-            b.key == Keysym::XF86_Launch6 && b.wheel_down.is_none() && b.mods == Default::default()
+            b.key == Keysym::XF86_Launch6 && b.wheel_down.is_none() && b.mods.is_empty()
         })
         .map(|b| CompAction::Ipc(b.action.clone()))
 }

@@ -40,7 +40,6 @@ use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::Z
 
 use crate::app::ClipboardRequestKind;
 use crate::apps::{load_app_frecency, load_desktop_apps};
-use crate::cheatsheet::load_keybinds;
 use crate::ipc::IpcCommand;
 use crate::comp_ipc::CompState;
 use neuzot_shell_common::desktop;
@@ -415,14 +414,6 @@ impl AppState {
         } else if self.domain.hub.visible {
             self.domain.hub.hide();
         }
-        if self.domain.drawer.active_tab == TabId::System {
-            if self.domain.kbd.keymap.layers.is_empty() {
-                self.domain.kbd.keymap = load_kbd_keymap();
-            }
-            if self.domain.kbd.cheatsheet_sections.is_empty() {
-                self.domain.kbd.cheatsheet_sections = load_keybinds(self.domain.theme.ui_config.language);
-            }
-        }
 
         let Some(mut renderer) = self.runtime.renderer.take() else {
             return;
@@ -499,21 +490,29 @@ impl AppState {
         self.runtime.renderer = Some(renderer);
     }
 
-    fn hot_reload_configs(&mut self) {
-        let previous = self.domain.theme.ui_config.language;
-        if self.hot_reload_ui_config() {
-            let lang = self.domain.theme.ui_config.language;
-            if previous != lang {
-                self.domain.kbd.cheatsheet_sections = load_keybinds(lang);
-                if self.domain.locus.is_open {
-                    self.domain.locus.guide_hotkeys = state::locus_state::load_guide_hotkeys(lang);
-                }
-            }
+    pub(crate) fn refresh_shortcuts(&mut self, force: bool) {
+        let lang = self.domain.theme.ui_config.language;
+        if let Some(rows) = self.domain.kbd.shortcuts.refresh(lang, force) {
+            self.domain.kbd.cheatsheet_sections = cheatsheet::keybind_sections(&rows, lang);
+            self.domain.locus.guide_hotkeys = rows;
             self.domain.drawer.dirty = true;
             if self.domain.locus.is_open {
                 self.runtime.locus_surface.dirty = true;
             }
         }
+    }
+
+    fn hot_reload_configs(&mut self) {
+        if !self.domain.theme.should_poll_hot_reload(std::time::Instant::now()) {
+            return;
+        }
+        if self.hot_reload_ui_config() {
+            self.domain.drawer.dirty = true;
+            if self.domain.locus.is_open {
+                self.runtime.locus_surface.dirty = true;
+            }
+        }
+        self.refresh_shortcuts(false);
     }
 }
 
@@ -746,6 +745,7 @@ fn run_daemon() {
         domain,
     };
 
+    state.refresh_shortcuts(false);
     let mut event_loop: EventLoop<AppState> =
         EventLoop::try_new().expect("Failed to create calloop EventLoop");
     state.execute_effects(vec![app::SideEffect::LoadAiCatalog]);

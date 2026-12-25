@@ -26,7 +26,7 @@ use crate::services::process::{copy_to_clipboard, launch_detached};
 use crate::services::store_client::{StoreEvent, StoreRequest};
 use crate::state::locus_state::{
     ActionPanelMode, LOCUS_HEIGHT, LOCUS_WIDTH, LocusActionId, LocusCommandId, LocusItem,
-    LocusScope, LocusState, load_guide_hotkeys,
+    LocusScope, LocusState,
 };
 use crate::ui::{ClickAction, HitBox};
 
@@ -121,7 +121,7 @@ impl AppState {
         // Keep selection stable while background window updates arrive.
         self.domain.locus.windows.clone_from(&self.domain.comp.windows);
         self.domain.locus.is_open = true;
-        self.domain.locus.guide_hotkeys = load_guide_hotkeys(self.domain.theme.ui_config.language);
+        self.refresh_shortcuts(false);
         let (clips, snippets) = self.runtime.clipboard_history.snapshot();
         self.domain.locus.clips = clips;
         self.domain.locus.snippets = snippets;
@@ -628,7 +628,7 @@ impl AppState {
                     self.runtime.locus_surface.dirty = true;
                 }
                 LocusCommandId::OpenShortcuts => {
-                    self.domain.locus.guide_hotkeys = load_guide_hotkeys(self.domain.theme.ui_config.language);
+                    self.refresh_shortcuts(false);
                     self.domain.locus.input.text = "?".to_string();
                     self.domain.locus.input.cursor = 1;
                     self.domain.locus.selected = 0;

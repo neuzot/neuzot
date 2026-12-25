@@ -45,13 +45,6 @@ if [[ -f "$XDG_CONFIG_HOME/neuzot/profiles/.active" ]]; then
     fi
 fi
 
-# Never replace a keymap edited after the pending update was prepared.
-keydir="$XDG_CONFIG_HOME/neuzot"
-if [[ -f "$keydir/keybinds.pending" && -f "$keydir/keybinds.base" ]] &&
-   cmp -s "$keydir/keybinds.base" "$keydir/keybinds.json"; then
-    mv -fT -- "$keydir/keybinds.pending" "$keydir/keybinds.json" || echo "Keymap update deferred" >&2
-fi
-
 # Launch session autostart once neuzot-comp's IPC socket reports ready.
 (
     for attempt in $(seq 1 100); do

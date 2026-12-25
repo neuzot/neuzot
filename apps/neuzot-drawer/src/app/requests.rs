@@ -72,7 +72,8 @@ pub(super) fn chat(d: &mut DomainState, effects: &mut Vec<SideEffect>) {
         }
         "/keymap" => {
             let query = raw.trim_start_matches("/keymap").trim().to_owned();
-            gather(d, Job::Shortcuts { query }, effects);
+            let rows = d.locus.guide_hotkeys.clone();
+            gather(d, Job::Shortcuts { query, rows }, effects);
             return;
         }
         "/review" if d.ai.attachments.is_empty() => {

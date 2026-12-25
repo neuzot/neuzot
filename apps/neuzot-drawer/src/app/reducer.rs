@@ -1521,7 +1521,6 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         ClickAction::SetLanguage(language) => {
             if state.theme.ui_config.language != language {
                 state.theme.ui_config.language = language;
-                state.kbd.cheatsheet_sections.clear();
                 effects.push(SideEffect::SaveUiConfig);
                 effects.push(SideEffect::Redraw);
             }
@@ -2259,7 +2258,6 @@ pub(super) mod tests {
             hub: Default::default(),
             kbd: KbdState::new(
                 KbdKeymapData {
-                    source: "mock".into(),
                     layers: vec![KbdLayer {
                         index: 0,
                         name: "Base".into(),

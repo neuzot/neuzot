@@ -77,7 +77,7 @@ use tracing::{info, warn};
 use crate::{
     config::{
         comp_settings_path, keybinds_path, load_comp_settings, load_keybinds,
-        resolve_decoration_mode, to_layout_config, to_layout_mode, KeyBinding,
+        resolve_decoration_mode, to_layout_config, KeyBinding,
     },
     layout::{
         compute_workspace_layout, default_floating_geometry, find_spatial_neighbor, FocusDirection,
@@ -86,12 +86,11 @@ use crate::{
     screencopy::{PendingScreencopy, ScreencopyManagerState},
 };
 
-pub const WORKSPACE_COUNT: usize = 9;
+pub use neuzot_proto::command::WORKSPACE_COUNT;
 const MIN_WINDOW_W: i32 = 160;
 const MIN_WINDOW_H: i32 = 120;
 mod resize;
 mod session;
-pub(crate) use resize::ResizeAxis;
 
 #[derive(Default)]
 pub struct ClientState {
@@ -662,8 +661,7 @@ impl NeuzotCompState {
 
         let (settings, settings_mtime) = load_comp_settings(None);
         let (keybinds, keybinds_mtime) = load_keybinds(&[]);
-        let layout_mode =
-            cli_layout_override.unwrap_or_else(|| to_layout_mode(settings.default_layout));
+        let layout_mode = cli_layout_override.unwrap_or(settings.default_layout);
         let layout_config = to_layout_config(&settings);
 
         Self {
@@ -906,7 +904,7 @@ impl NeuzotCompState {
         }
         let deco_changed = new_settings.decoration_mode != self.settings.decoration_mode;
         if self.settings.default_layout != new_settings.default_layout {
-            self.apply_layout(to_layout_mode(new_settings.default_layout));
+            self.apply_layout(new_settings.default_layout);
         }
         if self.settings.master_ratio != new_settings.master_ratio {
             self.column_ratios.fill(None);

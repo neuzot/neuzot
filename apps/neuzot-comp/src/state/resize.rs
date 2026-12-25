@@ -2,16 +2,11 @@
 //! resize a window behind a modal, a lock surface or a focused drawer.
 use super::{MIN_WINDOW_H, MIN_WINDOW_W, NeuzotCompState};
 use crate::layout::{LayoutMode, fit_float};
+use neuzot_proto::command::ResizeAxis;
 use smithay::utils::{Logical, Rectangle};
 use std::collections::BTreeMap;
 
 type Rect = Rectangle<i32, Logical>;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ResizeAxis {
-    Width,
-    Height,
-}
 
 // The first tile is the master. In center-tile mode both side columns
 // share the remaining width equally. Exclude gaps from the calculation.

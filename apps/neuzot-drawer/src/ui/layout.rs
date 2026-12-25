@@ -1003,6 +1003,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn keyboard_picker_needs_a_configured_device_but_refresh_stays_available() {
+        let mut d = test_domain();
+        d.drawer.active_tab = TabId::System;
+        d.kbd.system_tab = crate::state::kbd_state::SystemSubTab::Keyboard;
+        d.drawer.height = 800;
+        d.drawer.width = 900;
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        assert!(!scene.hitboxes.iter().any(|hit| hit.action == ClickAction::ToggleKbdMenu));
+        assert!(scene.hitboxes.iter().any(|hit| hit.action == ClickAction::RefreshKbdKeymap));
+        d.kbd.keymap.keyboards.push(crate::services::qmk_service::KbdOption {
+            id: "test".into(), name: "Test board".into(), active: true, connected: false,
+        });
+        let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+        assert!(scene.hitboxes.iter().any(|hit| hit.action == ClickAction::ToggleKbdMenu));
+    }
+
+    #[test]
     fn missing_keymap_notice_keeps_filename_and_clears_shortcut_search() {
         use crate::config::UiLanguage::{En, Ko};
         let mut d = test_domain();

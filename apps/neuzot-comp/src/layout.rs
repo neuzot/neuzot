@@ -1,63 +1,6 @@
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FocusDirection {
-    Left,
-    Right,
-    Up,
-    Down,
-}
-
-impl FocusDirection {
-    pub fn from_arg(s: &str) -> Option<Self> {
-        match s {
-            "left" | "l" => Some(Self::Left),
-            "right" | "r" => Some(Self::Right),
-            "up" | "u" => Some(Self::Up),
-            "down" | "d" => Some(Self::Down),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LayoutMode {
-    Floating,
-    CenterTile,
-    Tile,
-    Scroller,
-}
-
-impl LayoutMode {
-    pub fn next(self) -> Self {
-        match self {
-            Self::CenterTile => Self::Tile,
-            Self::Tile => Self::Scroller,
-            Self::Scroller => Self::Floating,
-            Self::Floating => Self::CenterTile,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Floating => "floating",
-            Self::CenterTile => "center_tile",
-            Self::Tile => "tile",
-            Self::Scroller => "scroller",
-        }
-    }
-
-    pub fn from_arg(s: &str) -> Option<Self> {
-        match s {
-            "floating" => Some(Self::Floating),
-            "center_tile" | "ct" => Some(Self::CenterTile),
-            "tile" => Some(Self::Tile),
-            "scroller" => Some(Self::Scroller),
-            _ => None,
-        }
-    }
-}
+pub use neuzot_proto::{command::FocusDirection, CompLayoutMode as LayoutMode};
 
 #[derive(Debug, Clone, Copy)]
 pub struct LayoutConfig {

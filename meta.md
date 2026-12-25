@@ -84,7 +84,7 @@ flowchart TB
 |---|---|---|
 | `neuzot-proto` | IPC / D-Bus 공용 계약 타입 | **Zero-Runtime** (`serde` 전용, GPU/DB/Wayland 비의존) |
 | `neuzot-ui` | Liquid Glass UI 엔진 & 디자인 토큰 | `taffy` (Flex/Grid), draw command, hit-test, `wgpu`/`glyphon` 렌더러 |
-| `neuzot-input` | 공용 텍스트 입력 버퍼와 단축키 충돌 검사 | 선택, Undo/Redo, IME Preedit 상태 처리 |
+| `neuzot-input` | 공용 텍스트 입력 버퍼와 단축키 해석 | 선택, Undo/Redo, IME Preedit, 키와 명령 검증 |
 
 ### 3.2 데스크톱 앱 & 데몬 (`apps/`)
 | 바이너리 | 역할 | 프로토콜 / 인터페이스 | systemd 유닛 |
@@ -109,7 +109,8 @@ flowchart TB
 ## 4. 입력 생태계 & 안전모드
 
 ### 4.1 현재 입력 역할 분담
-- 개인 단축키는 `$XDG_CONFIG_HOME/neuzot/keybinds.json`(기본값 `~/.config/neuzot/keybinds.json`)에서 관리한다. 컴포지터와 드로어가 이 파일을 직접 읽는다. `neuzot-profile`은 프로필을 전환할 때 단축키를 저장하고 복원한다.
+- 개인 단축키는 `$XDG_CONFIG_HOME/neuzot/keybinds.json`(기본값 `~/.config/neuzot/keybinds.json`)에서 관리한다. 컴포지터와 드로어는 [공용 로더](./crates/neuzot-input/src/shortcuts.rs)와 [명령 문법](./crates/neuzot-proto/src/command.rs)을 사용한다. 잘못된 항목은 건너뛰고 같은 조합에는 처음 유효한 동작을 쓴다. JSON을 읽지 못하면 직전 설정을 유지하고 파일을 삭제하면 개인 단축키를 해제한다. `neuzot-profile`은 프로필을 전환할 때 단축키를 저장하고 복원한다.
+- 드로어의 키보드 탭과 Locus, `/keymap`은 같은 단축키 목록을 사용한다. 물리 키보드의 장치와 배열은 [장치 목록과 키맵](./apps/neuzot-drawer/src/services/qmk_service.rs)에서 별도로 읽는다. 장치 목록이 없을 때도 단축키를 검색할 수 있다.
 - **키보드 (`neuzot-xremap.service`)**: 키보드 전용 모드(`--mouse` 제거). `F14` 홀드(`F23` 가상 레이어), `Super` 단타(`F13` 드로어 토글), `한/영` 홀드(`Alt_L`), 앱별 키맵 담당. `neuzot-mouse-out`, `neuzot-virtual-wheel`은 명시적으로 `--ignore` 처리해 가상 장치 피드백 루프를 원천 차단.
 - **마우스 (`neuzot-mouse.service`)**: 순수 마우스 장치만 단독 캡처해 8방향 핑 다이얼 및 마우스 제스처 처리.
 - **가상 휠 (`neuzot-wheel.service`)**: 키보드 레이어(`F23-,` / `F23-.`)에서 호출하는 `uinput` 가상 휠 출력.

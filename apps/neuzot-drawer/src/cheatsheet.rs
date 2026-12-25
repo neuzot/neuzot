@@ -1,10 +1,12 @@
-use crate::state::locus_state::{GuideHotkey, load_guide_hotkeys};
+use crate::config::UiLanguage;
+use crate::state::locus_state::{GuideHotkey, guide_hotkeys};
+use rice_input::shortcuts::{self, KeyBinding};
+use std::{path::Path, time::SystemTime};
 
 #[derive(Debug, Clone)]
 pub struct KeybindItem {
     pub combo: String,
     pub desc: String,
-    pub qmk_hint: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -13,18 +15,44 @@ pub struct KeybindSection {
     pub items: Vec<KeybindItem>,
 }
 
-pub fn load_keybinds(lang: crate::config::UiLanguage) -> Vec<KeybindSection> {
-    keybind_sections(load_guide_hotkeys(lang), lang)
+#[derive(Default)]
+pub struct ShortcutCache {
+    modified: Option<SystemTime>,
+    language: Option<UiLanguage>,
+    bindings: Vec<KeyBinding>,
 }
 
-fn keybind_sections(hotkeys: Vec<GuideHotkey>, lang: crate::config::UiLanguage) -> Vec<KeybindSection> {
+impl ShortcutCache {
+    pub fn refresh(&mut self, lang: UiLanguage, force: bool) -> Option<Vec<GuideHotkey>> {
+        self.refresh_from(&shortcuts::keybinds_path()?, lang, force)
+    }
+
+    fn refresh_from(&mut self, path: &Path, lang: UiLanguage, force: bool) -> Option<Vec<GuideHotkey>> {
+        let modified = path.metadata().and_then(|m| m.modified()).ok();
+        let language_changed = self.language != Some(lang);
+        if force || self.language.is_none() || self.modified != modified {
+            self.modified = modified;
+            match shortcuts::load(path, |_, _| {}) {
+                Ok(bindings) => self.bindings = bindings,
+                Err(_) if !language_changed => return None,
+                Err(_) => {} // Relabel the last valid snapshot.
+            }
+        } else if !language_changed {
+            return None;
+        }
+        self.language = Some(lang);
+        Some(guide_hotkeys(&self.bindings, lang))
+    }
+}
+
+pub(crate) fn keybind_sections(hotkeys: &[GuideHotkey], lang: UiLanguage) -> Vec<KeybindSection> {
     let mut sections: Vec<KeybindSection> = Vec::new();
     for hk in hotkeys {
-        let item = KeybindItem { combo: hk.keys, desc: hk.desc, qmk_hint: None };
+        let item = KeybindItem { combo: hk.keys.clone(), desc: hk.desc.clone() };
         if let Some(section) = sections.iter_mut().find(|s| s.title == hk.category) {
             section.items.push(item);
         } else {
-            sections.push(KeybindSection { title: hk.category, items: vec![item] });
+            sections.push(KeybindSection { title: hk.category.clone(), items: vec![item] });
         }
     }
     sections.push(drawer_shortcuts(lang));
@@ -35,7 +63,6 @@ pub(crate) fn drawer_shortcuts(lang: crate::config::UiLanguage) -> KeybindSectio
     let shortcut = |combo: &str, ko, en| KeybindItem {
         combo: combo.to_string(),
         desc: lang.pick(ko, en).to_string(),
-        qmk_hint: None,
     };
     KeybindSection {
         title: lang.pick("드로어 기본 단축키", "Drawer shortcuts").to_string(),
@@ -225,7 +252,7 @@ mod language_tests {
         ]}"#;
         for lang in [Ko, En] {
             let entries = crate::state::locus_state::parse_keybinds_json_hotkeys(raw, lang);
-            let sections = keybind_sections(entries, lang);
+            let sections = keybind_sections(&entries, lang);
             assert_eq!(sections.len(), 3);
             assert_eq!(sections[0].title, lang.pick("작업 공간", "Workspace"));
             assert_eq!(sections[0].items[0].combo, "Super + 1");
@@ -237,8 +264,27 @@ mod language_tests {
     }
 
     #[test]
+    fn updates_and_deletion_refresh_the_guide_and_partial_writes_keep_the_previous_rows() {
+        let dir = std::env::temp_dir().join(format!("neuzot-shortcuts-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("keybinds.json");
+        let mut cache = ShortcutCache::default();
+        assert!(cache.refresh_from(&path, En, false).unwrap().is_empty());
+        std::fs::write(&path, r#"{"bindings":[{"key":"Up","action":"resize-focused height 50"}]}"#).unwrap();
+        let rows = cache.refresh_from(&path, En, false).unwrap();
+        assert_eq!(rows[0].desc, "Increase height");
+        assert!(cache.refresh_from(&path, En, false).is_none());
+        std::fs::write(&path, "{").unwrap();
+        assert!(cache.refresh_from(&path, En, true).is_none());
+        assert_eq!(cache.refresh_from(&path, Ko, false).unwrap()[0].desc, "창 높이 확대");
+        std::fs::remove_file(&path).unwrap();
+        assert!(cache.refresh_from(&path, Ko, false).unwrap().is_empty());
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn drawer_shortcuts_remain_available_without_configured_bindings() {
-        let sections = keybind_sections(Vec::new(), En);
+        let sections = keybind_sections(&[], En);
         assert_eq!(sections.len(), 1);
         assert!(sections[0].items.iter().any(|key| key.combo == "Alt + Click" && key.desc == "Copy element name"));
     }

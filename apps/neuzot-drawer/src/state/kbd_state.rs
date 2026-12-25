@@ -72,6 +72,7 @@ impl TermViewport {
 }
 
 pub struct KbdState {
+    pub shortcuts: crate::cheatsheet::ShortcutCache,
     pub cheatsheet_sections: Vec<KeybindSection>,
     pub keymap: KbdKeymapData,
     pub layer: usize,
@@ -109,6 +110,7 @@ pub struct KbdState {
 impl KbdState {
     pub fn new(keymap: KbdKeymapData) -> Self {
         Self {
+            shortcuts: Default::default(),
             cheatsheet_sections: Vec::new(),
             keymap,
             layer: 0,

@@ -3,7 +3,6 @@ use std::sync::Arc;
 use crate::AppState;
 use crate::app::{AppCommand, ClipboardRequestKind, SideEffect, SystemThemeOp, reducer};
 use crate::apps::{launch_app_with_fallback, save_app_frecency};
-use crate::cheatsheet::load_keybinds;
 use crate::comp_ipc;
 use crate::paths;
 use crate::services::{
@@ -416,6 +415,7 @@ impl AppState {
                     }
                 }
                 SideEffect::SaveUiConfig => {
+                    self.refresh_shortcuts(false);
                     self.domain.theme.ui_config_mtime =
                         crate::config::save_ui_config(&self.domain.theme.ui_config);
                 }
@@ -652,7 +652,7 @@ impl AppState {
                 SideEffect::RefreshKbdAndKeybinds => {
                     self.domain.kbd.keymap = load_kbd_keymap();
                     self.domain.kbd.layer = 0;
-                    self.domain.kbd.cheatsheet_sections = load_keybinds(self.domain.theme.ui_config.language);
+                    self.refresh_shortcuts(true);
                 }
                 SideEffect::EnsureTermPty => {
                     let (cols, rows) = self.domain.kbd.desired_term_grid;
@@ -774,13 +774,6 @@ impl AppState {
     }
 
     pub(crate) fn hot_reload_ui_config(&mut self) -> bool {
-        if !self
-            .domain
-            .theme
-            .should_poll_hot_reload(std::time::Instant::now())
-        {
-            return false;
-        }
         let ui_path = crate::config::ui_config_path();
         if let Ok(meta) = std::fs::metadata(&ui_path)
             && let Ok(mtime) = meta.modified()

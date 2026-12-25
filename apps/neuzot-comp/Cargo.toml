@@ -6,6 +6,7 @@ description = "Neuzot 0S native Rust Wayland compositor (Smithay) — Phase 1 ne
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+neuzot-input = { path = "../../crates/neuzot-input", features = ["shortcuts"] }
 neuzot-proto = { path = "../../crates/neuzot-proto" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

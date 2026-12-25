@@ -2524,6 +2524,7 @@ name = "neuzot-comp"
 version = "0.1.0"
 dependencies = [
  "image",
+ "neuzot-input",
  "neuzot-proto",
  "serde",
  "serde_json",
@@ -2624,6 +2625,11 @@ dependencies = [
 [[package]]
 name = "neuzot-input"
 version = "0.1.0"
+dependencies = [
+ "neuzot-proto",
+ "serde_json",
+ "xkbcommon",
+]
 
 [[package]]
 name = "neuzot-keyhub"

@@ -114,33 +114,20 @@ pub(crate) fn draw_term_tab(
         };
 
         let refresh_w = 26.0 * s * ui;
-        let active_kb_label = kbd_keymap
-            .keyboards
-            .iter()
-            .find(|k| k.active)
-            .map(|k| {
-                let dot = if k.connected { "●" } else { "○" };
-                format!("{dot} {} ▾", k.name)
-            })
-            .unwrap_or_else(|| lang.pick("키보드 ▾", "Keyboard ▾").to_string());
-        let kb_drop_w =
-            ((active_kb_label.chars().count() as f32 * 6.8) + 18.0).clamp(86.0, 146.0) * s * ui;
-        let hdr_gap = 4.0 * s;
         let refresh_x = body_x + avail_w - refresh_w;
-        let kb_drop_x = refresh_x - kb_drop_w - hdr_gap;
-
         if clip.intersects(kbd_hdr_sy, hdr_h) {
-            // 우측: 키보드 기기 드롭다운 트리거
-            ui_frame.menu_button(
-                [kb_drop_x, kbd_hdr_sy, kb_drop_w, hdr_h],
-                ClickAction::ToggleKbdMenu, &active_kb_label, 10.5 * s * ui, kbd_menu_open,
-            );
-            kbd_menu_anchor = Some(PopoverAnchor {
-                x: kb_drop_x,
-                y: kbd_hdr_sy,
-                w: kb_drop_w,
-                h: hdr_h,
-            });
+            if let Some(kb) = kbd_keymap.keyboards.iter().find(|k| k.active) {
+                let dot = if kb.connected { "●" } else { "○" };
+                let label = format!("{dot} {} ▾", kb.name);
+                let width = ((label.chars().count() as f32 * 6.8) + 18.0)
+                    .clamp(86.0, 146.0) * s * ui;
+                let x = refresh_x - width - 4.0 * s;
+                ui_frame.menu_button(
+                    [x, kbd_hdr_sy, width, hdr_h],
+                    ClickAction::ToggleKbdMenu, &label, 10.5 * s * ui, kbd_menu_open,
+                );
+                kbd_menu_anchor = Some(PopoverAnchor { x, y: kbd_hdr_sy, w: width, h: hdr_h });
+            }
 
             // 우측 끝: 배경 없는 새로고침 아이콘 (↻)
             ui_frame.texts.push(TextItem {
@@ -751,10 +738,6 @@ pub(crate) fn draw_term_tab(
                             combo.retain(|ch| !ch.is_whitespace());
                             combo.contains(&combo_query)
                                 || it.desc.to_lowercase().contains(&query_lower)
-                                || it
-                                    .qmk_hint
-                                    .as_deref()
-                                    .is_some_and(|h| h.to_lowercase().contains(&query_lower))
                         })
                         .cloned()
                         .collect();
@@ -953,7 +936,6 @@ pub(crate) fn draw_term_tab(
         let sec_title_fs = 12.0 * s * ui;
         let desc_fs = 11.5 * s * ui;
         let combo_fs = 10.0 * s * ui;
-        let hint_fs = 9.8 * s * ui;
         let header_block_h = 34.0 * s * ui;
         let item_step = ui_cfg.system.shortcut_row_step.clamp(28.0, 80.0) * s * ui;
 
@@ -1046,17 +1028,9 @@ pub(crate) fn draw_term_tab(
                         clip_y: Some([clip.top, clip.bottom]),
                     });
 
-                    // 2줄: 키맵 (내용 — 키캡 배지 + 선택적 QMK 물리 키 힌트)
+                    // 2줄: 단축키
                     let badge_y = ry + (22.0 * s * ui);
-                    let hint = item.qmk_hint.as_deref()
-                        .filter(|hint| !hint.is_empty() && !hint.eq_ignore_ascii_case(&item.combo));
-                    let reserve = if hint.is_some() && inner_w >= 148.0 * s {
-                        (inner_w * 0.34).clamp(45.0 * s, 104.0 * s) + 8.0 * s
-                    } else {
-                        0.0
-                    };
-                    let (combo_txt, combo_fs, badge_w) =
-                        keycap(&item.combo, inner_w - reserve, combo_fs, s);
+                    let (combo_txt, combo_fs, badge_w) = keycap(&item.combo, inner_w, combo_fs, s);
 
                     if let Some((rcy, rch)) = clip.clamp_rect(badge_y, badge_h) {
                         ui_frame.surface(
@@ -1085,27 +1059,6 @@ pub(crate) fn draw_term_tab(
                         align: TextAlign::Center,
                         clip_y: Some([clip.top, clip.bottom]),
                     });
-
-                    if let Some(hint) = hint {
-                        let hint_x = inner_x + badge_w + (8.0 * s);
-                        let hint_w = (inner_x + inner_w - hint_x).max(0.0);
-                        if hint_w >= 44.0 * s {
-                            let hint_label = format!("· {hint}");
-                            ui_frame.texts.push(TextItem {
-                                spans: Vec::new(),
-                                text: truncate_to_width(&hint_label, hint_w, hint_fs),
-                                left: hint_x,
-                                top: badge_y + (badge_h - hint_fs * 1.2) * 0.5,
-                                width: hint_w,
-                                height: badge_h,
-                                font_size: hint_fs,
-                                color: theme.text_secondary,
-                                bold: false,
-                                align: TextAlign::Left,
-                                clip_y: Some([clip.top, clip.bottom]),
-                            });
-                        }
-                    }
                 }
             }
             col_y[col] += card_h_sec + (10.0 * s);

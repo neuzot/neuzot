@@ -139,24 +139,6 @@ pub struct GuideHotkey {
     pub desc: String,
 }
 
-#[derive(Debug, serde::Deserialize)]
-struct KeybindsJsonFile {
-    #[serde(default)]
-    bindings: Vec<serde_json::Value>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct KeybindJsonEntry {
-    #[serde(default)]
-    mods: Vec<String>,
-    key: String,
-    action: String,
-    #[serde(default)]
-    category: Option<String>,
-    #[serde(default)]
-    desc: Option<String>,
-}
-
 fn format_key_label(key: &str) -> String {
     match key.trim() {
         "space" => "Space".to_string(),
@@ -164,22 +146,11 @@ fn format_key_label(key: &str) -> String {
         "period" => ".".to_string(),
         "equal" => "=".to_string(),
         "minus" => "-".to_string(),
-        "Return" | "return" => "Enter".to_string(),
+        "Return" | "return" | "enter" => "Enter".to_string(),
         "Escape" | "escape" => "Esc".to_string(),
         k if k.len() == 1 => k.to_ascii_uppercase(),
         k => k.to_string(),
     }
-}
-
-fn format_mod_label(m: &str) -> Option<String> {
-    let label = match m.trim().to_ascii_lowercase().as_str() {
-        "super" | "meta" | "logo" | "mod4" => "Super",
-        "ctrl" | "control" => "Ctrl",
-        "shift" => "Shift",
-        "alt" | "mod1" => "Alt",
-        _ => return None,
-    };
-    Some(label.into())
 }
 
 fn infer_keybind_category(action: &str, lang: crate::config::UiLanguage) -> &'static str {
@@ -204,50 +175,28 @@ fn infer_keybind_category(action: &str, lang: crate::config::UiLanguage) -> &'st
     }
 }
 
-/// Parse `~/.config/neuzot/keybinds.json` into searchable shortcut rows.
-pub fn parse_keybinds_json_hotkeys(raw: &str, lang: crate::config::UiLanguage) -> Vec<GuideHotkey> {
-    let Ok(parsed) = serde_json::from_str::<KeybindsJsonFile>(raw) else {
-        return Vec::new();
-    };
-    parsed
-        .bindings
-        .into_iter()
-        .filter_map(|item| serde_json::from_value::<KeybindJsonEntry>(item).ok())
-        .filter(|b| !b.key.trim().is_empty() && !b.action.trim().is_empty())
-        .filter_map(|b| {
-            let mut parts = b.mods.iter()
-                .map(|m| format_mod_label(m))
-                .collect::<Option<Vec<_>>>()?;
-            parts.push(format_key_label(&b.key));
-            let keys = parts.join(" + ");
-            let category = b
-                .category
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| infer_keybind_category(&b.action, lang))
-                .to_string();
-            let desc = b
-                .desc
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| crate::cheatsheet::binding_label(b.action.trim(), lang));
-            Some(GuideHotkey {
-                keys,
-                category,
-                desc,
-            })
-        })
-        .collect()
+pub(crate) fn guide_hotkeys(
+    bindings: &[rice_input::shortcuts::KeyBinding],
+    lang: crate::config::UiLanguage,
+) -> Vec<GuideHotkey> {
+    bindings.iter().map(|b| {
+        let mut parts: Vec<_> = b.mods.iter().map(|m| m.label()).collect();
+        let key = format_key_label(&b.key_name);
+        parts.push(&key);
+        GuideHotkey {
+            keys: parts.join(" + "),
+            category: b.category.clone()
+                .unwrap_or_else(|| infer_keybind_category(&b.action_text, lang).to_string()),
+            desc: b.desc.clone()
+                .unwrap_or_else(|| crate::cheatsheet::binding_label(&b.action_text, lang)),
+        }
+    }).collect()
 }
 
-pub fn load_guide_hotkeys(lang: crate::config::UiLanguage) -> Vec<GuideHotkey> {
-    let path = crate::paths::config_home().join("neuzot/keybinds.json");
-    std::fs::read_to_string(path)
-        .map(|raw| parse_keybinds_json_hotkeys(&raw, lang))
-        .unwrap_or_default()
+#[cfg(test)]
+pub fn parse_keybinds_json_hotkeys(raw: &str, lang: crate::config::UiLanguage) -> Vec<GuideHotkey> {
+    let bindings = rice_input::shortcuts::parse(raw, |_, _| {}).unwrap_or_default();
+    guide_hotkeys(&bindings, lang)
 }
 
 pub fn downloads_title(lang: crate::config::UiLanguage) -> &'static str {
@@ -783,7 +732,7 @@ impl LocusState {
             }
         }
 
-        // 5. SHORTCUTS GUIDE section (`?` prefix loads live from ~/.config/neuzot/keybinds.json)
+        // 5. Search the same configured shortcuts as the System tab.
         if prefix == QueryPrefix::Shortcuts
             || (!term_lower.is_empty() && prefix == QueryPrefix::None)
         {
@@ -1287,6 +1236,12 @@ mod tests {
             {"mods":"ctrl","key":"q","action":"close"},
             {"mods":["supr"],"key":"r","action":"reload"},
             {"key":"a"},
+            {"key":"NotAnXkbKey","action":"quit"},
+            {"key":"r","action":"ws 10"},
+            {"key":"WheelUp ","action":"ws prev"},
+            {"mods":["logo","super"],"key":"Space","action":"quit"},
+            {"mods":["shift","ctrl"],"key":"x","action":"overview","desc":77},
+            {"mods":["control","SHIFT"],"key":"x","action":"quit"},
             {"key":"XF86Launch6","action":"spawn neuzot-mouse-popup selection"}
         ]}"#;
         let mut st = sample_state();
@@ -1297,7 +1252,7 @@ mod tests {
             LocusRow::Item(LocusItem::GuideHotkey(hk)) => Some(hk.keys.as_str()),
             _ => None,
         }).collect();
-        assert_eq!(keys, ["Super + Space", "XF86Launch6"]);
+        assert_eq!(keys, ["Super + Space", "Shift + Ctrl + X", "XF86Launch6"]);
         assert!(parse_keybinds_json_hotkeys("invalid", En).is_empty());
     }
 

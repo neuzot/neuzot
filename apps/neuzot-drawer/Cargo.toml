@@ -35,6 +35,6 @@ wayland-protocols = { version = "0.32", features = ["client"] }
 wgpu = "30.0"
 zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }
 neuzot-ui = { path = "../../crates/neuzot-ui", features = ["glass-renderer", "accessibility"] }
-rice-input = { package = "neuzot-input", path = "../../crates/neuzot-input" }
+rice-input = { package = "neuzot-input", path = "../../crates/neuzot-input", features = ["shortcuts"] }
 portable-pty = "0.8"
 vt100 = "0.15"

@@ -2,6 +2,12 @@
 name = "neuzot-input"
 version = "0.1.0"
 edition = "2024"
-description = "Shared text input, selection, undo/redo, and IME preedit buffer for 41_rice Wayland apps"
+description = "Neuzot text editing, IME preedit and optional desktop shortcut parsing"
+
+[features]
+shortcuts = ["dep:neuzot-proto", "dep:serde_json", "dep:xkbcommon"]
 
 [dependencies]
+neuzot-proto = { path = "../neuzot-proto", optional = true }
+serde_json = { version = "1", optional = true }
+xkbcommon = { version = "0.8", optional = true }

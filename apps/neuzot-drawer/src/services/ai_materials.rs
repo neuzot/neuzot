@@ -15,7 +15,7 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Job {
     Review(Repository),
-    Shortcuts { query: String },
+    Shortcuts { query: String, rows: Vec<GuideHotkey> },
     Component(String),
 }
 
@@ -24,18 +24,10 @@ pub fn collect(job: Job, gen_id: u64, lang: UiLanguage) -> AiEvent {
     let mut local = None;
     let mut notice = String::new();
     match job {
-        Job::Shortcuts { query } => {
+        Job::Shortcuts { query, mut rows } => {
             // The System tab can show a disconnected keyboard. Re-check now.
             let map = crate::services::qmk_service::load_kbd_keymap();
             let keyboard = map.keyboards.iter().find(|k| k.connected && k.active);
-            let mut rows = crate::state::locus_state::load_guide_hotkeys(lang);
-            if let Some(k) = keyboard
-                && k.id == "corne"
-                && let Ok(md) =
-                    std::fs::read_to_string(crate::paths::config_home().join("neuzot/KEYMAP.md"))
-            {
-                physical_keys(&mut rows, &md, &map.layers);
-            }
             let drawer = crate::cheatsheet::drawer_shortcuts(lang);
             rows.extend(drawer.items.into_iter().map(|b| GuideHotkey {
                 keys: b.combo,
@@ -293,65 +285,6 @@ pub(crate) fn sensitive(text: &str) -> bool {
     })
 }
 
-// A generated guide alone may be stale. Show physical Corne keys only when
-// its wire combo, action and physical layer agree with the active settings.
-fn physical_keys(
-    rows: &mut [GuideHotkey],
-    md: &str,
-    layers: &[crate::services::qmk_service::KbdLayer],
-) {
-    for line in md.lines() {
-        let cells: Vec<_> = line
-            .split('|')
-            .map(|s| s.trim().trim_matches('`'))
-            .collect();
-        let ["", desc, physical, wire, ""] = cells.as_slice() else {
-            continue;
-        };
-        let Some((mods, key)) = wire.split_once(',') else {
-            continue;
-        };
-        if !physical.starts_with("RGUI + ") && !physical.starts_with("LGUI + ") {
-            continue;
-        }
-        if !physical
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '+' | '-'))
-        {
-            continue;
-        }
-        let physical_parts: Vec<_> = physical.split('+').map(str::trim).collect();
-        if !layers.iter().any(|l| {
-            physical_parts.iter().all(|part| {
-                let qmk = match *part {
-                    "Left" => "←",
-                    "Right" => "→",
-                    "Up" => "↑",
-                    "Down" => "↓",
-                    "Shift" => "Sft",
-                    other => other,
-                };
-                l.keys.iter().any(|k| k.eq_ignore_ascii_case(qmk))
-            })
-        }) {
-            continue;
-        }
-        let received = format!("{mods}+{key}");
-        for r in rows.iter_mut() {
-            let description = normalized(desc);
-            let words = normalized(&r.desc);
-            if normalized(&r.keys) == normalized(&received)
-                && !words.is_empty()
-                && words
-                    .split_whitespace()
-                    .all(|w| description.split_whitespace().any(|a| a == w))
-            {
-                r.keys = format!("{physical} (Neuzot · {})", r.keys);
-            }
-        }
-    }
-}
-
 fn normalized(s: &str) -> String {
     s.to_lowercase()
         .replace("왼쪽", "left")
@@ -418,11 +351,7 @@ fn shortcuts(query: &str, rows: &[GuideHotkey], lang: UiLanguage) -> (bool, Stri
             continue;
         }
         let haystack = normalized(&format!("{} {} {}", row.category, row.desc, row.keys));
-        let exact_chord = row
-            .keys
-            .trim_end_matches(')')
-            .split(" (Neuzot · ")
-            .any(|part| normalized(part) == search);
+        let exact_chord = normalized(&row.keys) == search;
         if advice
             || (chord && exact_chord)
             || (!chord
@@ -450,37 +379,13 @@ fn shortcuts(query: &str, rows: &[GuideHotkey], lang: UiLanguage) -> (bool, Stri
 mod tests {
     use super::*;
     #[test]
-    fn physical_shortcut_requires_agreement_and_exact_chords_do_not_match_supersets() {
-        use crate::services::qmk_service::KbdLayer;
+    fn shortcut_search_matches_exact_chords_and_excludes_private_arguments() {
         let raw = r#"{"bindings":[{"mods":["SUPER"],"key":"Left","action":"spawn neuzot-drawer ipc smart-focus left"},{"mods":["SUPER","CTRL"],"key":"Left","action":"move-tile left"},{"mods":["ALT"],"key":"F2","action":"spawn custom-launch private-argument"}]}"#;
-        let mut rows = crate::state::locus_state::parse_keybinds_json_hotkeys(raw, UiLanguage::Ko);
-        let layer = KbdLayer {
-            index: 0,
-            name: "Base".into(),
-            keys: vec!["RGui".into(), "←".into()],
-            rows: vec![],
-        };
-        let guide = "| 왼쪽 타일/드로어로 포커스 이동 | RGUI + Left | SUPER,Left |";
-        physical_keys(&mut rows, guide, &[]);
-        assert_eq!(rows[0].keys, "Super + Left");
-        physical_keys(
-            &mut rows,
-            &guide.replace("SUPER", "ALT"),
-            std::slice::from_ref(&layer),
-        );
-        assert_eq!(rows[0].keys, "Super + Left");
-        physical_keys(&mut rows, guide, &[layer]);
-        for q in [
-            "왼쪽 타일/드로어로 포커스 이동",
-            "RGUI + Left",
-            "Super + Left",
-        ] {
+        let rows = crate::state::locus_state::parse_keybinds_json_hotkeys(raw, UiLanguage::Ko);
+        for q in ["왼쪽 타일/드로어로 포커스 이동", "Super + Left"] {
             let (advice, answer) = shortcuts(q, &rows, UiLanguage::Ko);
             assert!(!advice);
-            assert!(
-                answer.contains("RGUI + Left") && answer.contains("Super + Left"),
-                "{answer}"
-            );
+            assert!(answer.starts_with("Super + Left — "), "{answer}");
             assert!(!answer.contains("Ctrl"));
             assert_eq!(answer.lines().count(), 1);
         }

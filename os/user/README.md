@@ -87,6 +87,10 @@ files in the incoming profile leave live settings unchanged. An invalid JSON
 object or unsupported environment key defers the switch. Ordinary logins only
 read the active environment. The wallpaper file stores a path, not image data.
 
+Edit active shortcuts in `$XDG_CONFIG_HOME/neuzot/keybinds.json` (default
+`~/.config/neuzot/keybinds.json`). A profile switch can restore this file.
+Ordinary logins ignore legacy `keybinds.pending` and `keybinds.base` files.
+
 Account and provider configuration, credentials, calendar data, chat history
 and unrelated home files stay outside the profile. Profiles stay on this
 machine. Back up the profile directory privately after `neuzot-profile save`.

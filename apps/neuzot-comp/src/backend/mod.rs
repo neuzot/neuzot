@@ -133,6 +133,14 @@ pub enum CompAction {
     SwitchVt(i32),
 }
 
+fn modifiers_match(binding: &KeyBinding, active: &ModifiersState) -> bool {
+    use neuzot_input::shortcuts::Modifier;
+    binding.mods.contains(&Modifier::Ctrl) == active.ctrl
+        && binding.mods.contains(&Modifier::Alt) == active.alt
+        && binding.mods.contains(&Modifier::Shift) == active.shift
+        && binding.mods.contains(&Modifier::Super) == active.logo
+}
+
 fn keysym_matches(binding_key: Keysym, handle: &KeysymHandle<'_>) -> bool {
     let mod_sym = handle.modified_sym();
     if binding_key == Keysym::Tab && mod_sym == Keysym::ISO_Left_Tab {
@@ -219,7 +227,7 @@ pub fn filter_key_action(
     if !user_bindings.is_empty() {
         for binding in user_bindings {
             if binding.wheel_down.is_none()
-                && binding.mods.matches(modifiers)
+                && modifiers_match(binding, modifiers)
                 && keysym_matches(binding.key, handle)
             {
                 return FilterResult::Intercept(CompAction::Ipc(binding.action.clone()));
@@ -457,7 +465,7 @@ pub fn handle_pointer_axis<B: InputBackend, E: PointerAxisEvent<B>>(
     if let Some(delta) = vertical_v120.filter(|d| *d != 0.0) {
         let mods = state.seat.get_keyboard().map(|k| k.modifier_state());
         let binding = state.keybinds.iter().find(|b| {
-            b.wheel_down == Some(delta > 0.0) && mods.as_ref().is_some_and(|m| b.mods.matches(m))
+            b.wheel_down == Some(delta > 0.0) && mods.as_ref().is_some_and(|m| modifiers_match(b, m))
         });
         if let Some(binding) =
             binding.filter(|_| !state.locked && !state.shortcuts_inhibited_for_focused())
@@ -502,6 +510,23 @@ pub fn handle_pointer_axis<B: InputBackend, E: PointerAxisEvent<B>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcuts_require_exact_modifiers_for_keys_and_wheel() {
+        let bindings = crate::config::parse_keybinds_json(r#"{"bindings":[
+            {"mods":["logo","control"],"key":"Left","action":"focus-dir left"},
+            {"mods":["ctrl","meta"],"key":"WheelDown","action":"ws next"}
+        ]}"#).unwrap();
+        assert_eq!(bindings.len(), 2);
+        for binding in &bindings {
+            let mut active = ModifiersState { logo: true, ..Default::default() };
+            assert!(!modifiers_match(binding, &active));
+            active.ctrl = true;
+            assert!(modifiers_match(binding, &active));
+            active.shift = true;
+            assert!(!modifiers_match(binding, &active));
+        }
+    }
 
     #[test]
     fn parses_backend_args() {
