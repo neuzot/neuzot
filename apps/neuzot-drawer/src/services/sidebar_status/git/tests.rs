@@ -126,6 +126,22 @@ fn git_finds_home_and_direct_worktrees_and_refreshes_without_new_commits() {
 }
 
 #[test]
+fn git_prefers_xdg_bare_home_repo_over_legacy_home_git() {
+    let home = Sandbox::new();
+    home.git(&["init", "-q", "--bare", ".local/share/git"]);
+    let repos = repositories(&home.0);
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].name, None);
+    assert_eq!(repos[0].git_dir, ".local/share/git");
+    assert_eq!(repos[0].changes, Some(0));
+
+    home.git(&["init", "-q", "--bare", "git"]);
+    let repos = repositories(&home.0);
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].git_dir, ".local/share/git");
+}
+
+#[test]
 fn git_counts_paths_once_and_uses_the_current_upstream() {
     let data = b"# branch.oid 123abcd\0# branch.head topic\0# branch.upstream team/release\0# branch.ab +12 -3\0\
                  1 MM N... 100644 100644 100644 a b  tracked\0\

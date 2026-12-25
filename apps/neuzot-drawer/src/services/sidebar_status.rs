@@ -67,7 +67,9 @@ fn has_repository(root: &Path) -> bool {
 
 fn repositories(home: &Path) -> Vec<Repository> {
     let mut repos = Vec::new();
-    if home.join("git/HEAD").is_file() {
+    if home.join(".local/share/git/HEAD").is_file() {
+        repos.push(repository(home, ".local/share/git", None));
+    } else if home.join("git/HEAD").is_file() {
         repos.push(repository(home, "git", None));
     } else if has_repository(home) {
         repos.push(repository(home, ".git", None));

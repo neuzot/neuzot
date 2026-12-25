@@ -44,6 +44,7 @@ fn project_name(task: &Task) -> &str {
     fn repository(path: &str) -> Option<&str> {
         let (root, rest) = path
             .split_once("/Projects/")
+            .or_else(|| path.split_once("/.local/state/worktrees/"))
             .or_else(|| path.split_once("/Worktrees/"))?;
         if !root.starts_with('/') {
             return None;
@@ -439,5 +440,36 @@ impl Panel<'_> {
                 u,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch_task(files: &[&str]) -> Task {
+        Task {
+            id: 1,
+            agent: "Codex",
+            start: 0,
+            last: 0,
+            status: RunStatus::Done,
+            tokens: None,
+            project: "/home/han/.AI/agents/t3/scratch/demo".into(),
+            request: String::new(),
+            summary: String::new(),
+            files: files.iter().map(|s| (*s).into()).collect(),
+            file_count: Some(files.len()),
+        }
+    }
+
+    #[test]
+    fn project_name_detects_xdg_and_legacy_worktree_paths() {
+        let xdg = scratch_task(&["/home/han/.local/state/worktrees/neuzot/fix/src/lib.rs"]);
+        assert_eq!(project_name(&xdg), "neuzot");
+        let legacy = scratch_task(&["/home/han/Worktrees/neuzot/fix/src/lib.rs"]);
+        assert_eq!(project_name(&legacy), "neuzot");
+        let project = scratch_task(&["/home/han/Projects/neuzot/src/lib.rs"]);
+        assert_eq!(project_name(&project), "neuzot");
     }
 }
