@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check or install Neuzot's user session without starting any services."""
+"""Compare session files with this checkout. Use nz update for nz-managed homes."""
 import argparse
 import configparser
 import io
@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import sys
 import tempfile
 
 OS = Path(__file__).resolve().parents[1]
@@ -48,6 +49,7 @@ def local_service(path):
 
 
 def files(home):
+    """Yield the session entries used by both nz update and standalone installs."""
     for folder in (USR / "local/bin", USER / "bin"):
         for path in sorted(folder.glob("neuzot-*")):
             yield Path(".local/bin") / path.name, path.read_bytes(), 0o755
@@ -71,12 +73,30 @@ def files(home):
         yield units / path.name, path.read_bytes(), 0o644
 
 
+def managed_by_nz(home):
+    # An explicit staging home does not inherit the caller's installation.
+    states = {home / ".local/state"}
+    if home == Path.home().resolve() and os.environ.get("XDG_STATE_HOME"):
+        states.add(Path(os.environ["XDG_STATE_HOME"]))
+    return (home / ".local/bin/nz").is_file() or any(
+        (state / "neuzot/nz-update").is_dir() for state in states
+    )
+
+
 def install(home, apply):
+    if apply and managed_by_nz(home):
+        print(
+            f"Refusing --apply for {home}. Use nz update to install binaries "
+            "and session files from main, or omit --apply to compare this checkout.",
+            file=sys.stderr,
+        )
+        return 2
+
     changes = []
     seen = set()
     for rel, data, mode in files(home):
         path = home / rel
-        if rel in seen or path.is_symlink() or (path.exists() and not path.is_file()):
+        if rel in seen or path.resolve() != path or (path.exists() and not path.is_file()):
             raise ValueError(f"Refusing duplicate or non-regular target: {path}")
         seen.add(rel)
         if path.exists() and path.read_bytes() == data and path.stat().st_mode & 0o777 == mode:
@@ -89,12 +109,13 @@ def install(home, apply):
     if not apply:
         return 1
 
-    state = home / ".local/state/neuzot"
-    state.mkdir(mode=0o700, parents=True, exist_ok=True)
-    backup = Path(tempfile.mkdtemp(prefix="session-backup-", dir=state))
-    print(f"Backup: {backup}")
-    for rel, _, _ in changes:
-        if (home / rel).exists():
+    originals = [rel for rel, _, _ in changes if (home / rel).exists()]
+    if originals:
+        state = home / ".local/state/neuzot"
+        state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        backup = Path(tempfile.mkdtemp(prefix="session-backup-", dir=state))
+        print(f"Backup: {backup}")
+        for rel in originals:
             (backup / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(home / rel, backup / rel)
     for rel, data, mode in changes:
@@ -114,7 +135,7 @@ def install(home, apply):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--apply", action="store_true", help="back up and install changed files")
+    parser.add_argument("--apply", action="store_true", help="install only in a home without nz")
     parser.add_argument("--home", type=Path, default=Path.home(), help="target home directory")
     args = parser.parse_args()
     raise SystemExit(install(args.home.resolve(), args.apply))

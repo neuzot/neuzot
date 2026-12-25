@@ -6,21 +6,43 @@ binary prefix and service options for a user manager. The local session target,
 optional services and extra tools live here. Edit these sources in Neuzot.
 Files under the user's bin and systemd directories are installed copies.
 
-From the repository root, run the following as the desktop user.
+## Check the installed session
+
+From the repository root, run this as the desktop user. It compares file
+contents and permissions against the current checkout without writing.
+Exit status 0 means all files match. Status 1 indicates differences.
 
 ```sh
-os/scripts/install-user-session.py          # list differences, exit 1 on drift
-os/scripts/install-user-session.py --apply  # back up and install
-os/scripts/install-user-session.py          # verify
+os/scripts/install-user-session.py
 ```
 
-The installer writes to `~/.local/{bin,libexec/neuzot}`,
-`~/.config/systemd/user` and the desktop and D-Bus entries in `~/.local/share`. It saves changed originals under
-`~/.local/state/neuzot/session-backup-*`. It leaves Rust binaries, personal
-settings, drop-ins, enablement and running services alone. Run
-`systemctl --user daemon-reload` to load unit definitions without restarting
-services. Session changes take effect at the next login. Use `--home DIR`
-to stage in a temporary home. The optional mouse, wheel and text extractor
+## Homes managed by nz
+
+Use `nz update` for normal updates. It reads the session file list from the
+same GitHub `main` revision it builds, then installs the binaries and session
+files under one lock. It records the installation in
+`${XDG_STATE_HOME:-$HOME/.local/state}/neuzot/nz-update/core.json` and stores
+backups alongside it in `backup-*`. Local checkout edits only affect the check
+above. The check may report differences when the checkout differs from `main`.
+
+The standalone installer refuses `--apply` with exit status 2 when the target
+home contains `.local/bin/nz` or `.local/state/neuzot/nz-update/`. For the
+current home it also checks `$XDG_STATE_HOME/neuzot/nz-update/` when set.
+It never starts a full update automatically.
+
+## Standalone installation and staging
+
+On a home without nz, run `os/scripts/install-user-session.py --apply` to
+install the session from this checkout. Use `--home DIR` on both the install
+and check commands to stage in a separate home.
+
+The standalone installer writes to `~/.local/{bin,libexec/neuzot}`,
+`~/.config/systemd/user` and the desktop and D-Bus entries in `~/.local/share`.
+It backs up existing files it replaces under `~/.local/state/neuzot/session-backup-*`.
+It leaves Rust binaries, personal settings, drop-ins, enablement and running
+services alone. Run `systemctl --user daemon-reload` after installing into
+your home to load unit definitions without restarting services. Session
+changes take effect at the next login. The optional mouse, wheel and text extractor
 units need their own dependencies and enablement. Xremap needs a local keyboard
 configuration. The OS image keeps its own startup target and demo content.
 

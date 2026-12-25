@@ -6,13 +6,57 @@ sandbox=$(mktemp -d)
 trap 'rm -rf -- "$sandbox"' EXIT
 export HOME="$sandbox/home space" PATH="/usr/bin:/bin"
 export XDG_CONFIG_HOME="$HOME/config space" XDG_RUNTIME_DIR="$sandbox"
+export XDG_STATE_HOME="$sandbox/state space"
 export NEUZOT_COMP_SOCK="$sandbox/comp.sock"
 bin=$HOME/.local/bin
 config=$XDG_CONFIG_HOME/neuzot
 profiles=$config/profiles
 units=$HOME/.config/systemd/user
+session_state="$HOME/.local/state/neuzot"
 mkdir -p "$bin" "$config" "$HOME/.config/neuzot" "$XDG_CONFIG_HOME/rice-shell"
 echo 'old' > "$bin/neuzot-ctl"
+
+# A managed home must never get an independent installation or backup.
+expect_managed() {
+    local result=0
+    ./install-user-session.py --apply "$@" >"$sandbox/stdout" 2>"$sandbox/stderr" || result=$?
+    [[ $result == 2 ]]
+    grep -Fq 'nz update' "$sandbox/stderr"
+    grep -qx old "$bin/neuzot-ctl"
+    [[ ! -e "$units" ]]
+    if compgen -G "$session_state/session-backup-*" >/dev/null; then exit 1; fi
+}
+mkdir -p "$XDG_STATE_HOME/neuzot/nz-update"
+echo '{}' > "$XDG_STATE_HOME/neuzot/nz-update/core.json"
+expect_managed
+result=0
+./install-user-session.py >"$sandbox/diff" || result=$?
+[[ $result == 1 ]]
+grep -Fxq '.local/bin/neuzot-ctl' "$sandbox/diff"
+
+# The caller's state directory must not affect a different staging home.
+stage="$sandbox/staging home"
+./install-user-session.py --home "$stage" --apply >/dev/null
+./install-user-session.py --home "$stage"
+[[ ! -e "$stage/.local/state/neuzot" ]]
+mkdir -p "$session_state"
+mv "$XDG_STATE_HOME/neuzot/nz-update" "$session_state/"
+unset XDG_STATE_HOME
+ln -s "$HOME" "$sandbox/alias"
+HOME="$stage" expect_managed --home "$sandbox/alias"
+mv "$session_state/nz-update" "$sandbox/"
+touch "$bin/nz"
+expect_managed
+rm "$bin/nz"
+
+# A staging directory cannot redirect writes into another home's unit tree.
+mkdir -p "$units"
+mv "$stage/.config/systemd/user" "$sandbox/staged-units"
+ln -s "$units" "$stage/.config/systemd/user"
+if ./install-user-session.py --home "$stage" --apply 2>/dev/null; then exit 1; fi
+[[ ! -e "$units/neuzot-drawer.service" ]]
+
+# An unmanaged installation still backs up existing files.
 ./install-user-session.py --apply >/dev/null
 grep -qx old "$HOME"/.local/state/neuzot/session-backup-*/.local/bin/neuzot-ctl
 ./install-user-session.py
