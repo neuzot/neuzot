@@ -1,6 +1,7 @@
 use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 mod files;
 mod keyhub;
+mod keyboard;
 mod pointer;
 use crate::config::{UiColorField, UiLanguage, UiNumField};
 use crate::renderer::{TextAlign, TextItem};
@@ -272,7 +273,7 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
             );
         }
         SystemSubTab::Keyboard => {
-            kbd_menu_anchor = ui::term::draw_term_tab(
+            kbd_menu_anchor = keyboard::draw(
                 &mut ui_frame,
                 &domain.theme.theme,
                 &domain.theme.ui_config,
@@ -280,7 +281,9 @@ pub(crate) fn draw_system_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>
                 domain.kbd.layer,
                 domain.kbd.kbd_menu_open,
                 &domain.kbd.cheatsheet_sections,
-                ui::term::TermSearchCtx {
+                &domain.kbd.inspector,
+                &domain.kbd.shortcuts,
+                keyboard::SearchCtx {
                     raw_text: &domain.kbd.input.text,
                     cursor_byte: domain.kbd.input.cursor,
                     ime_preedit: ctx.ime_preedit,

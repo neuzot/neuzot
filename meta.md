@@ -110,7 +110,10 @@ flowchart TB
 
 ### 4.1 현재 입력 역할 분담
 - 개인 단축키는 `$XDG_CONFIG_HOME/neuzot/keybinds.json`(기본값 `~/.config/neuzot/keybinds.json`)에서 관리한다. 컴포지터와 드로어는 [공용 로더](./crates/neuzot-input/src/shortcuts.rs)와 [명령 문법](./crates/neuzot-proto/src/command.rs)을 사용한다. 잘못된 항목은 건너뛰고 같은 조합에는 처음 유효한 동작을 쓴다. JSON을 읽지 못하면 직전 설정을 유지하고 파일을 삭제하면 개인 단축키를 해제한다. `neuzot-profile`은 프로필을 전환할 때 단축키를 저장하고 복원한다.
-- 드로어의 키보드 탭과 Locus, `/keymap`은 같은 단축키 목록을 사용한다. 물리 키보드의 장치와 배열은 [장치 목록과 키맵](./apps/neuzot-drawer/src/services/qmk_service.rs)에서 별도로 읽는다. 장치 목록이 없을 때도 단축키를 검색할 수 있다.
+- [시스템 › 키보드](./apps/neuzot-drawer/src/ui/system_tab/keyboard.rs)에서 키를 선택하면 펌웨어, Linux 입력, 데스크톱 설정을 함께 볼 수 있다. 화살표로 다른 조합을 확인하고 복사 버튼으로 해당 원본의 경로를 복사한다. 같은 키를 다시 선택하면 전체 요약으로 돌아간다.
+  - **펌웨어**는 [기기 목록과 키맵](./apps/neuzot-drawer/src/services/qmk_service.rs)에서 읽는다. `~/.local/src/KBD/keyboards.json`의 기기 ID에 맞는 [어댑터](./apps/neuzot-drawer/src/services/qmk_service/adapter.rs)가 배열과 각인을 결정한다. GMK70은 VIA 기기 읽기와 캐시, QMK 파일을 구분한다. M0110은 `layout_json`을 Vial 기기 정의에 연결하면 키맵 문서의 배열 옵션과 키 너비를 사용한다. 배열을 확인할 수 없으면 등록된 행 구성을 쓴다.
+  - **Linux 입력**은 [설정 조회 코드](./apps/neuzot-drawer/src/services/keyboard_mapping.rs)가 KBD 아래 `common/xremap-*.yml`과 `apps/*.yml`에서 읽는다. xremap은 사용자 공간에서 실행된다. 기기·앱·모드 조건과 직접 실행을 구분한다. 화면은 설정상 가능한 경로를 보여주며 펌웨어 매크로, 활성 앱, 실제 입력 이벤트는 추적하지 않는다.
+  - **데스크톱**은 Locus와 `/keymap`이 사용하는 단축키 목록을 공유한다. xremap이 프로그램을 직접 실행하는 경로는 해당 YAML에서 관리한다. 장치 목록이 없어도 단축키를 검색할 수 있다. 기기·펌웨어 파일은 새로고침으로 다시 읽고, 단축키와 xremap 설정 변경은 탭을 보는 동안 감지한다.
 - **키보드 (`neuzot-xremap.service`)**: 키보드 전용 모드(`--mouse` 제거). `F14` 홀드(`F23` 가상 레이어), `Super` 단타(`F13` 드로어 토글), `한/영` 홀드(`Alt_L`), 앱별 키맵 담당. `neuzot-mouse-out`, `neuzot-virtual-wheel`은 명시적으로 `--ignore` 처리해 가상 장치 피드백 루프를 원천 차단.
 - **마우스 (`neuzot-mouse.service`)**: 순수 마우스 장치만 단독 캡처해 8방향 핑 다이얼 및 마우스 제스처 처리.
 - **가상 휠 (`neuzot-wheel.service`)**: 키보드 레이어(`F23-,` / `F23-.`)에서 호출하는 `uinput` 가상 휠 출력.

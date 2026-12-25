@@ -1072,7 +1072,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 });
             }
         }
-        ClickAction::AppsClearSearch | ClickAction::ClearTermSearch => {
+        ClickAction::AppsClearSearch | ClickAction::ClearKbdSearch => {
             let input = if action == ClickAction::AppsClearSearch {
                 if !state.apps_active() || !state.files.show_search {
                     return;
@@ -1558,6 +1558,9 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                 });
             }
             state.kbd.system_tab = sub;
+            if sub == SystemSubTab::Keyboard && state.kbd.inspector.reload(&state.kbd.keymap, false) {
+                state.kbd.inspect_key(state.theme.ui_config.language);
+            }
             state.kbd.wallpaper_focused = false;
             if sub == SystemSubTab::Graphic {
                 refresh_wallpaper_state(state);
@@ -1702,8 +1705,30 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::Redraw);
         }
         ClickAction::SelectKbdLayer(idx) => {
-            state.kbd.layer = idx;
+            if idx < state.kbd.keymap.layers.len() {
+                state.kbd.layer = idx;
+                state.kbd.inspect_key(state.theme.ui_config.language);
+                effects.push(SideEffect::Redraw);
+            }
+        }
+        ClickAction::InspectKbdKey(idx) => {
+            let kbd = &mut state.kbd;
+            kbd.inspector.selected = (kbd.inspector.selected != Some(idx)).then_some(idx);
+            kbd.inspect_key(state.theme.ui_config.language);
             effects.push(SideEffect::Redraw);
+        }
+        ClickAction::StepKbdRoute(next) => {
+            let inspector = &mut state.kbd.inspector;
+            let count = inspector.routes.len();
+            if count > 1 {
+                inspector.page = (inspector.page + if next { 1 } else { count - 1 }) % count;
+                effects.push(SideEffect::Redraw);
+            }
+        }
+        ClickAction::CopyKbdSource(row) => {
+            if let Some(path) = state.kbd.inspector.source(row, &state.kbd.keymap) {
+                effects.push(SideEffect::CopyToClipboard(path.to_string_lossy().into_owned()));
+            }
         }
         ClickAction::ToggleKbdMenu => {
             state.kbd.kbd_menu_open = !state.kbd.kbd_menu_open;
@@ -1713,9 +1738,8 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.kbd.kbd_menu_open = false;
             if let Some(keyboard) = state.kbd.keymap.keyboards.get(idx) {
                 let id = keyboard.id.clone();
-                state.kbd.keymap = qmk_service::load_keyboard_keymap(&id);
+                state.kbd.replace_keyboard(qmk_service::load_keyboard_keymap(&id));
                 qmk_service::save_active_keyboard(&id);
-                state.kbd.layer = 0;
                 effects.push(SideEffect::Redraw);
             }
         }
@@ -2261,13 +2285,39 @@ pub(super) mod tests {
                     layers: vec![KbdLayer {
                         index: 0,
                         name: "Base".into(),
-                        keys: vec!["A".into(); 4],
+                        keys: vec![qmk_service::KbdKey::qmk("KC_A"); 4],
                         rows: Vec::new(),
                     }],
                     ..KbdKeymapData::default()
                 },
             ),
         }
+    }
+
+    #[test]
+    fn keyboard_inspection_never_runs_a_binding_and_switches_layers_safely() {
+        let mut st = mock_domain();
+        st.drawer.active_tab = TabId::System;
+        st.kbd.system_tab = SystemSubTab::Keyboard;
+        st.kbd.keymap.layers = qmk_service::parse_qmk_keymap("[0] = LAYOUT(KC_A, KC_B), [1] = LAYOUT(KC_T)");
+        st.kbd.keymap.keymap_path = "/fixture/keys.c".into();
+        let click = |st: &mut DomainState, action| reduce(st, AppCommand::Click(action));
+        assert_eq!(click(&mut st, ClickAction::InspectKbdKey(0)), vec![SideEffect::Redraw]);
+        assert_eq!(st.kbd.inspector.selected, Some(0));
+        st.kbd.inspector.routes.push(Default::default());
+        assert_eq!(click(&mut st, ClickAction::StepKbdRoute(false)), vec![SideEffect::Redraw]);
+        assert_eq!(st.kbd.inspector.page, 1);
+        assert_eq!(click(&mut st, ClickAction::StepKbdRoute(true)), vec![SideEffect::Redraw]);
+        assert_eq!(st.kbd.inspector.page, 0);
+        assert_eq!(click(&mut st, ClickAction::CopyKbdSource(0)),
+            vec![SideEffect::CopyToClipboard("/fixture/keys.c".into())]);
+        click(&mut st, ClickAction::InspectKbdKey(0));
+        assert!(st.kbd.inspector.selected.is_none());
+        click(&mut st, ClickAction::InspectKbdKey(1));
+        click(&mut st, ClickAction::SelectKbdLayer(1));
+        assert!(st.kbd.inspector.selected.is_none());
+        assert!(click(&mut st, ClickAction::StepKbdRoute(false)).is_empty());
+        assert!(click(&mut st, ClickAction::CopyKbdSource(5)).is_empty());
     }
 
     #[test]
@@ -2752,7 +2802,7 @@ pub(super) mod tests {
         reduce(&mut st, AppCommand::Click(ClickAction::ToggleKbdMenu));
         assert!(st.active_input().is_none());
         reduce(&mut st, AppCommand::Click(ClickAction::ToggleKbdMenu));
-        let fx = reduce(&mut st, AppCommand::Click(ClickAction::ClearTermSearch));
+        let fx = reduce(&mut st, AppCommand::Click(ClickAction::ClearKbdSearch));
         assert!(fx.contains(&SideEffect::ResetImeInput));
         assert!(st.kbd.input.text.is_empty());
         assert!(st.kbd.input.undo());

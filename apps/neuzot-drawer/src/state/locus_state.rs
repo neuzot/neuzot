@@ -179,18 +179,23 @@ pub(crate) fn guide_hotkeys(
     bindings: &[rice_input::shortcuts::KeyBinding],
     lang: crate::config::UiLanguage,
 ) -> Vec<GuideHotkey> {
-    bindings.iter().map(|b| {
-        let mut parts: Vec<_> = b.mods.iter().map(|m| m.label()).collect();
-        let key = format_key_label(&b.key_name);
-        parts.push(&key);
-        GuideHotkey {
-            keys: parts.join(" + "),
-            category: b.category.clone()
-                .unwrap_or_else(|| infer_keybind_category(&b.action_text, lang).to_string()),
-            desc: b.desc.clone()
-                .unwrap_or_else(|| crate::cheatsheet::binding_label(&b.action_text, lang)),
-        }
-    }).collect()
+    bindings.iter().map(|b| guide_hotkey(b, lang)).collect()
+}
+
+pub(crate) fn guide_hotkey(
+    b: &rice_input::shortcuts::KeyBinding,
+    lang: crate::config::UiLanguage,
+) -> GuideHotkey {
+    let mut parts: Vec<_> = b.mods.iter().map(|m| m.label()).collect();
+    let key = format_key_label(&b.key_name);
+    parts.push(&key);
+    GuideHotkey {
+        keys: parts.join(" + "),
+        category: b.category.clone()
+            .unwrap_or_else(|| infer_keybind_category(&b.action_text, lang).to_string()),
+        desc: b.desc.clone()
+            .unwrap_or_else(|| crate::cheatsheet::binding_label(&b.action_text, lang)),
+    }
 }
 
 #[cfg(test)]

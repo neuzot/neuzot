@@ -14,6 +14,7 @@ pub(crate) mod diagram;
 pub mod files;
 pub mod job_runs;
 pub mod qmk_service;
+pub(crate) mod keyboard_mapping;
 pub mod store_client;
 pub mod term_pty;
 pub mod via_hid;

@@ -685,7 +685,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                             let clear = if state.domain.apps_active() {
                                 ClickAction::AppsClearSearch
                             } else {
-                                ClickAction::ClearTermSearch
+                                ClickAction::ClearKbdSearch
                             };
                             state.dispatch(AppCommand::Click(clear));
                             return;

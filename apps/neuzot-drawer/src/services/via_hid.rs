@@ -1,7 +1,8 @@
+use super::qmk_service::{QmkGeomLayout, humanize_qmk_key};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,26 +26,29 @@ pub struct ViaReadResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ViaCacheFile {
+    // Older snapshots have no layout. Keep them readable when key counts agree.
+    #[serde(default)]
+    layout: Option<CacheLayout>,
     protocol_version: u16,
     layers: Vec<Vec<u16>>,
 }
 
-#[derive(Debug, Deserialize)]
-struct QmkKeyboardJson {
-    layouts: std::collections::HashMap<String, QmkLayoutDef>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct CacheLayout {
+    usb: (u16, u16),
+    size: (usize, usize),
+    coords: Vec<(usize, usize)>,
 }
 
-#[derive(Debug, Deserialize)]
-struct QmkLayoutDef {
-    layout: Vec<QmkLayoutKey>,
+impl ViaCacheFile {
+    fn matches(&self, layout: &CacheLayout) -> bool {
+        !self.layers.is_empty()
+            && self.layers.iter().all(|layer| layer.len() == layout.coords.len())
+            && self.layout.as_ref().is_none_or(|saved| saved == layout)
+    }
 }
 
-#[derive(Debug, Deserialize)]
-struct QmkLayoutKey {
-    matrix: [usize; 2],
-}
-
-fn cache_path(keyboard_id: &str) -> PathBuf {
+pub(super) fn cache_path(keyboard_id: &str) -> PathBuf {
     paths::rice_state_file(&format!("via-cache-{keyboard_id}.json"))
 }
 
@@ -52,20 +56,26 @@ fn cache_path(keyboard_id: &str) -> PathBuf {
 ///
 /// Order: live Raw HID read from EEPROM (updating the on-disk cache on success),
 /// then cached EEPROM snapshot if the board is unplugged or busy.
-pub fn load_via_layers(
+pub(super) fn load_via_layers(
     keyboard_id: &str,
     vendor_hex: &str,
     product_hex: &str,
-    layout_json_path: &Path,
+    layout: &QmkGeomLayout,
 ) -> Option<ViaReadResult> {
     let vendor = parse_hex_u16(vendor_hex)?;
     let product = parse_hex_u16(product_hex)?;
-    let (matrix_rows, matrix_cols, coords) = load_matrix_coords(layout_json_path)?;
+    let (matrix_rows, matrix_cols, coords) = load_matrix_coords(layout)?;
+    let identity = CacheLayout {
+        usb: (vendor, product),
+        size: (matrix_rows, matrix_cols),
+        coords,
+    };
 
     if let Some((protocol_version, layers)) =
-        read_live_via_eeprom(vendor, product, matrix_rows, matrix_cols, &coords)
+        read_live_via_eeprom(vendor, product, matrix_rows, matrix_cols, &identity.coords)
     {
         let cache = ViaCacheFile {
+            layout: Some(identity),
             protocol_version,
             layers: layers.clone(),
         };
@@ -79,7 +89,7 @@ pub fn load_via_layers(
 
     let raw = fs::read_to_string(cache_path(keyboard_id)).ok()?;
     let cache: ViaCacheFile = serde_json::from_str(&raw).ok()?;
-    if cache.layers.is_empty() {
+    if !cache.matches(&identity) {
         return None;
     }
     Some(ViaReadResult {
@@ -95,13 +105,7 @@ fn parse_hex_u16(raw: &str) -> Option<u16> {
 
 type MatrixCoords = (usize, usize, Vec<(usize, usize)>);
 
-fn load_matrix_coords(layout_json_path: &Path) -> Option<MatrixCoords> {
-    let raw = fs::read_to_string(layout_json_path).ok()?;
-    let parsed: QmkKeyboardJson = serde_json::from_str(&raw).ok()?;
-    let def = parsed
-        .layouts
-        .get("LAYOUT")
-        .or_else(|| parsed.layouts.values().next())?;
+fn load_matrix_coords(def: &QmkGeomLayout) -> Option<MatrixCoords> {
     if def.layout.is_empty() {
         return None;
     }
@@ -109,12 +113,20 @@ fn load_matrix_coords(layout_json_path: &Path) -> Option<MatrixCoords> {
     let mut max_c = 0usize;
     let mut coords = Vec::with_capacity(def.layout.len());
     for k in &def.layout {
-        let (r, c) = (k.matrix[0], k.matrix[1]);
+        let [r, c] = k.matrix?;
+        if r >= 256 || c >= 256 {
+            return None;
+        }
         max_r = max_r.max(r);
         max_c = max_c.max(c);
         coords.push((r, c));
     }
-    Some((max_r + 1, max_c + 1, coords))
+    // Pin counts need not match the logical matrix on a split keyboard.
+    let [rows, cols] = def.size.unwrap_or([max_r + 1, max_c + 1]);
+    if rows <= max_r || cols <= max_c || rows > 256 || cols > 256 {
+        return None;
+    }
+    Some((rows, cols, coords))
 }
 
 fn find_via_hidraw(vendor: u16, product: u16) -> Option<PathBuf> {
@@ -204,6 +216,9 @@ fn read_live_via_eeprom(
     }
 
     let total_bytes = layer_count * matrix_rows * matrix_cols * 2;
+    if total_bytes > 65536 {
+        return None;
+    }
     let mut buf = Vec::with_capacity(total_bytes);
     let mut offset = 0usize;
     while offset < total_bytes {
@@ -312,85 +327,86 @@ pub fn decode_via_keycode(kc: u16) -> String {
         return format!("M{}", kc & 0xFF);
     }
 
-    // Board custom keycodes (QK_KB_0 = 0x7E00..=0x7E1F)
-    if (0x7E00..=0x7E1F).contains(&kc) {
-        let idx = kc - 0x7E00;
-        return match idx {
-            0 => "BT1".to_string(),
-            1 => "BT2".to_string(),
-            2 => "BT3".to_string(),
-            3 => "2G4".to_string(),
-            4 => "USB".to_string(),
-            5 => "USB".to_string(),
-            7 => "Bat".to_string(),
-            9 => "Fn".to_string(),
-            _ => format!("KB{idx}"),
-        };
-    }
-
     format!("0x{kc:04X}")
 }
 
 fn format_mod_bits(mods: u8) -> String {
-    let mut parts = Vec::new();
-    if mods & 0x01 != 0 {
-        parts.push("Ctl");
-    }
-    if mods & 0x02 != 0 {
-        parts.push("Sft");
-    }
-    if mods & 0x04 != 0 {
-        parts.push("Alt");
-    }
-    if mods & 0x08 != 0 {
-        parts.push("Gui");
-    }
-    parts.join("+")
+    let names = if mods & 0x10 != 0 {
+        ["RCtl", "RSft", "RAlt", "RGui"]
+    } else {
+        ["Ctl", "Sft", "Alt", "Gui"]
+    };
+    names
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, name)| (mods & (1 << i) != 0).then_some(name))
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+// Use the same QMK identifier for the legend and for shortcut resolution.
+// Custom codes, tap-hold and layer operations have no single basic key.
+pub(super) fn basic_qmk_key(kc: u16) -> Option<String> {
+    let name = match kc {
+        0x04..=0x1D => return Some(format!("KC_{}", (b'A' + (kc as u8 - 4)) as char)),
+        0x1E..=0x26 => return Some(format!("KC_{}", kc - 0x1D)),
+        0x27 => "0",
+        0x28 => "ENT",
+        0x29 => "ESC",
+        0x2A => "BSPC",
+        0x2B => "TAB",
+        0x2C => "SPC",
+        0x2D => "MINS",
+        0x2E => "EQL",
+        0x2F => "LBRC",
+        0x30 => "RBRC",
+        0x31 => "BSLS",
+        0x33 => "SCLN",
+        0x34 => "QUOT",
+        0x35 => "GRV",
+        0x36 => "COMM",
+        0x37 => "DOT",
+        0x38 => "SLSH",
+        0x39 => "CAPS",
+        0x3A..=0x45 => return Some(format!("KC_F{}", kc - 0x39)),
+        0x46 => "PSCR",
+        0x47 => "SCRL",
+        0x48 => "PAUS",
+        0x49 => "INS",
+        0x4A => "HOME",
+        0x4B => "PGUP",
+        0x4C => "DEL",
+        0x4D => "END",
+        0x4E => "PGDN",
+        0x4F => "RGHT",
+        0x50 => "LEFT",
+        0x51 => "DOWN",
+        0x52 => "UP",
+        0x68..=0x73 => return Some(format!("KC_F{}", kc - 0x68 + 13)),
+        0x90 => "LNG1",
+        0xA8 => "MUTE",
+        0xA9 => "VOLU",
+        0xAA => "VOLD",
+        0xE0 => "LCTL",
+        0xE1 => "LSFT",
+        0xE2 => "LALT",
+        0xE3 => "LGUI",
+        0xE4 => "RCTL",
+        0xE5 => "RSFT",
+        0xE6 => "RALT",
+        0xE7 => "RGUI",
+        _ => return None,
+    };
+    Some(format!("KC_{name}"))
 }
 
 fn decode_basic_keycode(kc: u8) -> String {
+    if let Some(raw) = basic_qmk_key(kc.into()) {
+        return humanize_qmk_key(&raw);
+    }
     match kc {
         0x00 => "·".to_string(),
         0x01 => "▽".to_string(),
-        0x04..=0x1D => ((b'A' + (kc - 0x04)) as char).to_string(),
-        0x1E..=0x26 => ((b'1' + (kc - 0x1E)) as char).to_string(),
-        0x27 => "0".to_string(),
-        0x28 => "Ent".to_string(),
-        0x29 => "Esc".to_string(),
-        0x2A => "Bsp".to_string(),
-        0x2B => "Tab".to_string(),
-        0x2C => "Spc".to_string(),
-        0x2D => "-".to_string(),
-        0x2E => "=".to_string(),
-        0x2F => "[".to_string(),
-        0x30 => "]".to_string(),
-        0x31 => "\\".to_string(),
-        0x33 => ";".to_string(),
-        0x34 => "'".to_string(),
-        0x35 => "`".to_string(),
-        0x36 => ",".to_string(),
-        0x37 => ".".to_string(),
-        0x38 => "/".to_string(),
-        0x39 => "Caps".to_string(),
-        0x3A..=0x45 => format!("F{}", kc - 0x3A + 1),
-        0x46 => "PrtSc".to_string(),
-        0x47 => "ScrLk".to_string(),
-        0x48 => "Pause".to_string(),
-        0x49 => "Ins".to_string(),
-        0x4A => "Hom".to_string(),
-        0x4B => "PgU".to_string(),
-        0x4C => "Del".to_string(),
-        0x4D => "End".to_string(),
-        0x4E => "PgD".to_string(),
-        0x4F => "→".to_string(),
-        0x50 => "←".to_string(),
-        0x51 => "↓".to_string(),
-        0x52 => "↑".to_string(),
-        0x68..=0x73 => format!("F{}", kc - 0x68 + 13),
-        0x90 => "한영".to_string(),
-        0xA8 => "Mute".to_string(),
-        0xA9 => "Vol+".to_string(),
-        0xAA => "Vol-".to_string(),
         0xAB => "Next".to_string(),
         0xAC => "Prev".to_string(),
         0xAE => "Play".to_string(),
@@ -407,14 +423,6 @@ fn decode_basic_keycode(kc: u8) -> String {
         0xD5 => "MB5".to_string(),
         0xD9 => "Wh↑".to_string(),
         0xDA => "Wh↓".to_string(),
-        0xE0 => "Ctl".to_string(),
-        0xE1 => "Sft".to_string(),
-        0xE2 => "Alt".to_string(),
-        0xE3 => "LGui".to_string(),
-        0xE4 => "RCtl".to_string(),
-        0xE5 => "RSft".to_string(),
-        0xE6 => "RAlt".to_string(),
-        0xE7 => "RGui".to_string(),
         _ => format!("0x{kc:02X}"),
     }
 }
@@ -424,8 +432,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cache_rejects_same_length_reorders_and_respects_unused_matrix_positions() {
+        let layout = super::super::qmk_service::qmk_layout(
+            r#"{"matrix_size":{"rows":3,"cols":6},"layouts":{"LAYOUT":{"layout":[{"matrix":[0,1]},{"matrix":[1,0]}]}}}"#,
+            "",
+        ).unwrap();
+        let (rows, cols, coords) = load_matrix_coords(&layout).unwrap();
+        assert_eq!((rows, cols), (3, 6));
+        let mut identity = CacheLayout {
+            usb: (1, 2),
+            size: (rows, cols),
+            coords,
+        };
+        let mut cache: ViaCacheFile =
+            serde_json::from_str(r#"{"protocol_version":12,"layers":[[4,5]]}"#).unwrap();
+        assert!(cache.matches(&identity));
+        cache.layout = Some(identity.clone());
+        assert!(cache.matches(&identity));
+        identity.coords.reverse();
+        assert!(!cache.matches(&identity));
+    }
+
+    #[test]
     fn decode_via_keycode_handles_basic_quantum_and_layer_ops() {
         assert_eq!(decode_via_keycode(0x0004), "A");
+        assert_eq!(decode_via_keycode(0x322C), "Spc/RSft");
+        assert_eq!(decode_via_keycode(0x222C), "Spc/Sft");
+        assert_eq!(basic_qmk_key(0xE6).as_deref(), Some("KC_RALT"));
+        assert_eq!(basic_qmk_key(0x7E00), None);
         assert_eq!(decode_via_keycode(0x0029), "Esc");
         assert_eq!(decode_via_keycode(0x0068), "F13");
         assert_eq!(decode_via_keycode(0x0090), "한영");

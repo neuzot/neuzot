@@ -422,8 +422,11 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
             "TermJumpToLatest",
         ),
         TermToggleSearch => name(terminal, "검색", "Search", "TermToggleSearch"),
-        ClearTermSearch => name(keyboard, "검색어 지우기", "Clear search", "ClearTermSearch"),
+        ClearKbdSearch => name(keyboard, "검색어 지우기", "Clear search", "ClearKbdSearch"),
         SelectKbdLayer(_) => name(keyboard, "레이어 선택", "Select layer", "SelectKbdLayer"),
+        InspectKbdKey(_) => name(keyboard, "키 매핑 보기", "Inspect key", "InspectKbdKey"),
+        StepKbdRoute(_) => name(keyboard, "키 경로 전환", "Change key route", "StepKbdRoute"),
+        CopyKbdSource(_) => name(keyboard, "원본 경로 복사", "Copy source path", "CopyKbdSource"),
         ToggleKbdMenu => name(keyboard, "키보드 메뉴", "Keyboard menu", "ToggleKbdMenu"),
         SelectKeyboard(_) => name(keyboard, "키보드 선택", "Select keyboard", "SelectKeyboard"),
         RefreshKbdKeymap => name(

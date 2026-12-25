@@ -20,9 +20,15 @@ pub struct ShortcutCache {
     modified: Option<SystemTime>,
     language: Option<UiLanguage>,
     bindings: Vec<KeyBinding>,
+    pub stale: bool,
+    pub skipped: usize,
 }
 
 impl ShortcutCache {
+    pub fn bindings(&self) -> &[KeyBinding] {
+        &self.bindings
+    }
+
     pub fn refresh(&mut self, lang: UiLanguage, force: bool) -> Option<Vec<GuideHotkey>> {
         self.refresh_from(&shortcuts::keybinds_path()?, lang, force)
     }
@@ -32,10 +38,17 @@ impl ShortcutCache {
         let language_changed = self.language != Some(lang);
         if force || self.language.is_none() || self.modified != modified {
             self.modified = modified;
-            match shortcuts::load(path, |_, _| {}) {
-                Ok(bindings) => self.bindings = bindings,
-                Err(_) if !language_changed => return None,
-                Err(_) => {} // Relabel the last valid snapshot.
+            let mut skipped = 0;
+            match shortcuts::load(path, |_, _| skipped += 1) {
+                Ok(bindings) => {
+                    self.bindings = bindings;
+                    self.skipped = skipped;
+                    self.stale = false;
+                }
+                Err(_) => {
+                    self.stale = true;
+                    if !language_changed { return None; }
+                }
             }
         } else if !language_changed {
             return None;
@@ -276,9 +289,15 @@ mod language_tests {
         assert!(cache.refresh_from(&path, En, false).is_none());
         std::fs::write(&path, "{").unwrap();
         assert!(cache.refresh_from(&path, En, true).is_none());
+        assert!(cache.stale);
         assert_eq!(cache.refresh_from(&path, Ko, false).unwrap()[0].desc, "창 높이 확대");
         std::fs::remove_file(&path).unwrap();
         assert!(cache.refresh_from(&path, Ko, false).unwrap().is_empty());
+        assert!(!cache.stale);
+        std::fs::write(&path, r#"{"bindings":[{"key":"Up","action":"quit"},{"key":"Up","action":"close"},{}]}"#).unwrap();
+        assert_eq!(cache.refresh_from(&path, Ko, true).unwrap().len(), 1);
+        assert_eq!(cache.skipped, 2);
+        std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
 

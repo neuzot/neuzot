@@ -6,6 +6,29 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths;
 
+mod adapter;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum KeymapSource {
+    #[default]
+    Qmk,
+    Vial,
+    ViaLive,
+    ViaCache,
+}
+
+#[derive(Debug, Clone)]
+pub struct KbdKey {
+    pub code: String,
+    pub label: String,
+}
+
+impl KbdKey {
+    pub fn qmk(raw: &str) -> Self {
+        Self { code: raw.into(), label: humanize_qmk_key(raw) }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct KbdRow {
     /// Column slot for each key. Empty slots between two keys are drawn as a
@@ -17,7 +40,7 @@ pub struct KbdRow {
 pub struct KbdLayer {
     pub index: usize,
     pub name: String,
-    pub keys: Vec<String>,
+    pub keys: Vec<KbdKey>,
     pub rows: Vec<KbdRow>,
 }
 
@@ -45,7 +68,9 @@ pub struct PhysicalKey {
 
 #[derive(Debug, Clone, Default)]
 pub struct KbdKeymapData {
-    pub keyboard_id: String,
+    pub usb_id: Option<(u16, u16)>,
+    pub source: KeymapSource,
+    pub encoder: Option<usize>,
     pub keymap_path: PathBuf,
     pub split_gap: f32,
     pub keyboards: Vec<KbdOption>,
@@ -111,7 +136,7 @@ struct ActiveKeyboard {
     active_id: String,
 }
 
-fn manifest_path() -> PathBuf {
+pub fn manifest_path() -> PathBuf {
     paths::kbd_config_dir().join("keyboards.json")
 }
 
@@ -236,12 +261,15 @@ fn build_keymap(specs: &[KbdSpec], active_id: &str, connected: &[String]) -> Kbd
         };
     };
     let keymap_path = paths::kbd_config_dir().join(&spec.keymap);
-    let via = if spec.via_layout.trim().is_empty() {
-        None
-    } else {
-        let layout_path = paths::kbd_config_dir().join(spec.via_layout.trim());
-        super::via_hid::load_via_layers(&spec.id, &spec.vendor, &spec.product, &layout_path)
-    };
+    let adapter = adapter::for_model(&spec.id);
+    let layout_file = if spec.via_layout.is_empty() { &spec.layout_json } else { &spec.via_layout };
+    let layout = (!layout_file.is_empty())
+        .then(|| fs::read_to_string(paths::kbd_config_dir().join(layout_file)).ok())
+        .flatten();
+    let qmk = layout.as_deref().and_then(|raw| qmk_layout(raw, &spec.layout_name));
+    let via = qmk.as_ref().filter(|_| !spec.via_layout.is_empty()).and_then(|l| {
+        super::via_hid::load_via_layers(&spec.id, &spec.vendor, &spec.product, l)
+    });
     // The layer diagram and its guides must describe the same snapshot.
     let via_meta = via.as_ref().map(|v| (v.live, v.protocol_version));
     let raw = if via.is_none() {
@@ -256,7 +284,10 @@ fn build_keymap(specs: &[KbdSpec], active_id: &str, connected: &[String]) -> Kbd
             .map(|(index, keycodes)| KbdLayer {
                 index,
                 name: if index == 0 { "Base".into() } else { format!("L{index}") },
-                keys: keycodes.into_iter().map(super::via_hid::decode_via_keycode).collect(),
+                keys: keycodes.into_iter().map(|kc| KbdKey {
+                    code: format!("0x{kc:04X}"),
+                    label: adapter.via_label(kc),
+                }).collect(),
                 rows: Vec::new(),
             })
             .collect()
@@ -271,26 +302,28 @@ fn build_keymap(specs: &[KbdSpec], active_id: &str, connected: &[String]) -> Kbd
             layer.name = name.clone();
         }
         layer.rows = build_rows(&spec.rows, layer.keys.len());
+        adapter.decorate(layer);
     }
     let guides = if let Some((live, ver)) = via_meta {
         build_via_guides(&layers, live, ver)
     } else {
         build_guides(spec, &keymap_path, raw.as_deref(), &layers)
     };
-    let layout_json_rel = if !spec.via_layout.trim().is_empty() {
-        spec.via_layout.trim()
-    } else {
-        spec.layout_json.trim()
-    };
-    let geometry = if !layout_json_rel.is_empty() {
-        let lp = paths::kbd_config_dir().join(layout_json_rel);
-        load_qmk_physical_geometry(&lp, spec.layout_name.trim())
-    } else {
-        Vec::new()
+    let geometry = adapter.geometry(qmk.as_ref(), layout.as_deref(), raw.as_deref());
+    let source = match via_meta {
+        Some((true, _)) => KeymapSource::ViaLive,
+        Some((false, _)) => KeymapSource::ViaCache,
+        None if spec.format == "vial_text" => KeymapSource::Vial,
+        None => KeymapSource::Qmk,
     };
     KbdKeymapData {
-        keyboard_id: spec.id.clone(),
-        keymap_path,
+        usb_id: parse_hex_id(&spec.vendor).zip(parse_hex_id(&spec.product)),
+        encoder: adapter.encoder(),
+        keymap_path: match source {
+            KeymapSource::ViaLive | KeymapSource::ViaCache => super::via_hid::cache_path(&spec.id),
+            _ => keymap_path,
+        },
+        source,
         split_gap: spec.split_gap,
         keyboards: specs
             .iter()
@@ -312,21 +345,34 @@ fn build_keymap(specs: &[KbdSpec], active_id: &str, connected: &[String]) -> Kbd
 }
 
 #[derive(Debug, Deserialize)]
+struct MatrixSize {
+    rows: usize,
+    cols: usize,
+}
+
+#[derive(Debug, Deserialize)]
 struct QmkGeomFile {
+    matrix_size: Option<MatrixSize>,
     #[serde(default)]
     layouts: HashMap<String, QmkGeomLayout>,
 }
 
 #[derive(Debug, Deserialize)]
-struct QmkGeomLayout {
+pub(super) struct QmkGeomLayout {
+    #[serde(skip)]
+    pub(super) size: Option<[usize; 2]>,
     #[serde(default)]
-    layout: Vec<QmkGeomKey>,
+    pub(super) layout: Vec<QmkGeomKey>,
 }
 
 #[derive(Debug, Deserialize)]
-struct QmkGeomKey {
-    x: f32,
-    y: f32,
+pub(super) struct QmkGeomKey {
+    #[serde(default)]
+    pub(super) matrix: Option<[usize; 2]>,
+    #[serde(default)]
+    x: Option<f32>,
+    #[serde(default)]
+    y: Option<f32>,
     #[serde(default = "unit_one")]
     w: f32,
     #[serde(default = "unit_one")]
@@ -337,38 +383,18 @@ fn unit_one() -> f32 {
     1.0
 }
 
-fn load_qmk_physical_geometry(path: &std::path::Path, layout_name: &str) -> Vec<PhysicalKey> {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(parsed) = serde_json::from_str::<QmkGeomFile>(&raw) else {
-        return Vec::new();
-    };
-    let def = if !layout_name.is_empty() {
-        parsed.layouts.get(layout_name)
+// HID coordinates and the diagram must use the same ordered layout.
+pub(super) fn qmk_layout(raw: &str, name: &str) -> Option<QmkGeomLayout> {
+    let mut file: QmkGeomFile = serde_json::from_str(raw).ok()?;
+    let mut layout = if !name.is_empty() {
+        file.layouts.remove(name)?
+    } else if file.layouts.len() == 1 {
+        file.layouts.into_values().next()?
     } else {
-        parsed
-            .layouts
-            .get("LAYOUT")
-            .or_else(|| parsed.layouts.values().next())
+        file.layouts.remove("LAYOUT")?
     };
-    let Some(def) = def else {
-        return Vec::new();
-    };
-    if def.layout.is_empty() {
-        return Vec::new();
-    }
-    let min_x = def.layout.iter().map(|k| k.x).fold(f32::INFINITY, f32::min);
-    let min_y = def.layout.iter().map(|k| k.y).fold(f32::INFINITY, f32::min);
-    def.layout
-        .iter()
-        .map(|k| PhysicalKey {
-            x: (k.x - min_x).max(0.0),
-            y: (k.y - min_y).max(0.0),
-            w: k.w.max(0.5),
-            h: k.h.max(0.5),
-        })
-        .collect()
+    layout.size = file.matrix_size.map(|m| [m.rows, m.cols]);
+    Some(layout)
 }
 
 fn build_rows(specs: &[RowSpec], key_count: usize) -> Vec<KbdRow> {
@@ -501,7 +527,7 @@ pub fn parse_qmk_keymap(raw: &str) -> Vec<KbdLayer> {
                                 .iter()
                                 .map(|tok| tok.trim())
                                 .filter(|tok| !tok.is_empty())
-                                .map(humanize_qmk_key)
+                                .map(KbdKey::qmk)
                                 .collect::<Vec<_>>();
                             if !keys.is_empty() {
                                 let (index, name) = parse_layer_token(&layer_names, token);
@@ -543,7 +569,7 @@ fn strip_md_token(cell: &str) -> &str {
 
 pub fn parse_vial_text(raw: &str) -> Vec<KbdLayer> {
     let mut layers = Vec::new();
-    let mut current: Option<(usize, Vec<String>)> = None;
+    let mut current: Option<KbdLayer> = None;
     let mut in_code_fence = false;
 
     for raw_line in raw.lines() {
@@ -566,15 +592,15 @@ pub fn parse_vial_text(raw: &str) -> Vec<KbdLayer> {
                     .next()
                     .and_then(|s| s.parse::<usize>().ok())
             {
-                if let Some((idx, keys)) = current.take() {
-                    layers.push(KbdLayer {
-                        index: idx,
-                        name: format!("Layer {idx}"),
-                        keys,
-                        rows: Vec::new(),
-                    });
-                }
-                current = Some((index, Vec::new()));
+                layers.extend(current.take());
+                let name = rest.trim_start_matches(|c: char| c.is_ascii_digit())
+                    .trim_start_matches([' ', '-', '—', ':']).trim();
+                current = Some(KbdLayer {
+                    index,
+                    name: if name.is_empty() { format!("Layer {index}") } else { name.into() },
+                    keys: Vec::new(),
+                    rows: Vec::new(),
+                });
             }
             continue;
         }
@@ -585,12 +611,12 @@ pub fn parse_vial_text(raw: &str) -> Vec<KbdLayer> {
                 && let Some(num) = lead.strip_prefix('R')
                 && !num.is_empty()
                 && num.chars().all(|c| c.is_ascii_digit())
-                && let Some((_, keys)) = current.as_mut()
+                && let Some(layer) = current.as_mut()
             {
                 for cell in &cells[1..] {
                     let tok = strip_md_token(cell);
                     if !tok.is_empty() {
-                        keys.push(humanize_qmk_key(tok));
+                        layer.keys.push(KbdKey::qmk(tok));
                     }
                 }
             }
@@ -610,29 +636,20 @@ pub fn parse_vial_text(raw: &str) -> Vec<KbdLayer> {
                 .strip_suffix(':')
                 .and_then(|s| s.trim().parse::<usize>().ok())
         {
-            if let Some((idx, keys)) = current.take() {
-                layers.push(KbdLayer {
-                    index: idx,
-                    name: format!("Layer {idx}"),
-                    keys,
-                    rows: Vec::new(),
-                });
-            }
-            current = Some((index, Vec::new()));
+            layers.extend(current.take());
+            current = Some(KbdLayer {
+                index,
+                name: format!("Layer {index}"),
+                keys: Vec::new(),
+                rows: Vec::new(),
+            });
             continue;
         }
-        if let Some((_, keys)) = current.as_mut() {
-            keys.extend(line.split_whitespace().map(humanize_qmk_key));
+        if let Some(layer) = current.as_mut() {
+            layer.keys.extend(line.split_whitespace().map(KbdKey::qmk));
         }
     }
-    if let Some((index, keys)) = current {
-        layers.push(KbdLayer {
-            index,
-            name: format!("Layer {index}"),
-            keys,
-            rows: Vec::new(),
-        });
-    }
+    layers.extend(current);
     layers.sort_by_key(|l| l.index);
     layers
 }
@@ -733,7 +750,6 @@ pub fn humanize_qmk_key(raw: &str) -> String {
         "XXXXXXX" | "KC_NO" => "·".to_string(),
         "_______" | "KC_TRNS" => "▽".to_string(),
         "KR_EN" | "KC_LNG1" => "한영".to_string(),
-        "TG(1)" => "한영T".to_string(),
         "QK_BOOT" => "Boot".to_string(),
         "KC_ESC" => "Esc".to_string(),
         "KC_BSPC" => "Bsp".to_string(),
@@ -742,6 +758,8 @@ pub fn humanize_qmk_key(raw: &str) -> String {
         "KC_TAB" => "Tab".to_string(),
         "KC_CAPS" => "Caps".to_string(),
         "KC_PSCR" => "PrtSc".to_string(),
+        "KC_SCRL" => "ScrLk".to_string(),
+        "KC_PAUS" => "Pause".to_string(),
         "KC_LSFT" => "Sft".to_string(),
         "KC_RSFT" => "RSft".to_string(),
         "KC_LCTL" => "Ctl".to_string(),
@@ -750,8 +768,6 @@ pub fn humanize_qmk_key(raw: &str) -> String {
         "KC_RALT" => "RAlt".to_string(),
         "KC_LGUI" => "LGui".to_string(),
         "KC_RGUI" => "RGui".to_string(),
-        "TH_LALT" => "Alt".to_string(),
-        "TH_RALT" => "한영/Alt".to_string(),
         "RSFT_T(KC_SPC)" | "RSFT_T (KC_SPC)" => "Spc/S".to_string(),
         "KC_COLN" => ":".to_string(),
         "KC_MPLY" => "Play".to_string(),
@@ -790,6 +806,7 @@ pub fn humanize_qmk_key(raw: &str) -> String {
         "KC_END" => "End".to_string(),
         "KC_DEL" => "Del".to_string(),
         "KC_INS" => "Ins".to_string(),
+        "KC_MUTE" => "Mute".to_string(),
         "KC_VOLD" => "Vol-".to_string(),
         "KC_VOLU" => "Vol+".to_string(),
         "KC_MYCM" => "PC".to_string(),
@@ -865,7 +882,7 @@ fn build_via_guides(layers: &[KbdLayer], live: bool, protocol_version: u16) -> V
     let mut guides = Vec::new();
     let mut transitions: Vec<String> = Vec::new();
     for layer in layers {
-        for key in &layer.keys {
+        for key in layer.keys.iter().map(|k| k.label.as_str()) {
             let entry = if let Some(inner) = key
                 .strip_prefix("TO(")
                 .or_else(|| key.strip_prefix("MO("))
@@ -907,7 +924,7 @@ fn build_via_guides(layers: &[KbdLayer], live: bool, protocol_version: u16) -> V
         desc: if live {
             format!("실시간 HID 동기화 (VIA v{protocol_version})")
         } else {
-            format!("캐시 표시 (미연결 · VIA v{protocol_version})")
+            format!("이전 읽기 캐시 (VIA v{protocol_version})")
         },
     });
     guides
@@ -1079,39 +1096,28 @@ fn extract_layer_summary_guides(layers: &[KbdLayer]) -> Vec<KbdGuideItem> {
             continue;
         }
         let mut tags: Vec<&'static str> = Vec::new();
-        let has_fn = layer
-            .keys
-            .iter()
+        let labels = || layer.keys.iter().map(|k| k.label.as_str());
+        let has_fn = labels()
             .any(|k| k.starts_with('F') && k[1..].parse::<u8>().is_ok());
-        let has_num = layer
-            .keys
-            .iter()
+        let has_num = labels()
             .filter(|k| k.len() == 1 && k.chars().all(|c| c.is_ascii_digit()))
             .count()
             >= 5;
-        let has_nav = layer
-            .keys
-            .iter()
-            .any(|k| matches!(k.as_str(), "↑" | "↓" | "←" | "→"));
-        let has_mouse = layer
-            .keys
-            .iter()
-            .any(|k| matches!(k.as_str(), "M↑" | "M↓" | "M←" | "M→" | "LMB" | "RMB"));
-        let has_media = layer
-            .keys
-            .iter()
-            .any(|k| matches!(k.as_str(), "Vol+" | "Vol-" | "Play" | "MUTE"));
-        let has_wireless = layer.keys.iter().any(|k| {
+        let has_nav = labels()
+            .any(|k| matches!(k, "↑" | "↓" | "←" | "→"));
+        let has_mouse = labels()
+            .any(|k| matches!(k, "M↑" | "M↓" | "M←" | "M→" | "LMB" | "RMB"));
+        let has_media = labels()
+            .any(|k| matches!(k, "Vol+" | "Vol-" | "Play" | "Mute"));
+        let has_wireless = labels().any(|k| {
             matches!(
-                k.as_str(),
+                k,
                 "BT1" | "BT2" | "BT3" | "2G4" | "USB" | "BATQ" | "HS_BATQ"
             )
         });
-        let has_rgb = layer
-            .keys
-            .iter()
-            .any(|k| matches!(k.as_str(), "RGB" | "H+" | "H-" | "S+" | "S-" | "V+" | "V-"));
-        let has_boot = layer.keys.iter().any(|k| k == "Boot");
+        let has_rgb = labels()
+            .any(|k| matches!(k, "RGB" | "H+" | "H-" | "S+" | "S-" | "V+" | "V-"));
+        let has_boot = labels().any(|k| k == "Boot");
 
         if has_fn {
             tags.push("F1~F12");
@@ -1461,8 +1467,8 @@ mod tests {
         let layers = parse_qmk_keymap(&src);
         assert_eq!(layers.len(), 1);
         assert_eq!(layers[0].index, 0);
-        assert_eq!(layers[0].keys[0], "Esc");
-        assert_eq!(layers[0].keys[45], "Spc/L2");
+        assert_eq!(layers[0].keys[0].label, "Esc");
+        assert_eq!(layers[0].keys[45].label, "Spc/L2");
     }
 
     #[test]
@@ -1512,9 +1518,17 @@ case CMB_COMM_DOT:
     }
 
     #[test]
+    fn vial_uses_the_actual_layer_heading_and_retains_keycodes() {
+        let layers = parse_vial_text("## Layer 1 — Nav\n| R0 | KC_LALT | TH_LALT |");
+        assert_eq!(layers[0].name, "Nav");
+        assert_eq!(layers[0].keys[0].code, "KC_LALT");
+        assert_eq!(layers[0].keys[1].code, "TH_LALT");
+    }
+
+    #[test]
     fn missing_manifest_has_no_fabricated_keyboard() {
         let data = build_keymap(&[], "corne", &[]);
-        assert!(data.keyboard_id.is_empty() && data.keyboards.is_empty());
+        assert!(data.keyboards.is_empty());
         assert!(data.layers.is_empty() && data.guides.is_empty() && data.geometry.is_empty());
         assert_eq!(data.keymap_path, manifest_path());
     }
@@ -1542,7 +1556,7 @@ case CMB_COMM_DOT:
     fn load_all_configured_keyboards_parses_corne_m0110_and_gmk70() {
         for id in ["corne", "m0110", "gmk70"] {
             let data = load_keyboard_keymap(id);
-            assert_eq!(data.keyboard_id, id, "unexpected keyboard_id for {id}");
+            assert!(data.keyboards.iter().any(|k| k.active && k.id == id));
             assert!(!data.layers.is_empty(), "{id} has no parsed layers");
             assert!(!data.guides.is_empty(), "{id} has no dynamic guides");
             assert!(!data.layers[0].rows.is_empty(), "{id} has no row layout");

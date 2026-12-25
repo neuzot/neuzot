@@ -76,6 +76,7 @@ pub struct KbdState {
     pub cheatsheet_sections: Vec<KeybindSection>,
     pub keymap: KbdKeymapData,
     pub layer: usize,
+    pub inspector: crate::services::keyboard_mapping::Inspector,
     pub kbd_menu_open: bool,
     pub input: rice_input::InputBuffer,
     pub term_scroll: f32,
@@ -114,6 +115,7 @@ impl KbdState {
             cheatsheet_sections: Vec::new(),
             keymap,
             layer: 0,
+            inspector: Default::default(),
             kbd_menu_open: false,
             input: rice_input::InputBuffer::new(),
             term_scroll: 0.0,
@@ -144,6 +146,17 @@ impl KbdState {
             term_search_matches: Vec::new(),
             term_search_idx: 0,
         }
+    }
+
+    pub fn inspect_key(&mut self, lang: crate::config::UiLanguage) {
+        self.inspector.rebuild(&self.keymap, self.layer, self.shortcuts.bindings(), lang);
+    }
+
+    pub fn replace_keyboard(&mut self, map: KbdKeymapData) {
+        self.keymap = map;
+        self.layer = 0;
+        self.inspector = Default::default();
+        self.inspector.reload(&self.keymap, true);
     }
 
     pub fn begin_term_press(&mut self, cell: (u16, u16), time: u32) -> bool {

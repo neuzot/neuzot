@@ -1020,6 +1020,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn keyboard_diagram_has_clipped_key_targets_and_three_localized_route_rows() {
+        use crate::config::UiLanguage::{En, Ko};
+        use crate::services::qmk_service::{self, PhysicalKey};
+        let mut d = test_domain();
+        d.drawer.active_tab = TabId::System;
+        d.kbd.system_tab = crate::state::kbd_state::SystemSubTab::Keyboard;
+        d.drawer.height = 920;
+        d.kbd.keymap.layers = qmk_service::parse_qmk_keymap("[0] = LAYOUT(KC_T, KC_J)");
+        d.kbd.keymap.geometry = vec![
+            PhysicalKey { x: 0., y: 0., w: 1., h: 1. },
+            PhysicalKey { x: 13., y: 0., w: 1., h: 1. },
+        ];
+        d.kbd.keymap.keymap_path = "/example/test.c".into();
+        d.kbd.inspector.selected = Some(0);
+        for (lang, labels) in [(Ko, ["펌웨어", "Linux 입력", "데스크톱"]), (En, ["Firmware", "Linux input", "Desktop"])] {
+            d.theme.ui_config.language = lang;
+            d.kbd.inspect_key(lang);
+            for width in [320,440,900] {
+                for scale in [1,2] {
+                    d.drawer.width = width;
+                    d.drawer.scale = scale;
+                    let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+                    for label in labels {
+                        assert!(scene.texts.iter().any(|t| t.text == label), "{width} {scale} {label}");
+                    }
+                    assert!(scene.texts.iter().any(|t| t.text.contains("KC_T")));
+                    assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::CopyKbdSource(0)));
+                    for i in 0..2 {
+                        let hit = scene.hitboxes.iter().find(|h| h.action == ClickAction::InspectKbdKey(i)).unwrap();
+                        assert!(hit.w > 0. && hit.h > 0. && hit.x >= 0. && hit.x + hit.w <= width as f32);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn missing_keymap_notice_keeps_filename_and_clears_shortcut_search() {
         use crate::config::UiLanguage::{En, Ko};
         let mut d = test_domain();

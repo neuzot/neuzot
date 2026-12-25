@@ -650,8 +650,7 @@ impl AppState {
                 SideEffect::SwitchWorkspace(workspace) => comp_ipc::switch_workspace(workspace),
                 SideEffect::CycleLayout => comp_ipc::cycle_layout(),
                 SideEffect::RefreshKbdAndKeybinds => {
-                    self.domain.kbd.keymap = load_kbd_keymap();
-                    self.domain.kbd.layer = 0;
+                    self.domain.kbd.replace_keyboard(load_kbd_keymap());
                     self.refresh_shortcuts(true);
                 }
                 SideEffect::EnsureTermPty => {

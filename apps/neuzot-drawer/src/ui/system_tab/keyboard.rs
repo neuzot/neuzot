@@ -1,7 +1,7 @@
-use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 use crate::cheatsheet::KeybindSection;
 use crate::renderer::{TextAlign, TextItem};
 use crate::services::qmk_service::{KbdKeymapData, PhysicalKey};
+use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 use crate::theme::Theme;
 use crate::ui::popover::PopoverAnchor;
 use crate::ui::{ClickAction, UiFrame};
@@ -23,9 +23,7 @@ fn keycap(combo: &str, available: f32, font: f32, scale: f32) -> (String, f32, f
         combo.replace(" + ", "+")
     };
     let size = font.min((available - pad).max(1.0) / units(&label));
-    let width = (units(&label) * size + pad)
-        .max(38.0 * scale)
-        .min(available);
+    let width = (units(&label) * size + pad).max(38.0 * scale).min(available);
     (label, size, width)
 }
 
@@ -46,7 +44,7 @@ impl ClipCtx {
     }
 }
 
-pub(crate) struct TermSearchCtx<'a> {
+pub(crate) struct SearchCtx<'a> {
     pub raw_text: &'a str,
     pub cursor_byte: usize,
     pub ime_preedit: &'a str,
@@ -59,7 +57,7 @@ pub(crate) struct TermSearchCtx<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_term_tab(
+pub(crate) fn draw(
     ui_frame: &mut UiFrame<'_>,
     theme: &Theme,
     ui_cfg: &crate::config::UiConfig,
@@ -67,9 +65,11 @@ pub(crate) fn draw_term_tab(
     kbd_layer: usize,
     kbd_menu_open: bool,
     cheatsheet_sections: &[KeybindSection],
-    search_ctx: TermSearchCtx<'_>,
-    term_scroll: &mut f32,
-    term_max_scroll: &mut f32,
+    inspector: &crate::services::keyboard_mapping::Inspector,
+    shortcuts: &crate::cheatsheet::ShortcutCache,
+    search_ctx: SearchCtx<'_>,
+    search_scroll: &mut f32,
+    search_max_scroll: &mut f32,
     s: f32,
     ui: f32,
     body_x: f32,
@@ -83,9 +83,9 @@ pub(crate) fn draw_term_tab(
         top: body_y,
         bottom: body_y + body_h,
     };
-    let scroll = *term_scroll;
+    let scroll = *search_scroll;
     let mut cur_y = 0.0_f32;
-    let term_q_raw = if !search_ctx.ime_preedit.is_empty() {
+    let search_q_raw = if !search_ctx.ime_preedit.is_empty() {
         rice_input::format_input_text(
             search_ctx.raw_text,
             search_ctx.cursor_byte,
@@ -96,7 +96,7 @@ pub(crate) fn draw_term_tab(
         search_ctx.raw_text.to_string()
     };
     let query_is_empty = search_ctx.raw_text.is_empty() && search_ctx.ime_preedit.is_empty();
-    let query_lower = term_q_raw.trim().to_lowercase();
+    let query_lower = search_q_raw.trim().to_lowercase();
     let is_searching = !query_lower.is_empty();
     let sec_fs = 11.5 * s * ui;
 
@@ -119,14 +119,21 @@ pub(crate) fn draw_term_tab(
             if let Some(kb) = kbd_keymap.keyboards.iter().find(|k| k.active) {
                 let dot = if kb.connected { "●" } else { "○" };
                 let label = format!("{dot} {} ▾", kb.name);
-                let width = ((label.chars().count() as f32 * 6.8) + 18.0)
-                    .clamp(86.0, 146.0) * s * ui;
+                let width = ((label.chars().count() as f32 * 6.8) + 18.0).clamp(86.0, 146.0) * s * ui;
                 let x = refresh_x - width - 4.0 * s;
                 ui_frame.menu_button(
                     [x, kbd_hdr_sy, width, hdr_h],
-                    ClickAction::ToggleKbdMenu, &label, 10.5 * s * ui, kbd_menu_open,
+                    ClickAction::ToggleKbdMenu,
+                    &label,
+                    10.5 * s * ui,
+                    kbd_menu_open,
                 );
-                kbd_menu_anchor = Some(PopoverAnchor { x, y: kbd_hdr_sy, w: width, h: hdr_h });
+                kbd_menu_anchor = Some(PopoverAnchor {
+                    x,
+                    y: kbd_hdr_sy,
+                    w: width,
+                    h: hdr_h,
+                });
             }
 
             // 우측 끝: 배경 없는 새로고침 아이콘 (↻)
@@ -158,8 +165,8 @@ pub(crate) fn draw_term_tab(
         cur_y += hdr_h + (6.0 * s);
 
         let km_cfg = &ui_cfg.keymap;
-        let inner_pad = km_cfg.margin_x.clamp(0.0, 200.0) * s;
-        let inner_w = (avail_w - inner_pad * 2.0).max(160.0 * s);
+        let inner_pad = (km_cfg.margin_x.clamp(0.0, 200.0) * s).min(avail_w * 0.10);
+        let inner_w = (avail_w - inner_pad * 2.0).max(1.);
         let active_rows = kbd_keymap
             .layers
             .get(active_layer_idx)
@@ -173,8 +180,8 @@ pub(crate) fn draw_term_tab(
 
         // Build unified physical key geometry (QMK/VIA JSON x/y/w/h or fallback from rows)
         let resolved_geom: Vec<PhysicalKey> =
-            if !kbd_keymap.geometry.is_empty() && kbd_keymap.geometry.len() >= active_key_count {
-                kbd_keymap.geometry[..active_key_count].to_vec()
+            if !kbd_keymap.geometry.is_empty() && kbd_keymap.geometry.len() == active_key_count {
+                kbd_keymap.geometry.clone()
             } else {
                 let mut out = Vec::with_capacity(active_key_count);
                 let split_u = (kbd_keymap.split_gap / 28.0).clamp(0.0, 1.2);
@@ -202,10 +209,7 @@ pub(crate) fn draw_term_tab(
                 out
             };
 
-        let total_u_h = resolved_geom
-            .iter()
-            .map(|k| k.y + k.h)
-            .fold(1.0_f32, f32::max);
+        let total_u_h = resolved_geom.iter().map(|k| k.y + k.h).fold(1.0_f32, f32::max);
 
         // Detect physical split boundary for split keyboards (GMK70, Corne v4, etc.)
         let split_bounds: Option<(f32, f32, f32, f32, f32)> = if kbd_keymap.split_gap > 0.0 {
@@ -214,9 +218,9 @@ pub(crate) fn draw_term_tab(
             None
         };
 
-        let plate_pad = km_cfg.plate_pad.clamp(2.0, 32.0) * s;
+        let plate_pad = (km_cfg.plate_pad.clamp(2.0, 32.0) * s).min(inner_w * 0.045);
         let split_gap_px = if split_bounds.is_some() {
-            (kbd_keymap.split_gap.max(18.0)) * s
+            (kbd_keymap.split_gap.max(18.0) * s).min(inner_w * 0.10)
         } else {
             0.0
         };
@@ -225,18 +229,15 @@ pub(crate) fn draw_term_tab(
                 let l_u = (l_max - l_min).max(1.0);
                 let r_u = (r_max - r_min).max(1.0);
                 let total_keys_u = l_u + r_u;
-                let usable_w = (inner_w - plate_pad * 4.0 - split_gap_px).max(120.0 * s);
-                let u = (usable_w / total_keys_u).max(10.0 * s);
+                let usable_w = (inner_w - plate_pad * 4.0 - split_gap_px).max(1.0);
+                let u = (usable_w / total_keys_u).max(1.0);
                 let lw = l_u * u + plate_pad * 2.0;
                 let rw = r_u * u + plate_pad * 2.0;
                 (u, lw, rw, lw + split_gap_px + rw)
             } else {
-                let total_u_w = resolved_geom
-                    .iter()
-                    .map(|k| k.x + k.w)
-                    .fold(1.0_f32, f32::max);
-                let usable_w = (inner_w - plate_pad * 2.0).max(120.0 * s);
-                let u = (usable_w / total_u_w).max(10.0 * s);
+                let total_u_w = resolved_geom.iter().map(|k| k.x + k.w).fold(1.0_f32, f32::max);
+                let usable_w = (inner_w - plate_pad * 2.0).max(1.0);
+                let u = (usable_w / total_u_w).max(1.0);
                 (u, inner_w, 0.0, inner_w)
             };
         let unit_y = unit_px * km_cfg.height_scale.clamp(0.6, 2.5);
@@ -281,14 +282,7 @@ pub(crate) fn draw_term_tab(
 
                 if split_bounds.is_some() {
                     // Two independent split halves (Left + Right), each with its own dark shadow & matte plate
-                    ui_frame.perfect_dark_shadow(
-                        plate_left,
-                        plate_top,
-                        left_plate_w,
-                        plate_h,
-                        bezel_r,
-                        0.22,
-                    );
+                    ui_frame.perfect_dark_shadow(plate_left, plate_top, left_plate_w, plate_h, bezel_r, 0.22);
                     ui_frame.perfect_dark_shadow(
                         right_plate_left,
                         plate_top,
@@ -325,9 +319,7 @@ pub(crate) fn draw_term_tab(
                     }
                 } else {
                     // Single unibody keyboard housing
-                    ui_frame.perfect_dark_shadow(
-                        plate_left, plate_top, plate_w, plate_h, bezel_r, 0.22,
-                    );
+                    ui_frame.perfect_dark_shadow(plate_left, plate_top, plate_w, plate_h, bezel_r, 0.22);
                     if let Some((rcy, rch)) = clip.clamp_rect(plate_top, plate_h) {
                         ui_frame.surface(
                             plate_left,
@@ -366,38 +358,51 @@ pub(crate) fn draw_term_tab(
                 let base_fs = (unit_px * 0.36).clamp(7.5 * s, 12.0 * s * ui);
 
                 for (idx, geom) in resolved_geom.iter().enumerate() {
-                    let Some(raw_label) = layer_keys.get(idx) else {
+                    let Some(key) = layer_keys.get(idx) else {
                         break;
                     };
-                    let display_label =
-                        if kbd_keymap.keyboard_id == "corne" && active_layer_idx == 1 {
-                            to_dubeolsik_label(raw_label)
-                        } else {
-                            raw_label.to_string()
-                        };
-                    let label = display_label.as_str();
+                    let label = key.label.as_str();
 
                     let kx = if let Some((split_x, l_min, _, r_min, _)) = split_bounds {
                         if geom.x < split_x {
                             plate_left + plate_pad + (geom.x - l_min) * unit_px + cap_gap * 0.5
                         } else {
-                            right_plate_left
-                                + plate_pad
-                                + (geom.x - r_min) * unit_px
-                                + cap_gap * 0.5
+                            right_plate_left + plate_pad + (geom.x - r_min) * unit_px + cap_gap * 0.5
                         }
                     } else {
                         plate_left + plate_pad + geom.x * unit_px + cap_gap * 0.5
                     };
                     let ky = board_top + geom.y * unit_y + cap_gap * 0.5;
-                    let kw = (geom.w * unit_px - cap_gap).max(8.0 * s);
-                    let kh = (geom.h * unit_y - cap_gap).max(8.0 * s);
+                    let kw = (geom.w * unit_px - cap_gap).max(1.);
+                    let kh = (geom.h * unit_y - cap_gap).max(1.);
                     if !clip.intersects(ky, kh) {
                         continue;
                     }
 
-                    // GMK70 top-left rotary encoder knob (metallic knurled dial + soft drop shadow)
-                    if kbd_keymap.keyboard_id == "gmk70" && idx == 0 {
+                    let action = ClickAction::InspectKbdKey(idx);
+                    let selected = inspector.selected == Some(idx);
+                    if let Some((y, h)) = clip.clamp_rect(ky, kh) {
+                        ui_frame.hitbox_px(kx, y, kw, h, action);
+                    }
+                    let highlight = selected || ui_frame.is_hovered(action);
+                    if highlight {
+                        let pad = (1.5 * s).min(cap_gap * 0.5 + 0.5 * s);
+                        if let Some((y, h)) = clip.clamp_rect(ky - pad, kh + pad * 2.) {
+                            ui_frame.surface(
+                                kx - pad,
+                                y,
+                                kw + pad * 2.,
+                                h,
+                                4. * s,
+                                0.,
+                                if selected { accent_top } else { accent_skirt },
+                                [0.; 4],
+                                0.,
+                                0.,
+                            );
+                        }
+                    }
+                    if kbd_keymap.encoder == Some(idx) {
                         let knob_d = kw.min(kh);
                         let knob_x = kx + (kw - knob_d) * 0.5;
                         let knob_y = ky + (kh - knob_d) * 0.5;
@@ -448,7 +453,8 @@ pub(crate) fn draw_term_tab(
 
                     let is_empty = label == "·";
                     let is_trns = label == "▽";
-                    let is_accent = matches!(label, "Boot" | "TL↑" | "TL↓")
+                    let is_accent = selected
+                        || matches!(label, "Boot" | "TL↑" | "TL↓")
                         || label.starts_with("MO(")
                         || label.starts_with("TO(")
                         || label.starts_with("DF(")
@@ -650,8 +656,8 @@ pub(crate) fn draw_term_tab(
                     let lb_w = 20.0 * s * ui;
                     let lb_gap = km_cfg.layer_bar_gap.clamp(0.0, 20.0) * s;
                     let lb_fs = km_cfg.layer_font_size.clamp(8.0, 20.0) * s * ui;
-                    let total_lb_w = (layer_count as f32) * lb_w
-                        + ((layer_count.saturating_sub(1)) as f32) * lb_gap;
+                    let total_lb_w =
+                        (layer_count as f32) * lb_w + ((layer_count.saturating_sub(1)) as f32) * lb_gap;
                     let visual_center_x = if split_bounds.is_some() {
                         plate_left + left_plate_w + split_gap_px * 0.5
                     } else {
@@ -694,8 +700,10 @@ pub(crate) fn draw_term_tab(
                 let message = lang.pick("키맵을 불러오지 못했습니다", "Could not load keymap");
                 let path = kbd_keymap.keymap_path.to_string_lossy();
                 let reversed = path.chars().rev().collect::<String>();
-                let suffix = super::popover::fit_label(&reversed, note_w, note_fs)
-                    .chars().rev().collect::<String>();
+                let suffix = crate::ui::popover::fit_label(&reversed, note_w, note_fs)
+                    .chars()
+                    .rev()
+                    .collect::<String>();
                 for (row, text) in [message.to_owned(), suffix].into_iter().enumerate() {
                     let top = kbd_sy + 4.0 * s + row as f32 * note_h;
                     if let Some((y, height)) = clip.clamp_rect(top, note_h) {
@@ -716,7 +724,21 @@ pub(crate) fn draw_term_tab(
                 }
             }
         }
-        cur_y += kbd_card_h + (km_cfg.margin_bottom.clamp(0.0, 80.0) * s);
+        cur_y += kbd_card_h + 6. * s;
+        cur_y += draw_inspector(
+            ui_frame,
+            theme,
+            lang,
+            inspector,
+            kbd_keymap,
+            active_layer_idx,
+            shortcuts,
+            [body_x, body_y + cur_y - scroll, avail_w],
+            &clip,
+            s,
+            ui,
+        );
+        cur_y += km_cfg.margin_bottom.clamp(6.0, 80.0) * s;
     }
 
     // ── 2. 설정된 단축키 안내 (keybinds.json) + 인라인 검색 ──
@@ -736,8 +758,7 @@ pub(crate) fn draw_term_tab(
                         .filter(|it| {
                             let mut combo = it.combo.to_lowercase();
                             combo.retain(|ch| !ch.is_whitespace());
-                            combo.contains(&combo_query)
-                                || it.desc.to_lowercase().contains(&query_lower)
+                            combo.contains(&combo_query) || it.desc.to_lowercase().contains(&query_lower)
                         })
                         .cloned()
                         .collect();
@@ -783,7 +804,7 @@ pub(crate) fn draw_term_tab(
             search_ctx.ime_preedit,
         )
     };
-    let (term_cx, term_cy) = if query_is_empty {
+    let (search_cx, search_cy) = if query_is_empty {
         (-2.0 * s, 0.0)
     } else {
         search_ctx.measurer.measure_cursor_offset(
@@ -795,8 +816,8 @@ pub(crate) fn draw_term_tab(
         )
     };
     *search_ctx.desired_ime_rect = Some([
-        search_text_left + term_cx.max(0.0),
-        search_text_top + term_cy,
+        search_text_left + search_cx.max(0.0),
+        search_text_top + search_cy,
         2.0 * s,
         search_fs * 1.25,
     ]);
@@ -832,11 +853,11 @@ pub(crate) fn draw_term_tab(
             );
         }
         if search_ctx.focused && (search_ctx.cursor_vis || !search_ctx.ime_preedit.is_empty()) {
-            let cy = search_text_top + term_cy + search_fs * 0.08;
+            let cy = search_text_top + search_cy + search_fs * 0.08;
             let ch = search_fs * 1.15;
             if let Some((rcy, rch)) = clip.clamp_rect(cy, ch) {
                 ui_frame.surface(
-                    search_text_left + term_cx,
+                    search_text_left + search_cx,
                     rcy,
                     1.5 * s,
                     rch,
@@ -881,7 +902,7 @@ pub(crate) fn draw_term_tab(
                 false,
                 false,
                 true,
-                ClickAction::ClearTermSearch,
+                ClickAction::ClearKbdSearch,
             );
         }
         ui_frame.texts.push(TextItem {
@@ -904,9 +925,16 @@ pub(crate) fn draw_term_tab(
         let empty_sy = body_y + cur_y - scroll;
         if clip.intersects(empty_sy, 24.0 * s * ui) {
             let empty_msg = if is_searching {
-                format!("{} · {term_q_raw}", lang.pick("해당하는 단축키가 없습니다", "No matching shortcuts"))
+                format!(
+                    "{} · {search_q_raw}",
+                    lang.pick("해당하는 단축키가 없습니다", "No matching shortcuts")
+                )
             } else {
-                lang.pick("설정된 단축키(neuzot/keybinds.json)가 없습니다.", "No shortcuts configured (neuzot/keybinds.json).").to_string()
+                lang.pick(
+                    "설정된 단축키(neuzot/keybinds.json)가 없습니다.",
+                    "No shortcuts configured (neuzot/keybinds.json).",
+                )
+                .to_string()
             };
             ui_frame.texts.push(TextItem {
                 spans: Vec::new(),
@@ -940,11 +968,7 @@ pub(crate) fn draw_term_tab(
         let item_step = ui_cfg.system.shortcut_row_step.clamp(28.0, 80.0) * s * ui;
 
         for sec in &filtered_sections {
-            let col = if cols == 2 && col_y[1] < col_y[0] {
-                1
-            } else {
-                0
-            };
+            let col = if cols == 2 && col_y[1] < col_y[0] { 1 } else { 0 };
             let cx = body_x + (col as f32) * (sc_col_w + sc_gap);
             let cy_virtual = col_y[col];
             let card_h_sec = header_block_h + (sec.items.len() as f32) * item_step + (8.0 * s);
@@ -1070,21 +1094,25 @@ pub(crate) fn draw_term_tab(
         };
     }
 
-    *term_max_scroll = (cur_y - body_h).max(0.0);
-    if *term_scroll > *term_max_scroll {
-        *term_scroll = *term_max_scroll;
+    *search_max_scroll = (cur_y - body_h).max(0.0);
+    if *search_scroll > *search_max_scroll {
+        *search_scroll = *search_max_scroll;
     }
 
-    if *term_max_scroll > 1.0 {
+    if *search_max_scroll > 1.0 {
         let total = cur_y.max(1.0) as usize;
         let visible = body_h.max(1.0) as usize;
-        let offset = *term_scroll as usize;
+        let offset = *search_scroll as usize;
         ui_frame.scroll_indicator(
             body_x + avail_w + (12.0 * s),
             body_y,
             body_h,
-            ScrollBar::new(ScrollTarget::System(crate::state::kbd_state::SystemSubTab::Keyboard),
-                total.saturating_sub(visible), visible, offset),
+            ScrollBar::new(
+                ScrollTarget::System(crate::state::kbd_state::SystemSubTab::Keyboard),
+                total.saturating_sub(visible),
+                visible,
+                offset,
+            ),
         );
     }
     kbd_menu_anchor
@@ -1162,34 +1190,190 @@ fn truncate_to_width(s: &str, max_px: f32, font_size: f32) -> String {
     s.to_string()
 }
 
-fn to_dubeolsik_label(raw: &str) -> String {
-    match raw {
-        "Q" => "ㅂ".to_string(),
-        "W" => "ㅈ".to_string(),
-        "E" => "ㄷ".to_string(),
-        "R" => "ㄱ".to_string(),
-        "T" => "ㅅ".to_string(),
-        "Y" => "ㅛ".to_string(),
-        "U" => "ㅕ".to_string(),
-        "I" => "ㅑ".to_string(),
-        "O" => "ㅐ".to_string(),
-        "P" => "ㅔ".to_string(),
-        "A" => "ㅁ".to_string(),
-        "S" => "ㄴ".to_string(),
-        "D" => "ㅇ".to_string(),
-        "F" => "ㄹ".to_string(),
-        "G" => "ㅎ".to_string(),
-        "H" => "ㅗ".to_string(),
-        "J" => "ㅓ".to_string(),
-        "K" => "ㅏ".to_string(),
-        "L" => "ㅣ".to_string(),
-        "Z" => "ㅋ".to_string(),
-        "X" => "ㅌ".to_string(),
-        "C" => "ㅊ".to_string(),
-        "V" => "ㅍ".to_string(),
-        "B" => "ㅠ".to_string(),
-        "N" => "ㅜ".to_string(),
-        "M" => "ㅡ".to_string(),
-        _ => raw.to_string(),
+/// The three rows describe one candidate at a time, without issuing the action.
+#[allow(clippy::too_many_arguments)]
+fn draw_inspector(
+    frame: &mut UiFrame<'_>,
+    theme: &Theme,
+    lang: crate::config::UiLanguage,
+    inspector: &crate::services::keyboard_mapping::Inspector,
+    map: &KbdKeymapData,
+    layer: usize,
+    shortcuts: &crate::cheatsheet::ShortcutCache,
+    [x, y, w]: [f32; 3],
+    clip: &ClipCtx,
+    s: f32,
+    ui: f32,
+) -> f32 {
+    let unit = s * ui;
+    let pad = 9. * s;
+    let head = 28. * unit;
+    let narrow = w < 390. * unit;
+    let row_h = if narrow { 42. } else { 36. } * unit;
+    let height = head + 3. * row_h + 4. * s;
+    let Some((top, h)) = clip.clamp_rect(y, height) else {
+        return height;
+    };
+    frame.surface(
+        x,
+        top,
+        w,
+        h,
+        9. * s,
+        s,
+        theme.bg_elevated,
+        theme.hairline_border,
+        0.,
+        0.,
+    );
+    let metrics = neuzot_ui::shell::ShellMetrics::new(s, ui, theme.is_light > 0.5);
+    let text = |frame: &mut UiFrame<'_>, value: &str, left, cy, width: f32, fs: f32, color, bold| {
+        let h = fs * 1.35;
+        if width <= 0. || !clip.intersects(cy - h / 2., h) {
+            return;
+        }
+        frame.texts.push(TextItem {
+            text: truncate_to_width(value, width, fs),
+            left,
+            top: cy - h / 2.,
+            width,
+            height: h,
+            font_size: fs,
+            color,
+            bold,
+            align: TextAlign::Left,
+            spans: Vec::new(),
+            clip_y: Some([clip.top, clip.bottom]),
+        });
+    };
+    let count = inspector.routes.len();
+    let nav = if count > 1 {
+        (104. * unit).min(w - 6. * s)
+    } else {
+        0.
+    };
+    let header = if map.layers.is_empty() {
+        lang.pick("키보드 설정", "Keyboard settings")
+    } else if inspector.selected.is_some() {
+        lang.pick("키 경로 · 설정 기준", "Configured routes")
+    } else {
+        lang.pick("키를 선택해 경로 보기", "Select a key to inspect its routes")
+    };
+    text(
+        frame,
+        header,
+        x + pad,
+        y + head / 2.,
+        w - nav - 2. * pad,
+        11.5 * unit,
+        theme.text_accent,
+        true,
+    );
+    if count > 1 && y >= clip.top && y + head <= clip.bottom {
+        let start = x + w - nav - 3. * s;
+        for (next, icon, left) in [
+            (false, "chevron-left", start),
+            (true, "chevron-right", start + nav - head),
+        ] {
+            frame.ghost_icon_button(
+                &metrics,
+                [left, y, head, head],
+                icon,
+                theme.text_primary,
+                ClickAction::StepKbdRoute(next),
+            );
+        }
+        text(
+            frame,
+            &format!("{} / {count}", inspector.page + 1),
+            start + head,
+            y + head / 2.,
+            nav - 2. * head,
+            10. * unit,
+            theme.text_primary,
+            true,
+        );
     }
+    let rows = inspector.rows(map, layer, shortcuts, lang);
+    let names = [
+        lang.pick("펌웨어", "Firmware"),
+        lang.pick("Linux 입력", "Linux input"),
+        lang.pick("데스크톱", "Desktop"),
+    ];
+    for (i, detail) in rows.iter().enumerate() {
+        let top = y + head + row_h * i as f32;
+        if !clip.intersects(top, row_h) {
+            continue;
+        }
+        if let Some((sy, sh)) = clip.clamp_rect(top, s) {
+            frame.surface(
+                x + pad,
+                sy,
+                w - 2. * pad,
+                sh,
+                0.,
+                0.,
+                theme.hairline_border,
+                [0.; 4],
+                0.,
+                0.,
+            );
+        }
+        let source = inspector.source(i, map);
+        let button = 24. * unit;
+        let right = x + w - if source.is_some() { button + 5. * s } else { pad };
+        let label_w = (75. * unit).min(w * 0.37);
+        let label_y = top + if narrow { row_h * 0.27 } else { row_h * 0.5 };
+        text(
+            frame,
+            names[i],
+            x + pad,
+            label_y,
+            label_w,
+            10. * unit,
+            theme.text_secondary,
+            true,
+        );
+        let left = x + pad + if narrow { 0. } else { label_w };
+        let detail_y = top
+            + if narrow {
+                row_h * 0.71
+            } else if source.is_some() {
+                row_h * 0.30
+            } else {
+                row_h * 0.5
+            };
+        let ink = if detail.starts_with('⚠') {
+            theme.text_danger
+        } else {
+            theme.text_primary
+        };
+        text(frame, detail, left, detail_y, right - left, 11. * unit, ink, true);
+        if let Some(path) = source {
+            let left = x + pad + label_w;
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            let cy = if narrow { label_y } else { top + row_h * 0.74 };
+            text(
+                frame,
+                &file,
+                left,
+                cy,
+                right - left,
+                9.5 * unit,
+                theme.text_secondary,
+                false,
+            );
+            let by = top + (row_h - button) / 2.;
+            if by >= clip.top && by + button <= clip.bottom {
+                frame.ghost_icon_button(
+                    &metrics,
+                    [right, by, button, button],
+                    "copy",
+                    theme.text_secondary,
+                    ClickAction::CopyKbdSource(i),
+                );
+            }
+        }
+    }
+    height
 }

@@ -366,7 +366,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
                     lang.pick("번역 기록 페이지 전환", "Change translation history page")
                 }
             }
-            ClearTermSearch => lang.pick("키보드 검색 지우기", "Clear keyboard search"),
+            ClearKbdSearch => lang.pick("키보드 검색 지우기", "Clear keyboard search"),
             SetLanguage(choice) => choice.pick("한국어", "English"),
             KeyHub(action) => {
                 return Some(match action.index() {
@@ -410,6 +410,16 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             }),
             TermToggleSearch => lang.pick("터미널 검색", "Search terminal"),
             SelectKbdLayer(i) => return Some(format!("{} {i}", lang.pick("키보드 레이어", "Keyboard layer"))),
+            InspectKbdKey(i) => {
+                let key = d.kbd.keymap.layers.get(d.kbd.layer)?.keys.get(i)?;
+                return Some(format!("{} {} · {} · {}", lang.pick("키", "Key"), i + 1, key.label, key.code));
+            }
+            StepKbdRoute(true) => lang.pick("다음 키 경로", "Next key route"),
+            StepKbdRoute(false) => lang.pick("이전 키 경로", "Previous key route"),
+            CopyKbdSource(i) => {
+                let path = d.kbd.inspector.source(i, &d.kbd.keymap)?;
+                return Some(format!("{} {}", lang.pick("경로 복사", "Copy path"), path.display()));
+            }
             ToggleKbdMenu => lang.pick("키보드 선택", "Select keyboard"),
             SelectKeyboard(i) => &d.kbd.keymap.keyboards.get(i)?.name,
             RefreshKbdKeymap => lang.pick("키보드 새로고침", "Refresh keyboard"),
@@ -520,6 +530,8 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
         }
         SetLanguage(choice) => n.set_toggled((choice == d.theme.ui_config.language).into()),
         SetSystemSubTab(tab) => select(d.kbd.system_tab == tab),
+        InspectKbdKey(i) => n.set_toggled((d.kbd.inspector.selected == Some(i)).into()),
+        SelectKbdLayer(i) => select(d.kbd.layer == i),
         SidebarPage(page) => select(d.control.sidebar_page == page),
         DashboardPage(page) => select(d.control.dashboard_page == page),
         Quota(crate::services::quota::Command::Alerts(_)) => {

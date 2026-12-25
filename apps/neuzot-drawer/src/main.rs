@@ -492,10 +492,19 @@ impl AppState {
 
     pub(crate) fn refresh_shortcuts(&mut self, force: bool) {
         let lang = self.domain.theme.ui_config.language;
-        if let Some(rows) = self.domain.kbd.shortcuts.refresh(lang, force) {
+        let kbd = &mut self.domain.kbd;
+        let was_stale = kbd.shortcuts.stale;
+        let rows = kbd.shortcuts.refresh(lang, force);
+        let changed = self.domain.drawer.active_tab == TabId::System
+            && kbd.system_tab == state::kbd_state::SystemSubTab::Keyboard
+            && kbd.inspector.reload(&kbd.keymap, false);
+        if changed || rows.is_some() || was_stale != kbd.shortcuts.stale {
+            kbd.inspect_key(lang);
+            self.domain.drawer.dirty = true;
+        }
+        if let Some(rows) = rows {
             self.domain.kbd.cheatsheet_sections = cheatsheet::keybind_sections(&rows, lang);
             self.domain.locus.guide_hotkeys = rows;
-            self.domain.drawer.dirty = true;
             if self.domain.locus.is_open {
                 self.runtime.locus_surface.dirty = true;
             }

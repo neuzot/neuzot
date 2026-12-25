@@ -13,7 +13,6 @@ pub mod system_tab;
 pub mod tabs;
 mod workspace;
 pub(crate) mod dashboard;
-pub mod term;
 pub mod translate_tab;
 
 pub use neuzot_ui::glass::TextMeasurer;
@@ -174,7 +173,7 @@ pub enum ClickAction {
     TranslateCopy,
     TranslateHistoryPick(usize),
     TranslateHistoryPage(usize),
-    ClearTermSearch,
+    ClearKbdSearch,
     SetLanguage(crate::config::UiLanguage),
     KeyHub(crate::state::keyhub::Action),
     SetSystemSubTab(crate::state::kbd_state::SystemSubTab),
@@ -192,6 +191,9 @@ pub enum ClickAction {
     TermCloseSession(usize),
     TermToggleSearch,
     SelectKbdLayer(usize),
+    InspectKbdKey(usize),
+    StepKbdRoute(bool),
+    CopyKbdSource(usize),
     ToggleKbdMenu,
     SelectKeyboard(usize),
     RefreshKbdKeymap,
