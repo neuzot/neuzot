@@ -1,9 +1,0 @@
-[package]
-name = "neuzot-keymap"
-version = "0.1.0"
-edition = "2024"
-description = "Validate Corne v4 shortcuts and generate neuzot-comp keybindings, QMK hooks and documentation"
-
-[[bin]]
-name = "neuzot-keymap"
-path = "src/main.rs"

@@ -15,7 +15,6 @@ members = [
     "apps/neuzot-notify",
     "apps/neuzot-tray",
     "apps/neuzot-lock",
-    "apps/neuzot-keymap",
     "apps/neuzot-keyhub",
     "apps/neuzot-mouse",
     "apps/neuzot-text-extractor",

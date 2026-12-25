@@ -1,0 +1,11 @@
+[package]
+name = "neuzot-keymap"
+version = "0.1.0"
+edition = "2024"
+description = "Generate development keymaps, QMK hooks and shortcut documentation"
+publish = false
+
+[workspace]
+
+[dependencies]
+neuzot-input = { path = "../../crates/neuzot-input" }

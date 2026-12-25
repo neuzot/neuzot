@@ -1,37 +1,34 @@
 # neuzot-keymap
 
-Corne v4의 41키 Colemak 배열에 맞춘 Neuzot 단축키 생성기입니다.
-[`keymap.toml`](./keymap.toml)에서 단축키를 편집하면 `neuzot-comp` 설정과 QMK 방향키 후크, 단축키 안내를 생성합니다. 외부 Rust 크레이트를 사용하지 않습니다.
+Corne v4의 41키 Colemak 배열을 기준으로 개발용 단축키를 검증하고 예제 파일을 생성합니다. 이 도구는 자체 Cargo 워크스페이스를 사용합니다. 데스크톱 빌드와 `nz update` 설치 목록에서 제외됩니다.
+
+**개인 단축키의 원본은 `$XDG_CONFIG_HOME/neuzot/keybinds.json`입니다.** 기본 위치는 `~/.config/neuzot/keybinds.json`입니다. [keymap.toml](./keymap.toml)은 개발용 예제와 테스트의 입력입니다. 개인 설정이나 프로필을 갱신하지 않습니다.
 
 ## 사용법
 
-현재 디렉터리에서 `keymap.toml`을 먼저 찾고, 없으면 `~/Projects/neuzot/apps/neuzot-keymap`에서 찾습니다.
+저장소 루트에서 실행합니다.
 
 ```bash
-cd ~/Projects/neuzot/apps/neuzot-keymap
-cargo test
-cargo run -- --check
-cargo run
+cd tools/neuzot-keymap
+cargo test --locked
+cargo run --locked -- --check
+cargo run --locked
 ```
 
-설치한 바이너리는 다음과 같이 사용합니다.
+현재 디렉터리에 `keymap.toml`이 있으면 그 파일을 읽고, 없으면 도구의 소스 디렉터리에서 읽습니다. 결과물은 입력 파일과 같은 디렉터리의 `out/`에 생성합니다.
 
-| 명령 | 프로젝트의 `out/` | 사용자 설정 디렉터리 |
-| --- | --- | --- |
-| `neuzot-keymap --check` | 단축키 충돌과 필수 항목만 검사 | 변경 없음 |
-| `neuzot-keymap` | `keybinds.json`, `qmk_hooks.inc`, `KEYMAP_SECTION.md` 생성 | 변경 없음 |
-| `neuzot-keymap generate-comp` 또는 `neuzot-keymap --comp` | `keybinds.json` 생성 | `keybinds.json` 교체 |
-| `neuzot-keymap --apply` | 세 파일 모두 생성 | `keybinds.json` 교체 및 `KEYMAP.md` 갱신 |
+| 실행 인자 | 동작 |
+|---|---|
+| `--check` | 필수 항목과 단축키 충돌 검사 |
+| 생략 | `keybinds.json`, `qmk_hooks.inc`, `KEYMAP_SECTION.md` 생성 |
+| `generate-comp` 또는 `--comp` | `keybinds.json`만 생성 |
 
-사용자 설정 디렉터리는 `$XDG_CONFIG_HOME/neuzot`입니다. `XDG_CONFIG_HOME`이 없거나 상대 경로이면 `~/.config/neuzot`을 사용합니다.
-**배포하면 기존 개인 단축키 파일 전체를 덮어씁니다.** 먼저 기본 명령으로 생성한 `out/keybinds.json`을 검토하세요.
-
-`KEYMAP.md`가 없으면 새로 만듭니다. 기존 문서에서는 `<!-- BEGIN:neuzot-keymap -->`과 `<!-- END:neuzot-keymap -->` 사이만 교체합니다. 표식이 없으면 문서 갱신에 실패하며, 이때 단축키 파일은 이미 교체된 상태입니다.
+`--apply`는 지원하지 않습니다. 개인 설정에는 예제에 없는 단축키와 설명이 들어 있을 수 있습니다. [추출기 테스트](../../apps/neuzot-text-extractor/integration/desktop.sh)는 생성한 파일을 Lab의 임시 홈에만 복사합니다.
 
 ## 단축키 편집
 
 `physical`은 키보드에서 누르는 조합이고 `wire`는 컴포지터가 받는 조합입니다.
-`action`에는 [neuzot-comp IPC 명령](../neuzot-comp/src/ipc.rs)을 그대로 씁니다.
+`action`에는 [neuzot-comp IPC 명령](../../apps/neuzot-comp/src/ipc.rs)을 그대로 씁니다.
 
 ```toml
 [[bindings]]

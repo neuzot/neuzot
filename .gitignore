@@ -1,5 +1,6 @@
 /target
-/apps/neuzot-keymap/out/
+/tools/neuzot-keymap/out/
+/tools/neuzot-keymap/target/
 
 # Local rendering output and Cargo registry marker
 /canvas.png

@@ -116,6 +116,8 @@ fn fingerprint() -> Result<String> {
             .filter_entry(|e| {
                 e.path() != Path::new("os/out")
                     && e.path() != Path::new("tools/neuzot-lab/target")
+                    && e.path() != Path::new("tools/neuzot-keymap/target")
+                    && e.path() != Path::new("tools/neuzot-keymap/out")
                     && e.file_name() != "__pycache__"
             })
         {

@@ -1,6 +1,8 @@
 //! Reusable text input buffer with UTF-8 safe cursor movement, selection,
 //! undo/redo history, and Wayland IME preedit display helpers.
 
+pub mod shortcuts;
+
 const MAX_UNDO_HISTORY: usize = 100;
 
 /// Clamps `cursor` to `buf.len()` and backs up to a valid UTF-8 char boundary.

@@ -84,7 +84,7 @@ flowchart TB
 |---|---|---|
 | `neuzot-proto` | IPC / D-Bus 공용 계약 타입 | **Zero-Runtime** (`serde` 전용, GPU/DB/Wayland 비의존) |
 | `neuzot-ui` | Liquid Glass UI 엔진 & 디자인 토큰 | `taffy` (Flex/Grid), draw command, hit-test, `wgpu`/`glyphon` 렌더러 |
-| `neuzot-input` | 공용 텍스트 입력 버퍼 | 선택, Undo/Redo, IME Preedit 상태 처리 |
+| `neuzot-input` | 공용 텍스트 입력 버퍼와 단축키 충돌 검사 | 선택, Undo/Redo, IME Preedit 상태 처리 |
 
 ### 3.2 데스크톱 앱 & 데몬 (`apps/`)
 | 바이너리 | 역할 | 프로토콜 / 인터페이스 | systemd 유닛 |
@@ -99,7 +99,6 @@ flowchart TB
 | `neuzot-mouse` | 우클릭 8방향 방사형 Ping Dial 마우스 제스처 데몬 | `evdev` / `uinput`, `wlr-layer-shell` | `neuzot-mouse.service` |
 | [`neuzot-extractord`](./apps/neuzot-text-extractor/README.md) | 팝업의 선택 영역과 포인터 아래 텍스트 추출 | Unix 소켓, AT-SPI, 브라우저 Native Messaging, OCR | `neuzot-text-extractor.service` |
 | `neuzot-comp` | 기본 Rust `Smithay` 네이티브 Wayland 컴포지터 (DRM-KMS/Nested, XWayland, Dual Kawase 블러, Unix Socket IPC) | `xdg-shell`, `wlr-layer-shell`, `dmabuf`, `text-input-v3`, `session-lock`, `data-control`, Unix Socket | — |
-| `neuzot-keymap` | QMK(Corne v4) × Neuzot 키맵 SSOT 검증·생성기 | CLI 도구 ([README](./apps/neuzot-keymap/README.md)) | — |
 
 ### 3.3 Immutable OS 파이프라인 (`os/`)
 - `quay.io/fedora/fedora-bootc` 기반 부팅 가능한 불변 OS OCI 이미지 및 QCOW2 VM 디스크 빌드 파이프라인 ([os/README.md](./os/README.md)).
@@ -110,6 +109,7 @@ flowchart TB
 ## 4. 입력 생태계 & 안전모드
 
 ### 4.1 현재 입력 역할 분담
+- 개인 단축키는 `$XDG_CONFIG_HOME/neuzot/keybinds.json`(기본값 `~/.config/neuzot/keybinds.json`)에서 관리한다. `tools/neuzot-keymap`은 테스트용 단축키와 QMK 예제를 생성하며 데스크톱에 설치되지 않는다.
 - **키보드 (`neuzot-xremap.service`)**: 키보드 전용 모드(`--mouse` 제거). `F14` 홀드(`F23` 가상 레이어), `Super` 단타(`F13` 드로어 토글), `한/영` 홀드(`Alt_L`), 앱별 키맵 담당. `neuzot-mouse-out`, `neuzot-virtual-wheel`은 명시적으로 `--ignore` 처리해 가상 장치 피드백 루프를 원천 차단.
 - **마우스 (`neuzot-mouse.service`)**: 순수 마우스 장치만 단독 캡처해 8방향 핑 다이얼 및 마우스 제스처 처리.
 - **가상 휠 (`neuzot-wheel.service`)**: 키보드 레이어(`F23-,` / `F23-.`)에서 호출하는 `uinput` 가상 휠 출력.
@@ -185,4 +185,4 @@ flowchart TB
 ## 8. 관련 문서
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — 워크스페이스 격리 원칙
 - [os/README.md](./os/README.md) — Immutable `bootc` OS 이미지 빌드 가이드
-- [apps/neuzot-keymap/README.md](./apps/neuzot-keymap/README.md) — QMK × Neuzot 키맵 SSOT 가이드
+- [tools/neuzot-keymap/README.md](./tools/neuzot-keymap/README.md) — 개발용 키맵과 QMK 후크 생성
