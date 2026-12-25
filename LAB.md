@@ -8,8 +8,6 @@ Run from the project root. Nothing starts at login. Kun and other clients can us
 
 Keep the runner and scenarios that exercise several components in [tools/neuzot-lab](tools/neuzot-lab/). For example, [extractor-gui](tools/neuzot-lab/src/quick/extractor.rs) drives the compositor, text extractor and translation popup together and checks the resulting screenshots and command logs.
 
-The [keymap generator](tools/neuzot-keymap/README.md) runs in its own Cargo workspace. The extractor test builds it separately, adds two shortcuts to a temporary keymap and installs the generated JSON only in the Lab home. Run `tools/lab run neuzot-input neuzot-keymap extractor-gui` to check the shared collision rules, generator and popup together.
-
 Keep tests for one application in its own package. The [extractor tests](apps/neuzot-text-extractor/tests/) cover IPC, terminal selection and browser integration. Its [desktop fixture](apps/neuzot-text-extractor/integration/desktop.sh) sets up shortcuts and a local translator inside the lab. Run logs and screenshots stay in the local [run directory](#execution-and-recovery).
 
 ## Build cache
@@ -55,7 +53,7 @@ Use the run directory basename as RUN_ID. Omitting it selects the most recently 
 | Stage | Evidence and scope |
 |---|---|
 | doctor (always first) | Compares host and child namespaces, checks device and environment separation, exercises Unix bind/connect/data and a private session bus. |
-| One or more crate names | Calls `tools/verify.sh`. Invariants, locked check, Clippy and tests. Use `neuzot-lab` and `neuzot-keymap` for the standalone tools under `tools/`. See `out/{invariants,check,clippy,test}.log`. |
+| One or more crate names | Calls `tools/verify.sh`. Invariants, locked check, Clippy and tests. Use `neuzot-lab` for the runner's separate manifest. See `out/{invariants,check,clippy,test}.log`. |
 | quick | Rust and Zenity, real nested compositor, native and X11 client mapping, focus, capture, close and exit. A GTK3 helper (Python 3 and libgtk-3) checks the compositor IM policy reaches X11 but not native Wayland. Does not test IME composition. |
 | extractor-gui | Runs the extractor daemon and mouse popup on private Wayland and D-Bus. Lab-only Ctrl+Shift+Space and Ctrl+Space must send the pointer word and selection from a GTK3 label to a local `trans` stub exactly once each. Checks independent keyboard focus and an unchanged popup on empty selection. Direct PRIMARY reads and OCR captures fail this check. Inspect `word.png`, `empty.png`, `selection.png`, `commands` and `translations` under `out/neuzot-gui-*/`. Requires Xvfb, xdotool, Zenity, grim, PyGObject, GTK3 and AT-SPI2. |
 | memo-formats | Opens synthetic files for all 20 memo formats in the same isolated graphical environment as `memo-markdown`. Checks automatic and explicit formats, exact file bytes after folding, formatting, undo and error recovery, Fcitx Hangul, fenced blocks, protocol previews and Mermaid diagrams across theme changes. Checks for unexpected requests using a private loopback listener. See `out/neuzot-gui-*/` for the screenshots, log and saved documents. |

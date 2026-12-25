@@ -21,9 +21,9 @@ run() {
 }
 
 target=(-p "$crate")
-if [[ $crate == neuzot-lab || $crate == neuzot-keymap ]]; then
-  # Development tools use their own manifests outside the desktop workspace.
-  target=(--manifest-path "tools/$crate/Cargo.toml" --all-targets)
+if [[ $crate == neuzot-lab ]]; then
+  # The isolated runner has a separate workspace and lockfile.
+  target=(--manifest-path tools/neuzot-lab/Cargo.toml --all-targets)
 fi
 run invariants bash check-invariants.sh
 run check      cargo check  --locked "${target[@]}" --message-format short

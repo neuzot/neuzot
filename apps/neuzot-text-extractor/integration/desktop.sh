@@ -7,27 +7,15 @@ export PATH="$HOME/bin:/target/debug:$PATH"
 mkdir -p "$HOME/.config/rice-shell" "$HOME/bin"
 printf '%s\n' '{"mode":"fast","target":"ko"}' > "$HOME/.config/rice-shell/translate_popup.json"
 # Only the disposable Lab profile gets these two shortcuts.
-cp tools/neuzot-keymap/keymap.toml "$HOME/"
-cat >> "$HOME/keymap.toml" <<'TOML'
-
-[[bindings]]
-category = "apps"
-id = "extract_selection"
-physical = "Ctrl + Space"
-wire = "CTRL,space"
-action = "spawn neuzot-mouse-popup selection"
-desc = "Translate selected text"
-
-[[bindings]]
-category = "apps"
-id = "extract_word"
-physical = "Ctrl + Shift + Space"
-wire = "CTRL+SHIFT,space"
-action = "spawn neuzot-mouse-popup cursor"
-desc = "Translate the word under the pointer"
-TOML
-(cd "$HOME" && /target/debug/neuzot-keymap generate-comp)
-install -Dm600 "$HOME/out/keybinds.json" "$HOME/.config/neuzot/keybinds.json"
+mkdir -p "$HOME/.config/neuzot"
+cat > "$HOME/.config/neuzot/keybinds.json" <<'JSON'
+{
+  "bindings": [
+    {"mods": ["ctrl"], "key": "space", "action": "spawn neuzot-mouse-popup selection"},
+    {"mods": ["ctrl", "shift"], "key": "space", "action": "spawn neuzot-mouse-popup cursor"}
+  ]
+}
+JSON
 
 cat > "$HOME/bin/neuzot-mouse-popup" <<'SH'
 #!/bin/sh

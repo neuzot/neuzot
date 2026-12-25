@@ -109,7 +109,7 @@ flowchart TB
 ## 4. 입력 생태계 & 안전모드
 
 ### 4.1 현재 입력 역할 분담
-- 개인 단축키는 `$XDG_CONFIG_HOME/neuzot/keybinds.json`(기본값 `~/.config/neuzot/keybinds.json`)에서 관리한다. `tools/neuzot-keymap`은 테스트용 단축키와 QMK 예제를 생성하며 데스크톱에 설치되지 않는다.
+- 개인 단축키는 `$XDG_CONFIG_HOME/neuzot/keybinds.json`(기본값 `~/.config/neuzot/keybinds.json`)에서 관리한다. 컴포지터와 드로어가 이 파일을 직접 읽는다. `neuzot-profile`은 프로필을 전환할 때 단축키를 저장하고 복원한다.
 - **키보드 (`neuzot-xremap.service`)**: 키보드 전용 모드(`--mouse` 제거). `F14` 홀드(`F23` 가상 레이어), `Super` 단타(`F13` 드로어 토글), `한/영` 홀드(`Alt_L`), 앱별 키맵 담당. `neuzot-mouse-out`, `neuzot-virtual-wheel`은 명시적으로 `--ignore` 처리해 가상 장치 피드백 루프를 원천 차단.
 - **마우스 (`neuzot-mouse.service`)**: 순수 마우스 장치만 단독 캡처해 8방향 핑 다이얼 및 마우스 제스처 처리.
 - **가상 휠 (`neuzot-wheel.service`)**: 키보드 레이어(`F23-,` / `F23-.`)에서 호출하는 `uinput` 가상 휠 출력.
@@ -185,4 +185,4 @@ flowchart TB
 ## 8. 관련 문서
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — 워크스페이스 격리 원칙
 - [os/README.md](./os/README.md) — Immutable `bootc` OS 이미지 빌드 가이드
-- [tools/neuzot-keymap/README.md](./tools/neuzot-keymap/README.md) — 개발용 키맵과 QMK 후크 생성
+- [로컬 프로필](./os/user/README.md#local-profiles) — 개인 단축키와 데스크톱 설정 보관 및 전환

@@ -20,7 +20,6 @@ args=(clients)
 screen=1280x800x24
 disable_clipboard=1
 if [[ $1 == --extractor-gui ]]; then
-    cargo build --locked --manifest-path tools/neuzot-keymap/Cargo.toml
     packages+=(-p neuzot-mouse -p neuzot-text-extractor
         --bin neuzot-comp --bin neuzot-mouse-popup
         --bin neuzot-extract --bin neuzot-extractord)
