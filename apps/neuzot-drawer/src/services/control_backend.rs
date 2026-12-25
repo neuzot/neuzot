@@ -5,7 +5,7 @@
 //! displays (`wlr-randr`) on a dedicated worker thread so the `calloop`
 //! event loop never stalls.
 
-use super::agent_metrics;
+use super::{agent_metrics, ai_backend::AgentPaths};
 use neuzot_proto::desktop::{AudioNode, Devices};
 use neuzot_shell_common::devices::{Tool::Wpctl, parse_wpctl_status};
 use std::path::Path;
@@ -207,8 +207,8 @@ impl ControlClientHandle {
                 let mut last_agy = None;
                 // Only the open activity view owns a strong reference to its excerpts.
                 let mut last = Weak::new();
+                let agents = AgentPaths::current();
                 while let Ok(query) = metrics_rx.recv() {
-                    let home = crate::paths::home_dir();
                     let query = match query {
                         DashboardWork::Query(query) => query,
                         DashboardWork::Git(job) => {
@@ -220,7 +220,7 @@ impl ControlClientHandle {
                     };
                     let event = match query {
                         DashboardQuery::Metrics(query) => {
-                            let report = monitor.sample(&home, query);
+                            let report = monitor.sample(agents, query);
                             if let Some(stamp) = report.agents[agent_metrics::NEON].latest
                                 && last_agy.replace(stamp).is_some_and(|prev| stamp > prev)
                             {
@@ -229,7 +229,7 @@ impl ControlClientHandle {
                             ControlEvent::Metrics(Box::new(report))
                         }
                         DashboardQuery::Activity(epoch) => {
-                            let feed = Arc::new(agent_metrics::activity::Feed::read(&home, last.upgrade().as_deref()));
+                            let feed = Arc::new(agent_metrics::activity::Feed::read(agents, last.upgrade().as_deref()));
                             last = Arc::downgrade(&feed);
                             ControlEvent::Activity(epoch, feed)
                         }
@@ -324,13 +324,14 @@ fn update_audio(
 
 fn worker_loop(req_rx: mpsc::Receiver<ControlRequest>, event_tx: channel::Sender<ControlEvent>) {
     let mut monitor = super::sidebar_status::Monitor::default();
+    let agents = AgentPaths::current();
     while let Ok(req) = req_rx.recv() {
         let lang = crate::config::UiLanguage::current();
         match req {
             ControlRequest::RefreshSidebar => {
                 let (notifications, _) = read_notifications(false);
                 let _ = event_tx.send(ControlEvent::Sidebar(
-                    notifications, probe_media(), Box::new(monitor.sample(&crate::paths::home_dir())),
+                    notifications, probe_media(), Box::new(monitor.sample(&crate::paths::home_dir(), agents)),
                 ));
             }
             ControlRequest::RefreshAll => {

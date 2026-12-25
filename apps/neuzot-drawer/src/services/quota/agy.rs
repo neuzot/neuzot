@@ -7,8 +7,8 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub fn model(home: &Path) -> Option<String> {
-    let path = home.join(".gemini/antigravity-cli/settings.json");
+pub fn model(cli: &Path) -> Option<String> {
+    let path = cli.join("settings.json");
     if fs::metadata(&path).ok()?.len() > 1024 * 1024 {
         return None;
     }

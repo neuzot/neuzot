@@ -77,17 +77,13 @@ struct Cache {
     quotas: [Cached<[Limit; 9]>; 3],
 }
 
-pub fn read(week: bool, now: u64) -> Analytics {
+pub fn read(root: &Path, week: bool, now: u64) -> Analytics {
     static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
-    let root = std::env::var_os("T3CODE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate::paths::home_dir().join(".AI/agents/t3"));
     let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
     let cache = cache.get_or_insert_with(Cache::default);
     if cache.root != root {
         *cache = Cache {
-            root,
+            root: root.to_owned(),
             ..Cache::default()
         };
     }

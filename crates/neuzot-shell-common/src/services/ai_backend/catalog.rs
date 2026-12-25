@@ -1,9 +1,8 @@
 //! Local installation metadata only. Never load skill instructions, run a CLI, or
 //! treat a marketplace checkout as proof that its plugins have been installed.
+use super::paths::metadata;
 use std::collections::BTreeSet;
-use std::fs::{self, File};
-use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -28,23 +27,6 @@ fn entries(root: &Path) -> impl Iterator<Item = (String, PathBuf)> {
             (!name.starts_with('.') && !name.chars().any(char::is_control))
                 .then(|| (name, entry.path()))
         })
-}
-
-// Limit reads even if a local manifest changes while the drawer is open.
-fn metadata(path: &Path) -> Option<String> {
-    const LIMIT: u64 = 2 * 1024 * 1024;
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-        .ok()?;
-    let stat = file.metadata().ok()?;
-    if !stat.is_file() || stat.len() > LIMIT {
-        return None;
-    }
-    let mut text = String::new();
-    file.take(LIMIT + 1).read_to_string(&mut text).ok()?;
-    (text.len() as u64 <= LIMIT).then_some(text)
 }
 
 fn json(path: &Path) -> Option<serde_json::Value> {
@@ -165,13 +147,13 @@ pub fn installed_catalog(backend: &str) -> AiCatalog {
     let home = crate::paths::home_dir();
     let cwd = std::env::current_dir().ok();
     let config = match backend {
-        "codex" => super::codex_home(),
+        "codex" => super::AgentPaths::current().codex.clone(),
         "agy" => crate::paths::data_home().join("rice-shell/agy-home/.gemini"),
         "claude" => std::env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|p| !p.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".claude")),
-        "gemini" => home.join(".gemini"),
+        "gemini" => super::AgentPaths::current().gemini.clone(),
         _ => return AiCatalog::default(),
     };
     collect(backend, &config, &home, cwd.as_deref())
@@ -252,6 +234,50 @@ mod tests {
     impl Drop for Profile {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn catalog_roots_follow_only_valid_local_targets() {
+        let p = Profile::new("map");
+        let map = ".AI/environment.toml";
+        p.put(".AI/managed/skills/local/SKILL.md", "");
+        p.put(".AI/client/skills/client/SKILL.md", "");
+        p.put(".AI/default/skills/default/SKILL.md", "");
+        p.put(
+            map,
+            r#"version = 1
+[links]
+"~/.codex" = "managed"
+"~/.gemini" = "client"
+[roots]
+copilot = "default"
+"#,
+        );
+        let load = || super::super::AgentPaths::from_home(&p.0);
+        let agents = load();
+        assert_eq!(
+            collect("codex", &agents.codex, &p.0, None).skills,
+            ["local"]
+        );
+        assert_eq!(
+            collect("gemini", &agents.gemini, &p.0, None).skills,
+            ["client"]
+        );
+        assert_eq!(agents.agy, p.0.join(".AI/client/antigravity-cli"));
+        assert_eq!(agents.copilot, p.0.join(".AI/default"));
+
+        std::os::unix::fs::symlink(&p.0, p.0.join(".AI/alias")).unwrap();
+        for target in ["..", "/", "alias", "missing", "environment.toml", ""] {
+            p.put(
+                map,
+                &format!("version = 1\n[links]\n\"~/.codex\" = {target:?}"),
+            );
+            assert_eq!(load().codex, p.0.join(".codex"));
+        }
+        for invalid in ["[", "version = 2\n[links]\n\"~/.codex\" = 'managed'"] {
+            p.put(map, invalid);
+            assert_eq!(load().codex, p.0.join(".codex"));
         }
     }
 

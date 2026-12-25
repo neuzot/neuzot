@@ -228,7 +228,7 @@ fn local_analytics() {
         .unwrap()
         .as_secs();
     for week in [false, true] {
-        let data = read(week, now);
+        let data = read(&super::super::AgentPaths::current().t3, week, now);
         let routes: [u64; 4] = std::array::from_fn(|i| data.series.iter().map(|r| r[i]).sum());
         eprintln!(
             "week={week} as_of={} partial={} available={:?} routes={routes:?} types={:?} runs={:?} remaining={:?}",

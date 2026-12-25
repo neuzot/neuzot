@@ -1,7 +1,7 @@
 use super::super::tests::fixture;
 use super::*;
 use serde_json::{Value, json};
-use std::{fs, fs::OpenOptions, io::Write};
+use std::{fs, fs::OpenOptions, io::Write, path::Path};
 
 const NOW: u64 = 1_700_000_000;
 
@@ -29,7 +29,8 @@ fn event(payload: Value) -> Value {
 #[test]
 fn codex_reads_confirmed_changes_and_final_text_only() {
     let f = fixture();
-    let path = f.0.join("sessions/2023/11/14/test.jsonl");
+    let agents = AgentPaths::from_home(&f.0);
+    let path = f.0.join(".codex/sessions/2023/11/14/test.jsonl");
     log(
         &path,
         [
@@ -56,7 +57,7 @@ fn codex_reads_confirmed_changes_and_final_text_only() {
             event(json!({"type":"turn_aborted","turn_id":"different"})),
         ],
     );
-    let collect = |prev| Feed::collect(&f.0, &f.0.join("sessions"), NOW, prev);
+    let collect = |prev| Feed::collect(&agents, NOW, prev);
     let active = collect(None);
     let t = &active.tasks[0];
     assert_eq!(t.request, "변경 사항");
@@ -91,7 +92,8 @@ fn codex_reads_confirmed_changes_and_final_text_only() {
 #[test]
 fn partial_writes_bad_records_and_legacy_token_deltas() {
     let f = fixture();
-    let path = f.0.join("2023/11/14/tasks.jsonl");
+    let agents = AgentPaths::from_home(&f.0);
+    let path = f.0.join(".codex/sessions/2023/11/14/tasks.jsonl");
     let usage =
         |n| event(json!({"type":"token_count","info":{"total_token_usage":{"total_tokens":n}}}));
     log(
@@ -105,7 +107,7 @@ fn partial_writes_bad_records_and_legacy_token_deltas() {
     );
     let mut out = OpenOptions::new().append(true).open(&path).unwrap();
     write!(out, r#"{{"type":"event_msg""#).unwrap();
-    let first = Feed::collect(&f.0, &f.0, NOW, None);
+    let first = Feed::collect(&agents, NOW, None);
     assert!(!first.partial && first.tasks[0].status == Status::Stopped);
     assert_eq!(first.tasks[0].tokens, Some(60));
     writeln!(out, " malformed").unwrap();
@@ -120,7 +122,7 @@ fn partial_writes_bad_records_and_legacy_token_deltas() {
             event(json!({"type":"task_failed"})),
         ],
     );
-    let second = Feed::collect(&f.0, &f.0, NOW, Some(&first));
+    let second = Feed::collect(&agents, NOW, Some(&first));
     assert!(second.partial);
     assert_eq!(second.tasks.len(), 2);
     let task = second.tasks.iter().find(|t| t.request == "next").unwrap();
@@ -131,16 +133,17 @@ fn partial_writes_bad_records_and_legacy_token_deltas() {
 #[test]
 fn weekly_limit_order_and_safe_excerpts() {
     let f = fixture();
-    let path = f.0.join(PICKLE_LOG);
+    let agents = AgentPaths::from_home(&f.0);
+    let path = f.0.join(".local/share/big-pickle/runs.jsonl");
     log(
         &path,
         (0..120).map(|i| json!({"at":NOW-i,"title":"test","exit_code":0})),
     );
-    let feed = Feed::collect(&f.0, &f.0.join("sessions"), NOW, None);
+    let feed = Feed::collect(&agents, NOW, None);
     assert_eq!(feed.tasks.len(), LIMIT);
     assert_eq!(feed.tasks[0].last, NOW);
     assert_eq!(feed.tasks[LIMIT - 1].last, NOW - 99);
-    let aged = Feed::collect(&f.0, &f.0.join("sessions"), NOW + 7 * DAY, Some(&feed));
+    let aged = Feed::collect(&agents, NOW + 7 * DAY, Some(&feed));
     assert_eq!(aged.tasks.len(), 1);
     assert_eq!(excerpt(" 한\u{202e}글\t  test ", 5), "한글 te…");
     let mut task = Task::new("Test", 4, NOW);
@@ -154,7 +157,8 @@ fn weekly_limit_order_and_safe_excerpts() {
 #[test]
 fn agents_keep_separate_turns_usage_and_file_provenance() {
     let f = fixture();
-    let events = |i: usize| f.0.join(EVENT_DIRS[i].1).join("a/events.jsonl");
+    let agents = AgentPaths::from_home(&f.0);
+    let events = |i: usize| agents.event_dirs()[i].1.join("a/events.jsonl");
     log(
         &events(0),
         [
@@ -182,10 +186,10 @@ fn agents_keep_separate_turns_usage_and_file_provenance() {
         ],
     );
     log(
-        &f.0.join(PICKLE_LOG),
+        &f.0.join(".local/share/big-pickle/runs.jsonl"),
         [json!({"duration_sec":12,"exit_code":1,"title":"task","files_changed":7})],
     );
-    let feed = Feed::collect(&f.0, &f.0.join("sessions"), NOW, None);
+    let feed = Feed::collect(&agents, NOW, None);
     assert_eq!(feed.tasks.len(), 3);
     let get = |name| feed.tasks.iter().find(|t| t.agent == name).unwrap();
     let kun = get("Kun");
@@ -209,4 +213,61 @@ fn agents_keep_separate_turns_usage_and_file_provenance() {
         (12, Some(7))
     );
     assert!(pickle.status == Status::Failed);
+}
+
+#[test]
+fn sidebar_and_activity_use_the_mapped_profiles_without_aliases_or_double_counting() {
+    let f = fixture();
+    let base = f.0.join(".AI");
+    fs::create_dir_all(base.join("t3/userdata")).unwrap();
+    fs::create_dir_all(base.join("agy/conversations")).unwrap();
+    fs::write(
+        base.join("environment.toml"),
+        r#"version = 1
+[roots]
+t3 = "t3"
+[links]
+"~/.codex" = "custom"
+"~/.gemini/antigravity-cli" = "agy"
+"~/.copilot" = "cop"
+"~/.kun" = "kun"
+"#,
+    )
+    .unwrap();
+    for (root, name) in [(base.join("custom"), "mapped"), (f.0.join(".codex"), "old")] {
+        log(
+            &root.join("sessions/2023/11/14/test.jsonl"),
+            [
+                json!({"type":"turn_context","payload":{"model":name}}),
+                event(json!({"type":"task_started"})),
+                event(json!({"type":"user_message","message":name})),
+                event(json!({"type":"task_complete"})),
+            ],
+        );
+    }
+    log(
+        &base.join("kun/data/threads/1/events.jsonl"),
+        [json!({"kind":"turn_started","turnId":"k"})],
+    );
+    log(
+        &base.join("cop/session-state/2/events.jsonl"),
+        [json!({"type":"user.message","data":{"messageId":"u","content":"ask"}})],
+    );
+    let agents = AgentPaths::from_home(&f.0);
+    let (codex, agy, rates) = super::super::paths(&agents);
+    assert_eq!(codex, base.join("custom/sessions"));
+    assert_eq!(agy, base.join("agy/conversations"));
+    assert_eq!(rates, base.join("t3/userdata/usage-model-rates.json"));
+
+    let status = crate::services::sidebar_status::Monitor::default().sample(&f.0, &agents);
+    assert_eq!(status.codex.model.as_deref(), Some("mapped"));
+    let feed = Feed::collect(&agents, NOW, None);
+    for name in ["Codex", "Copilot", "Kun"] {
+        assert!(status.activity.iter().any(|(agent, _)| *agent == name));
+        assert_eq!(
+            feed.tasks.iter().filter(|task| task.agent == name).count(),
+            1
+        );
+    }
+    assert!(feed.tasks.iter().any(|task| task.request == "mapped"));
 }

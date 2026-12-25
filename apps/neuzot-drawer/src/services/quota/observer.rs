@@ -1,9 +1,9 @@
 use super::{Book, Command, GROUPS, Row, Snapshot, agy, codex, google, wake};
-use crate::services::sidebar_status::{AGY_DIR, codex_sessions};
+use crate::services::ai_backend::AgentPaths;
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Command as Process,
     thread,
     time::{SystemTime, UNIX_EPOCH},
@@ -25,10 +25,7 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn watch(home: &Path, root: &Path, tx: wake::Sender) -> Option<notify::RecommendedWatcher> {
-    let conversations = home.join(AGY_DIR);
-    let settings = conversations.parent()?;
-    let codex = root.parent()?;
+fn watch(agents: &AgentPaths, tx: wake::Sender) -> Option<notify::RecommendedWatcher> {
     let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(event) = res else { return };
         if matches!(event.kind, EventKind::Access(_)) {
@@ -48,10 +45,10 @@ fn watch(home: &Path, root: &Path, tx: wake::Sender) -> Option<notify::Recommend
         }
     })
     .ok()?;
-    for dir in [codex, settings] {
+    for dir in [&agents.codex, &agents.agy] {
         let _ = w.watch(dir, RecursiveMode::NonRecursive);
     }
-    let _ = w.watch(root, RecursiveMode::Recursive);
+    let _ = w.watch(&agents.codex_sessions(), RecursiveMode::Recursive);
     Some(w)
 }
 
@@ -137,7 +134,8 @@ pub(super) fn run(
     rx: wake::Receiver,
     emit: impl Fn(Snapshot) -> bool,
 ) {
-    let root = codex_sessions(&home);
+    let agents = AgentPaths::current();
+    let root = agents.codex_sessions();
     let muted = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -145,10 +143,10 @@ pub(super) fn run(
         .join("neuzot/quota-alerts-off");
     let status = tx.clone();
     let google = google::spawn(home.clone(), move |s| status.send(Message::Google(s)));
-    let mut watcher = watch(&home, &root, tx.clone());
+    let mut watcher = watch(agents, tx.clone());
     let mut state = State::default();
     state.book.view.alerts = !muted.exists();
-    state.book.view.agy_model = agy::model(&home);
+    state.book.view.agy_model = agy::model(&agents.agy);
     let mut last = None;
     let mut published = Vec::new();
     let mut monitor = crate::services::agent_metrics::Monitor::default();
@@ -204,7 +202,7 @@ pub(super) fn run(
                     }
                     cost_dirty = true;
                 }
-                Message::Model => state.book.view.agy_model = agy::model(&home),
+                Message::Model => state.book.view.agy_model = agy::model(&agents.agy),
                 Message::Activity => {
                     // Only actual usage writes schedule a trailing refresh. Never run
                     // a repeating command for an idle dashboard.
@@ -231,9 +229,9 @@ pub(super) fn run(
         }
         if refresh {
             if watcher.is_none() || last.is_some() {
-                watcher = watch(&home, &root, tx.clone());
+                watcher = watch(agents, tx.clone());
             }
-            state.book.view.agy_model = agy::model(&home);
+            state.book.view.agy_model = agy::model(&agents.agy);
         }
         let newest = paths
             .iter()
@@ -276,7 +274,7 @@ pub(super) fn run(
             || (cost_dirty && at >= last_cost_at + 30)
         {
             weekly_costs = if resets.iter().any(Option::is_some) {
-                monitor.weekly_costs(&home, resets, at)
+                monitor.weekly_costs(agents, resets, at)
             } else {
                 [None; 3]
             };
@@ -314,6 +312,43 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watches_the_same_mapped_directories_as_the_model_and_usage_readers() {
+        let f = crate::services::agent_metrics::fixture();
+        let base = f.0.join(".AI");
+        fs::create_dir_all(base.join("api/sessions/2026/12/25")).unwrap();
+        fs::create_dir_all(base.join("cli")).unwrap();
+        fs::write(
+            base.join("environment.toml"),
+            r#"version = 1
+[links]
+"~/.codex" = "api"
+"~/.gemini/antigravity-cli" = "cli"
+"#,
+        )
+        .unwrap();
+        let agents = AgentPaths::from_home(&f.0);
+        let (tx, rx) = wake::channel().unwrap();
+        let _watcher = watch(&agents, tx).unwrap();
+        let log = base.join("api/sessions/2026/12/25/events.jsonl");
+        fs::write(&log, "").unwrap();
+        fs::write(base.join("cli/settings.json"), r#"{"model":"mapped"}"#).unwrap();
+        assert_eq!(agy::model(&agents.agy).as_deref(), Some("mapped"));
+        let (mut saw_log, mut saw_model) = (false, false);
+        let deadline = now() + 5;
+        while !(saw_log && saw_model) && now() < deadline {
+            for msg in rx.wait(Some(deadline)).unwrap() {
+                match msg {
+                    Message::Log(path) => saw_log |= path == log,
+                    Message::Model => saw_model = true,
+                    _ => {}
+                }
+            }
+        }
+        assert!(saw_log && saw_model);
+    }
+
     #[test]
     fn stale_codex_cannot_recover_or_switch_accounts() {
         let mut s = State::default();

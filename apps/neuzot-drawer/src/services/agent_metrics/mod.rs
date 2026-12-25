@@ -8,6 +8,7 @@ mod plots;
 mod pricing;
 mod summary;
 
+use super::ai_backend::AgentPaths;
 pub use plots::{Metric, Pictures, load_portraits, pigment, portrait};
 use std::{
     collections::HashMap,
@@ -119,15 +120,11 @@ pub struct Monitor {
     prices: pricing::Prices,
 }
 
-fn paths(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
-    let t3 = std::env::var_os("T3CODE_HOME")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".AI/agents/t3"));
+fn paths(agents: &AgentPaths) -> (PathBuf, PathBuf, PathBuf) {
     (
-        super::sidebar_status::codex_sessions(home),
-        home.join(super::sidebar_status::AGY_DIR),
-        t3.join("userdata/usage-model-rates.json"),
+        agents.codex_sessions(),
+        agents.agy_conversations(),
+        agents.t3.join("userdata/usage-model-rates.json"),
     )
 }
 
@@ -158,8 +155,8 @@ fn add_cost(total: &mut Option<f64>, amount: Option<f64>) {
 }
 
 impl Monitor {
-    pub fn sample(&mut self, home: &Path, query: Query) -> Report {
-        let (codex, agy, rates) = paths(home);
+    pub fn sample(&mut self, agents: &AgentPaths, query: Query) -> Report {
+        let (codex, agy, rates) = paths(agents);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -167,18 +164,18 @@ impl Monitor {
         let mut report = self.collect(&codex, &agy, &rates, query, now);
         // These sources can include the same sessions as the local monitor.
         // Keep their observation times and totals separate.
-        report.analytics = analytics::read(query.week, now);
+        report.analytics = analytics::read(&agents.t3, query.week, now);
         report.credit = credit::read();
         report
     }
 
     pub(crate) fn weekly_costs(
         &mut self,
-        home: &Path,
+        agents: &AgentPaths,
         resets: [Option<u64>; 3],
         now: u64,
     ) -> [Option<f64>; 3] {
-        let (codex, agy, rates) = paths(home);
+        let (codex, agy, rates) = paths(agents);
         self.weekly_costs_from(&codex, &agy, &rates, resets, now)
     }
 
@@ -355,6 +352,8 @@ fn read_session(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::fixture;
 
 #[cfg(test)]
 pub(crate) fn sample_report() -> Report {

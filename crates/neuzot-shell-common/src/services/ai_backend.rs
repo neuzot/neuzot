@@ -8,6 +8,8 @@ use crate::services::process::{CommandSpec, ProviderEnv};
 #[cfg(test)]
 use crate::services::process::spawn_streaming_command_with_io;
 mod catalog;
+mod paths;
+pub use paths::AgentPaths;
 pub mod context;
 pub mod execution;
 pub mod policy;
@@ -462,15 +464,8 @@ pub fn parse_codex_catalog(cache: &[u8]) -> Vec<AvailableModel> {
     result
 }
 
-fn codex_home() -> PathBuf {
-    std::env::var_os("CODEX_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate::paths::home_dir().join(".codex"))
-}
-
 pub fn codex_catalog() -> Vec<AvailableModel> {
-    std::fs::read(codex_home().join("models_cache.json"))
+    std::fs::read(AgentPaths::current().codex.join("models_cache.json"))
         .map(|cache| parse_codex_catalog(&cache))
         .unwrap_or_default()
 }

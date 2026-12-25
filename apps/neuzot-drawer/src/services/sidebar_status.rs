@@ -1,6 +1,7 @@
 //! Local, read-only samples collected by the sidebar worker, never by the renderer.
 pub mod git;
 
+use super::ai_backend::AgentPaths;
 use git::repository;
 use serde_json::Value;
 use std::{
@@ -101,20 +102,9 @@ fn latest(paths: impl Iterator<Item = PathBuf>) -> Option<(PathBuf, SystemTime)>
         .max_by_key(|x| x.1)
 }
 
-pub(super) fn codex_sessions(home: &Path) -> PathBuf {
-    std::env::var_os("CODEX_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".codex"))
-        .join("sessions")
+pub(super) fn event_logs(base: &Path) -> impl Iterator<Item = PathBuf> {
+    entries(base).map(|root| root.join("events.jsonl"))
 }
-
-pub(super) const AGY_DIR: &str = ".gemini/antigravity-cli/conversations";
-pub(super) const PICKLE_LOG: &str = ".local/share/big-pickle/runs.jsonl";
-pub(super) const EVENT_DIRS: [(&str, &str); 2] = [
-    ("Kun", ".kun/data/threads"),
-    ("Copilot", ".copilot/session-state"),
-];
 
 pub(super) fn codex_logs(root: &Path) -> impl Iterator<Item = PathBuf> {
     // A conversation started on a previous day may still be in use.
@@ -190,7 +180,7 @@ impl Status {
 }
 
 impl Monitor {
-    pub fn sample(&mut self, home: &Path) -> Status {
+    pub fn sample(&mut self, home: &Path, agents: &AgentPaths) -> Status {
         let mut status = Status {
             git: repositories(home),
             ..Default::default()
@@ -199,7 +189,7 @@ impl Monitor {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        if let Some((path, stamp)) = latest(codex_logs(&codex_sessions(home))) {
+        if let Some((path, stamp)) = latest(codex_logs(&agents.codex_sessions())) {
             status.record_activity("Codex", stamp, now);
             if let Some((old, time, cached)) = &self.session
                 && old == &path
@@ -217,13 +207,13 @@ impl Monitor {
                 status.codex = data;
             }
         }
-        for (name, base) in EVENT_DIRS {
-            if let Some((_, stamp)) = latest(entries(&home.join(base)).map(|p| p.join("events.jsonl"))) {
+        for (name, base) in agents.event_dirs() {
+            if let Some((_, stamp)) = latest(event_logs(&base)) {
                 status.record_activity(name, stamp, now);
             }
         }
         if let Some((_, stamp)) = latest(
-            entries(&home.join(AGY_DIR)).filter(|p| {
+            entries(&agents.agy_conversations()).filter(|p| {
                 matches!(
                     p.extension().and_then(|s| s.to_str()),
                     Some("db" | "db-wal")
@@ -232,7 +222,7 @@ impl Monitor {
         ) {
             status.record_activity("AGY", stamp, now);
         }
-        if let Some(stamp) = modified(&home.join(PICKLE_LOG)) {
+        if let Some(stamp) = modified(&agents.pickle_log) {
             status.record_activity("Big Pickle", stamp, now);
         }
         status.finish_activity();

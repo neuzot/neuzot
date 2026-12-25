@@ -2,14 +2,12 @@
 //! Keep excerpts out of the always-on sidebar, chart cache, diagnostics and disk.
 mod jsonl;
 
-use super::{DAY, Stamp, agy, stamp};
-use crate::services::sidebar_status::{
-    AGY_DIR, EVENT_DIRS, PICKLE_LOG, codex_logs, codex_sessions, entries,
-};
+use super::{AgentPaths, DAY, Stamp, agy, stamp};
+use crate::services::sidebar_status::{codex_logs, entries, event_logs};
 use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -142,15 +140,15 @@ impl std::fmt::Debug for Feed {
 }
 
 impl Feed {
-    pub fn read(home: &Path, previous: Option<&Self>) -> Self {
+    pub fn read(agents: &AgentPaths, previous: Option<&Self>) -> Self {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        Self::collect(home, &codex_sessions(home), now, previous)
+        Self::collect(agents, now, previous)
     }
 
-    fn collect(home: &Path, codex: &Path, now: u64, previous: Option<&Self>) -> Self {
+    fn collect(agents: &AgentPaths, now: u64, previous: Option<&Self>) -> Self {
         let mut feed = Self {
             now,
             ..Self::default()
@@ -173,20 +171,20 @@ impl Feed {
                 logs.push((at, agent, path, file, wal));
             }
         };
-        for path in codex_logs(codex) {
+        for path in codex_logs(&agents.codex_sessions()) {
             push("Codex", path);
         }
-        for path in
-            entries(&home.join(AGY_DIR)).filter(|p| p.extension().is_some_and(|e| e == "db"))
+        for path in entries(&agents.agy_conversations())
+            .filter(|p| p.extension().is_some_and(|e| e == "db"))
         {
             push("AGY", path);
         }
-        for (name, dir) in EVENT_DIRS {
-            for root in entries(&home.join(dir)) {
-                push(name, root.join("events.jsonl"));
+        for (name, dir) in agents.event_dirs() {
+            for log in event_logs(&dir) {
+                push(name, log);
             }
         }
-        push("Big Pickle", home.join(PICKLE_LOG));
+        push("Big Pickle", agents.pickle_log.clone());
         logs.sort_by_key(|log| std::cmp::Reverse(log.0));
         let mut seen = HashSet::new();
         for (at, agent, path, file, wal) in logs {
