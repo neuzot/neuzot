@@ -3,7 +3,7 @@ use std::{os::unix::fs::MetadataExt, path::PathBuf, time::Duration};
 use tokio::net::UnixListener;
 struct Demo(bool);
 impl Provider for Demo {
-    async fn snapshot(&self, u: Unit) -> Outcome<Snapshot> {
+    async fn snapshot(&self, request: Request) -> Outcome<Snapshot> {
         if !self.0 {
             return Err(Failure::NoTarget);
         }
@@ -14,9 +14,9 @@ impl Provider for Demo {
                 window_id: "1".into(),
             },
             sensitive: false,
-            target: if u == Unit::Selection {
+            target: if request.unit() == Unit::Selection {
                 Target::Selection {
-                    owner: "mock".into(),
+                    owner: "1".into(),
                     serial: 1,
                 }
             } else {
@@ -28,9 +28,9 @@ impl Provider for Demo {
             },
         })
     }
-    async fn read(&self, u: Unit, _: &Snapshot) -> Outcome<Content> {
+    async fn read(&self, request: Request, _: &Snapshot) -> Outcome<Content> {
         Ok(Content {
-            text: match u {
+            text: match request.unit() {
                 Unit::Selection => "선택한 원문",
                 Unit::Word => "단어",
                 Unit::Sentence => "한 문장.",

@@ -123,7 +123,8 @@ async fn terminal(read: bool) -> Outcome<Option<(Snapshot, Option<String>)>> {
     )))
 }
 impl Provider for Desktop {
-    async fn snapshot(&self, unit: Unit) -> Outcome<Snapshot> {
+    async fn snapshot(&self, request: Request) -> Outcome<Snapshot> {
+        let unit = request.unit();
         let mut s = UnixStream::connect(&self.compositor)
             .await
             .map_err(|_| Failure::Unsupported)?;
@@ -148,7 +149,7 @@ impl Provider for Desktop {
         if value.get("error").is_some() {
             return Err(Failure::Unsupported);
         }
-        if unit == Unit::Selection
+        if matches!(request, Request::Legacy(Unit::Selection))
             && let Some((snapshot, _)) = terminal(false).await?
         {
             return Ok(snapshot);
@@ -158,8 +159,13 @@ impl Provider for Desktop {
         }
         serde_json::from_value(value).map_err(|_| Failure::Extraction)
     }
-    async fn read(&self, unit: Unit, snap: &Snapshot) -> Outcome<Content> {
+    async fn read(&self, request: Request, snap: &Snapshot) -> Outcome<Content> {
+        let unit = request.unit();
+        let pinned = matches!(request, Request::Window { .. });
         if matches!(&snap.target,Target::Selection{owner,..} if owner.starts_with("pty:")) {
+            if pinned {
+                return Err(Failure::Unsupported);
+            }
             let (current, text) = terminal(true).await?.ok_or(Failure::Stale)?;
             if current != *snap {
                 return Err(Failure::Stale);
@@ -213,9 +219,12 @@ impl Provider for Desktop {
         let value: serde_json::Value =
             serde_json::from_slice(&data).map_err(|_| Failure::Extraction)?;
         if let Some(_area) = value.get("image") {
+            if pinned {
+                return Err(Failure::Unsupported);
+            }
             #[cfg(feature = "ocr")]
             if let (Unit::Word, Target::Pointer { global, .. }) = (unit, &snap.target) {
-                if self.snapshot(unit).await? != *snap {
+                if self.snapshot(request).await? != *snap {
                     return Err(Failure::Stale);
                 }
                 let area =
@@ -228,6 +237,9 @@ impl Provider for Desktop {
             serde_json::from_value(value).map_err(|_| Failure::Extraction)?;
         let content = reply?;
         if content.source == Source::Primary {
+            if pinned {
+                return Err(Failure::Unsupported);
+            }
             if unit != Unit::Selection {
                 return Err(Failure::Forbidden);
             }

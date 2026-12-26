@@ -7,11 +7,8 @@ mod tr_popup;
 mod wayland;
 
 use ipc::IpcCommand;
-use neuzot_ui::UiLanguage;
-use neuzot_translate_popup::settings::{PopupTranslateConfig, popup_enabled};
 use neuzot_shell_common::{
-    comp_ipc, paths,
-    services,
+    comp_ipc, paths, services,
     services::{
         ai_backend::{self, AiEvent},
         process::kill_pid,
@@ -21,6 +18,8 @@ use neuzot_shell_common::{
     theme,
     translate_state::{TargetLang, TranslateMode, TranslatePolicy, TranslateState, routing},
 };
+use neuzot_translate_popup::settings::{PopupTranslateConfig, popup_enabled};
+use neuzot_ui::UiLanguage;
 use smithay_client_toolkit::{
     compositor::CompositorState,
     output::OutputState,
@@ -33,7 +32,10 @@ use smithay_client_toolkit::{
     seat::{SeatState, pointer::cursor_shape::CursorShapeManager},
     shell::wlr_layer::LayerShell,
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 use wayland::WaylandHandles;
 use wayland_client::Connection;
@@ -45,6 +47,21 @@ struct Runtime {
     ai_tx: channel::Sender<AiEvent>,
     ipc_tx: channel::Sender<IpcCommand>,
 }
+/// A lookup and a translation have distinct generations. A retry of the
+/// displayed text keeps the window that supplied it, even across option edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DialTarget {
+    lookup: u64,
+    scope: lookup::Scope,
+    window: u64,
+}
+
+impl DialTarget {
+    fn is_current(self, generation: u64) -> bool {
+        self.lookup == generation && lookup::target_matches(self.scope, self.window)
+    }
+}
+
 struct AppState {
     runtime: Runtime,
     translate: TranslateState,
@@ -52,14 +69,27 @@ struct AppState {
     theme: theme::Theme,
     quit: bool,
     lookup: u64,
+    lookup_target: Option<DialTarget>,
     agy_models: Option<Vec<ai_backend::AvailableModel>>,
     agy_loading: bool,
 }
+fn target_changed(language: UiLanguage) -> &'static str {
+    language.pick(
+        "원래 창이 바뀌었거나 요청이 만료되어 번역을 취소했습니다.",
+        "Translation cancelled. The original window changed or the request expired.",
+    )
+}
+
 fn toast(text: &str) {
     let text = text.to_owned();
     std::thread::spawn(move || {
         let _ = std::process::Command::new("notify-send")
-            .args(["-t", "1500", UiLanguage::current().pick("느좃마우스", "Neuzot Mouse"), &text])
+            .args([
+                "-t",
+                "1500",
+                UiLanguage::current().pick("느좃마우스", "Neuzot Mouse"),
+                &text,
+            ])
             .status();
     });
 }
@@ -82,9 +112,15 @@ fn save_options(cfg: &mut PopupTranslateConfig, previous: &PopupTranslateConfig)
             *cfg = PopupTranslateConfig::load();
             let lang = UiLanguage::current();
             toast(if error.kind() == std::io::ErrorKind::WouldBlock {
-                lang.pick("같은 설정이 변경됐습니다. 다시 시도하세요.", "Setting changed elsewhere. Try again.")
+                lang.pick(
+                    "같은 설정이 변경됐습니다. 다시 시도하세요.",
+                    "Setting changed elsewhere. Try again.",
+                )
             } else {
-                lang.pick("팝업 설정을 저장할 수 없습니다.", "Could not save popup settings.")
+                lang.pick(
+                    "팝업 설정을 저장할 수 없습니다.",
+                    "Could not save popup settings.",
+                )
             });
             false
         }
@@ -93,7 +129,6 @@ fn save_options(cfg: &mut PopupTranslateConfig, previous: &PopupTranslateConfig)
 
 impl AppState {
     fn cycle_option(&mut self, opt: PopupOption) {
-        self.lookup = self.lookup.wrapping_add(1);
         let previous = self.popup_cfg.clone();
         match opt {
             PopupOption::Mode => self.popup_cfg.cycle_popup_mode(),
@@ -107,14 +142,19 @@ impl AppState {
         }
     }
     fn command(&mut self, cmd: IpcCommand) {
-        if matches!(cmd, IpcCommand::Selection | IpcCommand::Cursor)
-            && matches!(popup_enabled(), Ok(false))
-        {
-            return;
-        }
         match cmd {
-            IpcCommand::Selection => self.request_popup(lookup::Scope::Selection),
-            IpcCommand::Cursor => self.request_popup(lookup::Scope::Word),
+            IpcCommand::Lookup { scope, window } => {
+                if matches!(popup_enabled(), Ok(false)) {
+                    if window.is_some() {
+                        toast(
+                            UiLanguage::current()
+                                .pick("번역 팝업이 꺼져 있습니다.", "Translation popup disabled."),
+                        );
+                    }
+                    return;
+                }
+                self.request_popup(scope, window);
+            }
             IpcCommand::TranslatePopupClose => {
                 self.lookup = self.lookup.wrapping_add(1);
                 self.runtime.tr_popup.close(&self.runtime.wl.conn);
@@ -130,19 +170,36 @@ impl AppState {
                 gen_id,
                 result,
                 context,
-            } if gen_id == self.lookup => {
+            } if gen_id == self.lookup && !popup.lookup_cancelled.load(Ordering::Acquire) => {
+                let requested = self.lookup_target.take();
                 if let Ok(Some((text, origin))) = result {
-                    if popup.browser_context != context || !popup.is_open() {
+                    if requested.is_some_and(|target| !target.is_current(self.lookup)) {
+                        toast(target_changed(UiLanguage::current()));
+                        return;
+                    }
+                    if popup.source_target != requested
+                        || popup.browser_context != context
+                        || !popup.is_open()
+                    {
                         popup.wiki_tags.clear();
                         popup.context_input.clear();
                     }
+                    popup.source_target = requested;
                     popup.browser_context = context;
                     popup.origin = origin;
                     self.popup_cfg = PopupTranslateConfig::load();
                     self.theme = theme::load_shell_theme();
                     self.run_popup_translate(text);
-                } else if result.is_err() {
-                    toast(UiLanguage::current().pick("화면의 글자를 읽지 못했습니다", "Could not read text on the screen."));
+                } else if let Err(reason) = result {
+                    if requested.is_some() {
+                        // Pinned lookups return only local, user-facing errors.
+                        toast(&reason);
+                    } else {
+                        toast(UiLanguage::current().pick(
+                            "화면의 글자를 읽지 못했습니다",
+                            "Could not read text on the screen.",
+                        ));
+                    }
                 }
             }
             AiEvent::TranslateChunk { gen_id, text } if gen_id == popup.gen_id && popup.running => {
@@ -185,10 +242,14 @@ impl AppState {
             _ => {}
         }
     }
-    pub(crate) fn request_popup(&mut self, scope: lookup::Scope) {
-        use std::sync::atomic::{AtomicBool, Ordering};
+    fn request_popup(&mut self, scope: lookup::Scope, window: Option<u64>) {
         self.lookup = self.lookup.wrapping_add(1);
         let gen_id = self.lookup;
+        self.lookup_target = window.map(|window| DialTarget {
+            lookup: gen_id,
+            scope,
+            window,
+        });
         let popup = &mut self.runtime.tr_popup;
         // An empty selection must not close or cancel a visible translation.
         // A cursor lookup must never sample the previous popup.
@@ -204,7 +265,7 @@ impl AppState {
             if retire {
                 std::thread::sleep(Duration::from_millis(35));
             }
-            let result = lookup::resolve(scope, &cancelled);
+            let result = lookup::resolve(scope, window, &cancelled);
             if cancelled.load(Ordering::Acquire) {
                 return;
             }
@@ -217,10 +278,23 @@ impl AppState {
                 Ok(None) => return,
                 Err(e) => (Err(e), None),
             };
-            let _ = tx.send(AiEvent::PopupTarget { gen_id, result, context });
+            let _ = tx.send(AiEvent::PopupTarget {
+                gen_id,
+                result,
+                context,
+            });
         });
     }
     pub(crate) fn run_popup_translate(&mut self, clean: String) {
+        if self
+            .runtime
+            .tr_popup
+            .source_target
+            .is_some_and(|t| t.lookup != self.lookup)
+        {
+            toast(target_changed(UiLanguage::current()));
+            return;
+        }
         self.translate.setup = routing::Setup::load();
         self.translate.glossary = load_glossary();
         let cfg = &self.popup_cfg;
@@ -333,6 +407,28 @@ impl AppState {
         false
     }
 
+    // A provider catalog or consent dialog may have delayed this request.
+    // Validate the source again before saving consent or consulting the cache.
+    fn source_current(&mut self, plan: &routing::Plan) -> bool {
+        let popup = &mut self.runtime.tr_popup;
+        if !popup.is_open() || popup.source != plan.req.source_text {
+            return false;
+        }
+        if popup
+            .source_target
+            .is_none_or(|target| target.is_current(self.lookup))
+        {
+            return true;
+        }
+        // A new lookup may already be running. Only retire this translation.
+        popup.hitboxes.clear();
+        popup.running = false;
+        popup.error = target_changed(popup.language).into();
+        popup.fit_to_content(&self.runtime.wl.conn);
+        popup.dirty = true;
+        false
+    }
+
     fn confirm_popup(&mut self, save: bool) {
         let popup = &mut self.runtime.tr_popup;
         if save && popup.pending.as_ref().is_some_and(|p| !p.can_save()) {
@@ -341,10 +437,7 @@ impl AppState {
         let Some(plan) = popup.pending.take() else {
             return;
         };
-        if !popup.is_open() || popup.source != plan.req.source_text {
-            return;
-        }
-        if !self.popup_recipient_unchanged() {
+        if !self.popup_recipient_unchanged() || (save && !self.source_current(&plan)) {
             return;
         }
         let popup = &mut self.runtime.tr_popup;
@@ -392,6 +485,9 @@ impl AppState {
     }
 
     fn start_popup(&mut self, plan: routing::Plan) {
+        if !self.source_current(&plan) {
+            return;
+        }
         let popup = &mut self.runtime.tr_popup;
         let gen_id = popup.gen_id;
         let key = plan.selection.label();
@@ -479,6 +575,7 @@ fn run(socket: std::os::unix::net::UnixDatagram) -> Result<(), Box<dyn std::erro
         theme: theme::load_shell_theme(),
         quit: false,
         lookup: 0,
+        lookup_target: None,
         agy_models: None,
         agy_loading: false,
     };

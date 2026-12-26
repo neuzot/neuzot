@@ -1,6 +1,6 @@
 //! Resolve only the text requested by the user. A missing application bridge
 //! is distinct from a refusal, a blank hit, and a failed or stale request.
-use crate::{cursor_ocr, comp_ipc::query_comp_json};
+use crate::{comp_ipc::query_comp_json, cursor_ocr};
 use neuzot_shell_common::services::translate_provider::BrowserContext;
 use serde_json::Value;
 use std::{
@@ -31,7 +31,12 @@ fn pty_selection() -> io::Result<Option<bool>> {
         Ok(s) if s == "false" => Ok(Some(false)),
         Ok(s) if s.starts_with('{') => Ok(Some(true)),
         Ok(_) => Err(io::ErrorKind::InvalidData.into()),
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
             Ok(None)
         }
         Err(e) => Err(e),
@@ -84,15 +89,30 @@ enum Route {
     },
 }
 
+fn cursor() -> Option<Value> {
+    let cursor = query_comp_json("cursor")?;
+    if cursor.get("error").is_some() || !cursor["x"].is_number() || !cursor["y"].is_number() {
+        return None;
+    }
+    Some(cursor)
+}
+
+fn extractor_path(configured: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    match configured {
+        Some(path) if path.is_empty() => None,
+        Some(path) => Some(PathBuf::from(path)),
+        None => {
+            Some(PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?).join("neuzot-text/extractor.sock"))
+        }
+    }
+}
+
 fn route(scope: Scope) -> Option<Route> {
     let configured = env::var_os("NEUZOT_TEXT_SOCKET");
     if scope == Scope::Word && configured.as_ref().is_some_and(|p| p.is_empty()) {
         return Some(Route::LegacyCursor);
     }
-    let cursor = query_comp_json("cursor")?;
-    if cursor.get("error").is_some() || !cursor["x"].is_number() || !cursor["y"].is_number() {
-        return None;
-    }
+    let cursor = cursor()?;
     let revision = cursor["primary_revision"].as_u64();
     // A failed query or an unknown protocol version is not a legacy compositor.
     if configured.as_ref().is_some_and(|p| p.is_empty())
@@ -107,10 +127,7 @@ fn route(scope: Scope) -> Option<Route> {
         return None;
     }
     let target = query_comp_json(scope.command())?;
-    let path = match &configured {
-        Some(path) => PathBuf::from(path),
-        None => PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?).join("neuzot-text/extractor.sock"),
-    };
+    let path = extractor_path(configured.as_deref())?;
     if scope == Scope::Selection && target.is_null() {
         // A real PRIMARY offer can lack a unique window (XWayland, or two
         // windows on one connection). Never guess which window owns it.
@@ -156,6 +173,27 @@ fn target_pid(scope: Scope, target: &Value, revision: Option<u64>) -> Option<u32
 
 pub fn has_selection() -> bool {
     route(Scope::Selection).is_some()
+}
+
+fn matches_window(value: &Value, expected: u64) -> bool {
+    expected != 0 && value["identity"]["window_id"] == expected.to_string()
+}
+
+fn verified_target(scope: Scope, expected: u64) -> Option<Value> {
+    if expected == 0 {
+        return None;
+    }
+    let cursor = cursor()?;
+    if cursor["text_target_version"] != 1 {
+        return None;
+    }
+    let target = query_comp_json(scope.command())?;
+    target_pid(scope, &target, cursor["primary_revision"].as_u64())?;
+    matches_window(&target, expected).then_some(target)
+}
+
+pub fn target_matches(scope: Scope, expected_window_id: u64) -> bool {
+    verified_target(scope, expected_window_id).is_some()
 }
 
 fn browser_absent(pid: u32) -> bool {
@@ -211,7 +249,51 @@ fn atspi_absent(pid: u32, cancelled: &AtomicBool) -> zbus::Result<bool> {
     Ok(true)
 }
 
-pub fn resolve(scope: Scope, cancelled: &AtomicBool) -> Result<Option<Extracted>, String> {
+pub fn resolve(
+    scope: Scope,
+    expected_window_id: Option<u64>,
+    cancelled: &AtomicBool,
+) -> Result<Option<Extracted>, String> {
+    // A dial request must never reach the legacy routes, even for unsupported
+    // providers, missing selections or an explicitly disabled extractor.
+    if let Some(id) = expected_window_id {
+        let lang = neuzot_ui::UiLanguage::current();
+        if cancelled.load(Ordering::Acquire) {
+            return Err(crate::target_changed(lang).into());
+        }
+        let before = verified_target(scope, id).ok_or_else(|| crate::target_changed(lang))?;
+        let path =
+            extractor_path(env::var_os("NEUZOT_TEXT_SOCKET").as_deref()).ok_or_else(|| {
+                lang.pick(
+                    "텍스트 추출기를 사용할 수 없습니다.",
+                    "Text extractor unavailable.",
+                )
+            })?;
+        let text = match extract(&path, scope.unit(), Some(id), cancelled) {
+            Some(Reply::Text(text)) => text,
+            Some(Reply::Unsupported) => {
+                return Err(lang
+                    .pick(
+                        "이 창에서는 창을 지정한 텍스트 추출을 지원하지 않습니다.",
+                        "This window does not support targeted text extraction.",
+                    )
+                    .into());
+            }
+            None => {
+                return Err(lang
+                    .pick(
+                        "원래 창의 텍스트를 확인할 수 없어 번역을 취소했습니다.",
+                        "Translation cancelled. Could not verify text in the original window.",
+                    )
+                    .into());
+            }
+        };
+        if cancelled.load(Ordering::Acquire) || verified_target(scope, id).as_ref() != Some(&before)
+        {
+            return Err(crate::target_changed(lang).into());
+        }
+        return Ok(Some(text));
+    }
     if cancelled.load(Ordering::Acquire) {
         return Ok(None);
     }
@@ -223,7 +305,7 @@ pub fn resolve(scope: Scope, cancelled: &AtomicBool) -> Result<Option<Extracted>
         Route::LegacyCursor => {
             return cursor_ocr::word(None, cancelled).map(|s| s.map(Extracted::plain));
         }
-        Route::Service { path, fallback } => match extract(&path, scope.unit(), cancelled) {
+        Route::Service { path, fallback } => match extract(&path, scope.unit(), None, cancelled) {
             Some(Reply::Text(text)) => return Ok(Some(text)),
             Some(Reply::Unsupported) => fallback,
             None => return Ok(None),
@@ -257,7 +339,15 @@ enum Reply {
     Unsupported,
 }
 
-fn extract(path: &Path, unit: &str, cancelled: &AtomicBool) -> Option<Reply> {
+fn extract(
+    path: &Path,
+    unit: &str,
+    expected_window_id: Option<u64>,
+    cancelled: &AtomicBool,
+) -> Option<Reply> {
+    if cancelled.load(Ordering::Acquire) {
+        return None;
+    }
     let mut stream = UnixStream::connect(path).ok()?;
     stream
         .set_read_timeout(Some(Duration::from_millis(50)))
@@ -265,7 +355,11 @@ fn extract(path: &Path, unit: &str, cancelled: &AtomicBool) -> Option<Reply> {
     stream
         .set_write_timeout(Some(Duration::from_millis(100)))
         .ok()?;
-    let data = serde_json::to_vec(unit).ok()?;
+    let data = match expected_window_id {
+        Some(id) => serde_json::to_vec(&serde_json::json!({"unit":unit, "expected_window_id":id})),
+        None => serde_json::to_vec(unit),
+    }
+    .ok()?;
     stream.write_all(&(data.len() as u32).to_be_bytes()).ok()?;
     stream.write_all(&data).ok()?;
     let start = Instant::now();
@@ -298,10 +392,10 @@ fn extract(path: &Path, unit: &str, cancelled: &AtomicBool) -> Option<Reply> {
     }
     let mut body = vec![0; size];
     read(&mut body)?;
-    decode(&body, unit)
+    decode(&body, unit, expected_window_id)
 }
 
-fn decode(bytes: &[u8], unit: &str) -> Option<Reply> {
+fn decode(bytes: &[u8], unit: &str, expected_window_id: Option<u64>) -> Option<Reply> {
     let result: Result<Value, String> = serde_json::from_slice(bytes).ok()?;
     let success = match result {
         Err(reason) if reason == "unsupported" => return Some(Reply::Unsupported),
@@ -309,6 +403,12 @@ fn decode(bytes: &[u8], unit: &str) -> Option<Reply> {
         Ok(value) => value,
     };
     let content = &success["content"];
+    if let Some(id) = expected_window_id
+        && (!matches_window(&success, id)
+            || !matches!(content["source"].as_str(), Some("browser" | "atspi")))
+    {
+        return None;
+    }
     let text = content["text"].as_str()?;
     if success["unit"] != unit || text.trim().is_empty() || text.contains('\0') {
         return None;
@@ -409,7 +509,7 @@ mod tests {
     #[test]
     fn only_explicit_unsupported_can_request_a_bridge_check() {
         assert!(matches!(
-            decode(br#"{"Err":"unsupported"}"#, "word"),
+            decode(br#"{"Err":"unsupported"}"#, "word", None),
             Some(Reply::Unsupported)
         ));
         for reason in [
@@ -422,7 +522,7 @@ mod tests {
             "unknown",
         ] {
             let bytes = serde_json::to_vec(&json!({"Err":reason})).unwrap();
-            assert!(decode(&bytes, "word").is_none());
+            assert!(decode(&bytes, "word", None).is_none());
         }
         for malformed in [
             "",
@@ -434,7 +534,7 @@ mod tests {
             r#"{"Ok":{"unit":"word","content":{"text":" \t"}}}"#,
             r#"{"Ok":{"unit":"word","content":{"text":"x\u0000y"}}}"#,
         ] {
-            assert!(decode(malformed.as_bytes(), "word").is_none());
+            assert!(decode(malformed.as_bytes(), "word", None).is_none());
         }
     }
 
@@ -446,8 +546,8 @@ mod tests {
             }
         }}})
         .to_string();
-        assert!(decode(payload.as_bytes(), "word").is_none());
-        let Some(Reply::Text(hit)) = decode(payload.as_bytes(), "selection") else {
+        assert!(decode(payload.as_bytes(), "word", None).is_none());
+        let Some(Reply::Text(hit)) = decode(payload.as_bytes(), "selection", None) else {
             panic!("expected browser selection");
         };
         assert_eq!(hit.text, " 원문\n");
@@ -456,9 +556,35 @@ mod tests {
     }
 
     #[test]
+    fn dial_accepts_only_the_original_window_and_verified_sources() {
+        for unit in ["selection", "word"] {
+            let accepts = |id: Value, source: &str| {
+                let bytes = serde_json::to_vec(&json!({"Ok":{
+                    "unit":unit, "identity":{"window_id":id},
+                    "content":{"text":"original", "source":source}
+                }}))
+                .unwrap();
+                matches!(decode(&bytes, unit, Some(7)), Some(Reply::Text(_)))
+            };
+            for source in ["browser", "atspi"] {
+                assert!(accepts(json!("7"), source));
+                for id in [json!("8"), json!("07"), json!("+7"), json!(7), Value::Null] {
+                    assert!(!accepts(id, source));
+                }
+            }
+            for source in ["primary", "ocr", "pty", "unknown"] {
+                assert!(!accepts(json!("7"), source));
+            }
+        }
+    }
+
+    #[test]
     fn a_cancelled_lookup_never_starts_a_provider() {
         for scope in [Scope::Word, Scope::Selection] {
-            assert!(resolve(scope, &AtomicBool::new(true)).unwrap().is_none());
+            let cancelled = AtomicBool::new(true);
+            assert!(resolve(scope, None, &cancelled).unwrap().is_none());
+            assert!(resolve(scope, Some(7), &cancelled).is_err());
+            assert!(resolve(scope, Some(0), &AtomicBool::new(false)).is_err());
         }
     }
 }

@@ -233,6 +233,7 @@ pub struct TranslatePopup {
     pub origin: &'static str,
     pub(super) cache: crate::cache::TranslationCache,
     pub(super) browser_context: Option<Box<neuzot_shell_common::services::translate_provider::BrowserContext>>,
+    pub(super) source_target: Option<crate::DialTarget>,
     pub lookup_cancelled: Arc<AtomicBool>,
     pub pid: Arc<std::sync::atomic::AtomicU32>,
     pub tone: String,
@@ -283,6 +284,7 @@ impl TranslatePopup {
             origin: "번역",
             cache: Default::default(),
             browser_context: None,
+            source_target: None,
             lookup_cancelled: Arc::new(AtomicBool::new(false)),
             pid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             tone: "default".to_string(),
@@ -449,6 +451,7 @@ impl TranslatePopup {
         }
         crate::services::process::kill_pid(&self.pid);
         self.running = false;
+        self.source_target = None;
         self.source = term.trim().to_string();
         self.invalidate_request();
         self.origin = "내 사전";
@@ -473,6 +476,7 @@ impl TranslatePopup {
     /// Schedules teardown after the current Wayland event dispatch finishes,
     /// avoiding wl_surface destruction mid-callback inside libwayland-client.
     pub fn request_close(&mut self) {
+        self.source_target = None;
         self.invalidate_request();
         self.watch_active.store(false, Ordering::SeqCst);
         self.running = false;
@@ -819,6 +823,7 @@ impl TranslatePopup {
     }
 
     pub fn close(&mut self, conn: &Connection) {
+        self.source_target = None;
         self.browser_context = None;
         self.invalidate_request();
         self.watch_active.store(false, Ordering::SeqCst);
@@ -1477,6 +1482,22 @@ impl TranslatePopup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_dial_request_cannot_follow_a_new_lookup() {
+        let mut popup = TranslatePopup::new();
+        let target = crate::DialTarget {
+            lookup: 7,
+            scope: crate::lookup::Scope::Word,
+            window: 42,
+        };
+        popup.source_target = Some(target);
+        popup.invalidate_request();
+        assert_eq!(popup.source_target, Some(target));
+        assert!(!target.is_current(8));
+        popup.request_close();
+        assert!(popup.source_target.is_none());
+    }
 
     #[test]
     fn large_chrome_reserves_room_without_affecting_result_size() {

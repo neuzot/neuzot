@@ -20,17 +20,6 @@ fn query(command: &str) -> io::Result<String> {
     Ok(reply.trim().to_owned())
 }
 
-pub fn extract(selection: bool) {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    std::thread::spawn(move || {
-        let _ = std::process::Command::new(exe.with_file_name("neuzot-mouse-popup"))
-            .arg(if selection { "selection" } else { "cursor" })
-            .status();
-    });
-}
-
 pub fn execute(command: &str) {
     if matches!(query("drawer state").as_deref(), Ok("focused" | "open"))
         && let Err(e) = connect().and_then(|mut stream| writeln!(stream, "{command}"))

@@ -2,6 +2,7 @@ use crate::context::AppCategory;
 use crate::settings::{DrawerCommand, LEGACY_BROWSER_IDS, Settings, Slot, legacy_browser_slot};
 use neuzot_proto::browser::BrowserCommand;
 use neuzot_ui::UiLanguage;
+use std::{os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionKind {
@@ -17,10 +18,18 @@ pub struct SlotAction {
     pub kind: ActionKind,
 }
 
+fn popup_executable() -> Option<PathBuf> {
+    let path = std::env::current_exe()
+        .ok()?
+        .with_file_name("neuzot-mouse-popup");
+    let metadata = path.symlink_metadata().ok()?;
+    (metadata.is_file() && metadata.permissions().mode() & 0o111 != 0).then_some(path)
+}
+
 /// Only check local endpoints when settings are reloaded. Execution still has
 /// to succeed against the original provider and window, with no fallback.
 pub fn dial_settings(resolved: &neuzot_config::Resolved, issues: &mut Vec<String>) -> Settings {
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    use std::os::unix::fs::FileTypeExt;
     use std::{env, path::Path};
 
     let socket = |path: &Path| path.metadata().is_ok_and(|m| m.file_type().is_socket());
@@ -31,9 +40,7 @@ pub fn dial_settings(resolved: &neuzot_config::Resolved, issues: &mut Vec<String
         env::var_os("RICE_SHELL_SOCK"),
     );
     let drawer = socket(&primary) || legacy.as_deref().is_some_and(socket);
-    let popup = env::current_exe()
-        .and_then(|exe| exe.with_file_name("neuzot-mouse-popup").metadata())
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    let popup = popup_executable().is_some();
 
     Settings::from_resolved_with(resolved, issues, |id| match id.split_once('.') {
         Some(("browser", _)) => compositor,
@@ -115,6 +122,58 @@ pub fn browser_choices(lang: UiLanguage) -> Vec<SlotAction> {
         .collect()
 }
 
+fn popup_argument(kind: &str, id: u64, target: &serde_json::Value) -> Option<String> {
+    if id == 0
+        || target.get("error").is_some()
+        || target["sensitive"] != false
+        || target["identity"]["window_id"] != id.to_string()
+    {
+        return None;
+    }
+    let command = match kind {
+        "selection"
+            if target["target"]["selection"]["owner"] == target["identity"]["window_id"] =>
+        {
+            "selection"
+        }
+        "pointer" if target["target"]["pointer"].is_object() => "cursor",
+        _ => return None,
+    };
+    // A legacy popup must reject the entire argument, never run an unpinned command.
+    Some(format!("{command}@{id}"))
+}
+
+fn translate(kind: &str, window_id: Option<u64>) {
+    let argument = window_id.and_then(|id| {
+        let target =
+            neuzot_shell_common::comp_ipc::query_comp_json(&format!("text-target {kind}"))?;
+        popup_argument(kind, id, &target)
+    });
+    std::thread::spawn(move || {
+        let lang = UiLanguage::current();
+        let message = if let Some(argument) = argument {
+            if popup_executable()
+                .and_then(|path| Command::new(path).arg(argument).status().ok())
+                .is_some_and(|status| status.success())
+            {
+                return;
+            }
+            lang.pick(
+                "번역 팝업이 꺼져 있거나 호환되는 팝업을 실행할 수 없습니다.",
+                "Translation popup disabled or incompatible.",
+            )
+        } else {
+            lang.pick(
+                "원래 창을 확인할 수 없어 번역을 취소했습니다.",
+                "Translation cancelled because the original window could not be verified.",
+            )
+        };
+        let _ = Command::new("notify-send")
+            .args(["PingDial", message])
+            .status();
+    });
+}
+
 pub(crate) fn execute_action(kind: ActionKind, window_id: Option<u64>) {
     match kind {
         ActionKind::Drawer(cmd) => crate::drawer::execute(cmd),
@@ -127,24 +186,7 @@ pub(crate) fn execute_action(kind: ActionKind, window_id: Option<u64>) {
                 }
             }
         }
-        ActionKind::Extract(kind) => {
-            let Some(id) = window_id else { return };
-            let Some(line) =
-                neuzot_shell_common::comp_ipc::send_comp_ipc(&format!("text-target {kind}"))
-            else {
-                return;
-            };
-            let Ok(target) = serde_json::from_str::<serde_json::Value>(&line) else {
-                return;
-            };
-            if target["identity"]["window_id"]
-                .as_str()
-                .and_then(|s| s.parse::<u64>().ok())
-                == Some(id)
-            {
-                crate::drawer::extract(kind == "selection");
-            }
-        }
+        ActionKind::Extract(kind) => translate(kind, window_id),
         ActionKind::None => {}
     }
 }
@@ -153,6 +195,30 @@ pub(crate) fn execute_action(kind: ActionKind, window_id: Option<u64>) {
 mod tests {
     use super::*;
     use crate::context::AppCategory;
+
+    #[test]
+    fn popup_requires_original_window_and_matching_text_target() {
+        let mut target = serde_json::json!({
+            "identity": {"window_id":"12"}, "sensitive":false,
+            "target":{"selection":{"owner":"12","serial":1}}
+        });
+        assert_eq!(
+            popup_argument("selection", 12, &target).as_deref(),
+            Some("selection@12")
+        );
+        assert_eq!(popup_argument("selection", 13, &target), None);
+        assert_eq!(popup_argument("pointer", 12, &target), None);
+        target["target"] = serde_json::json!({"pointer":{"scale":1.0}});
+        assert_eq!(
+            popup_argument("pointer", 12, &target).as_deref(),
+            Some("cursor@12")
+        );
+        target["sensitive"] = true.into();
+        assert_eq!(popup_argument("pointer", 12, &target), None);
+        target["sensitive"] = false.into();
+        target["error"] = "forbidden".into();
+        assert_eq!(popup_argument("pointer", 12, &target), None);
+    }
 
     #[test]
     fn switching_language_preserves_persisted_slots() {

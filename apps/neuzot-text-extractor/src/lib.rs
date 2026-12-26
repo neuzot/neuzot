@@ -3,7 +3,7 @@ pub mod desktop;
 #[cfg(feature = "ocr")]
 mod ocr;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{future::Future, io, path::Path, sync::Arc, time::Duration};
+use std::{future::Future, io, num::NonZeroU64, path::Path, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
@@ -18,6 +18,34 @@ pub enum Unit {
     Sentence,
     Paragraph,
 }
+
+/// A bare unit is the original keyboard protocol. A pinned request must never
+/// degrade to that protocol, even if the supplied window ID is malformed.
+#[derive(Copy, Clone, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Request {
+    Legacy(#[serde(deserialize_with = "string_unit")] Unit),
+    Window {
+        #[serde(deserialize_with = "string_unit")]
+        unit: Unit,
+        expected_window_id: NonZeroU64,
+    },
+}
+
+// Serde can also decode unit variants from maps. Only strings identify units here.
+fn string_unit<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Unit, D::Error> {
+    let name = String::deserialize(input)?;
+    Unit::deserialize(serde::de::value::StrDeserializer::new(&name))
+}
+
+impl Request {
+    pub fn unit(self) -> Unit {
+        match self {
+            Self::Legacy(unit) | Self::Window { unit, .. } => unit,
+        }
+    }
+}
+
 #[derive(Copy, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
@@ -123,25 +151,49 @@ pub struct Extract {
 pub type Outcome<T> = Result<T, Failure>;
 pub type Reply = Outcome<Extract>;
 pub trait Provider: Send + Sync + 'static {
-    fn snapshot(&self, unit: Unit) -> impl Future<Output = Outcome<Snapshot>> + Send;
-    fn read(&self, unit: Unit, target: &Snapshot) -> impl Future<Output = Outcome<Content>> + Send;
+    fn snapshot(&self, request: Request) -> impl Future<Output = Outcome<Snapshot>> + Send;
+    fn read(
+        &self,
+        request: Request,
+        target: &Snapshot,
+    ) -> impl Future<Output = Outcome<Content>> + Send;
 }
 impl Rect {
     pub fn contains(&self, p: &Point) -> bool {
         p.x >= self.x && p.x < self.x + self.width && p.y >= self.y && p.y < self.y + self.height
     }
 }
-async fn route(provider: &impl Provider, unit: Unit) -> Reply {
-    let before = provider.snapshot(unit).await?;
+async fn route(provider: &impl Provider, request: Request) -> Reply {
+    let unit = request.unit();
+    if matches!(request, Request::Window { .. }) && !matches!(unit, Unit::Selection | Unit::Word) {
+        return Err(Failure::Unsupported);
+    }
+    let before = provider.snapshot(request).await?;
     if before.sensitive {
         return Err(Failure::Forbidden);
+    }
+    if let Request::Window {
+        expected_window_id, ..
+    } = request
+    {
+        let id = &before.identity.window_id;
+        if *id != expected_window_id.to_string()
+            || matches!(&before.target, Target::Selection { owner, .. } if owner != id)
+        {
+            return Err(Failure::Stale);
+        }
     }
     match &before.target {
         Target::Selection { owner, .. } if unit == Unit::Selection && !owner.is_empty() => {}
         Target::Pointer { scale, .. } if unit != Unit::Selection && *scale > 0. => {}
         _ => return Err(Failure::Extraction),
     }
-    let content = provider.read(unit, &before).await?;
+    let content = provider.read(request, &before).await?;
+    if matches!(request, Request::Window { .. })
+        && !matches!(content.source, Source::Atspi | Source::Browser)
+    {
+        return Err(Failure::Unsupported);
+    }
     if content.text.trim().is_empty() {
         return Err(Failure::NoTarget);
     }
@@ -161,7 +213,7 @@ async fn route(provider: &impl Provider, unit: Unit) -> Reply {
             return Err(Failure::NoTarget);
         }
     }
-    let after = provider.snapshot(unit).await?;
+    let after = provider.snapshot(request).await?;
     if after.sensitive {
         return Err(Failure::Forbidden);
     }
@@ -193,13 +245,14 @@ pub async fn send(s: &mut UnixStream, value: &impl Serialize) -> io::Result<()> 
     s.write_all(&bytes).await
 }
 async fn connection(mut s: UnixStream, p: &impl Provider, budget: Duration) -> io::Result<()> {
-    let Ok(Ok(unit)) = timeout(Duration::from_secs(1), receive::<Unit>(&mut s, 128)).await else {
+    let Ok(Ok(request)) = timeout(Duration::from_secs(1), receive::<Request>(&mut s, 128)).await
+    else {
         return Ok(());
     };
     let reply = tokio::select! {
         biased;
         _=s.read_u8()=>return Ok(()),
-        result=timeout(budget,route(p,unit))=>result.unwrap_or(Err(Failure::Timeout))
+        result=timeout(budget,route(p,request))=>result.unwrap_or(Err(Failure::Timeout))
     };
     timeout(Duration::from_secs(1), send(&mut s, &reply)).await??;
     Ok(())

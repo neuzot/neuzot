@@ -584,6 +584,7 @@ impl PointerHandler for AppState {
                                         )
                                     {
                                         self.runtime.tr_popup.browser_context = None;
+                                        self.runtime.tr_popup.source_target = None;
                                         self.run_popup_translate(target);
                                     }
                                 }
