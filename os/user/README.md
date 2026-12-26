@@ -16,31 +16,20 @@ Exit status 0 means all files match. Status 1 indicates differences.
 os/scripts/install-user-session.py
 ```
 
-## Homes managed by nz
+## Homes with a legacy installation record
 
-The legacy `nz update` command reads the session file list from the same
-GitHub `main` revision it builds, then installs the binaries and session
-files under one lock. It records the installation in
-`${XDG_STATE_HOME:-$HOME/.local/state}/neuzot/nz-update/core.json` and stores
-backups alongside it in `backup-*`. Local checkout edits only affect the check
-above. The check may report differences when the checkout differs from `main`.
-
-Before switching to the Mouse or PingDial RPMs, check the updater's binary
-selection and its existing installation records. `nz update`, `nz deploy`
-and `nz rollback` can recreate or remove home copies even when the session
-installer no longer lists them. Keep the home installation in place until
-these commands and their wrappers exclude the RPM-owned files.
-
-The standalone installer refuses `--apply` with exit status 2 when the target
-home contains `.local/bin/nz` or `.local/state/neuzot/nz-update/`. For the
-current home it also checks `$XDG_STATE_HOME/neuzot/nz-update/` when set.
-It never starts a full update automatically.
+Keep the old installation record and rollback files when retiring the updater.
+The standalone installer refuses `--apply` with exit status 2 when it finds
+`.local/bin/nz`, `.local/state/neuzot/nz-update/` or the equivalent current
+user state directory under `$XDG_STATE_HOME`. Use an empty staging home to
+check the session files. Leave the updater and its compatibility commands
+outside the search path so they cannot reinstall home copies over a migration.
 
 ## Standalone installation and staging
 
-On a home without nz, run `os/scripts/install-user-session.py --apply` to
-install the session from this checkout. Use `--home DIR` on both the install
-and check commands to stage in a separate home.
+For a fresh home, run `os/scripts/install-user-session.py --apply` to install
+the session from this checkout. Use `--home DIR` on both the install and check
+commands to stage in a separate home.
 
 The standalone installer writes to `~/.local/{bin,libexec/neuzot}`,
 `~/.config/systemd/user` and the desktop and D-Bus entries in `~/.local/share`.
@@ -55,10 +44,10 @@ configuration. The OS image keeps its own startup target.
 ## Mouse and PingDial
 
 [One RPM spec](../rpm/neuzot-mouse.spec) builds two independently installable
-packages. Each supplies its own user service in `/usr/lib/systemd/user` and
-settings launcher in `/usr/share/applications`. The session installer leaves
-these files alone. Existing copies in the home directory can still take
-precedence. Check `systemctl --user show -p FragmentPath -p ExecStart neuzot-mouse.service neuzot-pingdial.service`
+packages. Settings and previews work separately. Right-click gestures need
+both packages and an enabled binding. Each package supplies a user service in
+`/usr/lib/systemd/user` and a settings launcher in `/usr/share/applications`.
+Existing home copies take precedence over the RPM units. Check `systemctl --user show -p FragmentPath -p ExecStart neuzot-mouse.service neuzot-pingdial.service`
 before switching services. Installing the RPMs leaves per-user enablement unchanged.
 
 | Package and installation sources | Settings command | Personal overrides |
@@ -82,16 +71,74 @@ changes the right slot for all supported browsers. To review the old
 Append `-- --apply` only to import the reviewed differences. It does not
 change the old file or enable services.
 
-Keep the last working signed RPMs together with their source commit. Check
-`rpm -qi neuzot-mouse neuzot-pingdial` and the loaded unit paths before
-switching. For the first rollout keep the home executables in place. Preserve the
-old unit, enablement link and launcher before moving them outside their
-search paths at the login switch.
-To undo that switch from a console, stop the new services, restore those
-files and links, run `systemctl --user daemon-reload` and start only the
-previously active services. For later RPM upgrades, stop the affected units,
-use `dnf downgrade` with the saved RPM paths in one transaction and verify
-the loaded paths again before restarting. Preserve user overrides throughout.
+### Signed installation and recovery
+
+From the repository root, use a committed revision with a bumped numeric
+release and a populated Cargo cache. The build runs offline. Add
+`--with rustup` to `rpmbuild` for a toolchain supplied by rustup.
+
+```sh
+commit=$(git rev-parse HEAD)
+top=$(mktemp -d)
+mkdir "$top/SOURCES"
+git archive --format=tar.gz --prefix="neuzot-$commit/" "$commit" \
+    Cargo.toml Cargo.lock Application Input Shared apps crates smithay os \
+    > "$top/SOURCES/neuzot-$commit.tar.gz"
+git show "$commit:os/rpm/neuzot-mouse.spec" > "$top/neuzot-mouse.spec"
+rpmbuild -ba --define "_topdir $top" --define "commit $commit" "$top/neuzot-mouse.spec"
+```
+
+Sign both binary RPMs and the source RPM with the dedicated release key.
+Keep each pair in its own directory under `os/out/rpm/` with the source RPM
+in `SRPMS/`. Each package description records the source commit. Keep the
+previous working pair accessible from a console.
+
+For an approved installation, compare the full public key fingerprint with
+the administrator's trusted copy before using `sudo rpmkeys --import`.
+Set `release` to the chosen directory containing just the two binary RPMs,
+then run each step only after the preceding command succeeds.
+
+```sh
+rpmkeys --checksig "$release"/*.x86_64.rpm
+sudo dnf5 --disable-repo='*' --setopt=localpkg_gpgcheck=True install "$release"/*.x86_64.rpm
+rpm -V neuzot-mouse neuzot-pingdial
+```
+
+Stop on a missing dependency, bad signature or file mismatch. For upgrades
+and later downgrades, stop both services first. Use the corresponding
+`upgrade` or `downgrade` operation with the two files from one directory.
+Recheck package ownership, loaded unit paths and the running executables.
+
+### First switch from the home installation
+
+The old Drawer can overwrite newer translation settings. The compatible
+session archive contains eight regular files for the existing session bin
+directory. Switch the compositor, Drawer, translation popup, extractor client,
+extractor daemon, browser native host, KeyHub and KeyHub prompt together.
+Keep KeyHub's path and executable identity checks intact.
+
+1. Verify the detached signatures of the session and recovery archives.
+   Extract both into empty directories. Compare the recovery archive with the
+   current home, including the Mouse unit, enablement link and launcher.
+   Refresh and re-sign the recovery archive if the installation has changed.
+   Preserve any personal settings being migrated separately.
+2. Work from a tested console after the graphical session ends. Prevent
+   automatic re-entry and check that no old processes or activation routes
+   can restart during replacement. Leave the old Mouse executables available
+   for recovery. Use absolute RPM paths while they remain on the search path.
+   Move the home unit, enablement link and launcher out of their search paths.
+3. Replace and verify all eight files before starting a session. The copies
+   are separate writes. If interrupted, restore the entire previous set before
+   login. Check file modes and SELinux labels. Reload the user manager and
+   check `FragmentPath` and `ExecStart` before enabling the chosen RPM units
+   for that user. At login check the running executables, input, Drawer,
+   both translation actions and authentication.
+4. To undo a first switch, stop the new services and undo only the enablement
+   changes made for that user. With the session stopped, restore the verified
+   home files, link, permissions and security labels. Reload units, confirm
+   the original paths and resume the previous login. Keep personal settings
+   and credentials untouched. Remove the RPMs only if no other account needs
+   them.
 
 ## Local profiles
 
