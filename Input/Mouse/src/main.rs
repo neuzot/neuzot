@@ -15,7 +15,8 @@ use std::{
 use wayland_client::Connection;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::args_os().any(|arg| arg == "--preview") {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args == ["--preview"] {
         let program = std::env::current_exe()?.with_file_name("neuzot-pingdial");
         let error = Command::new(&program).arg("--preview").exec();
         return Err(format!(
@@ -23,6 +24,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             program.display()
         )
         .into());
+    }
+    if !args.is_empty() {
+        return Err("usage: neuzot-mouse [--preview]".into());
     }
     let mut settings = settings::Loader::installed();
     settings.reload(None);

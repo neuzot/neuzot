@@ -1,5 +1,7 @@
 use crate::context::AppCategory;
-use crate::settings::{DrawerCommand, LEGACY_BROWSER_IDS, Settings, Slot, legacy_browser_slot};
+use crate::settings::{DrawerCommand, Settings, Slot};
+#[cfg(test)]
+use crate::settings::{LEGACY_BROWSER_IDS, legacy_browser_slot};
 use neuzot_proto::browser::BrowserCommand;
 use neuzot_ui::UiLanguage;
 use std::{
@@ -144,7 +146,7 @@ fn slot_action(slot: Slot, lang: UiLanguage) -> SlotAction {
     SlotAction { title, kind }
 }
 
-// Only the legacy editor uses numeric choices.
+#[cfg(test)]
 pub fn browser_choices(lang: UiLanguage) -> Vec<SlotAction> {
     (0..LEGACY_BROWSER_IDS.len())
         .map(|i| slot_action(legacy_browser_slot(i), lang))

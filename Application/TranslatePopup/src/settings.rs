@@ -40,26 +40,7 @@ impl Default for PopupTranslateConfig {
     }
 }
 
-/// An unrelated invalid mouse field must not override the user's popup switch.
-pub fn popup_enabled() -> std::io::Result<bool> {
-    #[derive(serde::Deserialize)]
-    struct Popup {
-        #[serde(default = "enabled")]
-        popup_enabled: bool,
-    }
-
-    fn enabled() -> bool {
-        true
-    }
-
-    // The old editor always writes under HOME, even with XDG_CONFIG_HOME set.
-    let home = std::env::home_dir().ok_or_else(|| std::io::Error::other("HOME unavailable"))?;
-    match std::fs::read(home.join(".config/neuzot/mouse.json")) {
-        Ok(bytes) => Ok(serde_json::from_slice::<Popup>(&bytes)?.popup_enabled),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
-        Err(e) => Err(e),
-    }
-}
+pub use crate::legacy::{popup_enabled, set_popup_enabled};
 
 impl PopupTranslateConfig {
     pub fn path() -> PathBuf {

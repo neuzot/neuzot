@@ -42,17 +42,23 @@ pub enum Slot {
     TranslateCursor,
 }
 
+pub const DRAWER_COMMANDS: [(&str, DrawerCommand); 8] = [
+    ("drawer.tab.ai", DrawerCommand::Ai),
+    ("drawer.tab.translate", DrawerCommand::Translate),
+    ("drawer.next-tab", DrawerCommand::NextTab),
+    ("drawer.tab.apps", DrawerCommand::Apps),
+    ("drawer.close", DrawerCommand::Close),
+    ("drawer.tab.term", DrawerCommand::Terminal),
+    ("drawer.prev-tab", DrawerCommand::PreviousTab),
+    ("drawer.tab.system", DrawerCommand::System),
+];
+
 fn parse(menu: &str, id: &str) -> Option<Slot> {
-    use DrawerCommand::*;
     match (menu, id) {
-        ("drawer", "drawer.tab.ai") => Some(Slot::Drawer(Ai)),
-        ("drawer", "drawer.tab.translate") => Some(Slot::Drawer(Translate)),
-        ("drawer", "drawer.next-tab") => Some(Slot::Drawer(NextTab)),
-        ("drawer", "drawer.tab.apps") => Some(Slot::Drawer(Apps)),
-        ("drawer", "drawer.close") => Some(Slot::Drawer(Close)),
-        ("drawer", "drawer.tab.term") => Some(Slot::Drawer(Terminal)),
-        ("drawer", "drawer.prev-tab") => Some(Slot::Drawer(PreviousTab)),
-        ("drawer", "drawer.tab.system") => Some(Slot::Drawer(System)),
+        ("drawer", _) => DRAWER_COMMANDS
+            .iter()
+            .find(|(name, _)| *name == id)
+            .map(|(_, cmd)| Slot::Drawer(*cmd)),
         ("browser", "translate.selection") => Some(Slot::TranslateSelection),
         ("browser", "translate.cursor") => Some(Slot::TranslateCursor),
         ("browser", "browser.unavailable") => Some(Slot::Unavailable),
@@ -76,6 +82,7 @@ pub fn valid_command(key: &str, id: &str) -> bool {
         .is_some_and(|(menu, direction)| DIR_KEYS.contains(&direction) && parse(menu, id).is_some())
 }
 
+#[cfg(test)]
 pub fn legacy_browser_slot(index: usize) -> Slot {
     LEGACY_BROWSER_IDS
         .get(index)

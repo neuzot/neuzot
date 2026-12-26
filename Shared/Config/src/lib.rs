@@ -1,6 +1,8 @@
 //! Resolve flat settings from the installed definition, host and user, in that order.
 //! Command names and device-specific constraints belong to the consuming feature.
 
+#[cfg(feature = "editor")]
+pub mod editor;
 mod store;
 pub use store::update_json;
 

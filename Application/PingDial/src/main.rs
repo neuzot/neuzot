@@ -1,4 +1,5 @@
 mod ipc;
+mod settings_ui;
 
 use std::io;
 use std::os::fd::AsFd;
@@ -58,7 +59,16 @@ struct Runtime {
 }
 
 fn main() -> Result<()> {
-    let preview = std::env::args().any(|arg| arg == "--preview");
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let Some((flag, rest)) = args.split_first()
+        && flag == "--settings"
+    {
+        return settings_ui::run(rest);
+    }
+    let preview = args == ["--preview"];
+    if !preview && !args.is_empty() {
+        return Err("usage: neuzot-pingdial [--preview | --settings [--list | --set KEY JSON | --reset KEY]]".into());
+    }
     let roots = Roots::installed()?;
     let conn = Connection::connect_to_env()?;
     let _ = neuzot_pingdial::actions::identify_session(conn.as_fd());

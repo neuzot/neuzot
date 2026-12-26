@@ -7,7 +7,7 @@ description = "Neuzot PingDial menu, target selection and Wayland overlay"
 [dependencies]
 rustix = { version = "1", features = ["net", "process"] }
 serde_json = "1"
-neuzot-config = { path = "../../Shared/Config" }
+neuzot-config = { path = "../../Shared/Config", features = ["editor"] }
 neuzot-proto = { path = "../../crates/neuzot-proto", features = ["pingdial"] }
 signal-hook = "0.3"
 neuzot-shell-common = { path = "../../crates/neuzot-shell-common" }
@@ -21,3 +21,7 @@ wayland-client = { version = "0.31", features = ["system"] }
 wgpu = { version = "30", default-features = false, features = ["std","vulkan","wgsl"] }
 pollster = "0.4"
 raw-window-handle = "0.6"
+
+[dev-dependencies]
+neuzot-bindings = { path = "../../Input/Bindings" }
+neuzot-translate-popup = { path = "../TranslatePopup" }

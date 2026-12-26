@@ -7,14 +7,11 @@ description = "Neuzot mouse input, button mappings and right-press forwarding"
 
 [dependencies]
 neuzot-bindings = { path = "../../Input/Bindings" }
-neuzot-config = { path = "../../Shared/Config" }
+neuzot-config = { path = "../../Shared/Config", features = ["editor"] }
 neuzot-proto = { path = "../../crates/neuzot-proto", features = ["pingdial"] }
-neuzot-pingdial = { path = "../../Application/PingDial" }
-neuzot-ui = { path = "../../crates/neuzot-ui", features = ["glass-renderer", "accessibility"] }
+neuzot-translate-popup = { path = "../../Application/TranslatePopup" }
 evdev = "0.12"
 libc = "0.2"
-serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 signal-hook = "0.3"
 wayland-client = { version = "0.31", features = ["system"] }
-eframe = {version = "0.37", default-features = false, features = ["glow","wayland","default_fonts","system_fonts"]}

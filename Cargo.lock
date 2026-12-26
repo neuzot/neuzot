@@ -2534,6 +2534,7 @@ dependencies = [
 name = "neuzot-config"
 version = "0.1.0"
 dependencies = [
+ "eframe",
  "libc",
  "serde",
  "serde_json",
@@ -2673,15 +2674,12 @@ dependencies = [
 name = "neuzot-mouse"
 version = "0.1.0"
 dependencies = [
- "eframe",
  "evdev",
  "libc",
  "neuzot-bindings",
  "neuzot-config",
- "neuzot-pingdial",
  "neuzot-proto",
- "neuzot-ui",
- "serde",
+ "neuzot-translate-popup",
  "serde_json",
  "signal-hook",
  "wayland-client",
@@ -2709,9 +2707,11 @@ name = "neuzot-pingdial"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "neuzot-bindings",
  "neuzot-config",
  "neuzot-proto",
  "neuzot-shell-common",
+ "neuzot-translate-popup",
  "neuzot-ui",
  "png 0.17.16",
  "pollster",
