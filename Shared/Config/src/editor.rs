@@ -22,11 +22,18 @@ pub trait Page {
     }
 }
 
+struct Draft {
+    value: Value,
+    // A save on another row refreshes the file. Keep the original comparison
+    // for this row until it too is saved or the user explicitly reloads.
+    original: Option<Value>,
+}
+
 struct Editor<P> {
     page: P,
     roots: Roots,
     current: Resolved,
-    drafts: BTreeMap<String, Value>,
+    drafts: BTreeMap<String, Draft>,
     status: Vec<String>,
     notice: String,
 }
@@ -40,14 +47,23 @@ impl<P: Page> Editor<P> {
     }
 
     fn save(&mut self, key: &str, value: Option<Value>) -> io::Result<()> {
+        if let Some(draft) = self.drafts.get(key)
+            && draft.original.as_ref() != self.current.user_value(key)
+        {
+            return Err(io::Error::other(
+                "다른 편집기에서 변경됐습니다. 다시 불러오세요.",
+            ));
+        }
         self.roots
             .update_user(P::PATH, &self.current, key, value, P::valid_command)?;
+        self.drafts.retain(|name, draft| {
+            name != key && self.current.get(name).unwrap_or(&Value::Null) != &draft.value
+        });
         self.current = self.roots.load(P::PATH, Some(&self.current));
-        self.drafts.clear();
-        self.page.saved(key, &self.current)?;
+        let result = self.page.saved(key, &self.current);
         self.status = self.current.issues.clone();
         self.status.extend(self.page.status(&self.current));
-        Ok(())
+        result
     }
 
     fn list(&self) -> io::Result<()> {
@@ -74,10 +90,14 @@ impl<P: Page> Editor<P> {
         ui.strong(&field.description);
         ui.weak(format!("{}   ·   기본값 {}", key, field.default));
         let current = self.current.get(key);
-        let draft = self
+        let draft = &mut self
             .drafts
             .entry(key.into())
-            .or_insert_with(|| current.cloned().unwrap_or(Value::Null));
+            .or_insert_with(|| Draft {
+                value: current.cloned().unwrap_or(Value::Null),
+                original: self.current.user_value(key).cloned(),
+            })
+            .value;
         let mut edit = None;
         ui.horizontal_wrapped(|ui| {
             match field.kind {
@@ -160,18 +180,9 @@ impl<P: Page> Editor<P> {
             self.current.path_for(key).display()
         ));
         if let Some(value) = edit {
-            // Refreshing after a save would otherwise drop a different unsaved
-            // draft or quietly accept a conflicting edit to its source.
-            let other_edits = self.drafts.iter().any(|(name, v)| {
-                name != key && self.current.get(name).unwrap_or(&Value::Null) != v
-            });
-            self.notice = if other_edits {
-                "다른 항목에도 미저장 값이 있습니다. 한 항목씩 편집하거나 다시 불러오세요.".into()
-            } else {
-                match self.save(key, value) {
-                    Ok(()) => format!("{key} 저장 완료"),
-                    Err(e) => format!("{key} · {e}"),
-                }
+            self.notice = match self.save(key, value) {
+                Ok(()) => format!("{key} 저장 완료"),
+                Err(e) => format!("{key} · {e}"),
             };
         }
     }

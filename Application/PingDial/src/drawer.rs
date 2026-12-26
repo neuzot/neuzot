@@ -24,7 +24,7 @@ pub fn execute(command: &str) {
     if matches!(query("drawer state").as_deref(), Ok("focused" | "open"))
         && let Err(e) = connect().and_then(|mut stream| writeln!(stream, "{command}"))
     {
-        eprintln!("[neuzot-mouse] drawer command failed: {e}");
+        eprintln!("[neuzot-pingdial] drawer command failed: {e}");
     }
 }
 

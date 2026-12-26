@@ -107,7 +107,7 @@ impl DialGpu {
         if let Some(err) = pollster::block_on(scope.pop()) {
             return Err(err.to_string());
         }
-        eprintln!("[neuzot-mouse] Vulkan dial: {}", info.name);
+        eprintln!("[neuzot-pingdial] Vulkan dial: {}", info.name);
         Ok(Self {
             target: None,
             instance,

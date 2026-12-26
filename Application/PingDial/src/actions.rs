@@ -213,7 +213,7 @@ pub(crate) fn execute_action(kind: ActionKind, window_id: Option<u64>) {
             if crate::drawer::prepare_browser(id) {
                 let request = format!("browser {id} {}", cmd.name());
                 if neuzot_shell_common::comp_ipc::send_comp_ipc(&request).as_deref() != Some("ok") {
-                    eprintln!("[neuzot-mouse] browser command cancelled: {}", cmd.name());
+                    eprintln!("[neuzot-pingdial] browser command cancelled: {}", cmd.name());
                 }
             }
         }

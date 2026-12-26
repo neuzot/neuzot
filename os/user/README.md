@@ -82,6 +82,17 @@ changes the right slot for all supported browsers. To review the old
 Append `-- --apply` only to import the reviewed differences. It does not
 change the old file or enable services.
 
+Keep the last working signed RPMs together with their source commit. Check
+`rpm -qi neuzot-mouse neuzot-pingdial` and the loaded unit paths before
+switching. For the first rollout keep the home executables in place. Preserve the
+old unit, enablement link and launcher before moving them outside their
+search paths at the login switch.
+To undo that switch from a console, stop the new services, restore those
+files and links, run `systemctl --user daemon-reload` and start only the
+previously active services. For later RPM upgrades, stop the affected units,
+use `dnf downgrade` with the saved RPM paths in one transaction and verify
+the loaded paths again before restarting. Preserve user overrides throughout.
+
 ## Local profiles
 
 Run `neuzot-profile new default` once to snapshot the current desktop. The

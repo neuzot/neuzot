@@ -33,6 +33,10 @@ struct Config {
 impl Config {
     fn reload(&mut self, roots: &Roots) {
         self.bindings = roots.load(BINDINGS_PATH, Some(&self.bindings));
+        self.reload_layout(roots);
+    }
+
+    fn reload_layout(&mut self, roots: &Roots) {
         self.dial = roots.load(RELATIVE_PATH, Some(&self.dial));
         let mut issues = self.bindings.issues.clone();
         issues.extend_from_slice(&self.dial.issues);
@@ -70,15 +74,22 @@ fn main() -> Result<()> {
         return Err("usage: neuzot-pingdial [--preview | --settings [--list | --set KEY JSON | --reset KEY]]".into());
     }
     let roots = Roots::installed()?;
+    // A disabled login service must not require Wayland or trigger restarts.
+    let mut config = Config {
+        bindings: roots.load(BINDINGS_PATH, None),
+        ..Config::default()
+    };
+    if !preview && !config.enabled() {
+        for issue in &config.bindings.issues {
+            eprintln!("[neuzot-pingdial] {issue}");
+        }
+        return Ok(());
+    }
     let conn = Connection::connect_to_env()?;
     let _ = neuzot_pingdial::actions::identify_session(conn.as_fd());
-    let mut config = Config::default();
-    config.reload(&roots);
+    config.reload_layout(&roots);
     if preview && config.layout.dead_px == 0 {
         return Err("cannot preview without a valid PingDial layout".into());
-    }
-    if !preview && !config.enabled() {
-        return Ok(());
     }
 
     let shutdown = Arc::new(AtomicBool::new(false));
