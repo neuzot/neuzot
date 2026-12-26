@@ -3,11 +3,12 @@ use crate::settings::{DrawerCommand, Settings, Slot};
 #[cfg(test)]
 use crate::settings::{LEGACY_BROWSER_IDS, legacy_browser_slot};
 use neuzot_proto::browser::BrowserCommand;
+use neuzot_shell_common::install::{check_executable, install_owner};
 use neuzot_ui::UiLanguage;
 use std::{
     fs,
     os::{fd::BorrowedFd, unix::fs::MetadataExt},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Command,
     sync::OnceLock,
 };
@@ -28,33 +29,34 @@ pub struct SlotAction {
 
 // The popup stays with the running desktop and KeyHub, even when PingDial
 // is packaged separately. Never search PATH or start a second installation.
-static SESSION_BIN: OnceLock<PathBuf> = OnceLock::new();
+static SESSION_BIN: OnceLock<(PathBuf, u32)> = OnceLock::new();
 
 pub fn identify_session(display: BorrowedFd<'_>) -> Option<()> {
     let peer = rustix::net::sockopt::socket_peercred(display).ok()?;
     if peer.uid != rustix::process::geteuid() {
         return None;
     }
-    let exe = fs::read_link(format!("/proc/{}/exe", peer.pid.as_raw_nonzero())).ok()?;
+    let proc_exe = format!("/proc/{}/exe", peer.pid.as_raw_nonzero());
+    let exe = fs::read_link(&proc_exe).ok()?;
     if exe.file_name()? != "neuzot-comp" {
         return None;
     }
     let bin = exe.parent()?;
-    let local = std::env::home_dir()?.join(".local/bin").canonicalize().ok();
-    if local.as_deref() != Some(bin) && bin != Path::new("/usr/local/bin") {
+    let local = std::env::home_dir().and_then(|home| home.join(".local/bin").canonicalize().ok());
+    let owner = install_owner(bin, local.as_deref(), peer.uid.as_raw())?;
+    let installed = check_executable(&exe, owner).ok()?;
+    let running = fs::metadata(proc_exe).ok()?;
+    if (running.dev(), running.ino()) != (installed.dev(), installed.ino()) {
         return None;
     }
-    SESSION_BIN.set(bin.into()).ok()
+    SESSION_BIN.set((bin.into(), owner)).ok()
 }
 
 fn popup_executable() -> Option<PathBuf> {
-    let path = SESSION_BIN.get()?.join("neuzot-mouse-popup");
-    let meta = path.symlink_metadata().ok()?;
-    (meta.is_file()
-        && meta.mode() & 0o111 != 0
-        && meta.mode() & 0o022 == 0
-        && (meta.uid() == 0 || meta.uid() == rustix::process::geteuid().as_raw()))
-    .then_some(path)
+    let (bin, owner) = SESSION_BIN.get()?;
+    let path = bin.join("neuzot-mouse-popup");
+    check_executable(&path, *owner).ok()?;
+    Some(path)
 }
 
 /// Only check local endpoints when settings are reloaded. Execution still has
