@@ -463,7 +463,6 @@ pub(crate) mod tests {
         theme_state::ThemeState, translate_state::TranslateState,
     };
     use crate::theme::{Theme, ThemeMode};
-    use crate::tr_popup::PopupTranslateConfig;
 
     pub(crate) struct StubTextMeasurer;
     include!("scene_review.rs");
@@ -543,7 +542,8 @@ pub(crate) mod tests {
             },
             comp: CompState::default(),
             ai: AiState::new("gemini".into()),
-            translate: TranslateState::new(vec![], vec![], PopupTranslateConfig::default()),
+            translate: TranslateState::new(vec![], vec![]),
+            popup_cfg: Default::default(),
             apps: AppsState::new(vec![]),
             files: crate::state::files::FilesState::new("/home/fixture".into()),
             memo: Default::default(),

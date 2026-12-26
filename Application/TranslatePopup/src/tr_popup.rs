@@ -1,7 +1,7 @@
 use crate::ipc::IpcCommand;
 use crate::theme::Theme;
+use neuzot_translate_popup::settings::{POPUP_HEIGHT, POPUP_WIDTH, PopupTranslateConfig};
 use neuzot_shell_common::{
-    popup_config::{POPUP_HEIGHT, POPUP_WIDTH, PopupTranslateConfig},
     services::{ai_backend::{execution::Report, policy::Selection}, translate_provider::TranslateRequest},
     translate_state::routing::Plan,
 };

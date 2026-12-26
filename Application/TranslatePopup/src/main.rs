@@ -8,9 +8,9 @@ mod wayland;
 
 use ipc::IpcCommand;
 use neuzot_ui::UiLanguage;
+use neuzot_translate_popup::settings::{PopupTranslateConfig, popup_enabled};
 use neuzot_shell_common::{
     comp_ipc, paths,
-    popup_config::PopupTranslateConfig,
     services,
     services::{
         ai_backend::{self, AiEvent},
@@ -48,6 +48,7 @@ struct Runtime {
 struct AppState {
     runtime: Runtime,
     translate: TranslateState,
+    popup_cfg: PopupTranslateConfig,
     theme: theme::Theme,
     quit: bool,
     lookup: u64,
@@ -71,24 +72,43 @@ pub enum PopupOption {
     Alt,
 }
 
+fn save_options(cfg: &mut PopupTranslateConfig, previous: &PopupTranslateConfig) -> bool {
+    match cfg.save_changes(previous) {
+        Ok(latest) => {
+            *cfg = latest;
+            true
+        }
+        Err(error) => {
+            *cfg = PopupTranslateConfig::load();
+            let lang = UiLanguage::current();
+            toast(if error.kind() == std::io::ErrorKind::WouldBlock {
+                lang.pick("같은 설정이 변경됐습니다. 다시 시도하세요.", "Setting changed elsewhere. Try again.")
+            } else {
+                lang.pick("팝업 설정을 저장할 수 없습니다.", "Could not save popup settings.")
+            });
+            false
+        }
+    }
+}
+
 impl AppState {
     fn cycle_option(&mut self, opt: PopupOption) {
         self.lookup = self.lookup.wrapping_add(1);
+        let previous = self.popup_cfg.clone();
         match opt {
-            PopupOption::Mode => self.translate.cycle_popup_mode(),
-            PopupOption::Target => self.translate.cycle_popup_target(),
-            PopupOption::Tone => self.translate.cycle_popup_tone(),
-            PopupOption::Alt => {
-                self.translate.popup_cfg.alt_mode = !self.translate.popup_cfg.alt_mode;
-            }
+            PopupOption::Mode => self.popup_cfg.cycle_popup_mode(),
+            PopupOption::Target => self.popup_cfg.cycle_popup_target(),
+            PopupOption::Tone => self.popup_cfg.cycle_popup_tone(),
+            PopupOption::Alt => self.popup_cfg.toggle_alt(),
         }
 
-        self.translate.popup_cfg.save();
-        self.run_popup_translate(self.runtime.tr_popup.source.clone());
+        if save_options(&mut self.popup_cfg, &previous) {
+            self.run_popup_translate(self.runtime.tr_popup.source.clone());
+        }
     }
     fn command(&mut self, cmd: IpcCommand) {
         if matches!(cmd, IpcCommand::Selection | IpcCommand::Cursor)
-            && matches!(neuzot_mouse::legacy::popup_enabled(), Ok(false))
+            && matches!(popup_enabled(), Ok(false))
         {
             return;
         }
@@ -118,7 +138,7 @@ impl AppState {
                     }
                     popup.browser_context = context;
                     popup.origin = origin;
-                    self.translate.popup_cfg = PopupTranslateConfig::load();
+                    self.popup_cfg = PopupTranslateConfig::load();
                     self.theme = theme::load_shell_theme();
                     self.run_popup_translate(text);
                 } else if result.is_err() {
@@ -203,7 +223,7 @@ impl AppState {
     pub(crate) fn run_popup_translate(&mut self, clean: String) {
         self.translate.setup = routing::Setup::load();
         self.translate.glossary = load_glossary();
-        let cfg = &self.translate.popup_cfg;
+        let cfg = &self.popup_cfg;
         let target =
             TranslatePolicy::resolve_target(TargetLang::parse_or_default(&cfg.target), &clean);
         let popup = &mut self.runtime.tr_popup;
@@ -329,7 +349,7 @@ impl AppState {
         }
         let popup = &mut self.runtime.tr_popup;
         if save {
-            let mut mode = TranslateMode::parse_or_default(&self.translate.popup_cfg.mode);
+            let mut mode = TranslateMode::parse_or_default(&self.popup_cfg.mode);
             plan.remember(&mut self.translate.setup, &mut mode);
             for change in &plan.changes {
                 match change {
@@ -344,8 +364,9 @@ impl AppState {
                         }
                     }
                     routing::Change::Deep => {
-                        self.translate.popup_cfg.mode = mode.as_str().into();
-                        self.translate.popup_cfg.save();
+                        let previous = self.popup_cfg.clone();
+                        self.popup_cfg.mode = mode.as_str().into();
+                        save_options(&mut self.popup_cfg, &previous);
                     }
                     routing::Change::Profile { .. } => {
                         if neuzot_shell_common::config::update_app_config(|cfg| {
@@ -453,7 +474,8 @@ fn run(socket: std::os::unix::net::UnixDatagram) -> Result<(), Box<dyn std::erro
             ai_tx,
             ipc_tx: ipc_tx.clone(),
         },
-        translate: TranslateState::new(vec![], vec![], PopupTranslateConfig::default()),
+        translate: TranslateState::new(vec![], vec![]),
+        popup_cfg: PopupTranslateConfig::default(),
         theme: theme::load_shell_theme(),
         quit: false,
         lookup: 0,

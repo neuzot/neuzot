@@ -14,6 +14,7 @@ use crate::state::translate_state::{TargetLang, TranslateMode};
 use crate::state::{DomainState, TabId};
 use crate::theme;
 use crate::ui::ClickAction;
+use neuzot_translate_popup::settings::PopupTranslateConfig;
 use crate::ui::markdown::{MdBlock, terminal_command};
 use std::path::{Path, PathBuf};
 
@@ -678,6 +679,19 @@ fn dismiss_sidebar_menu(state: &mut DomainState, restore: bool, effects: &mut Ve
     }
 }
 
+fn edit_popup(
+    state: &mut DomainState,
+    effects: &mut Vec<SideEffect>,
+    edit: impl FnOnce(&mut PopupTranslateConfig),
+) {
+    let previous = state.popup_cfg.clone();
+    edit(&mut state.popup_cfg);
+    if state.popup_cfg != previous {
+        effects.push(SideEffect::SavePopupConfig { previous });
+        effects.push(SideEffect::Redraw);
+    }
+}
+
 fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<SideEffect>) {
     // Check before the normal click path dismisses any open menus.
     if matches!(action, ClickAction::CopyToTerminal(..)) {
@@ -1333,51 +1347,27 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::Redraw);
         }
         ClickAction::PopupCycleMode => {
-            state.translate.cycle_popup_mode();
-            effects.push(SideEffect::SavePopupConfig);
-            effects.push(SideEffect::Redraw);
+            edit_popup(state, effects, PopupTranslateConfig::cycle_popup_mode);
         }
         ClickAction::PopupCycleTarget => {
-            state.translate.cycle_popup_target();
-            effects.push(SideEffect::SavePopupConfig);
-            effects.push(SideEffect::Redraw);
+            edit_popup(state, effects, PopupTranslateConfig::cycle_popup_target);
         }
         ClickAction::PopupCycleTone => {
-            state.translate.cycle_popup_tone();
-            effects.push(SideEffect::SavePopupConfig);
-            effects.push(SideEffect::Redraw);
+            edit_popup(state, effects, PopupTranslateConfig::cycle_popup_tone);
         }
         ClickAction::PopupToggleAlt => {
-            state.translate.popup_cfg.alt_mode = !state.translate.popup_cfg.alt_mode;
-            effects.push(SideEffect::SavePopupConfig);
-            effects.push(SideEffect::Redraw);
+            edit_popup(state, effects, PopupTranslateConfig::toggle_alt);
         }
         ClickAction::PopupToggleGlossary => {
-            state.translate.popup_cfg.use_glossary = !state.translate.popup_cfg.use_glossary;
-            effects.push(SideEffect::SavePopupConfig);
-            effects.push(SideEffect::Redraw);
+            edit_popup(state, effects, PopupTranslateConfig::toggle_glossary);
         }
         ClickAction::PopupToggleLargeChrome => {
-            state.translate.popup_cfg.large_chrome = !state.translate.popup_cfg.large_chrome;
-            effects.push(SideEffect::SavePopupConfig);
-            effects.push(SideEffect::Redraw);
+            edit_popup(state, effects, PopupTranslateConfig::toggle_large_chrome);
         }
-        ClickAction::PopupFontDec => {
-            state.translate.popup_cfg.font_size =
-                (state.translate.popup_cfg.font_size - 2.0).clamp(14.0, 44.0);
-            effects.push(SideEffect::SavePopupConfig);
-            effects.push(SideEffect::Redraw);
-        }
-        ClickAction::PopupFontInc => {
-            state.translate.popup_cfg.font_size =
-                (state.translate.popup_cfg.font_size + 2.0).clamp(14.0, 44.0);
-            effects.push(SideEffect::SavePopupConfig);
-            effects.push(SideEffect::Redraw);
-        }
+        ClickAction::PopupFontDec => edit_popup(state, effects, |cfg| cfg.adjust_font(false)),
+        ClickAction::PopupFontInc => edit_popup(state, effects, |cfg| cfg.adjust_font(true)),
         ClickAction::PopupSizeCycle => {
-            state.translate.cycle_popup_size();
-            effects.push(SideEffect::SavePopupConfig);
-            effects.push(SideEffect::Redraw);
+            edit_popup(state, effects, PopupTranslateConfig::cycle_popup_size);
         }
         ClickAction::TranslateGlossaryAddCurrent => {
             if state.translate.add_glossary_current() {
@@ -1950,7 +1940,6 @@ pub(super) mod tests {
         translate_state::TranslateState,
     };
     use crate::theme::{Theme, ThemeMode};
-    use crate::tr_popup::PopupTranslateConfig;
     use crate::config::UiConfig;
 
     #[test]
@@ -2217,7 +2206,8 @@ pub(super) mod tests {
             },
             comp: CompState::default(),
             ai: AiState::new("gemini".into()),
-            translate: TranslateState::new(vec![], vec![], PopupTranslateConfig::default()),
+            translate: TranslateState::new(vec![], vec![]),
+            popup_cfg: Default::default(),
             apps: AppsState::new(vec![]),
             files: crate::state::files::FilesState::new("/home/fixture".into()),
             control: crate::state::control_state::ControlState::new(),

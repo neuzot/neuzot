@@ -1,4 +1,4 @@
-//! Compatibility for the old editor and translation popup only.
+//! Compatibility for the old mouse settings editor.
 //! The input daemon never reads or writes this file.
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -41,21 +41,6 @@ fn path() -> std::io::Result<std::path::PathBuf> {
     Ok(std::env::home_dir()
         .ok_or_else(|| std::io::Error::other(neuzot_ui::UiLanguage::current().pick("홈 폴더 없음", "Home folder not found")))?
         .join(".config/neuzot/mouse.json"))
-}
-
-/// An unrelated invalid mouse field must not override the user's popup switch.
-pub fn popup_enabled() -> std::io::Result<bool> {
-    #[derive(serde::Deserialize)]
-    struct Popup {
-        #[serde(default = "enabled")]
-        popup_enabled: bool,
-    }
-
-    match std::fs::read(path()?) {
-        Ok(bytes) => Ok(serde_json::from_slice::<Popup>(&bytes)?.popup_enabled),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
-        Err(e) => Err(e),
-    }
 }
 
 pub fn load() -> std::io::Result<Settings> {

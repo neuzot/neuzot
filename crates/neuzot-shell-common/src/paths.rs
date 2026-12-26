@@ -116,10 +116,6 @@ mod tests {
         assert_eq!(crate::config::config_path(), config.join("config.json"));
         assert_eq!(crate::config::ui_config_path(), config.join("ui.json"));
         assert_eq!(crate::keyhub::config_path(), config.join("keyhub.json"));
-        assert_eq!(
-            crate::popup_config::PopupTranslateConfig::path(),
-            config.join("translate_popup.json")
-        );
         assert_eq!(agy_home(), data_home().join("neuzot/agy-home"));
         assert_eq!(drawer_state(), state_home().join("neuzot/drawer.state"));
     }

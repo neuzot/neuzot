@@ -7,7 +7,6 @@ pub mod drawer_socket;
 pub mod keyboard;
 pub mod keyhub;
 pub mod paths;
-pub mod popup_config;
 pub mod theme;
 pub mod translate_state;
 pub mod services {

@@ -1030,7 +1030,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
 
         if settings {
             let cfg_y = panel_y;
-            let pcfg = &domain.translate.popup_cfg;
+            let pcfg = &domain.popup_cfg;
             let mut cfg_ui = UiFrame::new(s, &domain.theme.theme, domain.drawer.hovered_action);
             cfg_ui.surface(
                 body_x,

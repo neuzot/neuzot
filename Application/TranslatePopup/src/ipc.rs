@@ -63,7 +63,7 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
     }
     let cmd = IpcCommand::parse(&arg).ok_or("expected selection, cursor, close, quit or serve")?;
     if matches!(cmd, IpcCommand::Selection | IpcCommand::Cursor)
-        && matches!(neuzot_mouse::legacy::popup_enabled(), Ok(false))
+        && matches!(neuzot_translate_popup::settings::popup_enabled(), Ok(false))
     {
         return Ok(());
     }

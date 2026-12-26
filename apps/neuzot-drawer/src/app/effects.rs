@@ -447,7 +447,29 @@ impl AppState {
                 }
                 SideEffect::Redraw => self.domain.drawer.dirty = true,
                 SideEffect::SaveGlossary => save_glossary(&self.domain.translate.glossary),
-                SideEffect::SavePopupConfig => self.domain.translate.popup_cfg.save(),
+                SideEffect::SavePopupConfig { previous } => {
+                    match self.domain.popup_cfg.save_changes(&previous) {
+                        Ok(merged) => self.domain.popup_cfg = merged,
+                        Err(e) => {
+                            eprintln!("[drawer] could not save translation popup settings: {e}");
+                            self.domain.popup_cfg =
+                                neuzot_translate_popup::settings::PopupTranslateConfig::load();
+                            let lang = self.domain.theme.ui_config.language;
+                            let message = if e.kind() == std::io::ErrorKind::WouldBlock {
+                                lang.pick(
+                                    "다른 곳에서 변경한 팝업 설정을 다시 불러왔습니다.",
+                                    "Popup settings changed elsewhere and have been reloaded.",
+                                )
+                            } else {
+                                lang.pick(
+                                    "번역 팝업 설정을 저장할 수 없습니다.",
+                                    "Could not save translation popup settings.",
+                                )
+                            };
+                            self.show_toast(message);
+                        }
+                    }
+                }
                 SideEffect::ReloadTheme(mode) => self.domain.theme.reload(mode),
                 SideEffect::ApplyAppearance(value) => {
                     self.domain.theme.observe(value);

@@ -2,7 +2,6 @@ pub mod routing;
 use std::sync::{Arc, atomic::AtomicU32};
 
 use crate::services::translate_provider::{detect_target_lang, should_use_deep_translate};
-use crate::popup_config::PopupTranslateConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TranslateMode {
@@ -257,14 +256,12 @@ pub struct TranslateState {
     pub settings_open: bool,
     pub glossary_open: bool,
     pub glossary_offset: usize,
-    pub popup_cfg: PopupTranslateConfig,
 }
 
 impl TranslateState {
     pub fn new(
         history: Vec<(String, String, String)>,
         glossary: Vec<(String, String)>,
-        popup_cfg: PopupTranslateConfig,
     ) -> Self {
         Self {
             setup: routing::Setup {
@@ -299,7 +296,6 @@ impl TranslateState {
             settings_open: false,
             glossary_open: false,
             glossary_offset: 0,
-            popup_cfg,
         }
     }
 
@@ -362,37 +358,6 @@ impl TranslateState {
         } else {
             false
         }
-    }
-
-    pub fn cycle_popup_mode(&mut self) {
-        self.popup_cfg.mode = TranslateMode::parse_or_default(&self.popup_cfg.mode)
-            .cycle()
-            .as_str()
-            .to_string();
-    }
-
-    pub fn cycle_popup_target(&mut self) {
-        self.popup_cfg.target = TargetLang::parse_or_default(&self.popup_cfg.target)
-            .cycle()
-            .as_str()
-            .to_string();
-    }
-
-    pub fn cycle_popup_tone(&mut self) {
-        self.popup_cfg.tone = TranslateTone::parse_or_default(&self.popup_cfg.tone)
-            .cycle()
-            .as_str()
-            .to_string();
-    }
-
-    pub fn cycle_popup_size(&mut self) {
-        let nw = match self.popup_cfg.width {
-            w if w < 640 => 640,
-            w if w < 800 => 800,
-            w if w < 1000 => 1000,
-            _ => 480,
-        };
-        self.popup_cfg.width = nw;
     }
 }
 
@@ -461,7 +426,7 @@ mod tests {
 
     #[test]
     fn history_dedup_and_glossary_crud() {
-        let mut st = TranslateState::new(vec![], vec![], PopupTranslateConfig::default());
+        let mut st = TranslateState::new(vec![], vec![]);
         assert!(st.record_history("hello", "안녕", "ko"));
         assert!(st.record_history("world", "세계", "ko"));
         assert!(st.record_history("hello", "안녕하세요", "ko"));
