@@ -37,7 +37,7 @@ Drawer → 번역 → 설정 → 커서 옆 팝업에서 결과 글자 크기를
 
 ## 텍스트 추출기 연결
 
-[사용자 서비스](../../os/user/systemd/neuzot-text-extractor.service)가 같은 워크스페이스의 [텍스트 추출기](../../apps/neuzot-text-extractor/README.md) `neuzot-extractord`를 실행한다. 팝업은 `$XDG_RUNTIME_DIR/neuzot-text/extractor.sock`으로 요청을 보낸다.
+[사용자 서비스](../../os/user/systemd/neuzot-text-extractor.service)가 같은 워크스페이스의 [텍스트 추출기](../TextExtractor/README.md) `neuzot-extractord`를 실행한다. 팝업은 `$XDG_RUNTIME_DIR/neuzot-text/extractor.sock`으로 요청을 보낸다.
 컴포지터가 `text_target_version = 1`을 제공하면 브라우저 확장, 접근성 인터페이스(AT-SPI), 드로어 터미널의 텍스트를 추출기로 조회한다.
 
 창 ID를 지정하지 않은 기존 키보드·드로어 요청에는 다음 호환 동작이 적용된다.

@@ -1,7 +1,7 @@
 # Build from git archive --format=tar.gz --prefix=neuzot-<commit>/ <commit>.
 %{!?commit:%{error:Pass the full Git commit with --define 'commit HASH'}}
 %global shortcommit %{sub %{commit} 1 12}
-# Match the NZDIAL01 handshake in crates/neuzot-proto/src/pingdial.rs.
+# Match the NZDIAL01 handshake in Shared/Protocol/src/pingdial.rs.
 %global dial_protocol 1
 
 # Keep the workspace's stripped release profile and produce two binary RPMs.

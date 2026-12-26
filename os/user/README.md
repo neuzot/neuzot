@@ -82,7 +82,7 @@ commit=$(git rev-parse HEAD)
 top=$(mktemp -d)
 mkdir "$top/SOURCES"
 git archive --format=tar.gz --prefix="neuzot-$commit/" "$commit" \
-    Cargo.toml Cargo.lock Application Input Shared apps crates smithay os \
+    Cargo.toml Cargo.lock Application Compositor Input Security Session Shared Shell Storage smithay os \
     > "$top/SOURCES/neuzot-$commit.tar.gz"
 git show "$commit:os/rpm/neuzot-mouse.spec" > "$top/neuzot-mouse.spec"
 rpmbuild -ba --define "_topdir $top" --define "commit $commit" "$top/neuzot-mouse.spec"

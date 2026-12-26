@@ -22,17 +22,15 @@ for sh in os/scripts/*.sh os/rootfs/usr/local/bin/neuzot-* os/rootfs/usr/local/l
 done
 
 # 3. Check actual build inputs and installed paths, not binary names in comments.
-for input in Cargo.toml Cargo.lock smithay/Cargo.toml smithay/build.rs smithay/src/lib.rs apps/neuzot-comp/Cargo.toml crates/neuzot-ui/Cargo.toml; do
+for input in Cargo.toml Cargo.lock smithay/Cargo.toml smithay/build.rs smithay/src/lib.rs Compositor/Cargo.toml Shared/UI/Cargo.toml; do
     [[ -s "$input" ]] || { echo "FAIL: Missing builder input $input" >&2; exit 1; }
 done
 awk '
     $1 == "FROM" { builder = ($3 == "AS" && $4 == "builder"); runtime = ($2 ~ /fedora-bootc:/) }
     builder && $1 == "COPY" && $2 == "Cargo.toml" && $3 == "Cargo.lock" && $4 == "./" { manifest = 1 }
     builder && $1 == "COPY" && $2 == "smithay" && $3 == "./smithay" { patch = 1 }
-    builder && $1 == "COPY" && $2 == "crates" && $3 == "./crates" { crates = 1 }
-    builder && $1 == "COPY" && $2 == "apps" && $3 == "./apps" { apps = 1 }
     builder && $1 == "openssl-devel" { openssl_headers = 1 }
-    builder && /^RUN cargo build --release --locked --workspace$/ { built = manifest && patch && crates && apps && openssl_headers }
+    builder && /^RUN cargo build --release --locked --workspace$/ { built = manifest && patch && openssl_headers }
     runtime && $1 == "openssl-libs" { openssl = 1 }
     runtime && $1 == "dbus-daemon" { dbus = 1 }
     runtime && $1 == "glib2" { gio = 1 }
@@ -42,6 +40,22 @@ awk '
     echo "FAIL: Expected workspace inputs, OpenSSL, GIO, D-Bus and greetd" >&2
     exit 1
 }
+# Read the actual manifests without resolving dependencies on a clean CI runner.
+workspace=$(python3 - <<'PYTHON'
+from pathlib import Path
+import tomllib
+
+builder = Path('os/Containerfile').read_text().split('RUN cargo build', 1)[0].splitlines()
+for member in tomllib.loads(Path('Cargo.toml').read_text())['workspace']['members']:
+    folder = Path(member)
+    top = folder.parts[0]
+    if f'COPY {top} ./{top}' not in builder:
+        raise SystemExit(f'Missing image input for {member}')
+    name = tomllib.loads((folder / 'Cargo.toml').read_text())['package']['name']
+    print(name, top)
+PYTHON
+)
+mapfile -t sources < <(awk '{print $2}' <<<"$workspace" | sort -u)
 check_installed() {
     local bin=$1
     awk -v bin="$bin" '
@@ -62,7 +76,7 @@ echo "PASS: Local Smithay, locked build, desktop binaries, drawer helpers and gr
 # Keyring ownership must remain opt-in. The executable embeds the inactive
 # templates, so a new image cannot unexpectedly replace a live provider.
 for template in neuzot-keyhub-secrets.service neuzot-keyhub.portal; do
-    test -s "apps/neuzot-keyhub/activation/$template"
+    test -s "Security/KeyHub/activation/$template"
 done
 if grep -R -qE 'org.freedesktop.impl.portal.Secret=neuzot-keyhub|neuzot-keyhub-secrets.service' os/rootfs; then
     echo "FAIL: KeyHub activation must be explicit" >&2
@@ -70,7 +84,7 @@ if grep -R -qE 'org.freedesktop.impl.portal.Secret=neuzot-keyhub|neuzot-keyhub-s
 fi
 echo "PASS: KeyHub dependencies and opt-in activation"
 
-if grep -rInEi 'mango(wc|wm|nag)?|\bmmsg\b|NEUZOT_WM' apps crates os \
+if grep -rInEi 'mango(wc|wm|nag)?|\bmmsg\b|NEUZOT_WM' "${sources[@]}" os \
     --exclude-dir=out --exclude-dir=target --exclude=verify-os.sh; then
     echo "FAIL: non-native compositor references" >&2
     exit 1
@@ -90,12 +104,12 @@ for unit in os/rootfs/usr/lib/systemd/user/*.service; do
     }
     exec_bin="$(awk -F= '/^ExecStart=/{print $2}' "$unit" | awk '{print $1}')"
     bin_name="$(basename "$exec_bin")"
-    if [[ ! -d "apps/$bin_name" || "$exec_bin" != "/usr/local/bin/$bin_name" ]]; then
+    if [[ "$exec_bin" != "/usr/local/bin/$bin_name" ]] || ! grep -Fxq "$bin_name" < <(cut -d" " -f1 <<<"$workspace"); then
         echo "FAIL: $unit references an unknown workspace binary or path '$exec_bin'" >&2
         exit 1
     fi
     check_installed "$bin_name"
-    echo "PASS: $unit -> apps/$bin_name"
+    echo "PASS: $unit -> $exec_bin"
 done
 
 # 5. Required rootfs session & portal files

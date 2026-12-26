@@ -45,11 +45,14 @@ WORKDIR /src
 # Keep dependency resolution reproducible and cache-friendly.
 COPY Cargo.toml Cargo.lock ./
 COPY smithay ./smithay
-COPY crates ./crates
-COPY apps ./apps
-COPY Input ./Input
-COPY Shared ./Shared
 COPY Application ./Application
+COPY Compositor ./Compositor
+COPY Input ./Input
+COPY Security ./Security
+COPY Session ./Session
+COPY Shared ./Shared
+COPY Shell ./Shell
+COPY Storage ./Storage
 
 RUN cargo build --release --locked --workspace
 

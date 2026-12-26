@@ -6,9 +6,9 @@ default-run = "neuzot-mouse"
 description = "Neuzot mouse input, button mappings and right-press forwarding"
 
 [dependencies]
-neuzot-bindings = { path = "../../Input/Bindings" }
+neuzot-bindings = { path = "../Bindings" }
 neuzot-config = { path = "../../Shared/Config", features = ["editor"] }
-neuzot-proto = { path = "../../crates/neuzot-proto", features = ["pingdial"] }
+neuzot-proto = { path = "../../Shared/Protocol", features = ["pingdial"] }
 neuzot-translate-popup = { path = "../../Application/TranslatePopup" }
 evdev = "0.12"
 libc = "0.2"
