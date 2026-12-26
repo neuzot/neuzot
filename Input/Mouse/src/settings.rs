@@ -6,12 +6,10 @@ use std::sync::{Arc, LazyLock, RwLock};
 use evdev::{AttributeSet, Key};
 use neuzot_bindings::settings as bindings;
 use neuzot_config::{Resolved, Roots};
-use neuzot_pingdial::settings as pingdial;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     pub bindings: bindings::Settings,
-    pub dial: pingdial::Settings,
 }
 
 static CURRENT: LazyLock<RwLock<Arc<Settings>>> = LazyLock::new(|| {
@@ -31,7 +29,6 @@ pub fn current() -> Arc<Settings> {
 pub struct Loader {
     roots: Option<Roots>,
     bindings: Resolved,
-    dial: Resolved,
     issues: Vec<String>,
 }
 
@@ -56,19 +53,16 @@ impl Loader {
     pub fn reload(&mut self, registered: Option<&AttributeSet<Key>>) {
         let Some(roots) = &self.roots else { return };
         self.bindings = roots.load(bindings::RELATIVE_PATH, Some(&self.bindings));
-        self.dial = roots.load(pingdial::RELATIVE_PATH, Some(&self.dial));
 
         let previous = current();
         let mut issues = self.bindings.issues.clone();
-        issues.extend_from_slice(&self.dial.issues);
         let bindings = bindings::Settings::from_resolved(
             &self.bindings,
             Some(&previous.bindings),
             registered,
             &mut issues,
         );
-        let dial = neuzot_pingdial::actions::dial_settings(&self.dial, &mut issues);
-        let next = Settings { bindings, dial };
+        let next = Settings { bindings };
         if next != *previous {
             *CURRENT.write().unwrap() = Arc::new(next);
         }
@@ -86,13 +80,7 @@ impl Loader {
 pub(crate) fn defaults() -> Settings {
     use neuzot_config::resolve;
     let bindings = resolve(
-        include_str!("../../../Input/Bindings/settings/mouse.json"),
-        None,
-        None,
-        None,
-    );
-    let dial = resolve(
-        include_str!("../../../Application/PingDial/settings/pingdial.json"),
+        include_str!("../../Bindings/settings/mouse.json"),
         None,
         None,
         None,
@@ -100,9 +88,8 @@ pub(crate) fn defaults() -> Settings {
     let mut issues = Vec::new();
     let settings = Settings {
         bindings: bindings::Settings::from_resolved(&bindings, None, None, &mut issues),
-        dial: pingdial::Settings::from_resolved(&dial, &mut issues),
     };
-    assert!(bindings.issues.is_empty() && dial.issues.is_empty() && issues.is_empty());
+    assert!(bindings.issues.is_empty() && issues.is_empty());
     settings
 }
 

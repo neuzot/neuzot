@@ -44,24 +44,24 @@ fn cursor_monitor_local() -> Option<(i32, i32, String)> {
 #[derive(Debug, Clone, Copy)]
 pub enum OverlayCmd {
     Prepare {
-        id: u128,
+        id: u64,
         pressed_at: u128,
         dial: crate::settings::Settings,
     },
     Show {
-        id: u128,
+        id: u64,
         active_idx: i32,
-        recognized: std::time::Instant,
+        recognized_ns: u64,
     },
     Update {
-        id: u128,
+        id: u64,
         active_idx: i32,
     },
     Commit {
-        id: u128,
+        id: u64,
     },
     Cancel {
-        id: u128,
+        id: u64,
     },
 }
 
@@ -77,7 +77,7 @@ pub struct OverlayApp {
     pub layer_surface: Option<LayerSurface>,
     pub configured: bool,
     pub visible: bool,
-    pub recognized: Option<std::time::Instant>,
+    recognized_ns: Option<u64>,
     pub active_idx: i32,
     pub context: Option<WindowContext>,
     pub renderer: DialRenderer,
@@ -108,7 +108,7 @@ impl OverlayApp {
             .and_then(|_| {
                 crate::gpu::DialGpu::new()
                     .map_err(|e| {
-                        eprintln!("[neuzot-mouse] GPU unavailable: {e}, using SHM");
+                        eprintln!("[neuzot-pingdial] GPU unavailable: {e}, using SHM");
                     })
                     .ok()
             });
@@ -127,7 +127,7 @@ impl OverlayApp {
             layer_surface: None,
             configured: false,
             visible: false,
-            recognized: None,
+            recognized_ns: None,
             active_idx: -1,
             context: None,
             session: None,
@@ -138,8 +138,19 @@ impl OverlayApp {
         }
     }
 
-    pub fn ready(&self, id: u128) -> bool {
+    pub fn ready(&self, id: u64) -> bool {
         self.session.as_ref().is_some_and(|s| s.matches(id))
+    }
+
+    pub fn shown(&self, id: u64) -> bool {
+        self.ready(id) && self.visible && self.recognized_ns.is_none()
+    }
+
+    pub fn can_commit(&self, id: u64) -> bool {
+        self.session
+            .as_ref()
+            .and_then(|s| s.selected_action(id))
+            .is_some()
     }
 
     pub fn handle_cmd(&mut self, cmd: OverlayCmd, conn: &Connection) {
@@ -147,12 +158,12 @@ impl OverlayApp {
             OverlayCmd::Show {
                 id,
                 active_idx,
-                recognized,
+                recognized_ns,
             } if self.ready(id) => {
                 self.session.as_mut().unwrap().select(id, active_idx);
                 if self.layer_surface.is_some() {
                     self.visible = true;
-                    self.recognized = Some(recognized);
+                    self.recognized_ns = Some(recognized_ns);
                     self.active_idx = active_idx;
                     if self.configured {
                         self.draw(conn);
@@ -186,9 +197,6 @@ impl OverlayApp {
                 if !context.supports_dial() && id != 0 {
                     return;
                 }
-                self.session = Some(Session::new(id, context.category, context.window_id, dial));
-                self.context = Some(context);
-
                 let target_output = self.output_state.outputs().find(|out| {
                     self.output_state
                         .info(out)
@@ -199,15 +207,18 @@ impl OverlayApp {
                 let wl_surf = self.compositor_state.create_surface(&self.qh);
                 // Keep the region alive until the surface commit below: the protocol
                 // snapshots the region contents at commit time.
-                let empty_region = Region::new(&self.compositor_state).ok();
-                if let Some(region) = empty_region.as_ref() {
-                    wl_surf.set_input_region(Some(region.wl_region()));
-                }
+                let Ok(region) = Region::new(&self.compositor_state) else {
+                    wl_surf.destroy();
+                    return;
+                };
+                wl_surf.set_input_region(Some(region.wl_region()));
+                self.session = Some(Session::new(id, context.category, context.window_id, dial));
+                self.context = Some(context);
                 let layer_surface = self.layer_shell.create_layer_surface(
                     &self.qh,
                     wl_surf,
                     Layer::Overlay,
-                    Some("neuzot-mouse"),
+                    Some("neuzot-pingdial"),
                     target_output.as_ref(),
                 );
                 layer_surface.set_anchor(Anchor::TOP | Anchor::LEFT);
@@ -254,7 +265,7 @@ impl OverlayApp {
             gpu.hide();
         }
         self.visible = false;
-        self.recognized = None;
+        self.recognized_ns = None;
         self.context = None;
         self.layer_surface = None;
         self.configured = false;
@@ -291,12 +302,13 @@ impl OverlayApp {
         if let Some(gpu) = self.gpu.as_mut() {
             match gpu.draw(conn, layer, &mut self.renderer, ctx, icon, self.active_idx) {
                 Ok(()) => {
-                    let _ = conn.flush();
-                    self.report_latency();
+                    if conn.flush().is_ok() {
+                        self.report_latency();
+                    }
                     return;
                 }
                 Err(e) => {
-                    eprintln!("[neuzot-mouse] GPU presentation failed: {e}, using SHM");
+                    eprintln!("[neuzot-pingdial] GPU presentation failed: {e}, using SHM");
                     self.gpu = None;
                 }
             }
@@ -324,17 +336,20 @@ impl OverlayApp {
             if buffer.attach_to(wl_surf).is_ok() {
                 wl_surf.damage_buffer(0, 0, w, h);
                 wl_surf.commit();
-                let _ = conn.flush();
-                self.report_latency();
+                if conn.flush().is_ok() {
+                    self.report_latency();
+                }
             }
         }
     }
 
     fn report_latency(&mut self) {
-        if let Some(start) = self.recognized.take() {
-            let elapsed = start.elapsed();
+        if let Some(start) = self.recognized_ns.take() {
+            let elapsed = std::time::Duration::from_nanos(
+                neuzot_proto::pingdial::monotonic_ns().saturating_sub(start),
+            );
             if elapsed >= std::time::Duration::from_millis(20) {
-                eprintln!("[neuzot-mouse] slow dial: recognition to submit {elapsed:?}");
+                eprintln!("[neuzot-pingdial] slow dial: recognition to submit {elapsed:?}");
             }
         }
     }
@@ -417,7 +432,7 @@ impl LayerShellHandler for OverlayApp {
             && let Some(gpu) = self.gpu.as_mut()
             && let Err(e) = gpu.attach(conn, layer)
         {
-            eprintln!("[neuzot-mouse] GPU preparation failed: {e}, using SHM");
+            eprintln!("[neuzot-pingdial] GPU preparation failed: {e}, using SHM");
             self.gpu = None;
         }
         self.configured = true;

@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use evdev::{AttributeSet, Key};
 use neuzot_config::Resolved;
 
-pub const RELATIVE_PATH: &str = "Input/Bindings/mouse.json";
+pub use neuzot_config::BINDINGS_PATH as RELATIVE_PATH;
 
 pub(crate) const SIDE_TAP: &str = "side.tap";
 pub(crate) const SIDE_LEFT: &str = "side.left_click";

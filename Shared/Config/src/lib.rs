@@ -4,6 +4,8 @@
 mod store;
 pub use store::update_json;
 
+pub const BINDINGS_PATH: &str = "Input/Bindings/mouse.json";
+
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;

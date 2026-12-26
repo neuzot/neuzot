@@ -2,7 +2,13 @@ use crate::context::AppCategory;
 use crate::settings::{DrawerCommand, LEGACY_BROWSER_IDS, Settings, Slot, legacy_browser_slot};
 use neuzot_proto::browser::BrowserCommand;
 use neuzot_ui::UiLanguage;
-use std::{os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+use std::{
+    fs,
+    os::{fd::BorrowedFd, unix::fs::MetadataExt},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::OnceLock,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionKind {
@@ -18,12 +24,35 @@ pub struct SlotAction {
     pub kind: ActionKind,
 }
 
+// The popup stays with the running desktop and KeyHub, even when PingDial
+// is packaged separately. Never search PATH or start a second installation.
+static SESSION_BIN: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn identify_session(display: BorrowedFd<'_>) -> Option<()> {
+    let peer = rustix::net::sockopt::socket_peercred(display).ok()?;
+    if peer.uid != rustix::process::geteuid() {
+        return None;
+    }
+    let exe = fs::read_link(format!("/proc/{}/exe", peer.pid.as_raw_nonzero())).ok()?;
+    if exe.file_name()? != "neuzot-comp" {
+        return None;
+    }
+    let bin = exe.parent()?;
+    let local = std::env::home_dir()?.join(".local/bin").canonicalize().ok();
+    if local.as_deref() != Some(bin) && bin != Path::new("/usr/local/bin") {
+        return None;
+    }
+    SESSION_BIN.set(bin.into()).ok()
+}
+
 fn popup_executable() -> Option<PathBuf> {
-    let path = std::env::current_exe()
-        .ok()?
-        .with_file_name("neuzot-mouse-popup");
-    let metadata = path.symlink_metadata().ok()?;
-    (metadata.is_file() && metadata.permissions().mode() & 0o111 != 0).then_some(path)
+    let path = SESSION_BIN.get()?.join("neuzot-mouse-popup");
+    let meta = path.symlink_metadata().ok()?;
+    (meta.is_file()
+        && meta.mode() & 0o111 != 0
+        && meta.mode() & 0o022 == 0
+        && (meta.uid() == 0 || meta.uid() == rustix::process::geteuid().as_raw()))
+    .then_some(path)
 }
 
 /// Only check local endpoints when settings are reloaded. Execution still has

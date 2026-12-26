@@ -2,6 +2,8 @@ pub mod browser;
 pub mod command;
 pub mod desktop;
 pub mod drawer;
+#[cfg(feature = "pingdial")]
+pub mod pingdial;
 use serde::{Deserialize, Serialize};
 
 pub const BUS_STORE: &str = "org.neuzot.Store";

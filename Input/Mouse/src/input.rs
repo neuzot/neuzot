@@ -1,7 +1,7 @@
 use std::os::unix::io::AsRawFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -9,9 +9,9 @@ use evdev::uinput::VirtualDeviceBuilder;
 use evdev::{AttributeSet, Device, EventType, InputEvent, InputEventKind, Key, RelativeAxisType};
 
 use crate::chord::{ChordAction, SideChordMachine};
-use crate::gesture::{GestureEvent, GestureMachine};
-use crate::right_press::{NativeButton, NativeClick};
-use neuzot_pingdial::overlay::OverlayCmd;
+use crate::right_press::{NativeButton, RightPress};
+use neuzot_bindings::gesture::Limits;
+use neuzot_proto::pingdial::Link;
 
 /// Emergency self-kill threshold: if more than this many events arrive in 1 second,
 /// assume a virtual-device feedback loop and immediately ungrab + exit.
@@ -220,17 +220,17 @@ fn emit_chord_actions(vdev: &mut evdev::uinput::VirtualDevice, actions: &[ChordA
 
 fn forward_axis(
     batch: &mut Vec<InputEvent>,
-    machine: &mut GestureMachine,
+    right: &mut RightPress,
     axis: RelativeAxisType,
     value: i32,
     now: Instant,
-) -> GestureEvent {
+) -> Option<NativeButton> {
     // Gesture recognition observes motion without consuming pointer events.
     batch.push(InputEvent::new(EventType::RELATIVE, axis.0, value));
     match axis {
-        RelativeAxisType::REL_X if value != 0 => machine.on_rel_move(value as f32, 0.0, now),
-        RelativeAxisType::REL_Y if value != 0 => machine.on_rel_move(0.0, value as f32, now),
-        _ => GestureEvent::None,
+        RelativeAxisType::REL_X if value != 0 => right.motion(now, value as f32, 0.0),
+        RelativeAxisType::REL_Y if value != 0 => right.motion(now, 0.0, value as f32),
+        _ => None,
     }
 }
 
@@ -322,10 +322,48 @@ fn readiness_requires_matching_open_node() {
     assert!(!compositor_has_node(pid, std::path::Path::new("/dev/input/event-missing")).unwrap());
 }
 
+// Socket discovery and handshake may block. The worker sleeps while its
+// authenticated link belongs to the input thread, even between presses.
+fn connect_dial(shutdown: Arc<AtomicBool>) -> impl FnMut(&mut RightPress) {
+    let (ready, links) = mpsc::sync_channel(1);
+    let (retry, disconnected) = mpsc::sync_channel::<()>(1);
+    let worker = thread::Builder::new()
+        .name("mouse-dial-link".into())
+        .spawn(move || {
+            while !shutdown.load(Ordering::Relaxed) {
+                if crate::settings::current().bindings.dial_enabled
+                    && let Ok(link) = Link::connect()
+                {
+                    if ready.send(link).is_err() || disconnected.recv().is_err() {
+                        break;
+                    }
+                } else {
+                    thread::sleep(Duration::from_millis(500));
+                }
+            }
+        });
+    if let Err(error) = worker {
+        eprintln!("[neuzot-mouse] dial unavailable, using native right clicks: {error}");
+    }
+
+    let mut connected = false;
+    move |right: &mut RightPress| {
+        if right.socket().is_some() {
+            return;
+        }
+        if connected {
+            let _ = retry.try_send(());
+            connected = false;
+        }
+        if let Ok(link) = links.try_recv() {
+            right.attach(link);
+            connected = true;
+        }
+    }
+}
+
 pub fn spawn_input_thread(
     socket: std::os::fd::BorrowedFd<'_>,
-    overlay_tx: smithay_client_toolkit::reexports::calloop::channel::Sender<OverlayCmd>,
-    native_rx: Receiver<u128>,
     shutdown: Arc<AtomicBool>,
 ) -> std::io::Result<(thread::JoinHandle<()>, AttributeSet<Key>)> {
     let sources = find_source_devices();
@@ -371,10 +409,9 @@ pub fn spawn_input_thread(
     let handle = thread::Builder::new()
         .name("neuzot-mouse-input".to_string())
         .spawn(move || {
-            let mut machine = GestureMachine::new();
-            let mut native_click = NativeClick::default();
-            let mut id = 0_u128;
-            let mut native_right = false;
+            let mut right = RightPress::default();
+            let mut connect = connect_dial(shutdown.clone());
+            let mut right_source = None;
             let mut chord = SideChordMachine::new();
             let mut watchdog = FloodWatchdog::new();
             let mut forward_batch: Vec<InputEvent> = Vec::with_capacity(16);
@@ -384,16 +421,15 @@ pub fn spawn_input_thread(
                     break;
                 }
 
-                while let Ok(reply_id) = native_rx.try_recv() {
-                    if let Some(event) = native_click.native_target(reply_id) {
-                        flush_batch(&mut vdev, &mut forward_batch);
-                        emit_native(&mut vdev, event);
-                    }
+                connect(&mut right);
+                if let Some(event) = right.poll(Instant::now()) {
+                    emit_native(&mut vdev, event);
                 }
 
                 // Read available events from all grabbed pure mouse devices.
                 let mut dead_indices = Vec::new();
                 for (idx, guard) in guards.iter_mut().enumerate() {
+                    let source_fd = guard.dev.as_raw_fd();
                     match guard.dev.fetch_events() {
                         Ok(events) => {
                             for ev in events {
@@ -450,40 +486,25 @@ pub fn spawn_input_thread(
                                             continue;
                                         }
 
-                                        let value = ev.value();
-                                        // Keep press and release paired even if settings change mid-drag.
-                                        if value == 1 {
-                                            let settings = crate::settings::current();
-                                            native_right = !settings.bindings.dial_enabled || settings.dial.dead_px == 0;
-                                            if !native_right {
-                                                id += 1;
-                                                let pressed_at = crate::right_press::now();
-                                                if native_click.forwarded {
-                                                    emit_native(&mut vdev, NativeButton::Up);
-                                                }
-                                                native_click.begin(id);
-                                                let _ = overlay_tx.send(OverlayCmd::Prepare {
-                                                    id,
-                                                    pressed_at,
-                                                    dial: settings.dial,
+                                        flush_batch(&mut vdev, &mut forward_batch);
+                                        match ev.value() {
+                                            1 => {
+                                                let settings = crate::settings::current();
+                                                let bindings = &settings.bindings;
+                                                let limits = bindings.dial_enabled.then_some(Limits {
+                                                    open_px: bindings.open_px,
+                                                    hold_ms: bindings.hold_ms,
                                                 });
-                                                machine.begin(now, &settings);
+                                                right_source = Some(source_fd);
+                                                right.begin(now, limits, |event| emit_native(&mut vdev, event));
                                             }
-                                        }
-                                        if native_right {
-                                            forward_batch.push(InputEvent::new(ev.event_type(), ev.code(), value));
-                                            if value == 0 { native_right = false; }
-                                        } else if value == 0 {
-                                            let gev = machine.on_rbutton_up(now);
-                                            if let Some(event) = native_click.release(gev == GestureEvent::PassThroughRightClick) {
-                                                flush_batch(&mut vdev, &mut forward_batch);
-                                                emit_native(&mut vdev, event);
-                                                let _ = overlay_tx.send(OverlayCmd::Cancel { id });
-                                            } else if let GestureEvent::ExecuteAndClose { .. } = gev {
-                                                let _ = overlay_tx.send(OverlayCmd::Commit { id });
-                                            } else {
-                                                let _ = overlay_tx.send(OverlayCmd::Cancel { id });
+                                            0 if right_source == Some(source_fd) => {
+                                                right_source = None;
+                                                if let Some(event) = right.release(now) {
+                                                    emit_native(&mut vdev, event);
+                                                }
                                             }
+                                            _ => {}
                                         }
                                     }
                                     InputEventKind::RelAxis(axis) => {
@@ -499,14 +520,8 @@ pub fn spawn_input_thread(
                                             }
                                         }
 
-                                        match forward_axis(&mut forward_batch, &mut machine, axis, ev.value(), now) {
-                                            GestureEvent::OpenDial { active_idx } => {
-                                                let _ = overlay_tx.send(OverlayCmd::Show { id, active_idx, recognized: Instant::now() });
-                                            }
-                                            GestureEvent::SelectionChanged { active_idx } => {
-                                                let _ = overlay_tx.send(OverlayCmd::Update { id, active_idx });
-                                            }
-                                            _ => {}
+                                        if let Some(event) = forward_axis(&mut forward_batch, &mut right, axis, ev.value(), now) {
+                                            emit_native(&mut vdev, event);
                                         }
                                     }
                                     _ => {
@@ -526,6 +541,12 @@ pub fn spawn_input_thread(
                                 "[neuzot-mouse] read error on '{}': {e} (detaching device)",
                                 guard.name
                             );
+                            if right_source == Some(source_fd) {
+                                right_source = None;
+                                if let Some(event) = right.interrupt() {
+                                    emit_native(&mut vdev, event);
+                                }
+                            }
                             dead_indices.push(idx);
                         }
                     }
@@ -546,12 +567,12 @@ pub fn spawn_input_thread(
                     emit_chord_actions(&mut vdev, &chord_ticks);
                 }
 
-                let tick_ev = machine.on_tick(now);
-                if let GestureEvent::OpenDial { active_idx } = tick_ev {
-                    let _ = overlay_tx.send(OverlayCmd::Show { id, active_idx, recognized: Instant::now() });
+                if let Some(event) = right.motion(now, 0., 0.) {
+                    emit_native(&mut vdev, event);
                 }
 
-                // Wait up to 8ms for any mouse device fd to become readable.
+                // Wake on either physical events or a reply. The 8ms bound
+                // still drives hold thresholds and completion deadlines.
                 let mut pfds: Vec<libc::pollfd> = guards
                     .iter()
                     .map(|g| libc::pollfd {
@@ -560,12 +581,21 @@ pub fn spawn_input_thread(
                         revents: 0,
                     })
                     .collect();
+                if let Some(socket) = right.socket() {
+                    pfds.push(libc::pollfd {
+                        fd: socket.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    });
+                }
                 unsafe {
                     libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, 8);
                 }
             }
 
-            if native_click.forwarded { emit_native(&mut vdev, NativeButton::Up); }
+            if let Some(event) = right.interrupt() {
+                emit_native(&mut vdev, event);
+            }
             let cleanup = chord.release_all();
             emit_chord_actions(&mut vdev, &cleanup);
             drop(guards);
@@ -580,17 +610,27 @@ pub fn setup_signal_handlers(shutdown: Arc<AtomicBool>) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn native_press_channel() -> (Sender<u128>, Receiver<u128>) {
-    mpsc::channel()
-}
-
 #[test]
 fn right_hold_preserves_motion_before_and_after_dial_opens() {
     use RelativeAxisType as Axis;
-    let mut machine = GestureMachine::new();
+    use neuzot_proto::pingdial::Message;
+    let (client, mut peer) = Link::pair().unwrap();
+    let mut right = RightPress::default();
+    right.attach(client);
     let mut batch = Vec::new();
     let now = Instant::now();
-    machine.on_rbutton_down(now);
+    right.begin(
+        now,
+        Some(Limits {
+            open_px: 47,
+            hold_ms: 150,
+        }),
+        |_| panic!("unexpected native event"),
+    );
+    assert!(matches!(
+        peer.recv().unwrap(),
+        Some(Message::Prepare { id: 1, .. })
+    ));
     let moves = [
         (Axis::REL_X, 1),
         (Axis::REL_Y, -200),
@@ -598,9 +638,33 @@ fn right_hold_preserves_motion_before_and_after_dial_opens() {
         (Axis::REL_Y, 7),
     ];
     for (axis, value) in moves {
-        forward_axis(&mut batch, &mut machine, axis, value, now);
+        assert_eq!(forward_axis(&mut batch, &mut right, axis, value, now), None);
     }
-    assert!(machine.is_open());
+    assert!(matches!(
+        peer.recv().unwrap(),
+        Some(Message::Open {
+            id: 1,
+            dx: 1.,
+            dy: -200.,
+            ..
+        })
+    ));
+    assert_eq!(
+        peer.recv().unwrap(),
+        Some(Message::Move {
+            id: 1,
+            dx: 36.,
+            dy: -200.
+        })
+    );
+    assert_eq!(
+        peer.recv().unwrap(),
+        Some(Message::Move {
+            id: 1,
+            dx: 36.,
+            dy: -193.
+        })
+    );
     assert_eq!(
         batch
             .iter()

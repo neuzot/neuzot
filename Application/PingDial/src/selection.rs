@@ -38,14 +38,14 @@ impl Selection {
 /// Only the press that opened this menu can commit or cancel it.
 #[derive(Debug)]
 pub struct Session {
-    id: Option<u128>,
+    id: Option<u64>,
     window_id: Option<u64>,
     commands: [ActionKind; 8],
     selected: Option<ActionKind>,
 }
 
 impl Session {
-    pub fn new(id: u128, category: AppCategory, window_id: Option<u64>, dial: Settings) -> Self {
+    pub fn new(id: u64, category: AppCategory, window_id: Option<u64>, dial: Settings) -> Self {
         let commands =
             slots_for_settings(category, UiLanguage::current(), &dial).map(|slot| slot.kind);
         Self {
@@ -56,29 +56,34 @@ impl Session {
         }
     }
 
-    pub(crate) fn matches(&self, id: u128) -> bool {
+    pub(crate) fn matches(&self, id: u64) -> bool {
         self.id == Some(id)
     }
 
-    pub fn select(&mut self, id: u128, index: i32) {
+    pub fn select(&mut self, id: u64, index: i32) {
         if self.id == Some(id) {
             self.selected = self.commands.get(index as usize).copied();
         }
     }
 
-    pub fn commit(&mut self, id: u128) -> Option<(ActionKind, Option<u64>)> {
-        if self.id != Some(id) {
+    pub(crate) fn selected_action(&self, id: u64) -> Option<(ActionKind, Option<u64>)> {
+        if !self.matches(id) {
             return None;
         }
-        self.id = None;
-        match self.selected.take()? {
+        match self.selected? {
             ActionKind::None => None,
             ActionKind::Browser(_) | ActionKind::Extract(_) if self.window_id.is_none() => None,
             kind => Some((kind, self.window_id)),
         }
     }
 
-    pub fn cancel(&mut self, id: u128) {
+    pub fn commit(&mut self, id: u64) -> Option<(ActionKind, Option<u64>)> {
+        let action = self.selected_action(id);
+        self.cancel(id);
+        action
+    }
+
+    pub fn cancel(&mut self, id: u64) {
         if self.id == Some(id) {
             self.id = None;
             self.selected = None;
@@ -119,6 +124,11 @@ mod tests {
         let mut next = Session::new(8, AppCategory::Browser, Some(43), dial);
         next.select(8, 2);
         assert_eq!(session.commit(8), None);
+        assert_eq!(session.selected_action(8), None);
+        assert_eq!(
+            session.selected_action(7),
+            Some((ActionKind::Browser(BrowserCommand::Next), Some(42)))
+        );
         assert_eq!(
             session.commit(7),
             Some((ActionKind::Browser(BrowserCommand::Next), Some(42)))
@@ -128,6 +138,20 @@ mod tests {
             next.commit(8),
             Some((ActionKind::Browser(BrowserCommand::Close), Some(43)))
         );
+    }
+
+    #[test]
+    fn blocked_or_targetless_slot_cannot_request_commit() {
+        let mut dial = Settings::default();
+        dial.browser[2] = Slot::Disabled;
+        dial.browser[3] = Slot::Browser(BrowserCommand::Next);
+        dial.browser[4] = Slot::TranslateSelection;
+        let mut session = Session::new(1, AppCategory::Browser, None, dial);
+        for index in [0, 2, 3, 4] {
+            session.select(1, index);
+            assert_eq!(session.selected_action(1), None);
+        }
+        assert_eq!(session.commit(1), None);
     }
 
     #[test]

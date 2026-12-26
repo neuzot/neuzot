@@ -6,3 +6,8 @@ description = "Neuzot 0S shared zero-runtime IPC/D-Bus contract types (serde onl
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+rustix = { version = "1", optional = true, features = ["net", "process", "time", "fs"] }
+serde_json = { version = "1", optional = true }
+
+[features]
+pingdial = ["dep:rustix", "dep:serde_json"]

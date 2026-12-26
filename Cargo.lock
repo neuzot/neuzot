@@ -2679,11 +2679,11 @@ dependencies = [
  "neuzot-bindings",
  "neuzot-config",
  "neuzot-pingdial",
+ "neuzot-proto",
  "neuzot-ui",
  "serde",
  "serde_json",
  "signal-hook",
- "smithay-client-toolkit 0.21.1",
  "wayland-client",
 ]
 
@@ -2717,7 +2717,9 @@ dependencies = [
  "pollster",
  "raw-window-handle",
  "resvg",
+ "rustix 1.1.6",
  "serde_json",
+ "signal-hook",
  "smithay-client-toolkit 0.21.1",
  "tiny-skia",
  "wayland-client",
@@ -2756,7 +2758,9 @@ dependencies = [
 name = "neuzot-proto"
 version = "0.1.0"
 dependencies = [
+ "rustix 1.1.6",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
