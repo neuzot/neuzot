@@ -1,4 +1,4 @@
 [D-BUS Service]
 Name=org.neuzot.Store
-Exec=/usr/local/bin/neuzot-store
+Exec=/usr/bin/neuzot-store
 SystemdService=neuzot-store.service

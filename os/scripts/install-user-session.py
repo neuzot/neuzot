@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Compare legacy session files or stage them in a clean home."""
 import argparse
-import configparser
-import io
 import os
 from pathlib import Path
 import shlex
@@ -11,61 +9,38 @@ import sys
 import tempfile
 
 OS = Path(__file__).resolve().parents[1]
+REPO = OS.parent
 USR = OS / "rootfs/usr"
 USER = OS / "user"
 
 
 def local_service(path):
-    # Shared units have single-valued directives. Reject duplicate keys rather
-    # than silently dropping systemd's repeated directives during conversion.
-    unit = configparser.ConfigParser(interpolation=None, delimiters=("=",))
-    unit.optionxform = str
-    unit.read_string(path.read_text())
-    name = path.stem
-    service = unit["Service"]
-    command = service["ExecStart"]
-    if not command.startswith("/usr/local/bin/neuzot-"):
+    # Only the prefix changes. The installed service policy lives in one template.
+    text = path.read_text()
+    if "ExecStart=/usr/bin/neuzot-" not in text:
         raise ValueError(f"Unexpected command in {path}")
-    service["ExecStart"] = command.replace("/usr/local/bin/", "%h/.local/bin/", 1)
-    service["Slice"] = "session.slice"
-    if name == "neuzot-portal":
-        unit["Unit"]["PartOf"] = "graphical-session.target"
-        del service["RestartSec"]
-    else:
-        unit["Unit"]["PartOf"] = "neuzot-session.target"
-        unit["Unit"]["After"] = "graphical-session-pre.target"
-    if name == "neuzot-drawer":
-        service["ExecStart"] += " --replace"
-        service.update(KillMode="process", Delegate="yes", DelegateSubgroup="drawer")
-    elif name == "neuzot-idle":
-        service["ExecStart"] += " --lock-secs 300"
-    elif name == "neuzot-store":
-        service["ExecStart"] += " serve"
-    if name in ("neuzot-polkit", "neuzot-idle"):
-        service["RestartSec"] = "2"
-    out = io.StringIO()
-    unit.write(out, space_around_delimiters=False)
-    return out.getvalue().encode()
+    return text.replace("/usr/bin/neuzot-", "%h/.local/bin/neuzot-").encode()
 
 
 def files(home):
     """Yield legacy session entries, excluding RPM-owned launchers and units."""
-    for folder in (USR / "local/bin", USER / "bin"):
+    for folder in (REPO / "Session/bin", REPO / "Display/bin", USER / "bin"):
         for path in sorted(folder.glob("neuzot-*")):
             yield Path(".local/bin") / path.name, path.read_bytes(), 0o755
     for share in (USR / "share", USER / "share"):
         for path in sorted((share / "applications").glob("*.desktop")):
-            yield Path(".local/share/applications") / path.name, path.read_bytes(), 0o644
+            data = path.read_bytes().replace(b"Exec=/usr/bin/neuzot-", b"Exec=neuzot-")
+            yield Path(".local/share/applications") / path.name, data, 0o644
         for path in sorted((share / "dbus-1/services").glob("*.service")):
             # D-Bus activation does not expand systemd's %h specifier.
             lines = path.read_text().splitlines(keepends=True)
             for index, line in enumerate(lines):
-                if line.startswith("Exec=/usr/local/bin/"):
+                if line.startswith("Exec=/usr/bin/neuzot-"):
                     exe = home / ".local/bin" / Path(line.strip()).name
                     lines[index] = f"Exec={shlex.quote(str(exe))}\n"
             yield Path(".local/share/dbus-1/services") / path.name, "".join(lines).encode(), 0o644
     units = Path(".config/systemd/user")
-    toast = OS.parent / "Shell/Notify/integration/neuzot-clipboard-toast.service"
+    toast = REPO / "Shell/Notify/integration/neuzot-clipboard-toast.service"
     yield units / toast.name, toast.read_bytes(), 0o644
     for path in sorted((USR / "lib/systemd/user").glob("neuzot-*.service")):
         yield units / path.name, local_service(path), 0o644
@@ -73,20 +48,22 @@ def files(home):
         yield units / path.name, path.read_bytes(), 0o644
 
 
-def managed_by_nz(home):
+def managed_home(home):
     # An explicit staging home does not inherit the caller's installation.
     states = {home / ".local/state"}
     if home == Path.home().resolve() and os.environ.get("XDG_STATE_HOME"):
         states.add(Path(os.environ["XDG_STATE_HOME"]))
+    if home == Path.home().resolve() and Path("/usr/bin/neuzot-session").exists():
+        return True
     return (home / ".local/bin/nz").is_file() or any(
         (state / "neuzot/nz-update").is_dir() for state in states
     )
 
 
 def install(home, apply):
-    if apply and managed_by_nz(home):
+    if apply and managed_home(home):
         print(
-            f"Refusing --apply for {home} with a legacy installation record. "
+            f"Refusing --apply for {home} with a managed installation. "
             "Omit --apply to compare or stage in an empty --home DIR.",
             file=sys.stderr,
         )

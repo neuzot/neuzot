@@ -1,11 +1,11 @@
 [Unit]
 Description=Neuzot Desktop Portal
-PartOf=graphical-session.target neuzot-session.target
+PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
 Restart=on-failure
-RestartSec=1s
 Type=dbus
 BusName=org.freedesktop.impl.portal.desktop.neuzot
-ExecStart=/usr/local/bin/neuzot-portal
+ExecStart=/usr/bin/neuzot-portal
+Slice=session.slice

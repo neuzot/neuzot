@@ -1,6 +1,6 @@
 # Neuzot 0S — Immutable `bootc` OS Image Pipeline
 
-The Fedora bootc image builds the workspace with its local Smithay patch. It ships the compositor, the desktop services in `neuzot-session.target`, and two helpers alongside the drawer in `/usr/local/bin`. The drawer starts `neuzot-keyhub` and `neuzot-mouse-popup` on demand. Popup text extraction on the current compositor also needs the separate `neuzot-text-extractor.service`, which is outside this image.
+The Fedora bootc image builds the workspace with its local Smithay patch. It ships the compositor, the desktop services in `neuzot-session.target`, and two helpers alongside the drawer in `/usr/bin`. The drawer starts `neuzot-keyhub` and `neuzot-mouse-popup` on demand. Popup text extraction uses the included `neuzot-text-extractor.service`, enabled per user. The [session sources](../Session/bin/) and [system units](rootfs/usr/lib/systemd/user/) are shared with the desktop RPM. Only the image supplies the greetd template. Preserve each host's actual login policy when switching.
 
 New accounts use the compositor's built-in shortcuts. Super+Enter opens Foot, Super+Q closes a window and Super+Shift+E ends the session. An account's nonempty `~/.config/neuzot/keybinds.json` replaces the built-in bindings. The image leaves that file alone because the development keymap calls personal scripts absent from the image.
 

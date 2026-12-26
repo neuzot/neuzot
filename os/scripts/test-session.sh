@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercise the actual image scripts with a private config and fake user manager.
 set -euo pipefail
-cd "$(dirname "$0")/../rootfs/usr/local/bin"
+cd "$(dirname "$0")/../../Session/bin"
 umask 077
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT

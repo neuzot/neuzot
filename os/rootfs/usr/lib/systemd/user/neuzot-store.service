@@ -1,11 +1,12 @@
 [Unit]
 Description=Neuzot Store Service
-PartOf=graphical-session.target neuzot-session.target
-After=graphical-session.target
+PartOf=neuzot-session.target
+After=graphical-session-pre.target
 
 [Service]
 Restart=on-failure
 RestartSec=1s
 Type=dbus
 BusName=org.neuzot.Store
-ExecStart=/usr/local/bin/neuzot-store
+ExecStart=/usr/bin/neuzot-store serve
+Slice=session.slice

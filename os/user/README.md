@@ -1,8 +1,8 @@
 # Neuzot user session
 
-The OS image and the per-user installation share the launchers, control commands,
-and core services in `os/rootfs/usr`. The installer adapts the
-binary prefix and service options for a user manager. The local session target,
+The OS image and the desktop RPM share [launchers](../../Session/bin/),
+[display commands](../../Display/bin/) and [units](../rootfs/usr/lib/systemd/user/).
+The legacy installer adapts the executable prefix for a separate home. The local session target,
 optional services and extra tools live here. Edit these sources in Neuzot.
 Files under the user's bin and systemd directories are installed copies.
 
@@ -20,6 +20,7 @@ os/scripts/install-user-session.py
 
 Keep the old installation record and rollback files when retiring the updater.
 The standalone installer refuses `--apply` with exit status 2 when it finds
+a system session at `/usr/bin/neuzot-session` for the current home,
 `.local/bin/nz`, `.local/state/neuzot/nz-update/` or the equivalent current
 user state directory under `$XDG_STATE_HOME`. Use an empty staging home to
 check the session files. Leave the updater and its compatibility commands
@@ -27,9 +28,10 @@ outside the search path so they cannot reinstall home copies over a migration.
 
 ## Standalone installation and staging
 
-For a fresh home, run `os/scripts/install-user-session.py --apply` to install
-the session from this checkout. Use `--home DIR` on both the install and check
-commands to stage in a separate home.
+Use `os/scripts/install-user-session.py --home DIR --apply` with an empty staging
+directory for legacy comparisons. Omit `--apply` to check again. Existing home
+units and D-Bus entries take precedence over system files. Preserve the complete
+original set outside the search paths during a coordinated session switch.
 
 Install the system wallpaper package before using the new target. It supplies
 the launcher, theme helpers and user unit. Both targets start it once.

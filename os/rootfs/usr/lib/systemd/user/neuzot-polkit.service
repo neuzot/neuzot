@@ -1,9 +1,10 @@
 [Unit]
 Description=Neuzot Polkit Authentication Agent
-PartOf=graphical-session.target neuzot-session.target
-After=graphical-session.target
+PartOf=neuzot-session.target
+After=graphical-session-pre.target
 
 [Service]
 Restart=on-failure
-RestartSec=1s
-ExecStart=/usr/local/bin/neuzot-polkit
+RestartSec=2
+ExecStart=/usr/bin/neuzot-polkit
+Slice=session.slice

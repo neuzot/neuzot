@@ -73,6 +73,8 @@ grep -Fxq "Exec='$bin/neuzot-store'" "$HOME/.local/share/dbus-1/services/org.neu
 grep -Fxq 'ExecStart=%h/.local/bin/neuzot-drawer --replace' "$units/neuzot-drawer.service"
 grep -Fxq 'ExecStart=%h/.local/bin/neuzot-store serve' "$units/neuzot-store.service"
 grep -Fxq 'DelegateSubgroup=drawer' "$units/neuzot-drawer.service"
+grep -Fxq 'ConditionPathExists=%h/.local/bin/neuzot-extractord' "$units/neuzot-text-extractor.service"
+grep -Fq 'ExecStart=%h/.local/bin/neuzot-extractord ' "$units/neuzot-text-extractor.service"
 grep -Fxq 'Environment=NEUZOT_OCR_MODELS=%D/neuzot/rusto-models' "$units/neuzot-text-extractor.service"
 if grep -rF '/home/' "$units"; then exit 1; fi
 # The installer must reject an unexpected symlink before changing any other file.

@@ -6,7 +6,7 @@
 
 ## 1. 준비 조건
 
-- 같은 릴리스의 `neuzot-keyhub`, `neuzot-keyhub-prompt`, `neuzot-comp`, `neuzot-drawer`, `neuzot-mouse-popup`이 같은 `~/.local/bin` 또는 `/usr/local/bin`에 일반 실행 파일로 설치돼 있어야 한다. 새 드로어와 팝업을 사용하려면 설치 후 새 세션에서 시작한다.
+- 같은 릴리스의 `neuzot-keyhub`, `neuzot-keyhub-prompt`, `neuzot-comp`, `neuzot-drawer`, `neuzot-mouse-popup`이 한 디렉터리에 일반 실행 파일로 설치돼 있어야 한다. RPM용 `/usr/bin`에서는 다섯 파일 모두 root 소유여야 한다. 기존 설치 경로인 `~/.local/bin`과 `/usr/local/bin`도 지원한다. 새 드로어와 팝업을 사용하려면 설치 후 새 세션에서 시작한다.
 - Neuzot 세션, 사용자 systemd, D-Bus, XDG Desktop Portal, OpenSSL과 TPM2가 필요하다. 이관에는 `/usr/libexec/oo7-daemon`, `/usr/bin/dbus-daemon`과 사용자 관리자가 로드할 수 있는 기존 `oo7.keyring-encryption-password`가 필요하다. [systemd 자격 증명](https://systemd.io/CREDENTIALS/)과 [systemd-creds](https://www.freedesktop.org/software/systemd/man/latest/systemd-creds.html)를 참고한다.
 - 데이터 기본 경로는 `~/.local/share`, 설정 기본 경로는 `~/.config`다. 절대 경로인 `XDG_DATA_HOME`과 `XDG_CONFIG_HOME`을 지정했다면 준비·적용·복구에 같은 경로를 쓴다. 이 버전은 사용자 유닛에 넣을 경로를 영문, 숫자, `/`, `.`, `-`, `_`로 제한한다.
 - 기존 키링과 시스템 자격 증명의 복구 수단을 보관한다. 기존 키링에 쓰는 앱을 마치고 동기화가 끝났는지 확인한다. 전환 중에는 Secret Service와 포털에 잠시 연결할 수 없다. 공유 세션의 다른 앱에도 영향을 줄 수 있다.

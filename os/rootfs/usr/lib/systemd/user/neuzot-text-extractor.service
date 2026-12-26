@@ -2,7 +2,7 @@
 Description=Neuzot selection and pointer text extractor
 PartOf=neuzot-session.target
 After=graphical-session-pre.target
-ConditionPathExists=%h/.local/bin/neuzot-extractord
+ConditionPathExists=/usr/bin/neuzot-extractord
 
 [Service]
 Type=exec
@@ -10,7 +10,7 @@ RuntimeDirectory=neuzot-text
 RuntimeDirectoryMode=0700
 UMask=0077
 Environment=NEUZOT_OCR_MODELS=%D/neuzot/rusto-models
-ExecStart=%h/.local/bin/neuzot-extractord %t/neuzot-text/extractor.sock --desktop
+ExecStart=/usr/bin/neuzot-extractord %t/neuzot-text/extractor.sock --desktop
 Restart=on-failure
 RestartSec=2
 Slice=session.slice

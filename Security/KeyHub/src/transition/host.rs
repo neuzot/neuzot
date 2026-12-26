@@ -47,6 +47,38 @@ fn ask(label: &str) -> io::Result<Zeroizing<Vec<u8>>> {
     Ok(value)
 }
 
+const EXECUTABLES: [&str; 5] = [
+    "neuzot-keyhub",
+    "neuzot-keyhub-prompt",
+    "neuzot-comp",
+    "neuzot-drawer",
+    "neuzot-mouse-popup",
+];
+
+fn install_owner(folder: &Path, local: Option<&Path>, user: u32) -> io::Result<u32> {
+    if folder == Path::new("/usr/bin") {
+        Ok(0)
+    } else if local == Some(folder) || folder == Path::new("/usr/local/bin") {
+        Ok(user)
+    } else {
+        Err(fail("Run the installed KeyHub binary for a transition"))
+    }
+}
+
+fn check_executables(folder: &Path, owner: u32) -> io::Result<()> {
+    for bin in EXECUTABLES {
+        let metadata = folder.join(bin).symlink_metadata()?;
+        if !metadata.is_file()
+            || metadata.permissions().mode() & 0o111 == 0
+            || metadata.mode() & 0o022 != 0
+            || !(metadata.uid() == 0 || metadata.uid() == owner)
+        {
+            return Err(fail("Invalid or missing Neuzot executable"));
+        }
+    }
+    Ok(())
+}
+
 impl Desktop {
     pub fn preflight(&self, layout: &Layout) -> io::Result<()> {
         let folder = layout
@@ -54,25 +86,12 @@ impl Desktop {
             .parent()
             .ok_or_else(|| fail("Missing install path"))?;
         let local = paths::home_dir().join(".local/bin").canonicalize().ok();
-        if local.as_deref() != Some(folder) && folder != Path::new("/usr/local/bin") {
-            return Err(fail("Run the installed KeyHub binary for a transition"));
-        }
-        for bin in [
-            "neuzot-keyhub",
-            "neuzot-keyhub-prompt",
-            "neuzot-comp",
-            "neuzot-drawer",
-            "neuzot-mouse-popup",
-        ] {
-            let metadata = folder.join(bin).symlink_metadata()?;
-            if !metadata.is_file()
-                || metadata.permissions().mode() & 0o111 == 0
-                || metadata.mode() & 0o022 != 0
-                || !(metadata.uid() == 0 || metadata.uid() == rustix::process::geteuid().as_raw())
-            {
-                return Err(fail("Invalid or missing Neuzot executable"));
-            }
-        }
+        let owner = install_owner(
+            folder,
+            local.as_deref(),
+            rustix::process::geteuid().as_raw(),
+        )?;
+        check_executables(folder, owner)?;
         if !env::var("XDG_CURRENT_DESKTOP").is_ok_and(|s| {
             s.split(':')
                 .next()
@@ -271,6 +290,68 @@ impl Supervisor for Desktop {
         .map_err(|_| fail("Portal unavailable"))?;
         if !front.get_property::<u32>("version").is_ok_and(|v| v >= 1) {
             return Err(fail("Secret portal did not start"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rpm_preflight_requires_exact_install_directory() {
+        let local = Path::new("/home/test/.local/bin");
+        let owner = |path| install_owner(Path::new(path), Some(local), 1000);
+        assert_eq!(owner("/usr/bin").unwrap(), 0);
+        assert_eq!(
+            install_owner(Path::new("/usr/bin"), Some(Path::new("/usr/bin")), 1000).unwrap(),
+            0
+        );
+        assert_eq!(owner("/usr/local/bin").unwrap(), 1000);
+        assert_eq!(owner("/home/test/.local/bin").unwrap(), 1000);
+        for path in [
+            "/usr/bin-old",
+            "/usr/bin/sub",
+            "/other/usr/bin",
+            "usr/bin",
+            "/bin",
+        ] {
+            assert!(owner(path).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn rpm_preflight_checks_every_executable_in_place() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path();
+        let owner = rustix::process::geteuid().as_raw();
+        for bin in EXECUTABLES {
+            let path = folder.join(bin);
+            fs::write(&path, b"")?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        }
+        check_executables(folder, owner)?;
+        if owner != 0 {
+            assert!(check_executables(folder, 0).is_err());
+        }
+        for bin in EXECUTABLES {
+            let path = folder.join(bin);
+            for mode in [0o644, 0o775, 0o757] {
+                fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+                assert!(check_executables(folder, owner).is_err());
+            }
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+            let moved = folder.join("other");
+            fs::rename(&path, &moved)?;
+            assert!(check_executables(folder, owner).is_err());
+            std::os::unix::fs::symlink(&moved, &path)?;
+            assert!(check_executables(folder, owner).is_err());
+            fs::remove_file(&path)?;
+            fs::create_dir(&path)?;
+            assert!(check_executables(folder, owner).is_err());
+            fs::remove_dir(&path)?;
+            fs::rename(&moved, &path)?;
         }
         Ok(())
     }

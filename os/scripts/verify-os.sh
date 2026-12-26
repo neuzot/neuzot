@@ -15,7 +15,7 @@ fi
 echo "PASS: Zero symlinks under os/"
 
 # 2. Shell syntax checks
-for sh in os/scripts/*.sh os/rootfs/usr/local/bin/neuzot-* Appearance/Wallpaper/bin/* Appearance/Wallpaper/libexec/*; do
+for sh in os/scripts/*.sh Session/bin/neuzot-* Display/bin/neuzot-* Appearance/Wallpaper/bin/* Appearance/Wallpaper/libexec/*; do
     [[ $sh != */neuzot-profile ]] || continue
     bash -n "$sh"
     echo "PASS: bash -n $sh"
@@ -51,26 +51,32 @@ for member in tomllib.loads(Path('Cargo.toml').read_text())['workspace']['member
     top = folder.parts[0]
     if f'COPY {top} ./{top}' not in builder:
         raise SystemExit(f'Missing image input for {member}')
-    name = tomllib.loads((folder / 'Cargo.toml').read_text())['package']['name']
-    print(name, top)
+    manifest = tomllib.loads((folder / 'Cargo.toml').read_text())
+    print(manifest['package']['name'], top)
+    for target in manifest.get('bin', []):
+        print(target['name'], top)
+    for source in (folder / 'src/bin').glob('*.rs'):
+        print(source.stem, top)
 PYTHON
 )
 mapfile -t sources < <(awk '{print $2}' <<<"$workspace" | sort -u)
 check_installed() {
-    local bin=$1 prefix=${2:-/usr/local/bin}
-    awk -v bin="$bin" -v prefix="$prefix" '
+    local bin=$1
+    awk -v bin="$bin" '
         $1 == "FROM" { runtime = ($2 ~ /fedora-bootc:/) }
         runtime && $1 == "COPY" && $2 == "--from=builder" &&
-            $3 == "/src/target/release/" bin && $4 == prefix "/" bin { found = 1 }
+            $3 == "/src/target/release/" bin && $4 == "/usr/bin/" bin { found = 1 }
         END { exit !found }
     ' os/Containerfile || {
         echo "FAIL: Missing runtime installation for $bin" >&2
         exit 1
     }
 }
-check_installed neuzot-image-viewer /usr/bin
+check_installed neuzot-image-viewer
+grep -Fxq 'COPY --chmod=0755 Session/bin/ /usr/bin/' os/Containerfile
+grep -Fxq 'COPY --chmod=0755 Display/bin/neuzot-screenshot /usr/bin/' os/Containerfile
 grep -Fxq "COPY Application/ImageViewer/install/org.neuzot.ImageViewer.desktop /usr/share/applications/" os/Containerfile
-for bin in neuzot-comp neuzot-drawer neuzot-memo neuzot-store neuzot-portal neuzot-polkit neuzot-notify neuzot-tray neuzot-lock neuzot-keyhub neuzot-keyhub-prompt neuzot-mouse-popup; do
+for bin in neuzot-comp neuzot-drawer neuzot-memo neuzot-store neuzot-portal neuzot-polkit neuzot-notify neuzot-tray neuzot-lock neuzot-keyhub neuzot-keyhub-prompt neuzot-mouse-popup neuzot-extract neuzot-extractord neuzot-native-host; do
     check_installed "$bin"
 done
 echo "PASS: Local Smithay, locked build, desktop binaries, drawer helpers and greetd"
@@ -93,7 +99,7 @@ if grep -rInEi 'mango(wc|wm|nag)?|\bmmsg\b|NEUZOT_WM' "${sources[@]}" os \
 elif [[ $? != 1 ]]; then
     exit 1
 fi
-for helper in os/rootfs/usr/local/bin/neuzot-screenshot Appearance/Wallpaper/bin/neuzot-wallpaper \
+for helper in Display/bin/neuzot-screenshot Appearance/Wallpaper/bin/neuzot-wallpaper \
               Appearance/Wallpaper/libexec/{adaptive-theme,widget-colors,fcitx5-theme}; do
     [[ -x "$helper" ]] || { echo "FAIL: $helper is not executable" >&2; exit 1; }
 done
@@ -114,7 +120,7 @@ for unit in os/rootfs/usr/lib/systemd/user/*.service; do
     }
     exec_bin="$(awk -F= '/^ExecStart=/{print $2}' "$unit" | awk '{print $1}')"
     bin_name="$(basename "$exec_bin")"
-    if [[ "$exec_bin" != "/usr/local/bin/$bin_name" ]] || ! grep -Fxq "$bin_name" < <(cut -d" " -f1 <<<"$workspace"); then
+    if [[ "$exec_bin" != "/usr/bin/$bin_name" ]] || ! grep -Fxq "$bin_name" < <(cut -d" " -f1 <<<"$workspace"); then
         echo "FAIL: $unit references an unknown workspace binary or path '$exec_bin'" >&2
         exit 1
     fi
@@ -132,6 +138,8 @@ for f in \
     os/rootfs/usr/share/wayland-sessions/neuzot.desktop \
     os/rootfs/usr/share/xdg-desktop-portal/neuzot-portals.conf \
     os/rootfs/usr/share/xdg-desktop-portal/portals/neuzot.portal \
+    os/rootfs/usr/share/dbus-1/services/org.neuzot.Store.service \
+    os/rootfs/usr/lib/systemd/user/neuzot-text-extractor.service \
     os/rootfs/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.neuzot.service \
     os/rootfs/usr/lib/systemd/user/neuzot-session.target; do
     if [[ ! -s "$f" ]]; then
@@ -145,12 +153,20 @@ awk '
     /^\[/ {section=$0}
     section == "[terminal]" && /^vt = 1$/ { terminal = 1 }
     section == "[initial_session]" { automatic = 1 }
-    section == "[default_session]" && /^command = "tuigreet .*--cmd \/usr\/local\/bin\/neuzot-session"/ { greeter = 1 }
+    section == "[default_session]" && /^command = "tuigreet .*--cmd \/usr\/bin\/neuzot-session"/ { greeter = 1 }
     END { exit !(terminal && greeter && !automatic) }
 ' os/rootfs/etc/greetd/config.toml || {
     echo "FAIL: Expected an authenticated Neuzot session on VT 1" >&2
     exit 1
 }
+grep -Fxq 'Exec=/usr/bin/neuzot-session' os/rootfs/usr/share/wayland-sessions/neuzot.desktop
+grep -Fxq 'ConditionPathExists=/usr/bin/neuzot-extractord' os/rootfs/usr/lib/systemd/user/neuzot-text-extractor.service
+for bus in os/rootfs/usr/share/dbus-1/services/*.service; do
+    unit=$(sed -n 's/^SystemdService=//p' "$bus")
+    executable=$(sed -n 's/^Exec=//p' "$bus")
+    [[ "$executable" == /usr/bin/neuzot-* ]]
+    grep -Fxq "$executable" < <(awk -F'[= ]' '/^ExecStart=/{print $2}' "os/rootfs/usr/lib/systemd/user/$unit")
+done
 bash os/scripts/test-session.sh
 bash os/scripts/test-user-session.sh
 
