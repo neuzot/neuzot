@@ -9,6 +9,7 @@ name = "neuzot-mouse-popup"
 path = "src/main.rs"
 
 [dependencies]
+neuzot-popup-settings = { path = "Settings" }
 rice-input = { package = "neuzot-input", path = "../../Input/Text" }
 neuzot-shell-common = { path = "../../Shared/ShellCommon" }
 rusto-rs = "0.4"
@@ -17,7 +18,6 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 glyphon = "0.12"
 wayland-protocols = { version = "0.32", features = ["client"] }
 neuzot-ui = { path = "../../Shared/UI", features = ["glass-renderer", "accessibility"] }
-serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
 wayland-client = { version = "0.31", features = ["system"] }

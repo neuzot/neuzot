@@ -6,7 +6,7 @@ default-run = "neuzot-drawer"
 description = "Lightweight Rust + sctk + wgpu Wayland desktop shell with Liquid Glass theme"
 
 [dependencies]
-neuzot-translate-popup = { path = "../../Application/TranslatePopup" }
+neuzot-popup-settings = { path = "../../Application/TranslatePopup/Settings" }
 neuzot-formats = { path = "../../Shared/Formats" }
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 resvg = "0.45"

@@ -6,7 +6,7 @@ use std::{env, fs, io};
 use neuzot_bindings::settings as bindings;
 use neuzot_config::{Resolved, Roots};
 use neuzot_pingdial::settings as dial;
-use neuzot_translate_popup::legacy;
+use neuzot_popup_settings::legacy;
 use serde_json::Value;
 
 fn main() -> io::Result<()> {

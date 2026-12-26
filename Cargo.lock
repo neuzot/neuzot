@@ -2553,9 +2553,9 @@ dependencies = [
  "neuzot-file-system",
  "neuzot-formats",
  "neuzot-input",
+ "neuzot-popup-settings",
  "neuzot-proto",
  "neuzot-shell-common",
- "neuzot-translate-popup",
  "neuzot-ui",
  "notify",
  "png 0.17.16",
@@ -2678,8 +2678,8 @@ dependencies = [
  "libc",
  "neuzot-bindings",
  "neuzot-config",
+ "neuzot-popup-settings",
  "neuzot-proto",
- "neuzot-translate-popup",
  "serde_json",
  "signal-hook",
  "wayland-client",
@@ -2709,9 +2709,9 @@ dependencies = [
  "cosmic-text",
  "neuzot-bindings",
  "neuzot-config",
+ "neuzot-popup-settings",
  "neuzot-proto",
  "neuzot-shell-common",
- "neuzot-translate-popup",
  "neuzot-ui",
  "png 0.17.16",
  "pollster",
@@ -2738,6 +2738,15 @@ dependencies = [
  "tokio",
  "wayland-client",
  "zbus",
+]
+
+[[package]]
+name = "neuzot-popup-settings"
+version = "0.1.0"
+dependencies = [
+ "neuzot-shell-common",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2815,11 +2824,11 @@ dependencies = [
  "glyphon",
  "image",
  "neuzot-input",
+ "neuzot-popup-settings",
  "neuzot-shell-common",
  "neuzot-ui",
  "rusto-core",
  "rusto-rs",
- "serde",
  "serde_json",
  "smithay-client-toolkit 0.21.1",
  "wayland-client",

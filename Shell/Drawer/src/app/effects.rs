@@ -453,7 +453,7 @@ impl AppState {
                         Err(e) => {
                             eprintln!("[drawer] could not save translation popup settings: {e}");
                             self.domain.popup_cfg =
-                                neuzot_translate_popup::settings::PopupTranslateConfig::load();
+                                neuzot_popup_settings::PopupTranslateConfig::load();
                             let lang = self.domain.theme.ui_config.language;
                             let message = if e.kind() == std::io::ErrorKind::WouldBlock {
                                 lang.pick(

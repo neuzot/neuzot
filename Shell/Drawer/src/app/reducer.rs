@@ -14,7 +14,7 @@ use crate::state::translate_state::{TargetLang, TranslateMode};
 use crate::state::{DomainState, TabId};
 use crate::theme;
 use crate::ui::ClickAction;
-use neuzot_translate_popup::settings::PopupTranslateConfig;
+use neuzot_popup_settings::PopupTranslateConfig;
 use crate::ui::markdown::{MdBlock, terminal_command};
 use std::path::{Path, PathBuf};
 

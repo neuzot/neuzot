@@ -1,8 +1,8 @@
 use std::{env, fs, io, os::unix::fs::symlink, path::Path, process::Command};
 
-use neuzot_translate_popup::{
+use neuzot_popup_settings::{
     legacy::{DEFAULT, Settings, load},
-    settings::{popup_enabled, set_popup_enabled},
+    popup_enabled, set_popup_enabled,
 };
 use serde_json::{Value, json};
 

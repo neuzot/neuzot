@@ -5,6 +5,7 @@ members = [
     "Application/PingDial",
     "Application/TextExtractor",
     "Application/TranslatePopup",
+    "Application/TranslatePopup/Settings",
     "Compositor",
     "Input/Bindings",
     "Input/Mouse",

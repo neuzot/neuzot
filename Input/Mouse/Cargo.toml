@@ -9,7 +9,7 @@ description = "Neuzot mouse input, button mappings and right-press forwarding"
 neuzot-bindings = { path = "../Bindings" }
 neuzot-config = { path = "../../Shared/Config", features = ["editor"] }
 neuzot-proto = { path = "../../Shared/Protocol", features = ["pingdial"] }
-neuzot-translate-popup = { path = "../../Application/TranslatePopup" }
+neuzot-popup-settings = { path = "../../Application/TranslatePopup/Settings" }
 evdev = "0.12"
 libc = "0.2"
 serde_json = "1.0"

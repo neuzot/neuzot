@@ -3,7 +3,7 @@ use neuzot_config::{
     Resolved,
     editor::{self, Page, egui},
 };
-use neuzot_translate_popup::settings::{popup_enabled, set_popup_enabled};
+use neuzot_popup_settings::{popup_enabled, set_popup_enabled};
 use std::{fs, io, process::Command};
 
 const SERVICE: &str = "neuzot-pingdial.service";

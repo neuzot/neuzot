@@ -18,7 +18,7 @@ use neuzot_shell_common::{
     theme,
     translate_state::{TargetLang, TranslateMode, TranslatePolicy, TranslateState, routing},
 };
-use neuzot_translate_popup::settings::{PopupTranslateConfig, popup_enabled};
+use neuzot_popup_settings::{PopupTranslateConfig, popup_enabled};
 use neuzot_ui::UiLanguage;
 use smithay_client_toolkit::{
     compositor::CompositorState,

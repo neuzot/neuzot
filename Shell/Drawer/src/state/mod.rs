@@ -80,7 +80,7 @@ pub struct DomainState {
     pub comp: CompState,
     pub ai: AiState,
     pub translate: TranslateState,
-    pub popup_cfg: neuzot_translate_popup::settings::PopupTranslateConfig,
+    pub popup_cfg: neuzot_popup_settings::PopupTranslateConfig,
     pub apps: AppsState,
     pub files: files::FilesState,
     pub memo: memo::MemoState,

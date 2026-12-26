@@ -7,6 +7,9 @@ use neuzot_shell_common::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub mod legacy;
+
 pub const POPUP_WIDTH: u32 = 640;
 pub const POPUP_HEIGHT: u32 = 320;
 

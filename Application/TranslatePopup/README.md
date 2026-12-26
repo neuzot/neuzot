@@ -4,7 +4,7 @@
 요청 취소, 결과 복사, 사전 저장도 담당한다.
 `neuzot-mouse-settings`에서 팝업 사용 여부를 바꾸면 기존 설치와 호환되도록
 `~/.config/neuzot/mouse.json`의 `popup_enabled`에 저장한다. 기본값은 켜짐이다.
-언어, 번역 방식과 결과 글자 크기는 [팝업 설정](src/settings.rs)이 관리한다.
+언어, 번역 방식과 결과 글자 크기는 [팝업 설정](Settings/src/lib.rs)이 관리한다.
 Drawer → 번역 → 설정 → 커서 옆 팝업에서 결과 글자 크기를 바꾸면 다음 번역부터 반영된다.
 이전 크기로 복귀할 때도 같은 화면을 쓴다. 저장 위치는 호환성을 위해
 `$XDG_CONFIG_HOME/neuzot/translate_popup.json`(기본 `~/.config/neuzot/translate_popup.json`)의 `font_size`다.
@@ -28,7 +28,8 @@ Drawer → 번역 → 설정 → 커서 옆 팝업에서 결과 글자 크기를
 
 ## 배포와 호환성
 
-팝업과 드로어가 공용 설정과 번역 엔진을 `neuzot-shell-common`에서 가져온다.
+팝업과 드로어는 [설정 라이브러리](Settings/src/lib.rs)와 `neuzot-shell-common`의 번역 엔진을 함께 쓴다.
+Mouse 설정 화면과 PingDial의 기존 설정 가져오기는 [이전 mouse.json 호환 코드](Settings/src/legacy.rs)를 쓴다.
 드로어와 다이얼이 종료된 상태에서도 팝업을 실행할 수 있다.
 기존 `neuzot-drawer ipc translate popup`, `translate cursor`, `translate popup-close` 명령은
 드로어 실행 파일과 같은 디렉터리의 `neuzot-mouse-popup`에 전달된다.

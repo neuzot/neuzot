@@ -24,4 +24,4 @@ raw-window-handle = "0.6"
 
 [dev-dependencies]
 neuzot-bindings = { path = "../../Input/Bindings" }
-neuzot-translate-popup = { path = "../TranslatePopup" }
+neuzot-popup-settings = { path = "../TranslatePopup/Settings" }

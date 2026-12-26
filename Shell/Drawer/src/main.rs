@@ -1,6 +1,6 @@
 pub use neuzot_shell_common::config;
 use neuzot_shell_common::{comp_ipc, paths, theme};
-use neuzot_translate_popup::settings::PopupTranslateConfig;
+use neuzot_popup_settings::PopupTranslateConfig;
 mod accessibility;
 mod app;
 mod apps;
