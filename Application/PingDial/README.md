@@ -22,5 +22,5 @@
 `--now`를 추가한다. Mouse는 그대로 두고 별도 장치용 neuzot-dial-desktop과 구분한다.
 
 `rpm -qi neuzot-mouse neuzot-pingdial`은 설치 커밋을, `systemctl --user show -p FragmentPath -p ExecStart neuzot-{mouse,pingdial}.service`는 실제 경로를 보여준다.
-[패키지 업데이트와 복귀](../../os/user/README.md#mouse-pingdial-and-keyboard-scrolling)에는 같은 릴리스의 서명된 한 쌍을 쓴다.
+[패키지 업데이트와 복귀](../../os/user/README.md#rpm-recovery)에는 같은 릴리스의 서명된 한 쌍을 쓴다.
 [최초 홈 설치본 복귀](../../os/user/README.md#first-switch-from-the-home-installation)는 콘솔에서 그래픽 세션 종료 후 전환 전 실행 파일과 유닛을 함께 복원한다.

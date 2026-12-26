@@ -45,6 +45,32 @@ changes take effect at the next login. The optional wheel and text extractor
 units need their own dependencies and enablement. Xremap needs a local keyboard
 configuration. The OS image keeps its own startup target.
 
+## Desktop migration
+
+[Image Viewer](../rpm/neuzot-image-viewer.spec) and [Wallpaper](../rpm/neuzot-wallpaper.spec)
+can be staged separately. [Desktop](../rpm/neuzot-desktop.spec) needs Wallpaper and contains
+the session, compositor, shell, portal, authentication helpers and text extractor.
+It ships a Wayland session entry but leaves the host's greetd configuration alone.
+The [image template](../rootfs/etc/greetd/config.toml) is for a clean image.
+
+1. Check `rpmkeys --checksig`, then `rpm -U --test` with the intended signed binary RPMs.
+   Compare `rpm -qpl` with existing files, including unowned ones. Preserve local copies,
+   file modes, symlinks, service enablement and both login entry points before installing.
+2. For Image Viewer, check the home launcher and binary together. For Wallpaper, check
+   the user unit, launcher and three helpers. Verify the new paths before moving legacy
+   files out of the search path. Keep user settings and MIME defaults.
+3. Switch Desktop from a tested recovery console with the graphical session stopped.
+   Keep the compositor, Drawer, KeyHub, portal, popup, extractor and browser host together.
+   Review both D-Bus activators and the user target, including per-user opt-ins.
+   Update host login commands last. Preserve automatic login policy, authentication
+   checks and personal overrides. Check the actual user units and executable paths.
+4. If login, input, IPC or recovery fails, restore the previous set in the console.
+   Undo only this transaction, restore displaced host entries and home files, reload the
+   user manager and check the old login command before re-entry. Keep the previous
+   working files until a fresh login and recovery are verified.
+
+<a id="rpm-recovery"></a>
+
 ## Mouse and PingDial
 
 [One RPM spec](../rpm/neuzot-mouse.spec) builds two independently installable
@@ -86,7 +112,7 @@ commit=$(git rev-parse HEAD)
 top=$(mktemp -d)
 mkdir "$top/SOURCES"
 git archive --format=tar.gz --prefix="neuzot-$commit/" "$commit" \
-    Cargo.toml Cargo.lock Application Compositor Input Security Session Shared Shell Storage smithay os \
+    Cargo.toml Cargo.lock Application Appearance Compositor Display Input Security Session Shared Shell Storage smithay os \
     > "$top/SOURCES/neuzot-$commit.tar.gz"
 git show "$commit:os/rpm/neuzot-mouse.spec" > "$top/neuzot-mouse.spec"
 rpmbuild -ba --define "_topdir $top" --define "commit $commit" "$top/neuzot-mouse.spec"

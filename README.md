@@ -1,0 +1,28 @@
+# Neuzot에서 바꿀 곳 찾기
+
+코드는 기능 이름으로 찾는다. [Cargo.toml](Cargo.toml)은 실행 파일과 라이브러리가 속한 워크스페이스다.
+`git log --follow -- 경로`로 이동 전 이력까지 확인한다. `cargo build`는 개발본만 만든다.
+
+| 바꾸려는 것 | 먼저 볼 원본 | 연결 지점 |
+|---|---|---|
+| 로그인·시작·종료 | [Session/bin](Session/bin/) | [세션 타깃과 사용자 유닛](os/rootfs/usr/lib/systemd/user/), [D-Bus](os/rootfs/usr/share/dbus-1/services/) |
+| 창·포커스·모니터·입력 전달 | [Compositor](Compositor/src/) | [화면 캡처](Display/bin/), [통신 규격](Shared/Protocol/src/) |
+| 마우스·측면 버튼·다이얼 | [호출 조건](Input/Bindings/) · [장치](Input/Mouse/) · [PingDial](Application/PingDial/README.md) | [텍스트 입력과 단축키](Input/Text/), [D100H 장치](Device/D100H/) |
+| 번역 | [팝업](Application/TranslatePopup/README.md) · [텍스트 추출](Application/TextExtractor/README.md) | [Drawer 편집 화면](Shell/Drawer/src/ui/translate_tab.rs), [공용 번역 코드](Shared/ShellCommon/src/services/) |
+| 홈 화면·메모·알림 | [Drawer](Shell/Drawer/) · [Notify](Shell/Notify/) · [Tray](Shell/Tray/) | [클립보드·데스크톱 상태](Session/Store/), [문서 형식](Shared/Formats/) |
+| 파일·이미지·배경화면 | [파일 연산](Storage/FileSystem/) · [이미지 뷰어](Application/ImageViewer/) · [배경화면](Appearance/Wallpaper/) | [파일 선택 포털](Session/Portal/), [그리기](Shared/UI/) |
+| 인증·권한·잠금 | [KeyHub](Security/KeyHub/) · [Polkit](Security/Polkit/) · [Lock](Security/Lock/) | [통신 상대 확인](Shared/ShellCommon/src/keyhub/credentials.rs) |
+| 설치·업데이트·복구 | [RPM 명세](os/rpm/) · [설치 경로와 복구](os/user/README.md) | [OS 이미지](os/README.md), [빌드·시험](os/scripts/) |
+
+## 설정과 설치본 구별하기
+
+- 설정 정의와 기본값은 각 기능의 `settings/`가 소유한다. 화면과 CLI는 같은 정의를 편집한다.
+  새 형식에서는 원본 경로에서 `settings/`만 빼고 [공용 설정 코드](Shared/Config/src/lib.rs)가
+  `/usr/share/neuzot` → `/etc/neuzot` → `~/Config` 순으로 키별 값을 합친다.
+  예를 들어 `neuzot-mouse-settings --list`에서 본 개인값은 `~/Config/Input/Bindings/mouse.json`에 있다.
+  모든 값을 상속하면 파일이 없어도 된다.
+- 기존 컴포지터·키맵·번역 팝업은 [XDG 경로](Shared/ShellCommon/src/paths.rs)를 쓴다.
+  기본 설정 위치는 `~/.config/neuzot/`이다. 인증 정보와 개인 자료는 배포 원본에서 제외한다.
+- 설치 직전에는 `type -a 명령`, `rpm -qf 절대경로`, `systemctl --user show -p FragmentPath -p ExecStart 유닛`으로
+  어느 사본이 선택되는지 확인한다. 홈의 같은 이름 유닛·데스크톱 항목·D-Bus 정의가 우선할 수 있다.
+  `rpm -qi 패키지`에서 설치 원본 커밋을 확인한다. 계정별 선택 기능과 로그인 정책은 별개다.
