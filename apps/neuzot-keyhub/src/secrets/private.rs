@@ -462,6 +462,9 @@ pub(super) fn command(args: &[String]) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    // zbus removes the sleep signal match when the lease drops. Keep the
+    // reactor entered through cleanup on every return path, including errors.
+    let _context = runtime.enter();
     let _lease = runtime.block_on(session::Lease::acquire()).map_err(|_| {
         fail("Cannot observe the unlocked desktop. Log into the updated desktop before creating a vault")
     })?;
