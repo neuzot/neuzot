@@ -2880,6 +2880,88 @@ mod grab_tests {
     }
 
     #[test]
+    fn click_after_closing_top_window_enters_exposed_window_without_motion() {
+        let mut h = GrabHarness::new();
+        let bottom = h.state.active_windows()[0].id;
+
+        // Put a second real xdg_toplevel over the harness window.
+        let qh = h.queue.handle();
+        let surface = h
+            .client
+            .compositor
+            .as_ref()
+            .unwrap()
+            .create_surface(&qh, ());
+        let role = h
+            .client
+            .wm_base
+            .as_ref()
+            .unwrap()
+            .get_xdg_surface(&surface, &qh, ());
+        let top = role.get_toplevel(&qh, ());
+        surface.commit();
+        h.sync();
+        let buffer = h
+            ._pool
+            .create_buffer(0, 400, 300, 1600, wl_shm::Format::Argb8888, &qh, ());
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage(0, 0, 400, 300);
+        surface.commit();
+        h.sync();
+        assert_eq!(h.state.active_windows().len(), 2);
+        for entry in &mut h.state.workspaces[0] {
+            entry.floating = true;
+            entry.floating_geo = Some(smithay::utils::Rectangle::new(
+                (100, 100).into(),
+                (400, 300).into(),
+            ));
+        }
+        h.state.retile();
+        let pos = h.window_center();
+        assert_eq!(
+            h.state.window_id_under(pos),
+            Some(h.state.active_windows()[1].id)
+        );
+        h.move_pointer(pos);
+        h.sync();
+        assert_eq!(h.client.enter_count, 1);
+
+        top.destroy();
+        role.destroy();
+        surface.destroy();
+        h.sync();
+        assert_eq!(h.state.window_id_under(pos), Some(bottom));
+        let exposed = h.state.surface_under(pos).unwrap().0;
+
+        // The first down must reach the newly exposed surface even though
+        // the device sent no motion between destruction and this click.
+        let down = h.button(BTN_LEFT, ButtonState::Pressed, false);
+        h.sync();
+        assert_eq!(h.client.enter_count, 2);
+        assert_eq!(h.pointer.current_focus(), Some(exposed));
+        assert_eq!(h.client.button_events, [(u32::from(down), BTN_LEFT, true)]);
+        let up = h.button(BTN_LEFT, ButtonState::Released, false);
+        h.sync();
+        assert_eq!(
+            h.client.button_events,
+            [
+                (u32::from(down), BTN_LEFT, true),
+                (u32::from(up), BTN_LEFT, false)
+            ]
+        );
+        assert!(!h.pointer.is_grabbed());
+
+        // The next click already has matching focus. Refreshing it
+        // unconditionally would send a spurious wl_pointer.motion.
+        let motions = h.client.motion_count;
+        h.button(BTN_LEFT, ButtonState::Pressed, false);
+        h.button(BTN_LEFT, ButtonState::Released, false);
+        h.sync();
+        assert_eq!(h.client.motion_count, motions);
+        assert_eq!(h.client.enter_count, 2);
+    }
+
+    #[test]
     fn fast_press_release_then_late_xdg_move_and_resize_are_rejected() {
         let mut h = GrabHarness::new();
         let center = h.window_center();

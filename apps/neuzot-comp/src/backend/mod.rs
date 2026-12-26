@@ -7,7 +7,7 @@ use smithay::{
     backend::input::{Axis, AxisSource, ButtonState, InputBackend, KeyState, PointerAxisEvent},
     input::{
         keyboard::{FilterResult, Keysym, KeysymHandle, ModifiersState},
-        pointer::{AxisFrame, ButtonEvent, GrabStartData, PointerHandle},
+        pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent, PointerHandle},
     },
     utils::Serial,
 };
@@ -408,7 +408,14 @@ pub fn handle_pointer_button(
     }
 
     if !started_comp_grab && btn_state == ButtonState::Pressed && !pointer.is_grabbed() {
-        state.focus_surface_at(state.pointer_location, serial);
+        // A window can disappear under a stationary pointer. Enter the
+        // exposed surface before the press starts Smithay's implicit grab.
+        let location = state.pointer_location;
+        let under = state.surface_under(location);
+        if pointer.current_focus().as_ref() != under.as_ref().map(|(surface, _)| surface) {
+            pointer.motion(state, under, &MotionEvent { location, serial, time });
+        }
+        state.focus_surface_at(location, serial);
     }
 
     state.record_pointer_button(button, btn_state);
