@@ -132,7 +132,7 @@ impl AppState {
         self.runtime.wl.ime_pending_commit = None;
         if let Some(ref ti) = self.runtime.wl.text_input {
             ti.disable();
-            if self.domain.drawer.drawer_focused || self.domain.locus.is_open {
+            if self.domain.drawer.drawer_focused {
                 ti.enable();
                 ti.set_content_type(ContentHint::None, ContentPurpose::Normal);
                 let [x, y, w, h] = self.runtime.wl.ime_cursor_rect;
@@ -159,7 +159,7 @@ impl AppState {
         ];
         if rect != self.runtime.wl.ime_cursor_rect {
             self.runtime.wl.ime_cursor_rect = rect;
-            if (self.domain.drawer.drawer_focused || self.domain.locus.is_open)
+            if self.domain.drawer.drawer_focused
                 && let Some(ref ti) = self.runtime.wl.text_input
             {
                 ti.set_cursor_rectangle(rect[0], rect[1], rect[2], rect[3]);

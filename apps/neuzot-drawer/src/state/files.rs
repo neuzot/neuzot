@@ -1,11 +1,36 @@
 //! The two sources keep independent locations, searches and selections.
 use crate::config::UiLanguage;
-use crate::services::store_client::{LocusObject, LocusSpace};
 use neuzot_file_system::{Directory, Entry, Error, Kind};
 use rice_input::InputBuffer;
 use std::borrow::Cow;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct StoreSpace {
+    #[serde(default)]
+    pub id: i64,
+    pub name: String,
+    #[serde(default)]
+    pub intent: String,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct StoreObject {
+    pub id: i64,
+    pub title: String,
+    pub backing_path: String,
+    #[serde(default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub spaces: Vec<String>,
+    #[serde(default)]
+    pub last_used_at: i64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preference {
@@ -154,8 +179,8 @@ impl Location {
 #[derive(Debug)]
 pub enum Row {
     Local(Entry),
-    Space(LocusSpace),
-    Object(LocusObject),
+    Space(StoreSpace),
+    Object(StoreObject),
 }
 
 impl Row {
@@ -842,7 +867,7 @@ mod tests {
     use super::*;
 
     fn object(id: i64, title: &str) -> Row {
-        Row::Object(LocusObject {
+        Row::Object(StoreObject {
             id,
             title: title.into(),
             backing_path: format!("/work/{id}"),

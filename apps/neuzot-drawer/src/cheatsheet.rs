@@ -1,7 +1,87 @@
 use crate::config::UiLanguage;
-use crate::state::locus_state::{GuideHotkey, guide_hotkeys};
 use rice_input::shortcuts::{self, KeyBinding};
 use std::{path::Path, time::SystemTime};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuideHotkey {
+    pub keys: String,
+    pub category: String,
+    pub desc: String,
+}
+
+fn format_key_label(key: &str) -> String {
+    match key.trim() {
+        "space" => "Space".to_string(),
+        "comma" => ",".to_string(),
+        "period" => ".".to_string(),
+        "equal" => "=".to_string(),
+        "minus" => "-".to_string(),
+        "Return" | "return" | "enter" => "Enter".to_string(),
+        "Escape" | "escape" => "Esc".to_string(),
+        k if k.len() == 1 => k.to_ascii_uppercase(),
+        k => k.to_string(),
+    }
+}
+
+fn infer_keybind_category(action: &str, lang: UiLanguage) -> &'static str {
+    let a = action.trim();
+    if a.starts_with("ws ") || a.starts_with("move-ws ") {
+        lang.pick("작업 공간", "Workspace")
+    } else if a.starts_with("focus") {
+        lang.pick("포커스", "Focus")
+    } else if a.starts_with("toggle-")
+        || a.starts_with("layout ")
+        || a.starts_with("resize-focused ")
+        || a.starts_with("move-tile ")
+        || matches!(a, "close" | "overview")
+    {
+        lang.pick("창", "Window")
+    } else if a == "reload" || a == "quit" {
+        lang.pick("시스템", "System")
+    } else if a.starts_with("spawn") {
+        lang.pick("앱과 명령", "Apps & Commands")
+    } else {
+        lang.pick("일반", "General")
+    }
+}
+
+pub(crate) fn guide_hotkeys(
+    bindings: &[KeyBinding],
+    lang: UiLanguage,
+) -> Vec<GuideHotkey> {
+    bindings.iter().map(|b| guide_hotkey(b, lang)).collect()
+}
+
+pub(crate) fn guide_hotkey(
+    b: &KeyBinding,
+    lang: UiLanguage,
+) -> GuideHotkey {
+    let mut parts: Vec<_> = b.mods.iter().map(|m| m.label()).collect();
+    let key = format_key_label(&b.key_name);
+    parts.push(&key);
+    GuideHotkey {
+        keys: parts.join(" + "),
+        category: b.category.clone()
+            .unwrap_or_else(|| infer_keybind_category(&b.action_text, lang).to_string()),
+        desc: b.desc.clone()
+            .unwrap_or_else(|| binding_label(&b.action_text, lang)),
+    }
+}
+
+#[cfg(test)]
+impl ShortcutCache {
+    pub(crate) fn from_json(raw: &str) -> Self {
+        Self {
+            bindings: shortcuts::parse(raw, |_, _| {}).unwrap_or_default(),
+            ..Self::default()
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn parse_keybinds_json_hotkeys(raw: &str, lang: UiLanguage) -> Vec<GuideHotkey> {
+    guide_hotkeys(ShortcutCache::from_json(raw).bindings(), lang)
+}
 
 #[derive(Debug, Clone)]
 pub struct KeybindItem {
@@ -140,9 +220,6 @@ pub(crate) fn binding_label(raw: &str, lang: crate::config::UiLanguage) -> Strin
 }
 
 fn humanize_spawn(full_arg: &str, lang: crate::config::UiLanguage) -> String {
-    if full_arg.contains("locus toggle") {
-        return lang.pick("Omni-Locus 커맨드 팔레트 토글", "Toggle Omni-Locus").to_string();
-    }
     if full_arg.contains("drawer smart-toggle") {
         return lang.pick("드로어 열기/포커스 토글", "Open or focus drawer").to_string();
     }
@@ -264,7 +341,7 @@ mod language_tests {
             {"mods":["super"],"key":"WheelUp","action":"ws prev-used"}
         ]}"#;
         for lang in [Ko, En] {
-            let entries = crate::state::locus_state::parse_keybinds_json_hotkeys(raw, lang);
+            let entries = parse_keybinds_json_hotkeys(raw, lang);
             let sections = keybind_sections(&entries, lang);
             assert_eq!(sections.len(), 3);
             assert_eq!(sections[0].title, lang.pick("작업 공간", "Workspace"));
@@ -306,5 +383,65 @@ mod language_tests {
         let sections = keybind_sections(&[], En);
         assert_eq!(sections.len(), 1);
         assert!(sections[0].items.iter().any(|key| key.combo == "Alt + Click" && key.desc == "Copy element name"));
+    }
+
+    #[test]
+    fn drawer_width_help_localizes_missing_descriptions_and_keeps_custom_ones() {
+        let raw = r#"{"bindings":[
+            {"key":"a","action":"spawn neuzot-drawer ipc smart-width-cycle"},
+            {"key":"b","action":"spawn neuzot-drawer ipc smart-width-cycle","desc":"내 단축키"},
+            {"key":"Up","action":"resize-focused height 50"}
+        ]}"#;
+        let ko = parse_keybinds_json_hotkeys(raw, Ko);
+        let en = parse_keybinds_json_hotkeys(raw, En);
+        assert_eq!(ko[0].desc, "드로어 너비 순환");
+        assert_eq!(en[0].desc, "Cycle drawer width");
+        assert_eq!(ko[1].desc, "내 단축키");
+        assert_eq!(en[1].desc, ko[1].desc);
+        assert_eq!(en[2].category, "Window");
+        assert_eq!(ko[2].category, "창");
+    }
+
+    #[test]
+    fn invalid_rows_do_not_hide_valid_shortcuts_or_create_unmodified_keys() {
+        let raw = r#"{"bindings":[
+            {"mods":["mod4"],"key":"space","action":"overview"},
+            {"mods":"ctrl","key":"q","action":"close"},
+            {"mods":["supr"],"key":"r","action":"reload"},
+            {"key":"a"},
+            {"key":"NotAnXkbKey","action":"quit"},
+            {"key":"r","action":"ws 10"},
+            {"key":"WheelUp ","action":"ws prev"},
+            {"mods":["logo","super"],"key":"Space","action":"quit"},
+            {"mods":["shift","ctrl"],"key":"x","action":"overview","desc":77},
+            {"mods":["control","SHIFT"],"key":"x","action":"quit"},
+            {"key":"XF86Launch6","action":"spawn neuzot-mouse-popup selection"}
+        ]}"#;
+        let rows = parse_keybinds_json_hotkeys(raw, En);
+        let keys: Vec<_> = rows.iter().map(|hk| hk.keys.as_str()).collect();
+        assert_eq!(keys, ["Super + Space", "Shift + Ctrl + X", "XF86Launch6"]);
+        assert!(parse_keybinds_json_hotkeys("invalid", En).is_empty());
+    }
+
+    #[test]
+    fn parses_keybinds_json_hotkeys_with_optional_metadata() {
+        let raw = r#"{
+          "bindings": [
+            { "mods": ["super"], "key": "space", "action": "spawn neuzot-drawer ipc drawer smart-toggle", "category": "Apps", "desc": "드로어 열기" },
+            { "mods": ["super", "shift"], "key": "1", "action": "move-ws 1" }
+          ]
+        }"#;
+        let items = parse_keybinds_json_hotkeys(raw, En);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].keys, "Super + Space");
+        assert_eq!(items[0].category, "Apps");
+        assert_eq!(items[0].desc, "드로어 열기");
+        assert_eq!(items[1].keys, "Super + Shift + 1");
+        assert_eq!(items[1].category, "Workspace");
+        assert_eq!(items[1].desc, "Move window to workspace 1");
+        let ko = parse_keybinds_json_hotkeys(raw, Ko);
+        assert_eq!(ko[0].desc, items[0].desc);
+        assert_eq!(ko[1].keys, items[1].keys);
+        assert_eq!(ko[1].desc, "창 이동 · 작업 공간 1");
     }
 }

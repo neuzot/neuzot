@@ -8,7 +8,6 @@ mod control_controller;
 mod frame_pacing;
 mod input_edit;
 mod ipc;
-mod locus_controller;
 mod osd;
 mod renderer;
 mod runtime;
@@ -50,13 +49,12 @@ use crate::services::{
     drawer_persistence::load_persisted_drawer_state,
     process::kill_pid,
     qmk_service::load_kbd_keymap,
-    store_client::{StoreClientHandle, StoreEvent},
     translate_store::{load_glossary, load_translate_history, save_translate_history},
 };
 pub(crate) use crate::state::drawer::{OutputTextBox, SurfaceMode};
 use crate::state::{
     DomainState, TabId, ai_state::AiState, apps_state::AppsState, control_state::ControlState,
-    drawer::DrawerWindowState, kbd_state::KbdState, locus_state::LocusState,
+    drawer::DrawerWindowState, kbd_state::KbdState,
     theme_state::ThemeState, translate_state::TranslateState,
 };
 use crate::wayland::WaylandHandles;
@@ -270,12 +268,9 @@ impl AppState {
     }
 
     fn refresh_apps(&mut self, apps: Vec<apps::AppEntry>) {
-        use state::locus_state::{ActionPanelMode, LocusItem};
         let selected = self.filtered_apps().get(self.domain.apps.selected)
             .map(|(_, app)| app.id.clone());
-        let old = self.domain.locus.is_open.then(|| self.current_locus_items()
-            .get(self.domain.locus.selected).cloned()).flatten();
-        let previous = std::mem::replace(&mut self.domain.apps.all_apps, apps);
+        self.domain.apps.all_apps = apps;
         self.domain.apps.icon_path_cache.clear();
         if let Some(id) = selected {
             let position = self.filtered_apps().iter().position(|(_, app)| app.id == id);
@@ -289,22 +284,6 @@ impl AppState {
             self.domain.drawer.hitboxes.clear();
         }
         self.domain.drawer.dirty = true;
-        if self.domain.locus.is_open {
-            let position = self.current_locus_items().iter().position(|item| match (&old, item) {
-                (Some(LocusItem::App { app_idx: before, .. }), LocusItem::App { app_idx, .. }) =>
-                    previous[*before].id == self.domain.apps.all_apps[*app_idx].id,
-                _ => old.as_ref() == Some(item),
-            });
-            self.domain.locus.selected = position.unwrap_or(0);
-            if position.is_none() && old.is_some() {
-                self.domain.locus.scroll = 0;
-                if matches!(self.domain.locus.action_panel, ActionPanelMode::Root { .. }) {
-                    self.domain.locus.action_panel = ActionPanelMode::Closed;
-                }
-            }
-            self.runtime.locus_surface.hitboxes.clear();
-            self.runtime.locus_surface.dirty = true;
-        }
     }
 
     pub(crate) fn filtered_apps(&self) -> Vec<(usize, &crate::apps::AppEntry)> {
@@ -442,9 +421,7 @@ impl AppState {
             &mut renderer,
         );
         self.sync_term_pty_size();
-        if let Some([ix, iy, iw, ih]) = scene.desired_ime_rect
-            && !self.domain.locus.is_open
-        {
+        if let Some([ix, iy, iw, ih]) = scene.desired_ime_rect {
             self.update_ime_cursor_rect(ix, iy, iw, ih, self.domain.drawer.scale);
         }
         // Queue before wgpu commits the buffer. Keep serving events while
@@ -470,7 +447,7 @@ impl AppState {
                 if let Some(window) = self.runtime.accessibility.as_mut() {
                     let d = &self.domain.drawer;
                     let bounds = neuzot_ui::accessibility::Rect::new(0., 0., d.width.into(), d.height.into());
-                    window.present("Neuzot Drawer", bounds, d.drawer_focused && !self.domain.locus.is_open, |frame| {
+                    window.present("Neuzot Drawer", bounds, d.drawer_focused, |frame| {
                         accessibility::build(&self.domain, &scene, frame);
                     });
                 }
@@ -504,10 +481,6 @@ impl AppState {
         }
         if let Some(rows) = rows {
             self.domain.kbd.cheatsheet_sections = cheatsheet::keybind_sections(&rows, lang);
-            self.domain.locus.guide_hotkeys = rows;
-            if self.domain.locus.is_open {
-                self.runtime.locus_surface.dirty = true;
-            }
         }
     }
 
@@ -517,9 +490,6 @@ impl AppState {
         }
         if self.hot_reload_ui_config() {
             self.domain.drawer.dirty = true;
-            if self.domain.locus.is_open {
-                self.runtime.locus_surface.dirty = true;
-            }
         }
         self.refresh_shortcuts(false);
     }
@@ -616,8 +586,6 @@ fn run_daemon() {
         let _ = state::keyhub::watch_changes(|| vault_tx.send(()).is_ok());
     });
     let (pointer_status_tx, pointer_status_rx) = channel::channel();
-    let (job_runs_tx, job_runs_rx) = channel::channel();
-    let job_runs_tx = services::job_runs::spawn(job_runs_tx);
     let (files_tx, files_rx) = channel::channel();
     let files_tx = services::files::spawn(files_tx);
     let (preview_tx, preview_rx) = channel::sync_channel(3);
@@ -630,10 +598,6 @@ fn run_daemon() {
     let (ai_tx, ai_rx) = channel::channel::<AiEvent>();
 
     let (ipc_tx, ipc_rx) = channel::channel::<IpcCommand>();
-    let (store_tx, store_rx) = channel::channel::<StoreEvent>();
-    let store_client = StoreClientHandle::spawn(store_tx);
-    store_client
-        .send(crate::services::store_client::StoreRequest::RefreshAll { scope_space: None });
     let (control_tx, control_rx) = channel::channel::<ControlEvent>();
     let control_client = ControlClientHandle::spawn(control_tx);
     let (term_tx, term_rx) = channel::channel::<services::term_pty::TermEvent>();
@@ -685,7 +649,6 @@ fn run_daemon() {
         files: state::files::FilesState::new(paths::home_dir()).with_config(&files_config),
         hub: Default::default(),
         kbd: KbdState::new(load_kbd_keymap()),
-        locus: LocusState::new(),
         control: ControlState::new(),
     };
 
@@ -729,12 +692,10 @@ fn run_daemon() {
             renderer: None,
             levels: services::volume::Worker::spawn(volume_tx),
             level_id: 0,
-            locus_surface: locus_controller::LocusSurface::new(),
             wl,
             pending_drawer_close: false,
             hub_tx,
             pointer_status_tx,
-            job_runs_tx,
             files_tx,
             preview_tx,
             memo_analysis_tx,
@@ -744,9 +705,7 @@ fn run_daemon() {
             terminal_copy_tx,
             ai_stdin_tx: None,
             ipc_tx,
-            store_client,
             control_client,
-            clipboard_history: services::clipboard_store::ClipboardHistoryHandle::start_watching(),
             clipboard_requests: std::collections::HashMap::new(),
             clipboard_next_id: 0,
             term_pty: services::term_pty::TermPtyService::new(term_tx),
@@ -834,13 +793,6 @@ fn run_daemon() {
             }
         })
         .expect("Failed to insert term_rx");
-    loop_handle
-        .insert_source(store_rx, |event, _, state| {
-            if let channel::Event::Msg(ev) = event {
-                state.handle_store_event(ev);
-            }
-        })
-        .expect("Failed to insert store_rx");
 
     loop_handle
         .insert_source(control_rx, |event, _, state| {
@@ -894,26 +846,10 @@ fn run_daemon() {
         .expect("Failed to insert pointer capability events");
 
     loop_handle
-        .insert_source(job_runs_rx, |event, _, state| {
-            if let channel::Event::Msg(reply) = event {
-                state.handle_job_run_reply(reply);
-            }
-        })
-        .expect("Failed to insert job_runs_rx");
-
-    loop_handle
         .insert_source(files_rx, |event, _, state| {
             if let channel::Event::Msg(reply) = event {
-                use services::files::ResultData;
-                match reply.result {
-                    Ok(ResultData::RecentDownloads(result)) => {
-                        state.finish_recent_downloads(reply.serial, result);
-                    }
-                    _ => {
-                        let effects = state.domain.finish_files(reply);
-                        state.execute_effects(effects);
-                    }
-                }
+                let effects = state.domain.finish_files(reply);
+                state.execute_effects(effects);
             }
         })
         .expect("Failed to insert files_rx");
@@ -1174,20 +1110,13 @@ fn run_daemon() {
         } else {
             next_sidebar_refresh = None;
         }
-        let retry_frame = [
-            (state.domain.drawer.dirty, &state.runtime.renderer),
-            (
-                state.runtime.locus_surface.dirty,
-                &state.runtime.locus_surface.renderer,
-            ),
-        ]
-        .iter()
-        .any(|(dirty, r)| *dirty && r.as_ref().is_some_and(|r| r.needs_frame_retry()));
+        let retry_frame = state.domain.drawer.dirty
+            && state.runtime.renderer.as_ref().is_some_and(|r| r.needs_frame_retry());
         let frame_wait = state.runtime.wl.drawer_pacing.remaining(std::time::Instant::now());
         let timeout = dispatch_timeout(
             was_animating && frame_wait.is_none(),
             retry_frame,
-            state.domain.drawer.surface_mode != SurfaceMode::None || state.domain.locus.is_open,
+            state.domain.drawer.surface_mode != SurfaceMode::None,
         )
         .into_iter()
         .chain(frame_wait.filter(|_| state.domain.drawer.dirty || was_animating))
@@ -1199,8 +1128,7 @@ fn run_daemon() {
             panic!("EventLoop dispatch failed: {err:?}");
         }
         if let Some(view) = &mut state.domain.control.git {
-            let preedit = if state.domain.locus.is_open { "" } else { &state.runtime.wl.ime_preedit };
-            view.sync_search(&state.domain.control.status.git, preedit);
+            view.sync_search(&state.domain.control.status.git, &state.runtime.wl.ime_preedit);
             state.domain.drawer.dirty |= view.expire_notice();
         }
         state.domain.memo.sync_search();
@@ -1211,12 +1139,8 @@ fn run_daemon() {
         if state.domain.kbd.term_snapshot_pending {
             state.refresh_term_snapshot();
         }
-        if state.runtime.locus_surface.pending_close {
-            state.close_locus();
-        }
         if state.runtime.pending_drawer_close {
             state.runtime.pending_drawer_close = false;
-            state.close_locus();
             state.close_drawer();
         }
         state.sync_file_preview();
@@ -1257,32 +1181,13 @@ fn run_daemon() {
         } else {
             was_animating = false;
         }
-        if state.domain.locus.is_open {
-            state.hot_reload_configs();
-            let vis = (state
-                .runtime
-                .locus_surface
-                .cursor_blink_epoch
-                .elapsed()
-                .as_millis()
-                / 530)
-                .is_multiple_of(2);
-            if vis != state.runtime.locus_surface.cursor_visible {
-                state.runtime.locus_surface.cursor_visible = vis;
-                state.runtime.locus_surface.dirty = true;
-            }
-        }
         // Configure events still draw the new size immediately.
         if state.domain.drawer.dirty
             && state.runtime.wl.drawer_pacing.remaining(std::time::Instant::now()).is_none()
         {
             state.update_layout_and_draw();
         }
-        if state.runtime.locus_surface.dirty {
-            state.render_locus();
-        }
     }
-    state.close_locus();
     state.close_drawer();
     kill_pid(&state.domain.ai.pid);
     kill_pid(&state.domain.translate.pid);

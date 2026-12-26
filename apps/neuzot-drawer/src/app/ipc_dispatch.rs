@@ -39,20 +39,9 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
             let target = state.runtime.wl.drawer_pointer.target(at, mode);
             let _ = reply_tx.send(target);
         }
-        IpcCommand::LocusState(reply_tx) => {
-            let surface = &state.runtime.locus_surface;
-            let status = if !state.domain.locus.is_open || surface.pending_close {
-                "closed"
-            } else if surface.configured && !surface.hitboxes.is_empty() {
-                "open"
-            } else {
-                "opening"
-            };
-            let _ = reply_tx.send(status);
-        }
         IpcCommand::TextPty(read, reply) => {
             use smithay_client_toolkit::{shell::WaylandSurface, reexports::client::Proxy};
-            let result = if !state.is_term_cli_active() || state.domain.locus.is_open {
+            let result = if !state.is_term_cli_active() {
                 serde_json::Value::Null
             } else if let Some((a,b)) = state.domain.kbd.normalized_term_sel()
                 && let Some(layer) = &state.runtime.wl.layer_surface
@@ -132,9 +121,6 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
         IpcCommand::OpenSystemKeyboard => state.dispatch(AppCommand::OpenSystemKeyboard),
         IpcCommand::CycleTab { reverse } => state.dispatch(AppCommand::CycleTab { reverse }),
         IpcCommand::CheatsheetToggle => state.dispatch(AppCommand::CheatsheetToggle),
-        IpcCommand::LocusToggle => state.dispatch(AppCommand::LocusToggle),
-        IpcCommand::LocusOpen => state.dispatch(AppCommand::LocusOpen),
-        IpcCommand::LocusClose => state.dispatch(AppCommand::LocusClose),
         IpcCommand::ControlToggle(sec) => state.dispatch(AppCommand::ControlToggle(sec)),
         IpcCommand::ControlOpen(sec) => state.dispatch(AppCommand::ControlOpen(sec)),
         IpcCommand::ControlClose => state.dispatch(AppCommand::ControlClose),

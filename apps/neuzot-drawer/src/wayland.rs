@@ -1,4 +1,5 @@
 pub(crate) mod memo_transfer;
+use neuzot_shell_common::keyboard::evdev_to_ascii;
 use smithay_client_toolkit::{
     data_device_manager::{DataDeviceManagerState, data_device::DataDevice},
     compositor::{CompositorHandler, CompositorState},
@@ -74,18 +75,6 @@ pub(crate) struct WaylandHandles {
     pub(crate) ime_cursor_rect: [i32; 4],
 }
 
-use neuzot_shell_common::keyboard::evdev_to_ascii;
-
-// The drawer and Locus may be on different outputs.
-pub(crate) fn layer_scale(layer: Option<&LayerSurface>) -> i32 {
-    layer
-        .and_then(|l| {
-            l.wl_surface()
-                .data::<smithay_client_toolkit::compositor::SurfaceData<()>>()
-        })
-        .map_or(1, |data| data.scale_factor().max(1))
-}
-
 impl WaylandHandles {
     pub(crate) fn alt_only(&self) -> bool {
         self.alt_down && !self.shift_down && !self.ctrl_down && !self.super_down
@@ -107,9 +96,7 @@ impl CompositorHandler for AppState {
         new_factor: i32,
     ) {
         let scale = new_factor.max(1);
-        if self.runtime.locus_surface.matches_surface(surface) {
-            self.runtime.locus_surface.resize_scale(scale);
-        } else if self.runtime.wl.matches_drawer(surface) {
+        if self.runtime.wl.matches_drawer(surface) {
             self.domain.drawer.scale = scale;
             surface.set_buffer_scale(scale);
             if let Some(ref mut r) = self.runtime.renderer {
@@ -178,21 +165,7 @@ impl OutputHandler for AppState {
 
 impl LayerShellHandler for AppState {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
-        if self
-            .runtime
-            .locus_surface
-            .matches_surface(layer.wl_surface())
-        {
-            self.runtime.locus_surface.request_close();
-            return;
-        }
-        if self
-            .runtime
-            .wl
-            .layer_surface
-            .as_ref()
-            .is_some_and(|l| l.wl_surface().id() == layer.wl_surface().id())
-        {
+        if self.runtime.wl.matches_drawer(layer.wl_surface()) {
             self.runtime.pending_drawer_close = true;
         }
     }
@@ -205,14 +178,6 @@ impl LayerShellHandler for AppState {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        if self
-            .runtime
-            .locus_surface
-            .matches_surface(layer.wl_surface())
-        {
-            self.handle_locus_configure(layer, configure);
-            return;
-        }
         // A queued configure can outlive a replaced layer. Never bind a new
         // renderer to a surface the shell no longer owns.
         if self.domain.drawer.surface_mode == SurfaceMode::None
@@ -221,7 +186,10 @@ impl LayerShellHandler for AppState {
         {
             return;
         }
-        self.domain.drawer.scale = layer_scale(Some(layer));
+        self.domain.drawer.scale = layer
+            .wl_surface()
+            .data::<smithay_client_toolkit::compositor::SurfaceData<()>>()
+            .map_or(1, |data| data.scale_factor().max(1));
         let w = if configure.new_size.0 == 0 {
             self.domain.drawer.dock_width()
         } else {
@@ -372,7 +340,7 @@ impl Dispatch<ZwpTextInputV3, ()> for AppState {
             }
             zwp_text_input_v3::Event::Done { .. } => {
                 if matches!(state.domain.drawer.active_tab, TabId::Files | TabId::Memo)
-                    && !state.domain.locus.is_open && state.domain.active_input().is_none()
+                    && state.domain.active_input().is_none()
                 {
                     // A late composition must not become a hidden query or reach the next editor.
                     state.runtime.wl.ime_pending_commit = None;
@@ -383,12 +351,7 @@ impl Dispatch<ZwpTextInputV3, ()> for AppState {
                 if let Some(committed) = state.runtime.wl.ime_pending_commit.take()
                     && !committed.is_empty()
                 {
-                    if state.domain.locus.is_open {
-                        state.insert_at_cursor(&committed);
-                        state.sync_locus_query();
-                        state.runtime.locus_surface.reset_cursor_blink();
-                        state.runtime.locus_surface.dirty = true;
-                    } else if state.domain.drawer.active_tab == TabId::System
+                    if state.domain.drawer.active_tab == TabId::System
                         && state.domain.kbd.system_tab
                             == crate::state::kbd_state::SystemSubTab::Appearance
                         && state.domain.kbd.color_edit_field.is_some()
@@ -428,27 +391,16 @@ impl Dispatch<ZwpTextInputV3, ()> for AppState {
                     }
                 }
                 if let Some(pre) = state.runtime.wl.ime_pending_preedit.take() {
-                    if state.domain.locus.is_open {
-                        if state.runtime.wl.ime_preedit != pre {
-                            state.runtime.wl.ime_preedit = pre;
-                            state.runtime.locus_surface.dirty = true;
-                        }
-                    } else {
-                        if !pre.is_empty() {
-                            state.disarm_submit();
-                        }
-                        if state.runtime.wl.ime_preedit != pre {
-                            state.runtime.wl.ime_preedit = pre;
-                            state.domain.drawer.dirty = true;
-                        }
+                    if !pre.is_empty() {
+                        state.disarm_submit();
+                    }
+                    if state.runtime.wl.ime_preedit != pre {
+                        state.runtime.wl.ime_preedit = pre;
+                        state.domain.drawer.dirty = true;
                     }
                 } else if !state.runtime.wl.ime_preedit.is_empty() {
                     state.runtime.wl.ime_preedit.clear();
-                    if state.domain.locus.is_open {
-                        state.runtime.locus_surface.dirty = true;
-                    } else {
-                        state.domain.drawer.dirty = true;
-                    }
+                    state.domain.drawer.dirty = true;
                 }
             }
             _ => {}
@@ -467,20 +419,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
     ) {
         match event {
             wl_keyboard::Event::Enter { surface, .. } => {
-                if state.domain.drawer.surface_mode == SurfaceMode::Drawer
-                    && state
-                        .runtime
-                        .wl
-                        .layer_surface
-                        .as_ref()
-                        .is_some_and(|layer| layer.wl_surface().id() == surface.id())
+                if state.domain.drawer.surface_mode != SurfaceMode::Drawer
+                    || !state.runtime.wl.matches_drawer(&surface)
+                    || state.domain.drawer.compact
                 {
-                    if state.domain.drawer.compact {
-                        return;
-                    }
-                    state.domain.drawer.drawer_focused = true;
-                    state.domain.drawer.dirty = true;
+                    return;
                 }
+                state.domain.drawer.drawer_focused = true;
+                state.domain.drawer.dirty = true;
                 if let Some(ref ti) = state.runtime.wl.text_input {
                     let r = state.runtime.wl.ime_cursor_rect;
                     ti.enable();
@@ -494,12 +440,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     *kind != ClipboardRequestKind::PasteIntoActiveInput
                 });
                 if state.domain.drawer.surface_mode == SurfaceMode::Drawer
-                    && state
-                        .runtime
-                        .wl
-                        .layer_surface
-                        .as_ref()
-                        .is_some_and(|layer| layer.wl_surface().id() == surface.id())
+                    && state.runtime.wl.matches_drawer(&surface)
                 {
                     state.runtime.wl.alt_down = false;
                     state.domain.drawer.inspect_once = false;
@@ -529,11 +470,6 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                 state: WEnum::Value(wl_keyboard::KeyState::Pressed),
                 ..
             } => {
-                if state.domain.locus.is_open {
-                    state.handle_locus_key(key, evdev_to_ascii(key, state.runtime.wl.shift_down));
-                    state.runtime.locus_surface.reset_cursor_blink();
-                    return;
-                }
                 if state.domain.drawer.surface_mode == SurfaceMode::None {
                     return;
                 }
@@ -1586,85 +1522,6 @@ impl PointerHandler for AppState {
         events: &[PointerEvent],
     ) {
         for event in events {
-            if self.runtime.locus_surface.matches_surface(&event.surface) {
-                let s = layer_scale(self.runtime.locus_surface.layer_surface.as_ref()) as f32;
-                let (px, py) = (event.position.0 as f32 * s, event.position.1 as f32 * s);
-                match event.kind {
-                    PointerEventKind::Enter { serial } => {
-                        self.runtime.wl.pointer_enter_serial = serial;
-                        if let Some(ref mut r) = self.runtime.locus_surface.renderer {
-                            r.pointer_pos = [px, py];
-                        }
-                        let hovered = self
-                            .runtime
-                            .locus_surface
-                            .hitboxes
-                            .iter()
-                            .rev()
-                            .find(|hb| hb.contains(px, py))
-                            .map(|hb| hb.action);
-                        if self.runtime.locus_surface.hovered_action != hovered {
-                            self.runtime.locus_surface.hovered_action = hovered;
-                            self.runtime.locus_surface.dirty = true;
-                        }
-                    }
-                    PointerEventKind::Motion { .. } => {
-                        if let Some(ref mut r) = self.runtime.locus_surface.renderer
-                            && ((r.pointer_pos[0] - px).abs() > 1.5
-                                || (r.pointer_pos[1] - py).abs() > 1.5)
-                        {
-                            r.pointer_pos = [px, py];
-                            self.runtime.locus_surface.dirty = true;
-                        }
-                        let hovered = self
-                            .runtime
-                            .locus_surface
-                            .hitboxes
-                            .iter()
-                            .rev()
-                            .find(|hb| hb.contains(px, py))
-                            .map(|hb| hb.action);
-                        if self.runtime.locus_surface.hovered_action != hovered {
-                            self.runtime.locus_surface.hovered_action = hovered;
-                            self.runtime.locus_surface.dirty = true;
-                        }
-                    }
-                    PointerEventKind::Leave { .. } => {
-                        if self.runtime.locus_surface.hovered_action.is_some() {
-                            self.runtime.locus_surface.hovered_action = None;
-                            self.runtime.locus_surface.dirty = true;
-                        }
-                    }
-                    PointerEventKind::Press { button: 0x110, .. } => {
-                        if let Some(act) = self
-                            .runtime
-                            .locus_surface
-                            .hitboxes
-                            .iter()
-                            .rev()
-                            .find(|hb| hb.contains(px, py))
-                            .map(|hb| hb.action)
-                        {
-                            self.dispatch(AppCommand::Click(act));
-                        }
-                    }
-                    PointerEventKind::Axis { vertical, .. } => {
-                        let dy = if vertical.discrete != 0 {
-                            vertical.discrete as f64
-                        } else {
-                            vertical.absolute
-                        };
-                        if dy.abs() > 0.01 {
-                            let step: isize = if dy > 0.0 { 1 } else { -1 };
-                            let count = self.current_locus_items().len();
-                            self.domain.locus.move_selection(step, count);
-                            self.runtime.locus_surface.dirty = true;
-                        }
-                    }
-                    _ => {}
-                }
-                continue;
-            }
             if !self.runtime.wl.matches_drawer(&event.surface) || self.runtime.pending_drawer_close
             {
                 continue;

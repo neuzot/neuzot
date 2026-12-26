@@ -184,7 +184,6 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
                     if alert { lang.pick(" · 앱 알림 있음", " · App notification available") } else { "" }
                 ));
             }
-            MenuLocus => lang.pick("Omni-Locus 열기", "Open Omni-Locus"),
             OpenWindows => lang.pick("창 전체 보기", "Show all windows"),
             OpenSidebarMenu => return None,
             MenuInspect => crate::ui::modals::inspect_label(lang),
@@ -612,8 +611,7 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
 }
 
 fn editor(d: &DomainState) -> bool {
-    !d.locus.is_open
-        && !d.drawer.info_modal_open
+    !d.drawer.info_modal_open
         && !d.drawer.menu_open
         && d.drawer.active_input_box.is_some()
         && d.active_input().is_some()
@@ -704,9 +702,6 @@ fn bounds(hit: &HitBox) -> Rect {
 }
 
 pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>) {
-    if d.locus.is_open {
-        return;
-    }
     let lang = d.theme.ui_config.language;
     let drawer = &d.drawer;
     let tab = drawer.active_tab;
@@ -939,7 +934,6 @@ pub(crate) fn build(d: &DomainState, scene: &DrawerScene, f: &mut Frame<Target>)
                     | SelectKeyboard(_)
                     | ToggleSidebar
                     | OpenWindows
-                    | MenuLocus
                     | MenuInspect
                     | MenuInfo
                     | MenuQuit
@@ -1005,9 +999,6 @@ impl AppState {
             }
             Event::Request(req) => req,
         };
-        if self.domain.locus.is_open {
-            return;
-        }
         let Some(frame) = window.frame() else { return };
         let Some(&target) = frame.target(&req) else {
             return;

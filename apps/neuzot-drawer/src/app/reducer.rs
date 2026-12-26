@@ -128,7 +128,6 @@ fn terminal_copy_view(state: &DomainState) -> bool {
         && !drawer.compact
         && !drawer.menu_open
         && !drawer.info_modal_open
-        && !state.locus.is_open
         && !state.kbd.kbd_menu_open
         && !ai.history_open
         && ai.dashboard_return.is_none()
@@ -277,25 +276,6 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
                 state.drawer.active_tab.next()
             };
             reduce_click(state, ClickAction::SelectTab(tab.index()), &mut effects);
-        }
-        AppCommand::LocusToggle => {
-            if state.locus.is_open {
-                state.locus.is_open = false;
-                effects.push(SideEffect::CloseLocus);
-            } else {
-                state.locus.is_open = true;
-                effects.push(SideEffect::OpenLocus);
-            }
-        }
-        AppCommand::LocusOpen => {
-            state.locus.is_open = true;
-            effects.push(SideEffect::OpenLocus);
-        }
-        AppCommand::LocusClose => {
-            if state.locus.is_open {
-                state.locus.is_open = false;
-                effects.push(SideEffect::CloseLocus);
-            }
         }
         AppCommand::ControlToggle(_) if state.control_active() => close_control(state, &mut effects),
         AppCommand::ControlOpen(sec) | AppCommand::ControlToggle(sec) => {
@@ -466,19 +446,11 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
             }
         }
         AppCommand::Workspace(view) => {
-            // One compositor commit, including focus and geometry. A mirrored
-            // workspace name is local UI state, never a SetActiveSpace action.
             let comp = &mut state.comp;
             if comp.moving.is_some_and(|id| {
                 !view.clients.iter().any(|w| w.id == id && w.is_focused)
             }) {
                 comp.moving = None;
-            }
-            if view.workspace != comp.active_workspace
-                && let Some(space) = state.locus.space_for_workspace(view.workspace)
-                && !space.name.eq_ignore_ascii_case(&state.locus.active_space)
-            {
-                state.locus.active_space = space.name.clone();
             }
             comp.active_workspace = view.workspace;
             comp.layout = view.layout;
@@ -505,7 +477,7 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
     if let Some(pending) = &state.ai.pending_terminal_copy
         && (!terminal_copy_current(state, pending.id)
             || effects.iter().any(|effect| matches!(effect,
-                SideEffect::CloseDrawer | SideEffect::SetDrawerFocus(false) | SideEffect::OpenLocus
+                SideEffect::CloseDrawer | SideEffect::SetDrawerFocus(false)
             )))
     {
         state.ai.pending_terminal_copy = None;
@@ -741,7 +713,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         effects.push(SideEffect::Redraw);
     }
     if state.drawer.menu_open && action != ClickAction::OpenSidebarMenu {
-        let restore = matches!(action, ClickAction::ToggleTheme | ClickAction::MenuLocus | ClickAction::OpenWindows);
+        let restore = matches!(action, ClickAction::ToggleTheme | ClickAction::OpenWindows);
         dismiss_sidebar_menu(state, restore, effects);
         closed_overlay = true;
     }
@@ -1032,10 +1004,6 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::Redraw);
         }
         ClickAction::SidebarAlerts => open_control(state, Some(ControlSection::Notifications), effects),
-        ClickAction::MenuLocus => {
-            state.locus.is_open = true;
-            effects.push(SideEffect::OpenLocus);
-        }
         ClickAction::MapFocus(id) => {
             effects.push(SideEffect::FocusMapWindow(id));
         }
@@ -1747,20 +1715,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::RefreshKbdAndKeybinds);
             effects.push(SideEffect::Redraw);
         }
-        act @ (ClickAction::OpenWindows
-        | ClickAction::LocusFocusWindow(_)
-        | ClickAction::LocusActivateRow(_)
-        | ClickAction::LocusClose
-        | ClickAction::LocusToggleScope
-        | ClickAction::LocusToggleActions
-        | ClickAction::LocusToggleInspector
-        | ClickAction::LocusRunAction(_)
-        | ClickAction::LocusMirrorPickSpace(_)
-        | ClickAction::LocusCreateSpaceFocus(_)
-        | ClickAction::LocusCreateSpaceSubmit
-        | ClickAction::LocusCreateSpaceCancel) => {
-            effects.push(SideEffect::LocusClick(act));
-        }
+        ClickAction::OpenWindows => effects.push(SideEffect::OpenWindows),
         ClickAction::ControlBrightnessUp => {
             if state.control.devices.brightness.is_some() {
                 effects.push(SideEffect::AdjustLevel(crate::osd::LevelAction::BrightnessUp));
@@ -2088,7 +2043,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn sidebar_preserves_draft_and_routes_launch() {
+    fn sidebar_preserves_draft_and_opens_window_overview() {
         let mut st = mock_domain();
         st.drawer.active_tab = TabId::Ai;
         st.ai.input.text = "draft".into();
@@ -2097,8 +2052,8 @@ pub(super) mod tests {
         reduce(&mut st, AppCommand::Click(ClickAction::ToggleSidebar));
         assert_eq!(st.active_input().unwrap().text, "draft");
         reduce(&mut st, AppCommand::Click(ClickAction::ToggleSidebar));
-        let fx = reduce(&mut st, AppCommand::Click(ClickAction::MenuLocus));
-        assert!(fx.iter().any(|e|matches!(e,SideEffect::OpenLocus)));
+        let fx = reduce(&mut st, AppCommand::Click(ClickAction::OpenWindows));
+        assert!(fx.contains(&SideEffect::OpenWindows));
     }
 
     #[test]
@@ -2277,7 +2232,6 @@ pub(super) mod tests {
             translate: TranslateState::new(vec![], vec![], PopupTranslateConfig::default()),
             apps: AppsState::new(vec![]),
             files: crate::state::files::FilesState::new("/home/fixture".into()),
-            locus: crate::state::locus_state::LocusState::new(),
             control: crate::state::control_state::ControlState::new(),
             hub: Default::default(),
             kbd: KbdState::new(
@@ -2776,10 +2730,7 @@ pub(super) mod tests {
         st.drawer.active_tab = TabId::Ai;
         st.ai.history_open = true;
         assert!(!st.preserve_drawer_preedit("글"));
-        st.ai.history_open = false;
-        st.locus.is_open = true;
-        assert!(!st.preserve_drawer_preedit("글"));
-        assert!(st.locus.input.text.is_empty() && st.kbd.input.text.is_empty());
+        assert!(st.kbd.input.text.is_empty());
         assert_eq!(st.ai.input.text, "한글 입력");
     }
 
@@ -3379,7 +3330,8 @@ pub(super) mod tests {
 
     #[test]
     fn files_keep_the_list_capacity_when_a_parent_reply_beats_the_first_frame() {
-        use crate::services::{files::{Reply, ResultData}, store_client::LocusSpace};
+        use crate::services::files::{Reply, ResultData};
+        use crate::state::files::StoreSpace;
         use crate::state::files::{Action, Location, Page, Row};
         let mut st = mock_domain();
         st.drawer.active_tab = TabId::Files;
@@ -3387,7 +3339,7 @@ pub(super) mod tests {
         st.files.page = Page::new(Location::Objects("Work".into()));
         st.files.page.set_capacity(11);
         reduce(&mut st, AppCommand::Click(ClickAction::Files(Action::Up)));
-        let rows = (0..20).map(|id| Row::Space(LocusSpace {
+        let rows = (0..20).map(|id| Row::Space(StoreSpace {
             id, name: if id == 1 { "Work".into() } else { format!("Project {id}") },
             intent: String::new(), created_at: 0,
         })).collect();

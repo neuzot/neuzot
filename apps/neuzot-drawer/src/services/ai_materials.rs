@@ -9,7 +9,7 @@ use crate::{
             git::{self, Diff, Scope},
         },
     },
-    state::locus_state::GuideHotkey,
+    cheatsheet::GuideHotkey,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,7 +381,7 @@ mod tests {
     #[test]
     fn shortcut_search_matches_exact_chords_and_excludes_private_arguments() {
         let raw = r#"{"bindings":[{"mods":["SUPER"],"key":"Left","action":"spawn neuzot-drawer ipc smart-focus left"},{"mods":["SUPER","CTRL"],"key":"Left","action":"move-tile left"},{"mods":["ALT"],"key":"F2","action":"spawn custom-launch private-argument"}]}"#;
-        let rows = crate::state::locus_state::parse_keybinds_json_hotkeys(raw, UiLanguage::Ko);
+        let rows = crate::cheatsheet::parse_keybinds_json_hotkeys(raw, UiLanguage::Ko);
         for q in ["왼쪽 타일/드로어로 포커스 이동", "Super + Left"] {
             let (advice, answer) = shortcuts(q, &rows, UiLanguage::Ko);
             assert!(!advice);
@@ -416,7 +416,7 @@ mod tests {
 
     #[test]
     fn shortcut_fixture_distinguishes_focus_from_moving_the_window() {
-        let rows = crate::state::locus_state::parse_keybinds_json_hotkeys(
+        let rows = crate::cheatsheet::parse_keybinds_json_hotkeys(
             r#"{"bindings":[{"mods":["ALT"],"key":"Left","action":"focus-dir left"},{"mods":["SUPER"],"key":"Left","action":"move-tile left"}]}"#,
             UiLanguage::Ko,
         );
@@ -429,7 +429,7 @@ mod tests {
 
     #[test]
     fn local_keys_come_from_the_active_bindings_instead_of_a_default() {
-        let rows = crate::state::locus_state::parse_keybinds_json_hotkeys(
+        let rows = crate::cheatsheet::parse_keybinds_json_hotkeys(
             r#"{"bindings":[{"mods":["ALT"],"key":"Left","action":"spawn neuzot-drawer ipc smart-focus left"},{"mods":["SUPER"],"key":"Right","action":"spawn neuzot-drawer ipc smart-focus right"}]}"#,
             UiLanguage::Ko,
         );

@@ -168,22 +168,6 @@ fn watchers() -> Result<usize> {
     Ok(count)
 }
 
-fn check_watchers(label: &str, before: usize, during: usize) -> Result<()> {
-    ensure!(
-        during == before + 1,
-        "{label}: expected one active clipboard watcher"
-    );
-    let start = Instant::now();
-    let mut after = watchers()?;
-    while after > before && start.elapsed() < Duration::from_secs(3) {
-        thread::sleep(Duration::from_millis(50));
-        after = watchers()?;
-    }
-    println!("{label} wl-paste before={before} during={during} after={after}");
-    ensure!(after == before, "wl-paste count did not return to baseline");
-    Ok(())
-}
-
 #[derive(Debug)]
 struct Usage {
     rss_kib: u64,
@@ -284,17 +268,13 @@ fn exercise(socket: &str, path: &Path, width: u32, height: u32) -> Result<()> {
     let baseline = watchers()?;
     if width == 1280 {
         let mut victim = launch(socket, path)?;
-        let during = wait("clipboard watcher start", || {
-            let n = watchers()?;
-            Ok((n > baseline).then_some(n))
-        })?;
         victim.0.kill()?;
         victim.0.wait()?;
         ensure!(
             UnixStream::connect(path).is_err_and(|e| e.kind() == ErrorKind::ConnectionRefused),
             "expected stale drawer socket"
         );
-        check_watchers("forced exit", baseline, during)?;
+        ensure!(watchers()? == baseline, "drawer left a clipboard watcher after forced exit");
     }
     let mut app = launch(socket, path)?;
     let toggle = |target| -> Result<()> {
@@ -358,10 +338,10 @@ fn exercise(socket: &str, path: &Path, width: u32, height: u32) -> Result<()> {
     if width == 1280 {
         delayed_audio(path)?;
     }
-    let during = watchers()?;
+    ensure!(watchers()? == baseline, "drawer started a clipboard history watcher");
     output(&mut cli(path, "quit"))?;
     ensure!(wait("drawer exit", || Ok(app.0.try_wait()?))?.success());
-    check_watchers("clean exit", baseline, during)?;
+    ensure!(watchers()? == baseline, "drawer left a clipboard watcher after exit");
     ensure!(!path.try_exists()?, "drawer left a stale socket");
     ensure!(output(&mut cli(path, "drawer state"))? == "closed");
     Ok(())

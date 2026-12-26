@@ -40,19 +40,22 @@ done
 
 startup() {
     : >"$TRACE"
-    # Command substitution waits for the demo seed subshell's output pipe.
+    # Wait for the background wallpaper command to close its output pipe.
     local output
     output=$(./neuzot-autostart)
+    [[ -z $output ]]
     grep -qx 'systemctl --user start --no-block neuzot-session.target' "$TRACE"
+    grep -q '^neuzot-wallpaper ' "$TRACE"
+    # The session target starts the daemons. Login must leave user data alone.
+    if grep -Eq '^neuzot-(drawer|store) ' "$TRACE"; then exit 1; fi
 }
 
 startup
 grep -qx 'neuzot-comp ipc session-start' "$TRACE"
 grep -Eq '^dbus-update-activation-environment --systemd .*GTK_IM_MODULE.*QT_IM_MODULE.*XMODIFIERS' "$TRACE"
 grep -Eq '^systemctl --user import-environment .*GTK_IM_MODULE.*QT_IM_MODULE.*XMODIFIERS' "$TRACE"
-if grep -q 'locus open' "$TRACE"; then exit 1; fi
 REQUESTED=0 startup
-grep -qx 'neuzot-drawer ipc locus open' "$TRACE"
+grep -qx 'neuzot-comp ipc session-start' "$TRACE"
 REQUESTED=fail startup 2>"$scratch/failure"
 grep -q 'recovery unavailable' "$scratch/failure"
 ./neuzot-ctl session disable >/dev/null

@@ -153,13 +153,6 @@ impl AppState {
             }
             ClipboardRequestKind::PasteIntoActiveInput => {
                 if !raw.is_empty() {
-                    if self.domain.locus.is_open {
-                        self.insert_at_cursor(raw);
-                        self.sync_locus_query();
-                        self.runtime.locus_surface.reset_cursor_blink();
-                        self.runtime.locus_surface.dirty = true;
-                        return;
-                    }
                     if self.is_term_cli_active() {
                         self.domain.kbd.clear_term_selection();
                         self.runtime.term_pty.write_paste(raw);
@@ -290,9 +283,6 @@ impl AppState {
                     } else {
                         self.domain.drawer.close_menu();
                         self.domain.drawer.info_modal_open = false;
-                        if self.domain.locus.is_open {
-                            self.close_locus();
-                        }
                         self.dispatch(AppCommand::OpenTab(TabId::Memo));
                         self.domain.drawer.dirty = true;
                     }
@@ -319,9 +309,11 @@ impl AppState {
                 SideEffect::SetDrawerFocus(focused) => self.set_drawer_focus(focused),
                 SideEffect::SyncDrawerSize => self.sync_drawer_size(),
                 SideEffect::SyncDrawerSide => self.sync_drawer_side(),
-                SideEffect::OpenLocus => self.open_locus(),
-                SideEffect::CloseLocus => self.close_locus(),
-                SideEffect::LocusClick(act) => self.handle_locus_click(act),
+                SideEffect::OpenWindows => {
+                    if comp_ipc::send_comp_ipc("overview").as_deref() == Some("ok") {
+                        self.set_drawer_focus(false);
+                    }
+                }
                 SideEffect::ControlClick(act) => self.handle_control_click(act),
                 SideEffect::ResetImeInput => self.reset_ime_input(),
                 SideEffect::MaybeAutoloadPrimaryTranslate => {

@@ -983,10 +983,9 @@ fn english_app_search_uses_a_short_placeholder_in_the_compact_drawer() {
 
 
 #[test]
-fn shell_surfaces_switch_language_without_changing_locus_results() {
+fn control_sections_follow_shell_language() {
     use crate::config::UiLanguage::{Ko, En};
     use crate::state::control_state::ControlSection;
-    use crate::state::locus_state::{LocusCommandId, LocusItem, LocusState};
     let mut d = test_domain();
     d.drawer.width = 760;
     d.drawer.height = 510;
@@ -1000,26 +999,6 @@ fn shell_surfaces_switch_language_without_changing_locus_results() {
             let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
             assert!(scene.hitboxes.iter().any(|h| h.action == ClickAction::ControlRefresh));
             assert!(scene.texts.iter().any(|t| t.text == section.label(lang)));
-        }
-        for query in [">keybinds", ">cheatsheet", ">단축키"] {
-            d.locus.input.text = query.into();
-            d.locus.input.cursor = query.len();
-            let rows = d.locus.build_rows(lang, "", &[], &Default::default());
-            let items = LocusState::selectable_items(&rows);
-            assert_eq!(items.len(), 1);
-            assert!(matches!(items[0].1, LocusItem::Command(LocusCommandId::OpenShortcuts)));
-        }
-        for query in [">제어 센터", ">control center"] {
-            d.locus.input.text = query.into();
-            d.locus.input.cursor = query.len();
-            let rows = d.locus.build_rows(lang, "", &[], &Default::default());
-            let items = LocusState::selectable_items(&rows);
-            assert!(matches!(items[0].1, LocusItem::Command(LocusCommandId::OpenControlCenter)));
-            let scene = crate::ui::locus::build_locus_scene(
-                &mut d, (780, 520), 1, None, true, "", &mut StubTextMeasurer,
-            );
-            assert!(scene.texts.iter().any(|t| t.text == lang.pick("제어 센터 열기", "Open Control Center")));
-            assert_eq!(d.locus.input.text, query);
         }
     }
 }

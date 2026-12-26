@@ -3,7 +3,6 @@ pub mod apps_tab;
 pub mod files_tab;
 pub mod control_center;
 pub mod layout;
-pub mod locus;
 pub mod markdown;
 pub(crate) mod memo_tab;
 pub mod modals;
@@ -65,7 +64,6 @@ pub enum ClickAction {
     MapFocus(u64),
     ToggleCompact,
     ToggleSidebar,
-    MenuLocus,
     SidebarPage(crate::state::control_state::SidebarPage),
     Calendar(crate::state::calendar::Navigation),
     SidebarAlerts,
@@ -198,17 +196,6 @@ pub enum ClickAction {
     SelectKeyboard(usize),
     RefreshKbdKeymap,
     OpenWindows,
-    LocusFocusWindow(u64),
-    LocusActivateRow(usize),
-    LocusClose,
-    LocusToggleScope,
-    LocusToggleActions,
-    LocusToggleInspector,
-    LocusRunAction(usize),
-    LocusMirrorPickSpace(usize),
-    LocusCreateSpaceFocus(bool),
-    LocusCreateSpaceSubmit,
-    LocusCreateSpaceCancel,
     ControlRefresh,
     ControlSelectSection(usize),
     ControlActivateItem(usize),

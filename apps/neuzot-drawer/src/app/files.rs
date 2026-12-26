@@ -17,7 +17,7 @@ impl FilesState {
             Work::Read(..) => Some(Busy::Reading),
             Work::Apply(..) => Some(Busy::Changing),
             Work::Attach { .. } => Some(Busy::Attaching),
-            Work::Open(_) | Work::Copy(_) | Work::RecentDownloads => None,
+            Work::Open(_) | Work::Copy(_) => None,
         };
         effects.push(SideEffect::FileRequest(Box::new(Request {
             serial: self.serial,
@@ -308,7 +308,6 @@ impl DomainState {
                 }
             }
             Ok(_) if busy.is_none() => return vec![],
-            Ok(ResultData::RecentDownloads(_)) => return vec![],
             Ok(ResultData::Listing(dir, rows)) => {
                 f.sync_filter("");
                 f.page.install(dir, rows, f.focus.take().as_ref());
@@ -360,7 +359,6 @@ impl DomainState {
                     && !drawer.compact
                     && !drawer.menu_open
                     && !drawer.info_modal_open
-                    && !self.locus.is_open
                     && self.ai.gen_id == generation
                     && self.ai.active_session_id == session
                     && !self.ai.is_waiting_auth_code()

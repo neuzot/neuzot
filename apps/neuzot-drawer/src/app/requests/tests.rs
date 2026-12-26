@@ -102,16 +102,15 @@ fn summary_preview_can_be_cancelled_and_excluded_content_never_reaches_cli() {
 #[test]
 fn shortcut_is_local_and_cancelled_collection_cannot_start_a_request() {
     let mut d = state(TabId::Ai, "/keymap 왼쪽 포커스");
-    d.locus.guide_hotkeys = crate::state::locus_state::parse_keybinds_json_hotkeys(
+    d.kbd.shortcuts = crate::cheatsheet::ShortcutCache::from_json(
         r#"{"bindings":[{"mods":["alt"],"key":"Left","action":"focus-dir left"}]}"#,
-        d.theme.ui_config.language,
     );
     let fx = submit(&mut d);
     no_launch(&fx);
     assert!(fx.iter().any(|effect| matches!(
         effect, SideEffect::Gather { job, .. }
         if matches!(job.as_ref(), Job::Shortcuts { rows, .. }
-            if rows.len() == 1 && *rows == d.locus.guide_hotkeys)
+            if rows.len() == 1 && rows[0].keys == "Alt + Left")
     )));
     let id = d.ai.gen_id;
     no_launch(&action(&mut d, Action::Cancel));

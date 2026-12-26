@@ -60,7 +60,6 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
         CycleLayout => name(header, "창 배치", "Window layout", "CycleLayout"),
         OpenSidebarMenu => name(sidebar, "메뉴 열기", "Open menu", "OpenSidebarMenu"),
         ToggleTheme => name(menu, "테마 변경", "Change theme", "ToggleTheme"),
-        MenuLocus => name(menu, "Omni-Locus 열기", "Open Omni-Locus", "MenuLocus"),
         OpenWindows => name(menu, "창 전체 보기", "All windows", "OpenWindows"),
         MenuInspect => Name::new(menu, crate::ui::modals::inspect_label(lang), "MenuInspect"),
         MenuInfo => name(menu, "정보", "About", "MenuInfo"),
@@ -483,18 +482,7 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
         ),
         ControlMediaNext => name(media, "다음 곡", "Next track", "ControlMediaNext"),
 
-        ModalCard
-        | LocusFocusWindow(_)
-        | LocusActivateRow(_)
-        | LocusClose
-        | LocusToggleScope
-        | LocusToggleActions
-        | LocusToggleInspector
-        | LocusRunAction(_)
-        | LocusMirrorPickSpace(_)
-        | LocusCreateSpaceFocus(_)
-        | LocusCreateSpaceSubmit
-        | LocusCreateSpaceCancel => return None,
+        ModalCard => return None,
     })
 }
 

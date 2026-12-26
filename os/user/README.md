@@ -44,7 +44,7 @@ services alone. Run `systemctl --user daemon-reload` after installing into
 your home to load unit definitions without restarting services. Session
 changes take effect at the next login. The optional mouse, wheel and text extractor
 units need their own dependencies and enablement. Xremap needs a local keyboard
-configuration. The OS image keeps its own startup target and demo content.
+configuration. The OS image keeps its own startup target.
 
 ## Local profiles
 

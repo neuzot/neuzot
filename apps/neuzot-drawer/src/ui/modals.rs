@@ -23,7 +23,6 @@ impl PopoverList for DrawerMenuPopover {
     fn items(&self) -> Vec<PopoverItem> {
         vec![
             PopoverItem::new(&self.theme_label, ClickAction::ToggleTheme),
-            PopoverItem::new(self.lang.pick("Omni-Locus 열기", "Open Omni-Locus"), ClickAction::MenuLocus),
             PopoverItem::new(self.lang.pick("창 전체 보기", "All windows"), ClickAction::OpenWindows),
             PopoverItem::new(self.lang.pick("사이드바 접기", "Hide sidebar"), ClickAction::ToggleSidebar),
             PopoverItem::new(inspect_label(self.lang), ClickAction::MenuInspect),

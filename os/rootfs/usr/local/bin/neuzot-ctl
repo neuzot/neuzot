@@ -40,7 +40,6 @@ Commands:
   job logs NAME|RUN_ID          Read the latest named run or one exact run
   job status|stop NAME          Inspect or stop a live service
   comp <ipc-args...>           Forward IPC command to neuzot-comp (status, ws, layout, ...)
-  locus [toggle|open|close]    Control Omni-Locus palette (default: toggle)
   control [audio|network|bluetooth|display|close]
                                Open/close Unified Control Center (default: audio)
   store <subcmd...>            Forward to neuzot-store (stats, doctor, watch, search, export, ...)
@@ -457,7 +456,6 @@ main() {
         _job-exec) cmd_job_exec "$@" ;;
         _job-capture) cmd_job_capture "$@" ;;
         comp)    cmd_comp "$@" ;;
-        locus)   exec "$SHELL_BIN" ipc locus "${1:-toggle}" ;;
         control) exec "$SHELL_BIN" ipc control "${1:-audio}" ;;
         store)   exec neuzot-store "$@" ;;
         idle)    cmd_idle "${1:-status}" ;;

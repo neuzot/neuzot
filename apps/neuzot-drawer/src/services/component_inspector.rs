@@ -289,7 +289,6 @@ impl ComponentInspector {
     pub(crate) fn active(d: &DomainState, alt_only: bool) -> bool {
         (alt_only || d.drawer.inspect_once)
             && d.drawer.drawer_focused
-            && !d.locus.is_open
             && !d.pointer_busy()
     }
 

@@ -547,7 +547,6 @@ pub(crate) mod tests {
             apps: AppsState::new(vec![]),
             files: crate::state::files::FilesState::new("/home/fixture".into()),
             memo: Default::default(),
-            locus: crate::state::locus_state::LocusState::new(),
             control: crate::state::control_state::ControlState::new(),
             hub: Default::default(),
             kbd: KbdState::new(KbdKeymapData::default()),
@@ -790,23 +789,6 @@ pub(crate) mod tests {
                     assert!(node.label().unwrap().contains(scope));
                 }
             }
-        }
-    }
-
-    #[test]
-    fn window_picker_close_target_is_separate_from_scope() {
-        let mut domain = test_domain();
-        domain.locus.input.text = "=".into();
-        domain.locus.input.cursor = 1;
-        for scale in [1, 2] {
-            let scene = crate::ui::locus::build_locus_scene(
-                &mut domain, (780, 520), scale, None, true, "", &mut StubTextMeasurer,
-            );
-            let target = |action| scene.hitboxes.iter().find(|h| h.action == action).unwrap();
-            let close = target(ClickAction::LocusClose);
-            let scope = target(ClickAction::LocusToggleScope);
-            assert!(scope.x + scope.w < close.x);
-            assert!(close.x + close.w <= (780 * scale) as f32);
         }
     }
 
@@ -1189,7 +1171,6 @@ pub(crate) mod tests {
             assert!(get(Workspace(2)).y > get(MapFocus(7)).y);
             assert!(get(MapFocus(9)).y < 240.);
             for frame in [&idle, &scene] {
-                assert!(!frame.hitboxes.iter().any(|h| h.action == MenuLocus));
                 assert!(!frame.texts.iter().any(|t| {
                     t.left < domain.drawer.sidebar_width() as f32 * scale as f32
                         && matches!(t.text.as_str(), "1" | "2" | "3" | "+")
@@ -1251,7 +1232,7 @@ pub(crate) mod tests {
                 assert!(scene.overlay_texts.iter().any(|t| t.text == lang.pick("종료", "Quit")));
                 assert_eq!(
                     rows.iter().map(|h| h.action).collect::<Vec<_>>(),
-                    [ToggleTheme, MenuLocus, OpenWindows, ToggleSidebar, MenuInspect, MenuInfo, MenuQuit]
+                    [ToggleTheme, OpenWindows, ToggleSidebar, MenuInspect, MenuInfo, MenuQuit]
                 );
                 for pair in rows.windows(2) {
                     assert!((pair[0].y + pair[0].h - pair[1].y).abs() < 0.01);

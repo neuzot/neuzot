@@ -17,30 +17,15 @@ systemctl --user import-environment "${ENV_VARS[@]}" 2>/dev/null || true
 
 # Arm the compositor only for a real desktop, after activation has the new
 # display addresses. A damaged or busy profile must never block login.
-recovery=
 if [[ ${NEUZOT_SESSION_RESTORE:-1} != 0 && ! -e ${XDG_CONFIG_HOME:-$HOME/.config}/neuzot/session.disabled ]]; then
-    if ! recovery="$(neuzot-comp ipc session-start)"; then
+    if ! neuzot-comp ipc session-start >/dev/null; then
         echo "Session recovery unavailable. Continuing desktop startup." >&2
     fi
 fi
 
 # Start all Neuzot 0S user daemons (shell, store, portal, polkit, notify, tray)
 systemctl --user start --no-block neuzot-session.target
-# The local target runs its own wallpaper unit and has no demo content.
-if [[ $(cd -- "$(dirname -- "$0")" && pwd) == "$HOME/.local/bin" ]]; then
-    exit 0
+# The local target runs its own wallpaper unit.
+if [[ $(cd -- "$(dirname -- "$0")" && pwd) != "$HOME/.local/bin" ]]; then
+    neuzot-wallpaper &
 fi
-neuzot-wallpaper &
-
-# Seed starter Spaces & Flows on first boot and open Locus for immediate demo
-(
-    sleep 1.5
-    if command -v neuzot-store &>/dev/null; then
-        neuzot-store space create "Neuzot-Dev" "Neuzot 0S architecture & development" 2>/dev/null || true
-        neuzot-store space create "Docs" "Notes, specs, and design documents" 2>/dev/null || true
-        neuzot-store flow create "Neuzot-Dev" "Dev Terminal" --desc "Switch to Neuzot-Dev & launch foot" --cmd "foot" 2>/dev/null || true
-    fi
-    if [[ ! $recovery =~ \"requested\":[1-9] ]] && command -v neuzot-drawer &>/dev/null; then
-        neuzot-drawer ipc locus open 2>/dev/null || true
-    fi
-) &

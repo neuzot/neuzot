@@ -72,7 +72,7 @@ pub(super) fn chat(d: &mut DomainState, effects: &mut Vec<SideEffect>) {
         }
         "/keymap" => {
             let query = raw.trim_start_matches("/keymap").trim().to_owned();
-            let rows = d.locus.guide_hotkeys.clone();
+            let rows = crate::cheatsheet::guide_hotkeys(d.kbd.shortcuts.bindings(), lang);
             gather(d, Job::Shortcuts { query, rows }, effects);
             return;
         }

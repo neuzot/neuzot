@@ -466,7 +466,7 @@ impl FilesState {
 mod tests {
     use super::*;
     use crate::config::UiLanguage::{En, Ko};
-    use crate::services::store_client::LocusObject;
+    use crate::state::files::StoreObject;
     use crate::state::files::{Location, Page};
 
     fn image() -> RasterImage {
@@ -525,7 +525,7 @@ mod tests {
         let mut f = FilesState::new("/test".into());
         f.page = Page::new(Location::Objects("Test".into()));
         let object = |id, path: &str| {
-            Row::Object(LocusObject {
+            Row::Object(StoreObject {
                 id,
                 title: format!("Doc {id}"),
                 backing_path: path.into(),

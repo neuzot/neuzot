@@ -9,7 +9,6 @@ pub mod git_files;
 pub mod kbd_state;
 pub mod pointer;
 pub mod keyhub;
-pub mod locus_state;
 pub mod memo;
 pub mod notifications;
 pub mod request;
@@ -23,7 +22,6 @@ use apps_state::AppsState;
 use control_state::ControlState;
 use drawer::DrawerWindowState;
 use kbd_state::KbdState;
-use locus_state::LocusState;
 use theme_state::ThemeState;
 use translate_state::TranslateState;
 
@@ -87,7 +85,6 @@ pub struct DomainState {
     pub memo: memo::MemoState,
     pub hub: keyhub::Hub,
     pub kbd: KbdState,
-    pub locus: LocusState,
     pub control: ControlState,
 }
 
@@ -193,12 +190,11 @@ impl DomainState {
         self.drawer.active_tab == TabId::System
             && self.kbd.system_tab == kbd_state::SystemSubTab::Keyboard
             && !self.kbd.kbd_menu_open
-            && !self.locus.is_open
     }
 
     /// Preserve the last composing syllable in its original draft, never in a PTY.
     pub fn preserve_drawer_preedit(&mut self, text: &str) -> bool {
-        if text.is_empty() || self.drawer.surface_mode != drawer::SurfaceMode::Drawer || self.locus.is_open {
+        if text.is_empty() || self.drawer.surface_mode != drawer::SurfaceMode::Drawer {
             return false;
         }
         let Some(input) = self.active_input_mut() else {
@@ -252,20 +248,10 @@ impl DomainState {
     }
 
     pub fn editing_memo(&self) -> bool {
-        !self.locus.is_open && self.drawer.active_tab == TabId::Memo && self.memo.editing()
+        self.drawer.active_tab == TabId::Memo && self.memo.editing()
     }
 
     pub fn active_input(&self) -> Option<&rice_input::InputBuffer> {
-        if self.locus.is_open {
-            return match &self.locus.action_panel {
-                locus_state::ActionPanelMode::CreateSpace {
-                    name,
-                    intent,
-                    focus_intent,
-                } => Some(if *focus_intent { intent } else { name }),
-                _ => Some(&self.locus.input),
-            };
-        }
         match self.drawer.active_tab {
             TabId::Ai | TabId::Translate if self.ai.panel.is_some() => None,
             TabId::Ai if self.ai.dashboard_return.is_some() => self
@@ -289,16 +275,6 @@ impl DomainState {
     }
 
     pub fn active_input_mut(&mut self) -> Option<&mut rice_input::InputBuffer> {
-        if self.locus.is_open {
-            return match &mut self.locus.action_panel {
-                locus_state::ActionPanelMode::CreateSpace {
-                    name,
-                    intent,
-                    focus_intent,
-                } => Some(if *focus_intent { intent } else { name }),
-                _ => Some(&mut self.locus.input),
-            };
-        }
         match self.drawer.active_tab {
             TabId::Ai | TabId::Translate if self.ai.panel.is_some() => None,
             TabId::Ai if self.ai.dashboard_return.is_some() => self

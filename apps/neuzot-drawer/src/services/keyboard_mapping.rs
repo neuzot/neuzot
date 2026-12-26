@@ -328,7 +328,7 @@ fn binding_for<'a>(combo: &str, bindings: &'a [KeyBinding]) -> Option<&'a KeyBin
 }
 
 fn describe(b: &KeyBinding, lang: UiLanguage) -> String {
-    let entry = crate::state::locus_state::guide_hotkey(b, lang);
+    let entry = crate::cheatsheet::guide_hotkey(b, lang);
     format!("{} · {}", entry.keys.replace(" + ", "+"), entry.desc)
 }
 

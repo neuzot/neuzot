@@ -26,7 +26,6 @@ pub enum IpcCommand {
     DrawerSetSide(DrawerSide),
     DrawerSide(mpsc::SyncSender<&'static str>),
     GestureTarget(u128, mpsc::SyncSender<&'static str>),
-    LocusState(mpsc::SyncSender<&'static str>),
     TextPty(bool, mpsc::SyncSender<String>),
     #[cfg(debug_assertions)]
     LabDesktop(mpsc::SyncSender<String>),
@@ -41,9 +40,6 @@ pub enum IpcCommand {
     OpenSystemKeyboard,
     CycleTab { reverse: bool },
     CheatsheetToggle,
-    LocusToggle,
-    LocusOpen,
-    LocusClose,
     ControlToggle(Option<usize>),
     ControlOpen(Option<usize>),
     ControlClose,
@@ -73,7 +69,6 @@ pub enum ParsedIpcLine {
     #[cfg(debug_assertions)]
     QueryLabDesktop,
     QueryDrawerState,
-    QueryLocusState,
     QueryDrawerSide,
     QuerySmartFocus(FocusDir),
     QuerySmartClose,
@@ -96,9 +91,6 @@ pub enum ParsedIpcLine {
     TranslateCursor,
     TranslatePopupClose,
     CheatsheetToggle,
-    LocusToggle,
-    LocusOpen,
-    LocusClose,
     ControlToggle(Option<usize>),
     ControlOpen(Option<usize>),
     ControlClose,
@@ -190,10 +182,6 @@ pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
         "translate popup" => Some(ParsedIpcLine::TranslatePopup),
         "translate popup-close" => Some(ParsedIpcLine::TranslatePopupClose),
         "cheatsheet toggle" | "cheatsheet" => Some(ParsedIpcLine::CheatsheetToggle),
-        "locus toggle" | "locus" => Some(ParsedIpcLine::LocusToggle),
-        "locus state" => Some(ParsedIpcLine::QueryLocusState),
-        "locus open" => Some(ParsedIpcLine::LocusOpen),
-        "locus close" => Some(ParsedIpcLine::LocusClose),
         "control toggle" | "control" => Some(ParsedIpcLine::ControlToggle(None)),
         "control open" => Some(ParsedIpcLine::ControlOpen(None)),
         "control close" => Some(ParsedIpcLine::ControlClose),
@@ -348,11 +336,6 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
                             let _ = writeln!(stream, "{target}");
                         }
                     }
-                    ParsedIpcLine::QueryLocusState => {
-                        if let Some(status) = query_ipc(&tx, IpcCommand::LocusState) {
-                            let _ = writeln!(stream, "{status}");
-                        }
-                    }
                     ParsedIpcLine::QueryTextPty(read) => {
                         if let Some(result) = query_ipc(&tx, |reply| IpcCommand::TextPty(read, reply)) {
                             let _ = writeln!(stream, "{result}");
@@ -441,15 +424,6 @@ pub fn spawn_ipc_server(tx: Sender<IpcCommand>) -> Result<SocketGuard, String> {
                     }
                     ParsedIpcLine::CheatsheetToggle => {
                         let _ = tx.send(IpcCommand::CheatsheetToggle);
-                    }
-                    ParsedIpcLine::LocusToggle => {
-                        let _ = tx.send(IpcCommand::LocusToggle);
-                    }
-                    ParsedIpcLine::LocusOpen => {
-                        let _ = tx.send(IpcCommand::LocusOpen);
-                    }
-                    ParsedIpcLine::LocusClose => {
-                        let _ = tx.send(IpcCommand::LocusClose);
                     }
                     ParsedIpcLine::ControlToggle(sec) => {
                         let _ = tx.send(IpcCommand::ControlToggle(sec));
@@ -581,10 +555,6 @@ pub fn send_ipc_command(args: &[String]) -> Result<(), String> {
         ParsedIpcLine::QueryTextPty(_) => return Err("socket only".into()),
         ParsedIpcLine::QueryGestureTarget(_) => {
             println!("{}", request_reply(&msg_body)?.as_deref().unwrap_or("blocked"));
-            return Ok(());
-        }
-        ParsedIpcLine::QueryLocusState => {
-            println!("{}", request_reply("locus state")?.as_deref().unwrap_or("closed"));
             return Ok(());
         }
         ParsedIpcLine::QueryDrawerState => {
@@ -766,7 +736,6 @@ mod tests {
     fn parse_sync_queries_and_deltas() {
         assert_eq!(parse_ipc_line("drawer gesture-target 42"), Some(ParsedIpcLine::QueryGestureTarget(42)));
         assert!(parse_ipc_line("drawer gesture-target xyz").is_none());
-        assert_eq!(parse_ipc_line("locus state\n"), Some(ParsedIpcLine::QueryLocusState));
         assert_eq!(parse_ipc_line("drawer state\n"), Some(ParsedIpcLine::QueryDrawerState));
         assert_eq!(
             parse_ipc_line("smart-focus left\n"),
