@@ -145,12 +145,15 @@ impl Desktop {
             }),
         }
     }
+}
 
-    pub fn refresh_devices(&self) {
+#[zbus::interface(name = "org.neuzot.Store")]
+impl Desktop {
+    fn refresh_desktop_devices(&self) {
         let _ = self.devices.refresh.try_send(());
     }
 
-    pub fn subscribe(&self, topic: &str, mut sources: Vec<BusFd>) -> fdo::Result<BusFd> {
+    fn subscribe_desktop(&self, topic: &str, mut sources: Vec<BusFd>) -> fdo::Result<BusFd> {
         let failed = |err: io::Error| fdo::Error::Failed(err.to_string());
         let (writer, client) = UnixStream::pair().map_err(failed)?;
         match (topic, sources.len()) {
@@ -324,12 +327,55 @@ mod tests {
     #[tokio::test]
     async fn workspace_requires_its_own_source() {
         let desktop = Desktop::new();
-        assert!(desktop.subscribe(WORKSPACE, vec![]).is_err());
+        assert!(desktop.subscribe_desktop(WORKSPACE, vec![]).is_err());
         let (source, _other) = std::os::unix::net::UnixStream::pair().unwrap();
         assert!(
             desktop
-                .subscribe(THEME, vec![OwnedFd::from(source).into()])
+                .subscribe_desktop(THEME, vec![OwnedFd::from(source).into()])
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn desktop_query_matches_the_first_subscribed_value() {
+        use neuzot_proto::{BUS_STORE, PATH_STORE};
+        use neuzot_shell_common::desktop::{self, Appearance};
+
+        // Give the public session client its own bus without modifying the
+        // environment of other tests or inheriting any user settings.
+        const CHILD: &str = "NEUZOT_PRIVATE_VIEW_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let run = std::process::Command::new("dbus-run-session")
+                .arg("--")
+                .arg(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(std::thread::current().name().unwrap())
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", "/dev/null")
+                .env("GSETTINGS_BACKEND", "memory")
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(run.success());
+            return;
+        }
+        assert_eq!(std::env::var("HOME").as_deref(), Ok("/dev/null"));
+        let _server = zbus::connection::Builder::session()
+            .unwrap()
+            .name(BUS_STORE)
+            .unwrap()
+            .serve_at(PATH_STORE, Desktop::new())
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let queried = desktop::query::<Appearance>().await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let _view = desktop::subscribe(move |value: Appearance| tx.try_send(value).is_ok());
+        let received = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap();
+        assert_eq!(received, Some(queried));
     }
 }

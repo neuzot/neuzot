@@ -54,7 +54,6 @@ impl FileChooserPortal {
             .await
             .unwrap_or(false);
 
-        let mode = req.mode;
         let start_dir_str = req.start_dir.display().to_string();
         let result = self.backend.pick(req, cancel).await;
 
@@ -66,20 +65,10 @@ impl FileChooserPortal {
         }
 
         match result {
-            Ok(PickerOutcome::Selected(paths)) => {
-                selected_response(&paths, async {
-                    if mode == PickerMode::Save {
-                        for p in &paths {
-                            crate::store_client::queue_portal_save(conn, p).await;
-                        }
-                    }
-                })
-                .await
-            }
+            Ok(PickerOutcome::Selected(paths)) => selected_response(&paths),
             Ok(PickerOutcome::Cancelled) => (RESPONSE_CANCELLED, HashMap::new()),
             Err(err) => {
                 log_edgecase(
-                    Some(conn),
                     "picker_error",
                     app_id,
                     method,
@@ -95,13 +84,7 @@ impl FileChooserPortal {
     }
 }
 
-async fn selected_response(
-    paths: &[std::path::PathBuf],
-    queue: impl std::future::Future<Output = ()>,
-) -> (u32, HashMap<String, OwnedValue>) {
-    // One budget for all optional Store work, including proxy creation. A
-    // timeout stops waiting; an already sent request can still reach Store.
-    let _ = tokio::time::timeout(std::time::Duration::from_millis(200), queue).await;
+fn selected_response(paths: &[std::path::PathBuf]) -> (u32, HashMap<String, OwnedValue>) {
     let uris: Vec<String> = paths.iter().map(|p| path_to_file_uri(p)).collect();
     let mut results = HashMap::new();
     if let Ok(val) = OwnedValue::try_from(Value::from(uris)) {
@@ -110,13 +93,7 @@ async fn selected_response(
     (RESPONSE_OK, results)
 }
 
-fn opt_bool(
-    conn: &Connection,
-    options: &HashMap<String, OwnedValue>,
-    key: &str,
-    app_id: &str,
-    method: &str,
-) -> bool {
+fn opt_bool(options: &HashMap<String, OwnedValue>, key: &str, app_id: &str, method: &str) -> bool {
     let Some(v) = options.get(key) else {
         return false;
     };
@@ -124,7 +101,6 @@ fn opt_bool(
         Ok(b) => b,
         Err(_) => {
             log_edgecase(
-                Some(conn),
                 "parse_mismatch",
                 app_id,
                 method,
@@ -140,7 +116,6 @@ fn opt_bool(
 }
 
 fn opt_string(
-    conn: &Connection,
     options: &HashMap<String, OwnedValue>,
     key: &str,
     app_id: &str,
@@ -151,7 +126,6 @@ fn opt_string(
         Ok(s) => Some(s.to_string()),
         Err(_) => {
             log_edgecase(
-                Some(conn),
                 "parse_mismatch",
                 app_id,
                 method,
@@ -167,7 +141,6 @@ fn opt_string(
 }
 
 fn opt_bytes(
-    conn: &Connection,
     options: &HashMap<String, OwnedValue>,
     key: &str,
     app_id: &str,
@@ -178,7 +151,6 @@ fn opt_bytes(
         Ok(bytes) => Some(bytes),
         Err(_) => {
             log_edgecase(
-                Some(conn),
                 "parse_mismatch",
                 app_id,
                 method,
@@ -205,15 +177,14 @@ impl FileChooserPortal {
         options: HashMap<String, OwnedValue>,
     ) -> (u32, HashMap<String, OwnedValue>) {
         audit_options(
-            conn,
             app_id,
             "OpenFile",
             &options,
             &["directory", "multiple", "current_folder"],
         );
-        let directory = opt_bool(conn, &options, "directory", app_id, "OpenFile");
-        let multiple = opt_bool(conn, &options, "multiple", app_id, "OpenFile");
-        let folder = opt_bytes(conn, &options, "current_folder", app_id, "OpenFile");
+        let directory = opt_bool(&options, "directory", app_id, "OpenFile");
+        let multiple = opt_bool(&options, "multiple", app_id, "OpenFile");
+        let folder = opt_bytes(&options, "current_folder", app_id, "OpenFile");
         let start_dir = resolve_start_dir(folder.as_deref(), None);
 
         let req = PickerRequest {
@@ -241,16 +212,15 @@ impl FileChooserPortal {
         options: HashMap<String, OwnedValue>,
     ) -> (u32, HashMap<String, OwnedValue>) {
         audit_options(
-            conn,
             app_id,
             "SaveFile",
             &options,
             &["current_folder", "current_file", "current_name"],
         );
-        let folder = opt_bytes(conn, &options, "current_folder", app_id, "SaveFile");
-        let file = opt_bytes(conn, &options, "current_file", app_id, "SaveFile");
+        let folder = opt_bytes(&options, "current_folder", app_id, "SaveFile");
+        let file = opt_bytes(&options, "current_file", app_id, "SaveFile");
         let start_dir = resolve_start_dir(folder.as_deref(), file.as_deref());
-        let default_name = opt_string(conn, &options, "current_name", app_id, "SaveFile")
+        let default_name = opt_string(&options, "current_name", app_id, "SaveFile")
             .or_else(|| filename_from_bytes(file.as_deref()));
 
         let req = PickerRequest {
@@ -273,8 +243,8 @@ impl FileChooserPortal {
         title: &str,
         options: HashMap<String, OwnedValue>,
     ) -> (u32, HashMap<String, OwnedValue>) {
-        audit_options(conn, app_id, "SaveFiles", &options, &["current_folder"]);
-        let folder = opt_bytes(conn, &options, "current_folder", app_id, "SaveFiles");
+        audit_options(app_id, "SaveFiles", &options, &["current_folder"]);
+        let folder = opt_bytes(&options, "current_folder", app_id, "SaveFiles");
         let start_dir = resolve_start_dir(folder.as_deref(), None);
 
         let req = PickerRequest {
@@ -293,15 +263,10 @@ impl FileChooserPortal {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn unresponsive_store_does_not_hold_or_change_selected_uris() {
+    #[test]
+    fn selected_paths_are_returned_as_file_uris_in_order() {
         let paths = ["/tmp/a b.txt".into(), "/tmp/c.txt".into()];
-        let (code, mut results) = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            selected_response(&paths, std::future::pending()),
-        )
-        .await
-        .expect("optional Store work held the portal response");
+        let (code, mut results) = selected_response(&paths);
         assert_eq!(code, RESPONSE_OK);
         let uris = Vec::<String>::try_from(results.remove("uris").unwrap()).unwrap();
         assert_eq!(uris, ["file:///tmp/a%20b.txt", "file:///tmp/c.txt"]);

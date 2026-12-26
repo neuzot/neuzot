@@ -462,15 +462,15 @@ struct Registration {
 }
 
 pub struct ClipboardService {
-    vault: Arc<AsyncMutex<ClipboardVault>>,
+    vault: AsyncMutex<ClipboardVault>,
     sessions: Mutex<HashMap<String, Arc<Registration>>>,
     next_session: AtomicU64,
 }
 
 impl ClipboardService {
-    pub fn new(vault: Arc<AsyncMutex<ClipboardVault>>) -> Self {
+    pub fn new(vault: ClipboardVault) -> Self {
         Self {
-            vault,
+            vault: AsyncMutex::new(vault),
             sessions: Mutex::new(HashMap::new()),
             next_session: AtomicU64::new(1),
         }

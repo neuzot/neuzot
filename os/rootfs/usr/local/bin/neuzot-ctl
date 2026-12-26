@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# neuzot-ctl — Unified control CLI for Neuzot 0S desktop & No-FS object store.
+# neuzot-ctl — Unified control CLI for Neuzot 0S desktop.
 
 SHELL_BIN="neuzot-drawer"
 # No automatic deletion. Keep this watchdog small enough to bound a fresh
@@ -28,7 +28,7 @@ usage() {
 Usage: neuzot-ctl <command> [args...]
 
 Commands:
-  status                       Show Neuzot 0S services, compositor state, and store stats
+  status                       Show Neuzot 0S services and compositor state
   session [status|enable|disable]
                                Show recovery progress or change the next login
   job enable                   Allow user services to survive the last logout (linger)
@@ -42,7 +42,6 @@ Commands:
   comp <ipc-args...>           Forward IPC command to neuzot-comp (status, ws, layout, ...)
   control [audio|network|bluetooth|display|close]
                                Open/close Unified Control Center (default: audio)
-  store <subcmd...>            Forward to neuzot-store (stats, doctor, watch, search, export, ...)
   idle [on|off|status]         Toggle automatic screen lock (neuzot-idle.service)
   lock                         Lock screen immediately via neuzot-lock
   restart [service|all]        Restart neuzot-<service>.service (or all core services)
@@ -396,12 +395,6 @@ cmd_status() {
     else
         echo "  backend: unavailable"
     fi
-
-    if command -v neuzot-store &>/dev/null; then
-        echo ""
-        echo "=== No-FS Object Store ==="
-        neuzot-store stats | sed 's/^/  /'
-    fi
 }
 
 cmd_comp() {
@@ -457,7 +450,6 @@ main() {
         _job-capture) cmd_job_capture "$@" ;;
         comp)    cmd_comp "$@" ;;
         control) exec "$SHELL_BIN" ipc control "${1:-audio}" ;;
-        store)   exec neuzot-store "$@" ;;
         idle)    cmd_idle "${1:-status}" ;;
         lock)    exec neuzot-lock ;;
         restart) cmd_restart "${1:-all}" ;;

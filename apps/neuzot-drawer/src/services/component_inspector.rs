@@ -126,11 +126,8 @@ fn resolve_action_name(d: &DomainState, lang: UiLanguage, action: ClickAction) -
                 return Some(name);
             };
             if let Some(row) = d.files.page.rows.get(index) {
-                let detail = row.name().to_string();
-                let copy = row
-                    .path()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| detail.clone());
+                let detail = row.name().into_owned();
+                let copy = row.path().display().to_string();
                 name = name.with_detail(detail, copy);
             }
             Some(name)

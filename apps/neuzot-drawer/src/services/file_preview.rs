@@ -12,8 +12,7 @@ pub(crate) fn image_format(bytes: &[u8]) -> Option<&'static str> {
 mod tests;
 
 use crate::renderer::RasterImage;
-use crate::state::files::Row;
-use neuzot_file_system::Directory;
+use neuzot_file_system::{Directory, Entry};
 use smithay_client_toolkit::reexports::calloop::channel;
 use std::fs::{self, File};
 use std::io::Read;
@@ -58,7 +57,7 @@ pub struct Reply {
 pub enum Event {
     Folder {
         directory: Directory,
-        entries: Vec<Row>,
+        entries: Vec<Entry>,
         truncated: bool,
     },
     Loaded(Result<Content, Error>),
@@ -207,7 +206,11 @@ impl Job<'_> {
     }
 
     fn preview(
-        &mut self, path: &Path, page: Option<u32>, show_hidden: bool, images_only: bool,
+        &mut self,
+        path: &Path,
+        page: Option<u32>,
+        show_hidden: bool,
+        images_only: bool,
     ) -> Result<(), Error> {
         self.check(Duration::ZERO)?;
         // Pin the target before opening it for input. O_PATH doesn't activate
@@ -295,7 +298,7 @@ impl Job<'_> {
         Directory::sort_entries(&mut entries);
         self.send(Event::Folder {
             directory,
-            entries: entries.into_iter().map(Row::Local).collect(),
+            entries,
             truncated,
         })
     }
@@ -339,7 +342,11 @@ fn text(path: &Path, bytes: &[u8]) -> Result<Content, Error> {
         | "ts" | "js" | "jsx" | "mjs" | "cjs" | "vue" | "svelte" | "css" | "scss" | "html"
         | "htm" | "xml" | "svg" | "json" | "jsonc" | "toml" | "yaml" | "yml" | "ini" | "conf"
         | "sql" | "zig" | "dart" | "nix" | "wgsl" | "glsl" => TextKind::Code,
-        _ if neuzot_formats::Format::from_path(path).is_some_and(|f|f.is_code()) || s.starts_with("#!") => TextKind::Code,
+        _ if neuzot_formats::Format::from_path(path).is_some_and(|f| f.is_code())
+            || s.starts_with("#!") =>
+        {
+            TextKind::Code
+        }
         _ => TextKind::Plain,
     };
     Ok(Content::Text {

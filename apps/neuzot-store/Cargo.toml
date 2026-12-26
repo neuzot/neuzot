@@ -2,13 +2,11 @@
 name = "neuzot-store"
 version = "0.1.0"
 edition = "2024"
-description = "Neuzot 0S No-Filesystem object, tag, and Space/Flow mirroring graph store (SQLite + FTS5 + D-Bus)"
+description = "Neuzot desktop state and clipboard services over D-Bus"
 
 [dependencies]
 neuzot-proto = { path = "../../crates/neuzot-proto" }
 neuzot-shell-common = { path = "../../crates/neuzot-shell-common" }
-fuser = { version = "0.15", default-features = false }
-rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["io-util", "net", "macros", "rt-multi-thread", "signal", "sync", "time"] }

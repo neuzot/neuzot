@@ -99,8 +99,8 @@ fn folder_preview_follows_visibility_and_refuses_special_files() {
         assert!(!truncated);
         assert_eq!(directory.path(), dir);
         assert_eq!(entries[0].name(), "z-dir");
-        assert_eq!(entries[0].path().unwrap(), dir.join("z-dir"));
-        assert!(entries[0].destination().is_some());
+        assert_eq!(entries[0].path(), dir.join("z-dir"));
+        assert_eq!(entries[0].kind(), neuzot_file_system::Kind::Folder);
         assert_eq!(entries.len(), 2 + usize::from(show_hidden));
         assert_eq!(
             entries.iter().any(|row| row.name() == ".hidden"),
@@ -173,8 +173,8 @@ fn columns_keep_native_paths_even_when_display_names_collide() {
         panic!()
     };
     assert_eq!(entries[0].name(), entries[1].name());
-    assert_eq!(entries[0].path(), Some(paths[0].as_path()));
-    assert_eq!(entries[1].path(), Some(paths[1].as_path()));
+    assert_eq!(entries[0].path(), paths[0].as_path());
+    assert_eq!(entries[1].path(), paths[1].as_path());
     sender
         .send(Request::Folder {
             serial: 2,
@@ -238,14 +238,21 @@ fn registered_formats_are_code_without_changing_markdown_text_or_binary_policy()
     use neuzot_formats::Format;
     for &format in Format::ALL {
         let path = Path::new("한글").with_extension(format.extension().to_uppercase());
-        let Content::Text { kind, text: body, .. } = text(&path, "한글 **그대로**".as_bytes()).unwrap()
-            else { panic!("missing preview for {}", format.label()) };
-        assert_eq!(body,"한글 **그대로**");
-        assert_eq!(kind, match format {
-            Format::Markdown => TextKind::Markdown,
-            Format::Plain => TextKind::Plain,
-            _ => TextKind::Code,
-        });
-        assert!(text(&path,b"\0").is_err());
+        let Content::Text {
+            kind, text: body, ..
+        } = text(&path, "한글 **그대로**".as_bytes()).unwrap()
+        else {
+            panic!("missing preview for {}", format.label())
+        };
+        assert_eq!(body, "한글 **그대로**");
+        assert_eq!(
+            kind,
+            match format {
+                Format::Markdown => TextKind::Markdown,
+                Format::Plain => TextKind::Plain,
+                _ => TextKind::Code,
+            }
+        );
+        assert!(text(&path, b"\0").is_err());
     }
 }

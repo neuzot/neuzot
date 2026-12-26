@@ -133,4 +133,4 @@ container-source map and compares the actual manifest and disk hashes. The
 preflight verifies local consistency, not the truth of recorded provenance
 or the absence of credentials elsewhere. Signing and signature verification,
 real installation, boot, and an A → B → A trial on the same disposable disk
-with Store reference and original-file hash checks are independent gates.
+with original-file hash checks are independent gates.

@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Neuzot 0S (neuzot-comp)
-Comment=No-Filesystem Wayland Desktop (neuzot-comp + Neuzot 0S)
+Comment=Neuzot Wayland Desktop
 Exec=/usr/local/bin/neuzot-session
 Type=Application
 DesktopNames=neuzot;Neuzot

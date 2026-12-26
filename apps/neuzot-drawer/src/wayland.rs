@@ -540,7 +540,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for AppState {
                     && state.domain.drawer.active_tab == TabId::Files
                     && (state.domain.apps_active() || state.domain.files.editing.is_none())
                 {
-                    state.dispatch(AppCommand::CycleFileSource { reverse: state.runtime.wl.shift_down });
+                    state.dispatch(AppCommand::ToggleAppsFiles);
                     return;
                 }
                 if state.domain.drawer.active_tab == TabId::Memo

@@ -1,36 +1,9 @@
-//! The two sources keep independent locations, searches and selections.
+//! File browser state. Keep native paths for navigation, selection and actions.
 use crate::config::UiLanguage;
 use neuzot_file_system::{Directory, Entry, Error, Kind};
 use rice_input::InputBuffer;
-use std::borrow::Cow;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-pub struct StoreSpace {
-    #[serde(default)]
-    pub id: i64,
-    pub name: String,
-    #[serde(default)]
-    pub intent: String,
-    #[serde(default)]
-    pub created_at: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-pub struct StoreObject {
-    pub id: i64,
-    pub title: String,
-    pub backing_path: String,
-    #[serde(default)]
-    pub mime_type: String,
-    #[serde(default)]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    pub spaces: Vec<String>,
-    #[serde(default)]
-    pub last_used_at: i64,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preference {
@@ -61,13 +34,10 @@ impl Preference {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    Local,
-    Store,
     Up,
     Home,
     Refresh,
     Retry,
-    More,
     ToggleHidden,
     TogglePreview,
     ZoomIn,
@@ -97,14 +67,11 @@ impl Action {
     pub fn label(self, lang: UiLanguage) -> &'static str {
         use Action::*;
         match self {
-            Local => lang.pick("로컬", "Local"),
-            Store => lang.pick("저장소", "Store"),
             Up => lang.pick("상위로", "Up"),
             ColumnParent(_) => lang.pick("이전 열로", "Previous column"),
             Home => lang.pick("홈", "Home"),
             Refresh => lang.pick("새로고침", "Refresh"),
             Retry => lang.pick("다시 시도", "Retry"),
-            More => lang.pick("더 보기", "Load more"),
             ToggleHidden => lang.pick("숨김 파일 표시", "Show hidden files"),
             TogglePreview => lang.pick("미리보기", "Preview"),
             ZoomIn => lang.pick("확대", "Zoom in"),
@@ -131,8 +98,6 @@ impl Action {
     pub fn shortcut(self) -> &'static str {
         use Action::*;
         match self {
-            Local => "Shift+Tab",
-            Store => "Tab",
             Up => "Alt+↑",
             ColumnParent(_) => "←",
             Home => "Alt+Home",
@@ -159,120 +124,22 @@ impl Action {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Location {
-    Local(PathBuf),
-    Spaces,
-    Objects(String),
-}
-
-impl Location {
-    pub fn parent(&self) -> Option<Self> {
-        match self {
-            Self::Local(path) => path.parent().map(|p| Self::Local(p.to_owned())),
-            Self::Objects(_) => Some(Self::Spaces),
-            Self::Spaces => None,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub enum Row {
-    Local(Entry),
-    Space(StoreSpace),
-    Object(StoreObject),
-}
-
-impl Row {
-    pub fn name(&self) -> Cow<'_, str> {
-        match self {
-            Self::Local(e) => e.name(),
-            Self::Space(s) => Cow::Borrowed(&s.name),
-            Self::Object(o) => Cow::Borrowed(&o.title),
-        }
-    }
-
-    pub fn path(&self) -> Option<&Path> {
-        match self {
-            Self::Local(e) => Some(e.path()),
-            Self::Object(o) if Path::new(&o.backing_path).is_absolute() => {
-                Some(Path::new(&o.backing_path))
-            }
-            _ => None,
-        }
-    }
-
-    pub fn folder_path(&self) -> Option<&Path> {
-        match self {
-            Self::Local(e) if e.kind() == Kind::Folder => Some(e.path()),
-            _ => None,
-        }
-    }
-
-    pub fn destination(&self) -> Option<Location> {
-        match self {
-            Self::Local(_) => self
-                .folder_path()
-                .map(|path| Location::Local(path.to_owned())),
-            Self::Space(s) => Some(Location::Objects(s.name.clone())),
-            _ => None,
-        }
-    }
-
-    pub fn attachment(&self) -> Option<(&Path, Kind)> {
-        match self {
-            Self::Local(e) if e.kind() != Kind::Other => Some((e.path(), e.kind())),
-            Self::Object(_) => Some((self.path()?, Kind::File)),
-            _ => None,
-        }
-    }
-
-    pub fn can_open(&self) -> bool {
-        match self {
-            Self::Local(e) => e.kind() != Kind::Other,
-            Self::Space(_) => true,
-            Self::Object(_) => self.path().is_some(),
-        }
-    }
-
-    fn matches(&self, query: &str, hidden: bool) -> bool {
-        match self {
-            Self::Local(e) => e.matches(query, hidden),
-            Self::Space(s) => {
-                query.is_empty()
-                    || s.name.to_lowercase().contains(query)
-                    || s.intent.to_lowercase().contains(query)
-            }
-            Self::Object(o) => {
-                query.is_empty()
-                    || o.title.to_lowercase().contains(query)
-                    || o.tags.iter().any(|t| t.to_lowercase().contains(query))
-                    || o.backing_path.to_lowercase().contains(query)
-            }
-        }
-    }
-}
-
-pub const PAGE_SIZE: u32 = 200;
-
 pub struct Page {
-    pub location: Location,
+    pub location: PathBuf,
     pub directory: Option<Directory>,
     pub load_error: Option<Notice>,
-    pub rows: Vec<Row>,
+    pub rows: Vec<Entry>,
     pub input: InputBuffer,
     pub filtered: Vec<usize>,
     pub selected: usize,
     pub scroll: usize,
     pub capacity: usize,
-    pub more: bool,
-    pub limit: u32,
     filter: String,
     hidden: bool,
 }
 
 impl Page {
-    pub fn new(location: Location) -> Self {
+    pub fn new(location: PathBuf) -> Self {
         Self {
             location,
             directory: None,
@@ -283,22 +150,16 @@ impl Page {
             selected: 0,
             scroll: 0,
             capacity: 1,
-            more: false,
-            limit: PAGE_SIZE,
             filter: String::new(),
             hidden: false,
         }
-    }
-
-    pub fn local(&self) -> bool {
-        matches!(self.location, Location::Local(_))
     }
 
     pub fn selected_index(&self) -> Option<usize> {
         self.filtered.get(self.selected).copied()
     }
 
-    pub fn current(&self) -> Option<&Row> {
+    pub fn current(&self) -> Option<&Entry> {
         self.rows.get(self.selected_index()?)
     }
 
@@ -339,9 +200,10 @@ impl Page {
     }
 
     pub fn sync_filter(&mut self, preedit: &str, hidden: bool, show_search: bool) -> bool {
-        let hidden = self.local() && hidden;
         let filter = if show_search {
-            rice_input::format_input_text(&self.input.text, self.input.cursor, preedit).0.to_lowercase()
+            rice_input::format_input_text(&self.input.text, self.input.cursor, preedit)
+                .0
+                .to_lowercase()
         } else {
             String::new()
         };
@@ -357,7 +219,11 @@ impl Page {
     }
 
     pub fn filter_current(&self, show_search: bool) -> bool {
-        if show_search { self.filter == self.input.text.to_lowercase() } else { self.filter.is_empty() }
+        if show_search {
+            self.filter == self.input.text.to_lowercase()
+        } else {
+            self.filter.is_empty()
+        }
     }
 
     fn refilter(&mut self) {
@@ -371,36 +237,23 @@ impl Page {
         );
     }
 
-    /// Restore by native path or store id. A refresh must not silently
-    /// redirect an action to whatever happens to occupy the old row number.
+    /// Restore by native path so a reordered listing keeps the same selection.
     pub fn install(
         &mut self,
         directory: Option<Directory>,
-        mut rows: Vec<Row>,
-        focus: Option<&Location>,
+        rows: Vec<Entry>,
+        focus: Option<&Path>,
     ) {
-        let old = self.selected_index();
-        let was_visible = old.is_some_and(|i| self.visible(i));
-        self.more =
-            matches!(self.location, Location::Objects(_)) && rows.len() > self.limit as usize;
-        if self.more {
-            rows.truncate(self.limit as usize);
-        }
-        let previous = std::mem::replace(&mut self.rows, rows);
+        let was_visible = self.selected_index().is_some_and(|i| self.visible(i));
+        let previous = self.current().map(|entry| entry.path().to_owned());
+        self.rows = rows;
         self.directory = directory;
         self.load_error = None;
         self.refilter();
-        let previous = old.and_then(|i| previous.get(i));
-        let selected = self.filtered.iter().position(|&i| {
-            let row = &self.rows[i];
-            match (focus, row, previous) {
-                (Some(Location::Local(p)), _, _) => row.path() == Some(p),
-                (Some(Location::Objects(s)), Row::Space(space), _) => space.name == *s,
-                (None, Row::Local(e), Some(Row::Local(old))) => e.path() == old.path(),
-                (None, Row::Space(s), Some(Row::Space(old))) => s.id == old.id,
-                (None, Row::Object(o), Some(Row::Object(old))) => o.id == old.id,
-                _ => false,
-            }
+        let selected = focus.or(previous.as_deref()).and_then(|path| {
+            self.filtered
+                .iter()
+                .position(|&i| self.rows[i].path() == path)
         });
         self.selected = selected
             .unwrap_or(self.selected)
@@ -416,7 +269,6 @@ impl Page {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Notice {
     Local(Error),
-    Offline,
     OpenFailed,
     CopyFailed,
     Copied,
@@ -453,7 +305,6 @@ impl Notice {
                 "파일 작업 실패 · 다시 시도하세요",
                 "File operation failed. Retry.",
             ),
-            Self::Offline => lang.pick("저장소에 연결할 수 없습니다", "Cannot connect to Store"),
             Self::OpenFailed => lang.pick("파일을 열 수 없습니다", "Could not open file"),
             Self::CopyFailed => lang.pick("경로를 복사할 수 없습니다", "Could not copy path"),
             Self::Copied => lang.pick("경로를 복사했습니다", "Path copied"),
@@ -481,7 +332,6 @@ pub struct FilesState {
     pub home: PathBuf,
     pub preview: super::file_preview::Preview,
     pub page: Page,
-    pub other: Page,
     pub show_hidden: bool,
     pub show_search: bool,
     pub editing: Option<Action>,
@@ -491,7 +341,7 @@ pub struct FilesState {
     pub notice: Option<Notice>,
     pub busy: Option<Busy>,
     pub serial: u64,
-    pub focus: Option<Location>,
+    pub focus: Option<PathBuf>,
     pub input_epoch: u64,
     pub input_scroll: f32,
     pub(crate) last_click: Option<(Action, u32)>,
@@ -500,8 +350,7 @@ pub struct FilesState {
 impl FilesState {
     pub fn new(home: PathBuf) -> Self {
         Self {
-            page: Page::new(Location::Local(home.clone())),
-            other: Page::new(Location::Spaces),
+            page: Page::new(home.clone()),
             home,
             preview: Default::default(),
             show_hidden: false,
@@ -629,10 +478,10 @@ impl FilesState {
 
     pub fn child_path(&self) -> Option<PathBuf> {
         let (col, index) = self.preview.columns.active()?;
-        col.rows.get(index)?.path().map(Path::to_owned)
+        Some(col.rows.get(index)?.path().to_owned())
     }
 
-    pub fn target(&self) -> Option<&Row> {
+    pub fn target(&self) -> Option<&Entry> {
         match self.preview.columns.active() {
             Some((col, index)) => col.rows.get(index),
             None => self.page.current(),
@@ -677,9 +526,7 @@ impl FilesState {
     pub fn edit_detail(&self, action: Action, lang: UiLanguage) -> String {
         if matches!(action, Action::Trash | Action::Rename) {
             if let Some((_, item)) = &self.edit_item {
-                if let Location::Local(base) = &self.page.location
-                    && let Ok(relative) = item.path().strip_prefix(base)
-                {
+                if let Ok(relative) = item.path().strip_prefix(&self.page.location) {
                     return relative.to_string_lossy().into_owned();
                 }
                 return item.name().into_owned();
@@ -709,22 +556,17 @@ impl FilesState {
         if self.editing.is_some() {
             return lang.pick("이름", "Name");
         }
-        match self.page.location {
-            Location::Local(_) => lang.pick("파일 검색", "Search files"),
-            Location::Spaces => lang.pick("공간 검색", "Search spaces"),
-            Location::Objects(_) => lang.pick("객체 검색", "Search objects"),
-        }
+        lang.pick("파일 검색", "Search files")
     }
 
     pub fn location_name(&self, lang: UiLanguage) -> String {
-        match &self.page.location {
-            Location::Local(path) if *path == self.home => Action::Home.label(lang).to_string(),
-            Location::Local(path) => match path.strip_prefix(&self.home) {
-                Ok(relative) => format!("~/{}", relative.display()),
-                Err(_) => path.display().to_string(),
-            },
-            Location::Spaces => lang.pick("공간", "Spaces").to_string(),
-            Location::Objects(name) => format!("{} / {name}", lang.pick("공간", "Spaces")),
+        let path = &self.page.location;
+        if *path == self.home {
+            return Action::Home.label(lang).to_string();
+        }
+        match path.strip_prefix(&self.home) {
+            Ok(relative) => format!("~/{}", relative.display()),
+            Err(_) => path.display().to_string(),
         }
     }
 
@@ -750,25 +592,17 @@ impl FilesState {
         {
             return "";
         }
-        if !self.page.filter.is_empty() {
-            if self.page.more {
-                return lang.pick(
-                    "불러온 객체에 결과가 없습니다",
-                    "No matches in loaded objects",
-                );
-            }
-            return lang.pick("검색 결과가 없습니다", "No matches");
-        }
-        match self.page.location {
-            Location::Local(_) => lang.pick("빈 폴더입니다", "Empty folder"),
-            Location::Spaces => lang.pick("공간이 없습니다", "No spaces"),
-            Location::Objects(_) => lang.pick("객체가 없습니다", "No objects"),
+        if self.page.filter.is_empty() {
+            lang.pick("빈 폴더입니다", "Empty folder")
+        } else {
+            lang.pick("검색 결과가 없습니다", "No matches")
         }
     }
 
     pub fn terminal_path(&self) -> Option<&Path> {
         match self.target() {
-            Some(row) => row.folder_path().or_else(|| row.path()?.parent()),
+            Some(row) if row.kind() == Kind::Folder => Some(row.path()),
+            Some(row) => row.path().parent(),
             None => self.page.directory.as_ref().map(Directory::path),
         }
     }
@@ -783,37 +617,33 @@ impl FilesState {
         }
         let page = &self.page;
         let selected = self.target();
-        let local = page.directory.is_some();
+        let can_open = |entry: &Entry| entry.kind() != Kind::Other;
         match action {
-            Local | Store | TogglePreview => true,
+            Home | ToggleHidden | TogglePreview => true,
             Up => page.location.parent().is_some(),
-            Home => page.local(),
             Refresh => self.busy.is_none(),
             Retry => self.busy.is_none() && page.load_error.is_some(),
             Clear => self.show_search,
-            ToggleHidden => page.local(),
-            More => page.more && self.busy.is_none(),
             _ if self.busy.is_some() => false,
             ZoomIn | ZoomOut | ZoomFit | PreviousPage | NextPage | TogglePlayback => {
                 self.preview.allows(action)
             }
-            NewFile | NewFolder => local,
+            NewFile | NewFolder => page.directory.is_some(),
             Select(i) => page.visible(i),
             ColumnParent(id) => self.preview.enabled && self.preview.columns.get(id).is_some(),
             SelectPreview(id, i) => {
                 self.preview.enabled
                     && self.preview.columns.get(id).is_some_and(|col| col.shows(i))
                     && self.preview.columns.panes().first().is_some_and(|root| {
-                        page.current().and_then(Row::path) == Some(root.directory.path())
+                        page.current().map(Entry::path) == Some(root.directory.path())
                     })
             }
             _ if self.child_focus.is_some() => false,
-            Activate(i) => page.visible(i) && page.rows.get(i).is_some_and(Row::can_open),
-            Rename | Trash => local && matches!(selected, Some(Row::Local(_))),
+            Activate(i) => page.visible(i) && page.rows.get(i).is_some_and(can_open),
+            Rename | Trash => selected.is_some() && self.target_directory().is_some(),
             Terminal => self.terminal_path().is_some(),
-            Attach => selected.and_then(Row::attachment).is_some(),
-            Open => selected.is_some_and(Row::can_open),
-            CopyPath => selected.and_then(Row::path).is_some(),
+            Attach | Open => selected.is_some_and(can_open),
+            CopyPath => selected.is_some(),
             Cancel | Confirm => false,
         }
     }
@@ -866,57 +696,38 @@ impl FilesState {
 mod tests {
     use super::*;
 
-    fn object(id: i64, title: &str) -> Row {
-        Row::Object(StoreObject {
-            id,
-            title: title.into(),
-            backing_path: format!("/work/{id}"),
-            mime_type: "text/plain".into(),
-            tags: vec!["문서".into()],
-            spaces: vec!["Lab".into()],
-            last_used_at: 0,
-        })
+    fn fixture() -> FilesState {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = FilesState::new(root.to_owned());
+        let (directory, rows) = Directory::read(root).unwrap();
+        let rows = rows
+            .into_iter()
+            .filter(|e| matches!(e.name().as_ref(), "src" | "Cargo.toml"))
+            .collect();
+        files.page.install(Some(directory), rows, None);
+        files
     }
 
     #[test]
-    fn store_view_preserves_object_identity_and_limits_search_to_its_page() {
-        let mut page = Page::new(Location::Objects("Lab".into()));
-        page.limit = 2;
-        page.install(
-            None,
-            vec![object(1, "Report"), object(2, "Photo"), object(3, "Other")],
-            None,
-        );
-        assert!(page.more);
-        assert_eq!(page.filtered.len(), 2);
+    fn refresh_preserves_the_selected_path_after_a_reorder() {
+        let mut page = fixture().page;
         page.move_by(1);
         assert_eq!(page.scroll, 1);
-        page.limit += PAGE_SIZE;
-        page.install(
-            None,
-            vec![object(2, "Photo"), object(3, "Other"), object(1, "Report")],
-            None,
-        );
-        assert_eq!(page.current().unwrap().name(), "Photo");
-        assert!(!page.more);
-        page.input.insert_text("RE");
-        page.sync_filter("p", false, true);
-        assert_eq!(page.current().unwrap().name(), "Report");
-        assert!(!page.filter_current(true));
-        page.input.select_all();
-        page.input.insert_text("문서");
-        page.sync_filter("", false, true);
-        assert_eq!(page.filtered.len(), 3);
+        let mut rows = page.rows.clone();
+        rows.reverse();
+        page.install(page.directory.clone(), rows, None);
+        assert_eq!(page.current().unwrap().name(), "Cargo.toml");
         assert_eq!(page.scroll, 0);
-        assert_eq!(page.location.parent(), Some(Location::Spaces));
+        page.input.insert_text("S");
+        page.sync_filter("rc", false, true);
+        assert_eq!(page.current().unwrap().name(), "src");
+        assert!(!page.filter_current(true));
     }
 
     #[test]
     fn hidden_search_suspends_the_filter_without_clearing_or_editing_the_query() {
-        let mut f = FilesState::new("/home/fixture".into());
-        f.page = Page::new(Location::Objects("Lab".into()));
-        f.page.install(None, vec![object(1, "Report"), object(2, "Photo")], None);
-        f.page.input.insert_text("photo");
+        let mut f = fixture();
+        f.page.input.insert_text("cargo");
         f.sync_filter("");
         assert_eq!(f.page.filtered, [1]);
         f.toggle_preference(Preference::Search);
@@ -925,30 +736,8 @@ mod tests {
         assert!(f.input_mut().is_none() && !f.allowed(Action::Clear));
         assert_eq!(f.escape(), None);
         f.toggle_preference(Preference::Search);
-        assert_eq!(f.input().unwrap().text, "photo");
+        assert_eq!(f.input().unwrap().text, "cargo");
         assert_eq!(f.page.filtered, [1]);
-    }
-
-    #[test]
-    fn store_rows_are_read_only_and_relative_backings_are_not_launched() {
-        let mut f = FilesState::new("/home/fixture".into());
-        f.page = Page::new(Location::Objects("Lab".into()));
-        f.page.install(None, vec![object(42, "아이디어")], None);
-        assert!(!f.allowed(Action::NewFile));
-        assert!(!f.allowed(Action::NewFolder));
-        assert!(!f.allowed(Action::Rename));
-        assert!(!f.allowed(Action::Trash));
-        assert!(f.allowed(Action::Attach));
-        assert!(f.allowed(Action::CopyPath));
-        assert_eq!(f.terminal_path(), Some(Path::new("/work")));
-        if let Row::Object(o) = &mut f.page.rows[0] {
-            o.backing_path = "relative.txt".into();
-        }
-        assert!(!f.allowed(Action::CopyPath));
-        assert!(!f.allowed(Action::Open));
-        assert!(!f.allowed(Action::Attach));
-        assert_eq!(f.terminal_path(), None);
-        assert_eq!(f.page.current().unwrap().path(), None);
     }
 
     #[test]
@@ -965,25 +754,23 @@ mod tests {
         assert_eq!(f.serial, current);
         assert_eq!(f.busy, Some(Busy::Changing));
         assert!(!f.allowed(Action::Confirm));
-        assert!(!f.allowed(Action::Store));
+        assert!(!f.allowed(Action::Home));
     }
 
     #[test]
     fn retry_state_survives_a_search_reset_and_uses_the_current_language() {
         let mut f = FilesState::new("/home/test".into());
-        f.page = Page::new(Location::Spaces);
-        f.page.load_error = Some(Notice::Offline);
+        f.page.load_error = Some(Notice::Local(Error::Io(ErrorKind::PermissionDenied)));
         f.switch_input();
         assert!(f.allowed(Action::Retry));
         assert_eq!(f.empty_label(UiLanguage::Ko), "");
-        assert_eq!(f.status(UiLanguage::En), Some("Cannot connect to Store"));
-        assert_eq!(
-            f.status(UiLanguage::Ko),
-            Some("저장소에 연결할 수 없습니다")
-        );
-        f.page.install(None, vec![], None);
+        assert_eq!(f.status(UiLanguage::En), Some("Permission denied"));
+        assert_eq!(f.status(UiLanguage::Ko), Some("접근 권한이 없습니다"));
+        assert!(!f.allowed(Action::NewFile));
+        f.page.install(fixture().page.directory, vec![], None);
         assert!(!f.allowed(Action::Retry));
-        assert_eq!(f.empty_label(UiLanguage::En), "No spaces");
+        assert!(f.allowed(Action::NewFile));
+        assert_eq!(f.empty_label(UiLanguage::En), "Empty folder");
     }
 
     #[test]

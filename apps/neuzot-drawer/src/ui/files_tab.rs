@@ -3,15 +3,14 @@ use crate::renderer::{TextAlign, TextItem};
 use crate::state::{
     DomainState,
     drawer::DrawerWindowState,
-    files::{Action, Busy, FilesState, Location, Notice, Row},
+    files::{Action, Busy, FilesState, Notice},
     scrollbar::{ScrollBar, ScrollTarget},
 };
 use crate::ui::{
-    ButtonFlags, ButtonStyle, ClickAction::Files, UiFrame, popover::fit_label,
-    tabs::TabDrawCtx,
+    ButtonFlags, ButtonStyle, ClickAction::Files, UiFrame, popover::fit_label, tabs::TabDrawCtx,
 };
 use glyphon::Color;
-use neuzot_file_system::Kind;
+use neuzot_file_system::{Entry, Kind};
 use neuzot_ui::shell::ShellMetrics;
 
 pub(super) mod header;
@@ -150,120 +149,54 @@ fn icon(
     }
 }
 
-fn toolbar(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, y: f32, lang: UiLanguage) {
+// Keep the path legible in a narrow drawer by giving it its own line.
+fn toolbar(
+    frame: &mut UiFrame<'_>,
+    f: &FilesState,
+    ctx: &TabDrawCtx<'_>,
+    y: f32,
+    lang: UiLanguage,
+) -> f32 {
     use Action::*;
     let m = ctx.metrics;
     let (x, w) = (ctx.body_x, ctx.avail_w);
     let h = m.button;
-    let segment = ((w - 4. * h - m.gap) / 2.).min(5.5 * m.label);
-    let th = frame.theme;
-    frame.surface(
-        x,
-        y,
-        segment * 2.,
-        h,
-        frame.radius_sm,
-        frame.border_w,
-        th.bg_elevated,
-        th.hairline_border,
-        0.,
-        0.,
-    );
-    for (i, action) in [Local, Store].into_iter().enumerate() {
-        let active = (action == Local) == f.page.local();
-        let left = x + segment * i as f32;
-        if active {
-            frame.surface(
-                left,
-                y,
-                segment,
-                h,
-                frame.radius_sm,
-                frame.border_w,
-                th.bg_surface_high,
-                th.hairline_border,
-                0.25,
-                0.,
-            );
-        }
-        frame.button_styled(
-            ButtonStyle::Ghost,
-            [left, y, segment, h, frame.radius_sm],
-            action.label(lang),
-            (
-                m.label,
-                if active {
-                    th.text_accent
-                } else {
-                    th.text_secondary
-                },
-            ),
-            ButtonFlags {
-                active,
-                force_hover: false,
-                bold: active,
-            },
-            Files(action),
-        );
-    }
+    let slot = h.min(w / 6.);
     let right = x + w;
-    if f.page.local() {
-        for (index, (act, glyph)) in [
-            (NewFile, "file-plus"),
-            (NewFolder, "folder-plus"),
-            (ToggleHidden, "eye-off"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            icon(
-                frame,
-                f,
-                m,
-                [right - (4 - index) as f32 * h, y, h, h],
-                act,
-                glyph,
-            );
-        }
-    } else if f.page.more {
-        let bw = (7. * m.label).min(w - 2. * segment - h - m.gap);
-        button(
+    icon(frame, f, m, [x, y, slot, h], Home, "home");
+    icon(frame, f, m, [x + slot, y, slot, h], Up, "arrow-up");
+    let actions = right - 4. * slot;
+    for (index, (action, glyph)) in [
+        (NewFile, "file-plus"),
+        (NewFolder, "folder-plus"),
+        (ToggleHidden, "eye-off"),
+        (Refresh, "refresh-cw"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        icon(
             frame,
-            [right - h - bw, y, bw, h],
-            More.label(lang),
-            m.caption,
-            More,
-            false,
+            f,
+            m,
+            [actions + index as f32 * slot, y, slot, h],
+            action,
+            glyph,
         );
     }
-    icon(frame, f, m, [right - h, y, h, h], Refresh, "refresh-cw");
-    let top = y + h + m.gap;
-    let mut start = x;
-    if f.page.local() {
-        icon(frame, f, m, [start, top, h, h], Home, "home");
-        start += h;
-    }
-    if f.page.local() || f.page.location != Location::Spaces {
-        icon(frame, f, m, [start, top, h, h], Up, "arrow-up");
-        start += h + m.tight;
+    let (start, end, top) = if w >= 7. * h + 12. * m.body {
+        (x + 2. * h + m.tight, actions, y)
     } else {
-        let [ix, iy, size] = m.icon_bounds([start, top, h, h]);
-        frame.lucide_icon("layers", th.text_accent, ix, iy, size);
-        start += h + m.tight;
-    }
-    let count = format!(
-        "{}{}",
-        f.page.filtered.len(),
-        if f.page.more { "+" } else { "" }
-    );
+        (x, right, y + h + m.gap)
+    };
+    let count = f.page.filtered.len().to_string();
     let cw = (count.len() as f32 * 0.7 + 1.) * m.caption;
-    let title = f.location_name(lang);
-    let count_x = right - h - m.tight - cw;
-    let remaining = count_x - start;
+    let count_x = end - h - m.tight - cw;
+    let th = frame.theme;
     text(
         frame,
-        [start, top, remaining, h],
-        &title,
+        [start, top, count_x - start - m.tight, h],
+        &f.location_name(lang),
         m.body,
         th.text_primary,
         true,
@@ -276,7 +209,18 @@ fn toolbar(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, y: f32
         th.text_secondary,
         false,
     );
-    icon(frame, f, m, [right - h, top, h, h], TogglePreview, "eye");
+    icon(frame, f, m, [end - h, top, h, h], TogglePreview, "eye");
+    top + h + m.gap
+}
+
+fn entry_icon(entry: &Entry) -> &'static str {
+    if entry.is_link() {
+        "link"
+    } else if entry.kind() == Kind::Folder {
+        "folder"
+    } else {
+        "file"
+    }
 }
 
 fn size_label(bytes: u64) -> String {
@@ -418,24 +362,11 @@ fn list(
         let active = f.preview.columns.active().is_none();
         let hover = frame.hover_factor(select, false);
         row_background(frame, m, [x, y, width, row_h], selected, active, hover);
-        let (glyph, folder, detail) = match row {
-            Row::Local(e) => {
-                let folder = e.kind() == Kind::Folder;
-                let glyph = if e.is_link() {
-                    "link"
-                } else if folder {
-                    "folder"
-                } else {
-                    "file"
-                };
-                (glyph, folder, e.size().map(size_label).unwrap_or_default())
-            }
-            Row::Space(s) => ("layers", true, s.intent.clone()),
-            Row::Object(o) => ("file", false, o.mime_type.clone()),
-        };
+        let folder = row.kind() == Kind::Folder;
+        let detail = row.size().map(size_label).unwrap_or_default();
         let [ix, iy, size] = m.icon_bounds([x, y, leading, row_h]);
         frame.lucide_icon(
-            glyph,
+            entry_icon(row),
             if folder {
                 th.text_accent
             } else {
@@ -526,17 +457,13 @@ fn footer(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, lang: U
             th.text_secondary,
         )
     } else if let Some(row) = f.target() {
-        let hint = match row {
-            Row::Local(e) if e.is_link() => {
-                format!("{} · {}", lang.pick("링크", "Link"), row.name())
-            }
-            Row::Local(e) => e.size().map_or_else(
+        let hint = if row.is_link() {
+            format!("{} · {}", lang.pick("링크", "Link"), row.name())
+        } else {
+            row.size().map_or_else(
                 || row.name().into_owned(),
                 |size| format!("{} · {}", size_label(size), row.name()),
-            ),
-            Row::Object(o) => o.backing_path.clone(),
-            Row::Space(s) if !s.intent.is_empty() => s.intent.clone(),
-            Row::Space(s) => s.name.clone(),
+            )
         };
         (hint, th.text_secondary)
     } else {
@@ -556,12 +483,8 @@ fn footer(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, lang: U
         0.,
     );
     // Reserve the same slots even when the current row cannot be attached.
-    let icons = match f.page.location {
-        Location::Local(_) => 4.,
-        Location::Objects(_) => 2.,
-        Location::Spaces => 0.,
-    };
-    let ideal_attach = if icons > 0. { 7.4 * m.caption } else { 0. };
+    let icons = 4.;
+    let ideal_attach = 7.4 * m.caption;
     let open_w = (w - m.gap - icons * h - ideal_attach).clamp(3.6 * m.label, 6. * m.label);
     if f.allowed(Open) {
         button(
@@ -573,20 +496,31 @@ fn footer(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, lang: U
             true,
         );
     }
-    if icons == 0. {
-        return;
-    }
     let available = w - open_w - m.gap;
     let attach_w = ideal_attach.min(available - icons * 24. * ctx.s);
     let slot = ((available - attach_w) / icons).min(3.6 * m.label);
     let start = x + open_w + m.gap;
     let copy = if copied { "check" } else { "copy" };
     icon(frame, f, m, [start, y, slot, h], CopyPath, copy);
-    icon(frame, f, m, [start + slot, y, slot, h], Terminal, "terminal");
+    icon(
+        frame,
+        f,
+        m,
+        [start + slot, y, slot, h],
+        Terminal,
+        "terminal",
+    );
     let left = start + 2. * slot;
     let fs = m.label.min(attach_w / 6.3);
     if f.allowed(Attach) {
-        button(frame, [left, y, attach_w, h], Attach.label(lang), fs, Attach, false);
+        button(
+            frame,
+            [left, y, attach_w, h],
+            Attach.label(lang),
+            fs,
+            Attach,
+            false,
+        );
     } else {
         let [r, g, b, _] = th.text_secondary.as_rgba();
         frame.texts.push(TextItem {
@@ -603,10 +537,8 @@ fn footer(frame: &mut UiFrame<'_>, f: &FilesState, ctx: &TabDrawCtx<'_>, lang: U
             clip_y: None,
         });
     }
-    if f.page.local() {
-        icon(frame, f, m, [left + attach_w, y, slot, h], Rename, "pencil");
-        icon(frame, f, m, [x + w - slot, y, slot, h], Trash, "trash");
-    }
+    icon(frame, f, m, [left + attach_w, y, slot, h], Rename, "pencil");
+    icon(frame, f, m, [x + w - slot, y, slot, h], Trash, "trash");
 }
 
 fn edit(
@@ -649,13 +581,19 @@ fn edit(
             false,
         );
     } else {
-        f.input_scroll = header::field(frame, drawer, ctx, [x, top, w], header::Field {
-            input: &f.name,
-            label: f.input_label(lang),
-            clear: None,
-            app_count: None,
-            enabled: f.busy != Some(Busy::Changing),
-        });
+        f.input_scroll = header::field(
+            frame,
+            drawer,
+            ctx,
+            [x, top, w],
+            header::Field {
+                input: &f.name,
+                label: f.input_label(lang),
+                clear: None,
+                app_count: None,
+                enabled: f.busy != Some(Busy::Changing),
+            },
+        );
     }
     let status_y = top + m.field;
     if let Some(message) = f.status(lang) {
@@ -729,8 +667,7 @@ pub(crate) fn draw_files_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>)
         edit(&mut frame, drawer, f, ctx, lang, action);
     } else {
         let y = ctx.body_y + header::height(m, ctx.avail_w, f.show_search) + m.gap;
-        toolbar(&mut frame, f, ctx, y, lang);
-        let top = y + 2. * (m.button + m.gap);
+        let top = toolbar(&mut frame, f, ctx, y, lang);
         let bottom = ctx.body_y + ctx.body_h - 2. * m.button - m.tight;
         let area = [ctx.body_x, top, ctx.avail_w, bottom - top];
         if f.preview.enabled
@@ -738,7 +675,9 @@ pub(crate) fn draw_files_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<'_>)
                 area,
                 m,
                 ctx.s,
-                f.page.current().and_then(Row::folder_path).is_some(),
+                f.page
+                    .current()
+                    .is_some_and(|row| row.kind() == Kind::Folder),
             )
         {
             list(&mut frame, f, ctx, split.list, lang);

@@ -1,9 +1,10 @@
 //! Preview selection has a separate generation from directory reads, file
 //! operations and clipboard feedback. Only the visible selection can publish.
-use super::files::{Action, FilesState, Row};
+use super::files::{Action, FilesState};
 use crate::config::UiLanguage;
 use crate::renderer::RasterImage;
 use crate::services::file_preview::{Content, Error, Event, Reply, Request, TextKind};
+use neuzot_file_system::{Entry, Kind};
 mod columns;
 pub use columns::{Column, Columns};
 use std::path::{Path, PathBuf};
@@ -412,14 +413,14 @@ impl FilesState {
                 .rows
                 .iter()
                 .enumerate()
-                .find(|(_, row)| row.path().is_some_and(|p| path.starts_with(p)))
+                .find(|(_, row)| path.starts_with(row.path()))
             else {
                 self.notice = Some(super::files::Notice::Local(
                     neuzot_file_system::Error::Changed,
                 ));
                 return true;
             };
-            if item.path() != Some(path.as_path()) && item.folder_path().is_some() {
+            if item.path() != path && item.kind() == Kind::Folder {
                 self.child_focus = Some(path);
             }
             self.preview.columns.select(col.id, index);
@@ -448,15 +449,10 @@ impl FilesState {
         } else {
             None
         };
-        let path = row.and_then(Row::path);
-        let request = self
-            .preview
-            .sync(path, self.page.local() && self.show_hidden);
-        if path.is_none() {
-            if visible && self.busy.is_none() && self.editing.is_none() {
-                self.child_focus = None;
-            }
-            self.preview.error = matches!(row, Some(Row::Object(_))).then_some(Error::Unavailable);
+        let path = row.map(Entry::path);
+        let request = self.preview.sync(path, self.show_hidden);
+        if path.is_none() && visible && self.busy.is_none() && self.editing.is_none() {
+            self.child_focus = None;
         }
         request
     }
@@ -466,8 +462,7 @@ impl FilesState {
 mod tests {
     use super::*;
     use crate::config::UiLanguage::{En, Ko};
-    use crate::state::files::StoreObject;
-    use crate::state::files::{Location, Page};
+    use neuzot_file_system::Directory;
 
     fn image() -> RasterImage {
         RasterImage::new(2, 1, vec![255; 8]).unwrap()
@@ -521,34 +516,17 @@ mod tests {
     }
 
     #[test]
-    fn store_preview_follows_filter_without_launching_or_exposing_document_text() {
-        let mut f = FilesState::new("/test".into());
-        f.page = Page::new(Location::Objects("Test".into()));
-        let object = |id, path: &str| {
-            Row::Object(StoreObject {
-                id,
-                title: format!("Doc {id}"),
-                backing_path: path.into(),
-                mime_type: "text/plain".into(),
-                tags: vec![],
-                spaces: vec![],
-                last_used_at: 0,
-            })
-        };
-        f.page.install(
-            None,
-            vec![object(1, "relative"), object(2, "/work/a.txt")],
-            None,
-        );
+    fn preview_follows_filter_without_launching_or_exposing_document_text() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut f = FilesState::new(root.to_owned());
+        let (directory, rows) = Directory::read(root).unwrap();
+        f.page.install(Some(directory), rows, None);
         f.preview.enabled = true;
-        assert_eq!(f.sync_preview(true, ""), None);
-        assert_eq!(f.preview_status(En), "Cannot read item");
-        assert_eq!(f.preview_status(Ko), "항목을 읽을 수 없습니다");
-        f.page.input.insert_text("Doc ");
-        let Some(Request::Load { serial, path, .. }) = f.sync_preview(true, "2") else {
-            panic!("Expected Store file")
+        f.page.input.insert_text("Cargo.");
+        let Some(Request::Load { serial, path, .. }) = f.sync_preview(true, "toml") else {
+            panic!("Expected a file preview")
         };
-        assert_eq!(path, Path::new("/work/a.txt"));
+        assert_eq!(path, root.join("Cargo.toml"));
         assert!(f.preview.receive(Reply {
             serial,
             event: Event::Loaded(Ok(Content::Text {
@@ -557,13 +535,13 @@ mod tests {
                 truncated: false
             })),
         }));
-        assert_eq!(f.preview_status(Ko), "텍스트 · Doc 2");
-        assert_eq!(f.preview_status(En), "Text · Doc 2");
+        assert_eq!(f.preview_status(Ko), "텍스트 · Cargo.toml");
+        assert_eq!(f.preview_status(En), "Text · Cargo.toml");
         assert_eq!(f.escape(), Some(Action::TogglePreview));
         f.editing = Some(Action::Rename);
         assert_eq!(f.escape(), Some(Action::Cancel));
         assert_eq!(f.sync_preview(true, ""), Some(Request::Cancel));
-        assert_eq!(f.page.input.text, "Doc ");
+        assert_eq!(f.page.input.text, "Cargo.");
         f.editing = None;
         f.preview.enabled = false;
         assert_eq!(f.escape(), Some(Action::Clear));

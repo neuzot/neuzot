@@ -195,19 +195,13 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
             } else {
                 AppsViewMode::Grid
             };
-            set_files_view(state, mode, None, &mut effects);
+            set_files_view(state, mode, &mut effects);
         }
-        AppCommand::CycleFileSource { reverse } => {
+        AppCommand::ToggleAppsFiles => {
             if state.apps_active() {
-                let source = if reverse { FileAction::Store } else { FileAction::Local };
-                set_files_view(state, AppsViewMode::Files, Some(source), &mut effects);
+                set_files_view(state, AppsViewMode::Files, &mut effects);
             } else if state.files_active() && state.files.editing.is_none() {
-                if state.files.page.local() == reverse {
-                    set_files_view(state, state.apps.last_app_view, None, &mut effects);
-                } else {
-                    let source = if reverse { FileAction::Local } else { FileAction::Store };
-                    state.files_action(source, &mut effects);
-                }
+                set_files_view(state, state.apps.last_app_view, &mut effects);
             }
         }
         AppCommand::DrawerToggle => {
@@ -245,12 +239,12 @@ pub fn reduce(state: &mut DomainState, cmd: AppCommand) -> Vec<SideEffect> {
         }
         // Direct IPC requests select the named view. The tab strip resumes the last view.
         AppCommand::OpenApps => {
-            set_files_view(state, state.apps.last_app_view, None, &mut effects);
+            set_files_view(state, state.apps.last_app_view, &mut effects);
             open_tab(state, TabId::Files, &mut effects);
         }
         AppCommand::OpenTab(tab) => {
             if tab == TabId::Files {
-                set_files_view(state, AppsViewMode::Files, None, &mut effects);
+                set_files_view(state, AppsViewMode::Files, &mut effects);
             }
             open_tab(state, tab, &mut effects);
         }
@@ -533,7 +527,6 @@ fn close_control(state: &mut DomainState, effects: &mut Vec<SideEffect>) {
 fn set_files_view(
     state: &mut DomainState,
     mode: AppsViewMode,
-    source: Option<FileAction>,
     effects: &mut Vec<SideEffect>,
 ) {
     let previous = state.apps.view_mode;
@@ -558,12 +551,7 @@ fn set_files_view(
         state.drawer.reset_cursor_blink();
         effects.push(SideEffect::ResetImeInput);
         if mode == AppsViewMode::Files && state.drawer.surface_mode == SurfaceMode::Drawer {
-            let request = match source {
-                Some(FileAction::Local) if !state.files.page.local() => FileAction::Local,
-                Some(FileAction::Store) if state.files.page.local() => FileAction::Store,
-                _ => FileAction::Refresh,
-            };
-            state.files_action(request, effects);
+            state.files_action(FileAction::Refresh, effects);
         }
     }
     effects.push(SideEffect::SaveAppConfig);
@@ -1062,8 +1050,8 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
         }
-        ClickAction::ShowApps => set_files_view(state, state.apps.last_app_view, None, effects),
-        ClickAction::AppsSetViewMode(mode) => set_files_view(state, mode, None, effects),
+        ClickAction::ShowApps => set_files_view(state, state.apps.last_app_view, effects),
+        ClickAction::AppsSetViewMode(mode) => set_files_view(state, mode, effects),
         ClickAction::SettingsFiles(pref) => {
             state.files.toggle_preference(pref);
             if pref == Preference::Search {
@@ -3214,7 +3202,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn files_sources_keep_queries_and_clipboard_ownership_in_both_directions() {
+    fn toggling_apps_and_files_preserves_separate_queries_and_clipboard_ownership() {
         use crate::app::{clipboard::Destination, ClipboardRequestKind::PasteIntoActiveInput};
         let mut st = mock_domain();
         st.drawer.surface_mode = SurfaceMode::Drawer;
@@ -3222,7 +3210,7 @@ pub(super) mod tests {
         st.drawer.active_tab = TabId::Files;
         let capture = |s: &DomainState| Destination::capture(s, PasteIntoActiveInput, None);
         let switch = |s: &mut DomainState, mode| reduce(s, AppCommand::Click(ClickAction::AppsSetViewMode(mode)));
-        let cycle = |s: &mut DomainState, reverse| reduce(s, AppCommand::CycleFileSource { reverse });
+        let toggle = |s: &mut DomainState| reduce(s, AppCommand::ToggleAppsFiles);
 
         let app = capture(&st);
         assert!(app.is_some());
@@ -3231,29 +3219,26 @@ pub(super) mod tests {
         switch(&mut st, AppsViewMode::Files);
         reduce(&mut st, AppCommand::Click(ClickAction::ShowApps));
         assert_eq!(st.apps.view_mode, AppsViewMode::Grid);
-        cycle(&mut st, false);
-        assert!(st.files_active() && st.files.page.local());
+        toggle(&mut st);
+        assert!(st.files_active());
         assert!(app != capture(&st));
         assert!(st.preserve_drawer_preedit("문서"));
-        cycle(&mut st, false);
-        assert!(st.files_active() && !st.files.page.local());
-        st.active_input_mut().unwrap().insert_text("저장소");
-        cycle(&mut st, false);
+        toggle(&mut st);
         assert!(st.apps_active());
         assert_eq!(st.apps.view_mode, AppsViewMode::Grid);
         st.active_input_mut().unwrap().insert_text("브라우저");
-        for expected in ["저장소", "문서", "브라우저"] {
-            cycle(&mut st, true);
+        for expected in ["문서", "브라우저"] {
+            toggle(&mut st);
             assert_eq!(st.active_input().unwrap().text, expected);
         }
         switch(&mut st, AppsViewMode::List);
         assert_eq!(st.active_input().unwrap().text, "브라우저");
         reduce(&mut st, AppCommand::OpenTab(TabId::Files));
-        assert!(st.files_active() && st.files.page.local());
+        assert!(st.files_active());
         assert_eq!(st.active_input().unwrap().text, "문서");
         st.files.editing = Some(FileAction::NewFolder);
         st.files.name.insert_text("미완성");
-        assert!(cycle(&mut st, false).is_empty());
+        assert!(toggle(&mut st).is_empty());
         assert_eq!(st.active_input().unwrap().text, "미완성");
         reduce(&mut st, AppCommand::Click(ClickAction::Files(FileAction::Cancel)));
         reduce(&mut st, AppCommand::OpenApps);
@@ -3305,8 +3290,8 @@ pub(super) mod tests {
     #[test]
     fn files_ignore_late_results_and_scope_clipboard_reads_to_one_editor() {
         use crate::app::{clipboard::Destination, ClipboardRequestKind::PasteIntoActiveInput};
-        use crate::services::files::{Reply, ResultData};
-        use crate::state::files::{Action, Busy, Location, Notice};
+        use crate::services::files::Reply;
+        use crate::state::files::{Action, Busy, Notice};
         let mut st = mock_domain();
         st.drawer.surface_mode = SurfaceMode::Drawer;
         st.drawer.drawer_focused = true;
@@ -3314,36 +3299,39 @@ pub(super) mod tests {
         reduce(&mut st, AppCommand::OpenTab(TabId::Files));
         let editor = capture(&st);
         let first = st.files.serial;
-        reduce(&mut st, AppCommand::Click(ClickAction::Files(Action::Store)));
+        reduce(&mut st, AppCommand::Click(ClickAction::Files(Action::Up)));
         assert!(editor.is_some() && editor != capture(&st));
         assert!(st.finish_files(Reply { serial: first, result: Err(Notice::InvalidPath) }).is_empty());
         assert_eq!(st.files.busy, Some(Busy::Reading));
-        assert_eq!(st.files.page.location, Location::Spaces);
+        assert_eq!(st.files.page.location, st.files.home.parent().unwrap());
         assert!(st.files.notice.is_none());
-        st.finish_files(Reply { serial: st.files.serial, result: Ok(ResultData::Listing(None, vec![])) });
+        st.finish_files(Reply { serial: st.files.serial, result: Err(Notice::InvalidPath) });
         assert!(st.files.busy.is_none());
         assert!(!st.files.allowed(Action::NewFolder));
         assert!(!st.files.allowed(Action::Trash));
-        reduce(&mut st, AppCommand::Click(ClickAction::Files(Action::Local)));
+        reduce(&mut st, AppCommand::Click(ClickAction::Files(Action::Home)));
         assert!(editor != capture(&st));
     }
 
     #[test]
     fn files_keep_the_list_capacity_when_a_parent_reply_beats_the_first_frame() {
         use crate::services::files::{Reply, ResultData};
-        use crate::state::files::StoreSpace;
-        use crate::state::files::{Action, Location, Page, Row};
+        use crate::state::files::{Action, Page};
+        use neuzot_file_system::Directory;
         let mut st = mock_domain();
         st.drawer.active_tab = TabId::Files;
         st.apps.set_view_mode(AppsViewMode::Files);
-        st.files.page = Page::new(Location::Objects("Work".into()));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (directory, mut rows) = Directory::read(&root).unwrap();
+        rows.retain(|entry| entry.matches("", false));
+        st.files.page = Page::new(rows[1].path().to_owned());
         st.files.page.set_capacity(11);
         reduce(&mut st, AppCommand::Click(ClickAction::Files(Action::Up)));
-        let rows = (0..20).map(|id| Row::Space(StoreSpace {
-            id, name: if id == 1 { "Work".into() } else { format!("Project {id}") },
-            intent: String::new(), created_at: 0,
-        })).collect();
-        st.finish_files(Reply { serial: st.files.serial, result: Ok(ResultData::Listing(None, rows)) });
+        assert_eq!(st.files.page.location, root);
+        st.finish_files(Reply {
+            serial: st.files.serial,
+            result: Ok(ResultData::Listing(directory, rows)),
+        });
         let page = &mut st.files.page;
         assert_eq!(page.selected, 1);
         assert_eq!(page.scroll, 0);

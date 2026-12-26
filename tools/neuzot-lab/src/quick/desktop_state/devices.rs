@@ -117,9 +117,9 @@ impl Hardware {
         output(Command::new("xdotool").args(["key", "minus"]))?;
         self.confirm("brightnessctl -c backlight set 5%-", "brightness 50")?;
         levels(path, 50, true, true, 50)?;
-        // Compare the rendered level label alone, excluding the clock,
-        // pointer and any other unrelated repaint.
-        let label = || pixels(socket, "128,342 160x22", 160 * 22);
+        // The nested display name occupies the first line. Compare only
+        // the brightness label on the second line, above the buttons.
+        let label = || pixels(socket, "128,365 160x22", 160 * 22);
         let initial = label()?;
         self.set("0 0 0 0")?;
         levels(path, 0, false, false, 0)?;

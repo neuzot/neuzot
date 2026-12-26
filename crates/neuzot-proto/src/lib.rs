@@ -20,27 +20,6 @@ pub const BUS_NOTIFY: &str = "org.freedesktop.Notifications";
 pub const PATH_NOTIFY: &str = "/org/freedesktop/Notifications";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Space {
-    pub id: i64,
-    pub name: String,
-    pub intent: String,
-    pub created_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct StoreObject {
-    pub id: i64,
-    pub title: String,
-    pub backing_path: String,
-    pub mime_type: String,
-    #[serde(default)]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    pub spaces: Vec<String>,
-    pub last_used_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NotificationRecord {
     pub id: u32,
     pub timestamp_unix: u64,

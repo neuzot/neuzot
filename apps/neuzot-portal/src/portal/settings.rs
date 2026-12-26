@@ -1,7 +1,7 @@
 use serde_json::json;
 use std::collections::HashMap;
 use zbus::zvariant::{OwnedValue, Value};
-use zbus::{Connection, fdo, interface};
+use zbus::{fdo, interface};
 
 use crate::portal::edgecase_log::log_edgecase;
 
@@ -61,7 +61,6 @@ impl SettingsPortal {
 
     async fn read_all(
         &self,
-        #[zbus(connection)] conn: &Connection,
         namespaces: Vec<String>,
     ) -> HashMap<String, HashMap<String, OwnedValue>> {
         let ns = "org.freedesktop.appearance";
@@ -73,7 +72,6 @@ impl SettingsPortal {
             .collect();
         if !unsupported_ns.is_empty() {
             log_edgecase(
-                Some(conn),
                 "unsupported_setting_namespace",
                 "",
                 "Settings.ReadAll",
@@ -87,28 +85,17 @@ impl SettingsPortal {
         out
     }
 
-    async fn read(
-        &self,
-        #[zbus(connection)] conn: &Connection,
-        namespace: &str,
-        key: &str,
-    ) -> fdo::Result<OwnedValue> {
-        self.read_one(conn, namespace, key).await
+    async fn read(&self, namespace: &str, key: &str) -> fdo::Result<OwnedValue> {
+        self.read_one(namespace, key).await
     }
 
-    async fn read_one(
-        &self,
-        #[zbus(connection)] conn: &Connection,
-        namespace: &str,
-        key: &str,
-    ) -> fdo::Result<OwnedValue> {
+    async fn read_one(&self, namespace: &str, key: &str) -> fdo::Result<OwnedValue> {
         if namespace == "org.freedesktop.appearance"
             && let Some(val) = self.appearance_map().remove(key)
         {
             return Ok(val);
         }
         log_edgecase(
-            Some(conn),
             "unsupported_setting",
             "",
             "Settings.ReadOne",

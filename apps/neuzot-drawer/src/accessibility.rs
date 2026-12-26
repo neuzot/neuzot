@@ -468,8 +468,6 @@ fn control(d: &DomainState, a: ClickAction, name: &str) -> Node {
         }
         Files(action) => {
             match action {
-                FileAction::Local => n.set_toggled(d.files.page.local().into()),
-                FileAction::Store => n.set_toggled((!d.files.page.local()).into()),
                 FileAction::ToggleHidden => n.set_toggled(d.files.show_hidden.into()),
                 FileAction::TogglePreview => n.set_toggled(d.files.preview.enabled.into()),
                 FileAction::TogglePlayback => n.set_toggled(d.files.preview.playing.into()),

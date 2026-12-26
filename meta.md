@@ -1,6 +1,6 @@
 # Neuzot 0S — Ecosystem Meta & Master Guide
 
-> **Neuzot 0S**는 Fedora Linux (`bootc`)와 자체 Rust Wayland 컴포지터 (`neuzot-comp`) 위에 구축하는 **Zero GTK/Qt · Rust 네이티브 · No-Filesystem · 학습형(Adaptive) 데스크톱 OS 생태계**입니다.  
+> **Neuzot 0S**는 Fedora Linux (`bootc`)와 자체 Rust Wayland 컴포지터 (`neuzot-comp`) 위에 구축하는 **Zero GTK/Qt · Rust 네이티브 · 학습형(Adaptive) 데스크톱 OS 생태계**입니다.
 > 이 문서는 Neuzot 0S의 철학, 계층 구조, 모노레포 구성, 입력/세션 규약, 운영 도구를 정의하는 최상위 메타 문서입니다.
 
 ---
@@ -17,11 +17,11 @@
    - 데몬 서비스는 `KillMode=process`를 유지하고, 사용자 앱 실행은 `app.slice` 독립 scope(`systemd-run --user --scope --slice=app.slice`)로 격리한다.
 3. **Zero GTK/Qt Native Liquid Glass UI**
    - 툴킷 의존성 없이 Rust + `sctk` + `wgpu` + `glyphon` + `taffy` 기반의 자체 UI 키트(`neuzot-ui`)로 모든 시스템 GUI의 시각·레이아웃 일관성을 유지한다.
-4. **No-Filesystem Object Store**
-   - 전통적인 폴더 트리 중심 탐색에서 벗어나 객체·태그·Space/Flow 그래프 기반 저장소(`neuzot-store`, SQLite + FTS5 + D-Bus)를 데스크톱의 데이터 허브로 삼는다.
+4. **파일과 데스크톱 상태**
+   - 드로어와 포털은 로컬 파일시스템에서 직접 파일을 탐색한다. `neuzot-store`는 [데스크톱 상태](crates/neuzot-proto/DESKTOP_API.md)를 메모리에서 전달하고 [클립보드 기록](crates/neuzot-proto/CLIPBOARD_API.md)을 보관한다.
 5. **Local-First Adaptive & Learning OS (학습형 운영체제)**
    - 정적인 설정 파일에만 의존하지 않고, 사용자의 반복 행동과 교정 피드백을 **100% 로컬(온디바이스)**에서 조용히 학습해 OS가 점진적으로 사용자에게 적응한다.
-   - 적용 영역: 앱 실행·검색 빈도(`frecency`), `neuzot-store` 객체·Space·태그 자동 분류 및 연관 추천, `neuzot-ime` 무전환 한/영 교정 학습, 창 배치·워크스페이스 습관 적응.
+   - 적용 영역: 앱 실행·검색 빈도(`frecency`), `neuzot-ime` 무전환 한/영 교정 학습, 창 배치·워크스페이스 습관 적응.
    - 모든 학습 데이터는 투명하게 조회·수정·초기화할 수 있으며 외부 전송 없이 로컬 SQLite/설정에만 저장한다.
 6. **Pragmatic Edge-Case Absorption (검증된 엣지케이스 솔루션 흡수)**
    - 자체 구현 컴포넌트(`neuzot-comp`, `neuzot-portal`, `neuzot-ime` 등)에서 앱 호환성 실패나 런타임 엣지케이스(예: `FileChooser` 옵션·경로 인코딩, NVIDIA DRM 동기화, XWayland/Electron/Flatpak 특이 동작)가 발생하면, 맨땅에서 추측해 땜질하지 않는다.
@@ -52,7 +52,7 @@ flowchart TB
 
     subgraph SHELL["Neuzot 0S Desktop Daemons (session.slice)"]
         DRAWER["neuzot-drawer<br/>(Desktop Shell & Launcher)"]
-        STORE["neuzot-store<br/>(No-FS Object Graph)"]
+        STORE["neuzot-store<br/>(Desktop State & Clipboard)"]
         PORTAL["neuzot-portal<br/>(XDG Portal)"]
         POLKIT["neuzot-polkit<br/>(Auth Agent)"]
         NOTIFY["neuzot-notify<br/>(Notifications)"]
@@ -90,7 +90,7 @@ flowchart TB
 | 바이너리 | 역할 | 프로토콜 / 인터페이스 | systemd 유닛 |
 |---|---|---|---|
 | `neuzot-drawer` | Liquid Glass 데스크톱 셸·드로어·앱 런처 | `wlr-layer-shell`, Unix Socket IPC | `neuzot-drawer.service` |
-| `neuzot-store` | No-Filesystem 객체·태그·Space/Flow 저장소 | SQLite + FTS5, D-Bus | `neuzot-store.service` |
+| `neuzot-store` | 테마·작업공간·장치 상태 공유 및 클립보드 관리 | D-Bus | `neuzot-store.service` |
 | `neuzot-portal` | XDG Desktop Portal 백엔드 (FileChooser/Settings) | D-Bus (`org.freedesktop.impl.portal.*`), GUI/TUI | `neuzot-portal.service` |
 | `neuzot-polkit` | PolicyKit 인증 에이전트 (Zero GTK/Qt) | D-Bus (`org.freedesktop.PolicyKit1`), GUI/TUI | `neuzot-polkit.service` |
 | `neuzot-notify` | 데스크톱 알림 데몬 & 히스토리 | D-Bus (`org.freedesktop.Notifications`), `wlr-layer-shell` | `neuzot-notify.service` |
@@ -135,7 +135,7 @@ flowchart TB
 ### 4.3 운영 · 진단 CLI (`~/.local/bin/`)
 | 도구 | 역할 |
 |---|---|
-| `neuzot-ctl` | Neuzot 서비스 및 No-FS 저장소 통합 제어 CLI |
+| `neuzot-ctl` | Neuzot 서비스와 데스크톱 제어 CLI |
 | `neuzot-doctor` | systemd 실패 유닛, `/dev/input` 점유, 최근 에러 로그 원커맨드 진단 |
 
 ---

@@ -1181,11 +1181,9 @@ fn files_switch_is_compact_and_stable_across_sources_and_settings() {
                     assert!(x >= right * s || y >= (controls[0].y + controls[0].h) * s);
                 }
                 if mode == AppsViewMode::Files {
-                    for action in [Action::Local, Action::Store] {
-                        let source = scene.hitboxes.iter().find(|h| h.action == ClickAction::Files(action)).unwrap();
-                        assert!(source.w >= 24. && source.h >= 24. && source.y >= controls[0].y + controls[0].h);
-                        let title = scene.texts.iter().find(|t| t.text == action.label(lang)).unwrap();
-                        assert!(title.font_size >= 11. * s);
+                    for action in [Action::Home, Action::ToggleHidden, Action::Refresh, Action::TogglePreview] {
+                        let control = scene.hitboxes.iter().find(|h| h.action == ClickAction::Files(action)).unwrap();
+                        assert!(control.w >= 24. && control.h >= 24. && control.y >= controls[0].y + controls[0].h);
                     }
                 }
                 let file_input = format!("files.input.{}", d.files.input_epoch);
@@ -1288,7 +1286,7 @@ fn hiding_search_never_hides_the_file_name_editor() {
 #[test]
 fn file_controls_fit_both_languages_and_keep_their_accessible_names() {
     use crate::config::UiLanguage::{Ko, En};
-    use crate::state::files::{Action, Row};
+    use crate::state::files::Action;
     use neuzot_file_system::Directory;
     use neuzot_ui::accessibility::{Frame, Rect, Role};
 
@@ -1302,7 +1300,7 @@ fn file_controls_fit_both_languages_and_keep_their_accessible_names() {
     d.drawer.sidebar_open = true;
     d.drawer.height = 560;
     d.drawer.drawer_focused = true;
-    d.files.page.install(Some(directory), entries.into_iter().map(Row::Local).collect(), None);
+    d.files.page.install(Some(directory), entries, None);
     d.files.page.input.insert_text("Cargo.toml");
 
     for lang in [Ko, En] {
@@ -1377,7 +1375,7 @@ fn file_controls_fit_both_languages_and_keep_their_accessible_names() {
 }
 
 fn files_with_src_selected() -> DomainState {
-    use crate::state::files::{Action, Location, Row};
+    use crate::state::files::Action;
     use neuzot_file_system::Directory;
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1391,11 +1389,11 @@ fn files_with_src_selected() -> DomainState {
     d.drawer.anim_tab_pos = TabId::Files.index() as f32;
     d.drawer.drawer_focused = true;
     d.drawer.height = 800;
-    d.files.page.location = Location::Local(root.to_owned());
+    d.files.page.location = root.to_owned();
     d.files.page.install(
         Some(directory),
-        entries.into_iter().map(Row::Local).collect(),
-        Some(&Location::Local(folder)),
+        entries,
+        Some(&folder),
     );
     assert!(d.files.allowed(Action::Attach));
     d
@@ -1410,7 +1408,7 @@ fn columns_keep_parent_context_and_route_actions_to_the_highlighted_row() {
         file_preview::{Event, Reply, Request},
         files::Work,
     };
-    use crate::state::files::{Action, Row};
+    use crate::state::files::Action;
     use neuzot_file_system::{Directory, Kind};
     use neuzot_ui::accessibility::{Frame, Rect, Role};
 
@@ -1432,7 +1430,6 @@ fn columns_keep_parent_context_and_route_actions_to_the_highlighted_row() {
     let entries = items
         .into_iter()
         .filter(|e| matches!(e.name().as_ref(), "app" | "main.rs" | "wayland.rs"))
-        .map(Row::Local)
         .collect();
     assert!(d.files.receive_preview(Reply {
         serial,
@@ -1472,8 +1469,8 @@ fn columns_keep_parent_context_and_route_actions_to_the_highlighted_row() {
         d.drawer.hitboxes = scene.hitboxes;
         let old = file_control_key(&d, Action::Attach);
         assert_eq!(work(&mut d, child), None);
-        assert_eq!(d.files.page.current().unwrap().path(), Some(path.as_path()));
-        assert_eq!(d.files.target().unwrap().path(), Some(file.as_path()));
+        assert_eq!(d.files.page.current().unwrap().path(), path.as_path());
+        assert_eq!(d.files.target().unwrap().path(), file.as_path());
         assert!(d.files.sync_preview(true, "").is_none());
         let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
         let mut frame = Frame::window("Files", Rect::ZERO);
@@ -1488,9 +1485,9 @@ fn columns_keep_parent_context_and_route_actions_to_the_highlighted_row() {
         assert!(d.files.column_key(108));
         assert_eq!(d.files.target().unwrap().name(), "wayland.rs");
         assert!(d.files.column_key(103));
-        assert_eq!(d.files.target().unwrap().path(), Some(file.as_path()));
+        assert_eq!(d.files.target().unwrap().path(), file.as_path());
         assert!(d.files.column_key(105));
-        assert_eq!(d.files.target().unwrap().path(), Some(path.as_path()));
+        assert_eq!(d.files.target().unwrap().path(), path.as_path());
     }
     assert!(d.files.column_key(106));
     let Some(Request::Folder {
@@ -1561,13 +1558,7 @@ fn refreshing_columns_restores_the_path_and_never_opens_an_intermediate_folder()
             .unwrap();
     d.finish_files(files::Reply {
         serial: d.files.serial,
-        result: Ok(files::ResultData::Listing(
-            Some(directory),
-            entries
-                .into_iter()
-                .map(crate::state::files::Row::Local)
-                .collect(),
-        )),
+        result: Ok(files::ResultData::Listing(directory, entries)),
     });
     assert!(!d.files.allowed(Action::Open));
     load(&mut d);
@@ -1642,7 +1633,7 @@ fn selected_folder_attaches_one_path_to_the_current_ai_draft() {
 fn file_preview_keeps_list_focus_and_exposes_only_the_current_document() {
     use crate::config::UiLanguage::{En, Ko};
     use crate::services::file_preview::{Content, Event, Reply, Request, TextKind};
-    use crate::state::{drawer::DrawerSide, files::{Action, Row}};
+    use crate::state::{drawer::DrawerSide, files::Action};
     use neuzot_file_system::Directory;
     use neuzot_ui::accessibility::{Frame, Rect, Role};
 
@@ -1654,7 +1645,7 @@ fn file_preview_keeps_list_focus_and_exposes_only_the_current_document() {
     d.drawer.drawer_focused = true;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let (directory, rows) = Directory::read(root).unwrap();
-    d.files.page.install(Some(directory), rows.into_iter().map(Row::Local).collect(), None);
+    d.files.page.install(Some(directory), rows, None);
     d.files.page.input.insert_text("Cargo.toml");
     d.files_action(Action::TogglePreview, &mut vec![]);
     let Some(Request::Load { serial, .. }) = d.files.sync_preview(true, "") else {

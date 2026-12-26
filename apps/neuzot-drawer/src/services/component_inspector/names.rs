@@ -532,13 +532,10 @@ fn file_name(lang: UiLanguage, action: files::Action) -> Name {
     let selected = lang.pick("파일 › 선택 항목", "Files › Selection");
     let edit = lang.pick("파일 › 편집", "Files › Edit");
     let (section, symbol) = match action {
-        Local => (toolbar, "Files::Local"),
-        Store => (toolbar, "Files::Store"),
         Up => (toolbar, "Files::Up"),
         Home => (toolbar, "Files::Home"),
         Refresh => (toolbar, "Files::Refresh"),
         Retry => (list, "Files::Retry"),
-        More => (toolbar, "Files::More"),
         ToggleHidden => (toolbar, "Files::ToggleHidden"),
         TogglePreview => (toolbar, "Files::TogglePreview"),
         ZoomIn => (preview, "Files::ZoomIn"),

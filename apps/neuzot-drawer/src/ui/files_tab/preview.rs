@@ -1,16 +1,17 @@
 //! A folder keeps its parent selected while its visible children handle file actions.
-use super::{icon, row_background, text};
+use super::{entry_icon, icon, row_background, text};
 use crate::{
     config::UiLanguage,
     renderer::{IconItem, TextAlign, TextItem},
     services::file_preview::{Content, TextKind},
     state::{
         file_preview::Column,
-        files::{Action, FilesState, Row},
+        files::{Action, FilesState},
         scrollbar::{ScrollBar, ScrollTarget},
     },
     ui::{ButtonFlags, ButtonStyle, ClickAction::Files, UiFrame, tabs::TabDrawCtx},
 };
+use neuzot_file_system::Kind;
 use neuzot_ui::shell::ShellMetrics;
 
 mod document;
@@ -338,15 +339,10 @@ fn column(
         let hover = frame.hover_factor(action, false);
         row_background(frame, m, [x, top, width, row], selected, active, hover);
         frame.hitbox_px(x, top, width, row, action);
-        let dir = entry.folder_path().is_some();
-        let glyph = match entry {
-            Row::Local(e) if e.is_link() => "link",
-            _ if dir => "folder",
-            _ => "file",
-        };
+        let dir = entry.kind() == Kind::Folder;
         let [ix, iy, size] = m.icon_bounds([x, top, icon_w, row]);
         frame.lucide_icon(
-            glyph,
+            entry_icon(entry),
             if dir {
                 th.text_accent
             } else {
@@ -511,8 +507,7 @@ pub(super) fn draw(
                 let extension = f
                     .page
                     .current()
-                    .and_then(|row| row.path())
-                    .and_then(|path| path.extension())
+                    .and_then(|row| row.path().extension())
                     .and_then(|e| e.to_str())
                     .unwrap_or("");
                 let doc = document::Document {

@@ -186,7 +186,7 @@ impl AppState {
                 | AppCommand::CycleTab { .. }
                 | AppCommand::OpenTab(_)
                 | AppCommand::OpenApps
-                | AppCommand::CycleFileSource { .. }
+                | AppCommand::ToggleAppsFiles
                 | AppCommand::AppsToggleViewMode
                 | AppCommand::ControlOpen(_)
                 | AppCommand::ControlToggle(_)

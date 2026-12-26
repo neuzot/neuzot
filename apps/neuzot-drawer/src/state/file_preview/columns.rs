@@ -1,11 +1,11 @@
-use super::super::files::{Action, Row};
-use neuzot_file_system::Directory;
+use super::super::files::Action;
+use neuzot_file_system::{Directory, Entry, Kind};
 use std::path::Path;
 
 pub struct Column {
     pub id: u64,
     pub directory: Directory,
-    pub rows: Vec<Row>,
+    pub rows: Vec<Entry>,
     pub truncated: bool,
     pub selected: Option<usize>,
     pub scroll: usize,
@@ -79,10 +79,10 @@ impl Columns {
     pub fn next_folder(&self) -> Option<&Path> {
         let last = self.0.last()?;
         let item = last.rows.get(last.selected?)?;
-        item.folder_path()
+        (item.kind() == Kind::Folder).then(|| item.path())
     }
 
-    pub fn push(&mut self, id: u64, directory: Directory, rows: Vec<Row>, truncated: bool) {
+    pub fn push(&mut self, id: u64, directory: Directory, rows: Vec<Entry>, truncated: bool) {
         self.0.push(Column {
             id,
             directory,

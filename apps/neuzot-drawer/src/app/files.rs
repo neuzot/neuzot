@@ -2,12 +2,13 @@ use super::{AppCommand, SideEffect};
 use crate::AppState;
 use crate::services::file_preview::Request as PreviewRequest;
 use crate::services::files::{Reply, Request, ResultData, Work};
-use crate::state::files::{Action, Busy, FilesState, Location, Notice, PAGE_SIZE, Page, Preference, Row};
+use crate::state::files::{Action, Busy, FilesState, Notice, Page, Preference};
 use crate::state::scrollbar::ScrollTarget;
 use crate::state::{DomainState, TabId, drawer::SurfaceMode};
 use crate::ui::ClickAction;
-use neuzot_file_system::{Change, Directory};
+use neuzot_file_system::{Change, Directory, Entry, Kind};
 use rice_input::InputBuffer;
+use std::path::PathBuf;
 
 impl FilesState {
     fn start(&mut self, work: Work, effects: &mut Vec<SideEffect>) {
@@ -29,19 +30,16 @@ impl FilesState {
         self.select_parent();
         self.last_click = None;
         self.preview.invalidate();
-        self.start(
-            Work::Read(self.page.location.clone(), self.page.limit),
-            effects,
-        );
+        self.start(Work::Read(self.page.location.clone()), effects);
     }
 
-    fn navigate(&mut self, to: Location, effects: &mut Vec<SideEffect>) {
+    fn navigate(&mut self, to: PathBuf, effects: &mut Vec<SideEffect>) {
         let old = std::mem::replace(&mut self.page, Page::new(to));
         // The reply can arrive before the first frame of the new directory.
         // Keep the real viewport when revealing the child in its parent.
         self.page.capacity = old.capacity;
         self.focus =
-            (old.location.parent().as_ref() == Some(&self.page.location)).then_some(old.location);
+            (old.location.parent() == Some(self.page.location.as_path())).then_some(old.location);
         self.switch_input();
         self.read(effects);
     }
@@ -50,8 +48,7 @@ impl FilesState {
         self.switch_input();
         self.name = InputBuffer::new();
         if matches!(action, Action::Rename | Action::Trash) {
-            let (Some(dir), Some(Row::Local(item))) = (self.target_directory(), self.target())
-            else {
+            let (Some(dir), Some(item)) = (self.target_directory(), self.target()) else {
                 return;
             };
             let selected = (dir.clone(), item.clone());
@@ -151,19 +148,10 @@ impl DomainState {
             }
         }
         match action {
-            Local | Store => {
-                if f.page.local() == (action == Local) {
-                    return;
-                }
-                std::mem::swap(&mut f.page, &mut f.other);
-                f.switch_input();
-                f.focus = None;
-                f.read(effects);
-            }
-            Home => f.navigate(Location::Local(f.home.clone()), effects),
+            Home => f.navigate(f.home.clone(), effects),
             Up => {
                 if let Some(parent) = f.page.location.parent() {
-                    f.navigate(parent, effects);
+                    f.navigate(parent.to_owned(), effects);
                 }
             }
             Refresh | Retry => {
@@ -171,12 +159,12 @@ impl DomainState {
                 f.read(effects);
                 f.child_focus = child;
             }
-            More => {
-                f.page.limit = f.page.limit.saturating_add(PAGE_SIZE);
-                f.read(effects);
-            }
             ToggleHidden | TogglePreview => {
-                let pref = if action == ToggleHidden { Preference::Hidden } else { Preference::Preview };
+                let pref = if action == ToggleHidden {
+                    Preference::Hidden
+                } else {
+                    Preference::Preview
+                };
                 f.toggle_preference(pref);
                 self.drawer.scroll_drag = None;
                 effects.push(SideEffect::SaveAppConfig);
@@ -214,17 +202,15 @@ impl DomainState {
             }
             Open => {
                 if let Some(row) = f.target() {
-                    if let Some(to) = row.destination() {
-                        f.navigate(to, effects);
-                    } else if let Some(path) = row.path() {
-                        f.start(Work::Open(path.to_owned()), effects);
+                    if row.kind() == Kind::Folder {
+                        f.navigate(row.path().to_owned(), effects);
                     } else {
-                        f.notice = Some(Notice::InvalidPath);
+                        f.start(Work::Open(row.path().to_owned()), effects);
                     }
                 }
             }
             CopyPath => {
-                if let Some(path) = f.target().and_then(Row::path) {
+                if let Some(path) = f.target().map(Entry::path) {
                     f.start(Work::Copy(path.to_owned()), effects);
                 }
             }
@@ -238,11 +224,11 @@ impl DomainState {
                     f.notice = Some(Notice::AttachmentLimit);
                 } else if self.ai.is_waiting_auth_code() {
                     f.notice = Some(Notice::AttachmentFailed);
-                } else if let Some((path, kind)) = f.target().and_then(Row::attachment) {
+                } else if let Some(row) = f.target() {
                     f.start(
                         Work::Attach {
-                            path: path.to_owned(),
-                            kind,
+                            path: row.path().to_owned(),
+                            kind: row.kind(),
                             generation: self.ai.gen_id,
                             session: self.ai.active_session_id.clone(),
                         },
@@ -298,7 +284,7 @@ impl DomainState {
             Ok(ResultData::Feedback(path, notice)) => {
                 if !files_active
                     || f.editing.is_some()
-                    || f.target().and_then(Row::path) != Some(path.as_path())
+                    || f.target().map(Entry::path) != Some(path.as_path())
                 {
                     return vec![];
                 }
@@ -310,7 +296,7 @@ impl DomainState {
             Ok(_) if busy.is_none() => return vec![],
             Ok(ResultData::Listing(dir, rows)) => {
                 f.sync_filter("");
-                f.page.install(dir, rows, f.focus.take().as_ref());
+                f.page.install(Some(dir), rows, f.focus.take().as_deref());
             }
             Ok(ResultData::Changed(path)) => {
                 let child_parent = f
@@ -327,11 +313,7 @@ impl DomainState {
                     } else {
                         f.notice = Some(Notice::Trashed);
                     }
-                    f.focus = f
-                        .page
-                        .current()
-                        .and_then(Row::path)
-                        .map(|p| Location::Local(p.to_owned()));
+                    f.focus = f.page.current().map(|row| row.path().to_owned());
                     f.sync_filter("");
                     f.read(&mut effects);
                     f.child_focus = path.or(Some(parent));
@@ -339,14 +321,15 @@ impl DomainState {
                 }
                 if let Some(path) = path {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    if f.show_search && !name
-                        .to_lowercase()
-                        .contains(&f.page.input.text.to_lowercase())
+                    if f.show_search
+                        && !name
+                            .to_lowercase()
+                            .contains(&f.page.input.text.to_lowercase())
                     {
                         f.page.input = InputBuffer::new();
                     }
                     f.show_hidden |= name.starts_with('.');
-                    f.focus = Some(Location::Local(path));
+                    f.focus = Some(path);
                 } else {
                     f.notice = Some(Notice::Trashed);
                 }
@@ -473,10 +456,6 @@ impl AppState {
                 103 | 108 | 104 | 109 => {
                     f.select_parent();
                     f.last_click = None;
-                    if key == 109 && f.page.more && f.page.selected + 1 == f.page.filtered.len() {
-                        self.dispatch(AppCommand::Click(ClickAction::Files(More)));
-                        return true;
-                    }
                     let step = if matches!(key, 104 | 109) {
                         f.page.capacity as isize
                     } else {

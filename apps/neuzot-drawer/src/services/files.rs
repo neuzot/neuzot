@@ -1,21 +1,20 @@
-//! Keep directory I/O and Store calls off the Wayland loop.
+//! Keep directory I/O off the Wayland loop.
 use crate::services::{
     ai_backend,
     process::{copy_to_clipboard_with_status, launch_detached_with_status},
 };
 use crate::state::{
     ai_state::{AiAttachment, AttachmentKind},
-    files::{Location, Notice, Row, StoreObject, StoreSpace},
+    files::Notice,
 };
-use neuzot_file_system::{Change, Directory, Error, Kind};
+use neuzot_file_system::{Change, Directory, Entry, Error, Kind};
 use smithay_client_toolkit::reexports::calloop::channel;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Work {
-    Read(Location, u32),
+    Read(PathBuf),
     Apply(Directory, Change),
     Attach {
         path: PathBuf,
@@ -34,7 +33,7 @@ pub struct Request {
 }
 
 pub enum ResultData {
-    Listing(Option<Directory>, Vec<Row>),
+    Listing(Directory, Vec<Entry>),
     Changed(Option<PathBuf>),
     Attachment(AiAttachment, u64, Option<String>),
     Feedback(PathBuf, Notice),
@@ -43,46 +42,6 @@ pub enum ResultData {
 pub struct Reply {
     pub serial: u64,
     pub result: Result<ResultData, Notice>,
-}
-
-fn store(location: &Location, limit: u32) -> Option<Vec<Row>> {
-    let conn = zbus::blocking::connection::Builder::session()
-        .ok()?
-        .method_timeout(Duration::from_secs(3))
-        .build()
-        .ok()?;
-    let proxy = zbus::blocking::Proxy::new(
-        &conn,
-        neuzot_proto::BUS_STORE,
-        neuzot_proto::PATH_STORE,
-        neuzot_proto::BUS_STORE,
-    )
-    .ok()?;
-    match location {
-        Location::Spaces => {
-            let raw: String = proxy.call("ListSpaces", &()).ok()?;
-            Some(
-                serde_json::from_str::<Vec<StoreSpace>>(&raw)
-                    .ok()?
-                    .into_iter()
-                    .map(Row::Space)
-                    .collect(),
-            )
-        }
-        Location::Objects(name) => {
-            let raw: String = proxy
-                .call("ListObjects", &(name.as_str(), limit.saturating_add(1)))
-                .ok()?;
-            Some(
-                serde_json::from_str::<Vec<StoreObject>>(&raw)
-                    .ok()?
-                    .into_iter()
-                    .map(Row::Object)
-                    .collect(),
-            )
-        }
-        Location::Local(_) => None,
-    }
 }
 
 fn attachment(path: &Path, kind: Kind) -> Result<AiAttachment, Notice> {
@@ -114,15 +73,9 @@ fn execute(req: Request, tx: &channel::Sender<Reply>) -> Result<Option<ResultDat
         result: Ok(ResultData::Feedback(path, notice)),
     };
     let data = match work {
-        Work::Read(Location::Local(path), _) => {
+        Work::Read(path) => {
             let (directory, entries) = Directory::read(&path).map_err(Notice::Local)?;
-            ResultData::Listing(
-                Some(directory),
-                entries.into_iter().map(Row::Local).collect(),
-            )
-        }
-        Work::Read(location, limit) => {
-            ResultData::Listing(None, store(&location, limit).ok_or(Notice::Offline)?)
+            ResultData::Listing(directory, entries)
         }
         Work::Apply(directory, change) => {
             ResultData::Changed(directory.apply(&change).map_err(Notice::Local)?)
@@ -177,8 +130,7 @@ pub fn spawn(tx: channel::Sender<Reply>) -> mpsc::Sender<Request> {
         .name("drawer-files".into())
         .spawn(move || {
             while let Ok(mut request) = receiver.recv() {
-                // Coalesce superseded reads while Store is offline. Confirmed
-                // changes and explicit quick actions must always run.
+                // Only coalesce superseded reads. Changes and explicit quick actions must run.
                 while matches!(request.work, Work::Read(..))
                     && let Ok(newer) = receiver.try_recv()
                 {

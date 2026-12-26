@@ -33,8 +33,10 @@ fn edgecase_log_path() -> Option<PathBuf> {
     Some(base.join("neuzot").join("portal-edgecases.jsonl"))
 }
 
-fn append_jsonl(line: &str) -> Option<PathBuf> {
-    let path = edgecase_log_path()?;
+fn append_jsonl(line: &str) {
+    let Some(path) = edgecase_log_path() else {
+        return;
+    };
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -46,18 +48,10 @@ fn append_jsonl(line: &str) -> Option<PathBuf> {
     }
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(file, "{line}");
-        return Some(path);
     }
-    None
 }
 
-pub fn log_edgecase(
-    conn: Option<&zbus::Connection>,
-    event: &str,
-    app_id: &str,
-    method: &str,
-    detail: JsonValue,
-) {
+pub fn log_edgecase(event: &str, app_id: &str, method: &str, detail: JsonValue) {
     let ts_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -72,20 +66,10 @@ pub fn log_edgecase(
     });
     let line = record.to_string();
     eprintln!("[neuzot-portal:edgecase] {line}");
-    if let Some(path) = append_jsonl(&line)
-        && let Some(c) = conn
-    {
-        crate::store_client::mirror_edgecase_to_store(
-            c.clone(),
-            path,
-            event.to_string(),
-            normalized_app.to_string(),
-        );
-    }
+    append_jsonl(&line);
 }
 
 pub fn audit_options(
-    conn: &zbus::Connection,
     app_id: &str,
     method: &str,
     options: &HashMap<String, OwnedValue>,
@@ -100,7 +84,6 @@ pub fn audit_options(
         .map(|(k, sig)| json!({ "key": k, "signature": sig }))
         .collect();
     log_edgecase(
-        Some(conn),
         "unsupported_options",
         app_id,
         method,

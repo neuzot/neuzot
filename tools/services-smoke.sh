@@ -36,9 +36,9 @@ threads() {
     done
 }
 threads ready
-store=(org.neuzot.Store /org/neuzot/Store)
-call "${store[@]}" org.neuzot.Store.CreateSpace DesktopTest demo >/dev/null
-call "${store[@]}" org.neuzot.Store.ListSpaces | grep -q DesktopTest
+call org.neuzot.Store /org/neuzot/Store org.neuzot.Store.RefreshDesktopDevices >/dev/null
+call org.neuzot.Clipboard /org/neuzot/Clipboard org.neuzot.Clipboard.GetCurrent >/dev/null
+[[ ! -e "$XDG_STATE_HOME/neuzot/store.db" ]]
 [[ "$(timeout 5 "$bin/neuzot-tray" count)" == 0 ]]
 bus=org.freedesktop.Notifications
 path=/org/freedesktop/Notifications
