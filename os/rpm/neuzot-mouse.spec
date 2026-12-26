@@ -11,16 +11,21 @@
 Name:           neuzot-mouse
 Version:        0.1.0
 # Bump the numeric release for each shipped change. Git hashes do not sort by age.
-Release:        2.git%{shortcommit}%{?dist}
+Release:        3.git%{shortcommit}%{?dist}
 Summary:        Neuzot mouse input and button settings
 License:        LicenseRef-Neuzot
 Source0:        neuzot-%{commit}.tar.gz
 
-# The local build uses Cargo and rustc on PATH, including rustup toolchains.
+# Set --with rustup when using an existing rustup toolchain outside RPM.
+%bcond rustup 0
+%if %{without rustup}
+BuildRequires:  cargo rust
+%endif
 BuildRequires:  git-core gzip gcc gcc-c++ make
 BuildRequires:  pkgconf-pkg-config systemd-rpm-macros
 BuildRequires:  pkgconfig(wayland-client) pkgconfig(xkbcommon)
 Requires:       libxkbcommon%{?_isa} libglvnd-egl%{?_isa}
+Requires:       libwayland-client%{?_isa} libwayland-egl%{?_isa}
 Provides:       neuzot-mouse-ipc = %{dial_protocol}
 Conflicts:      (neuzot-pingdial without neuzot-pingdial-ipc = %{dial_protocol})
 
@@ -31,11 +36,13 @@ Source commit: %{commit}
 %package -n neuzot-pingdial
 Summary:        Neuzot radial menu and layout settings
 Requires:       libxkbcommon%{?_isa} libglvnd-egl%{?_isa}
+Requires:       libwayland-client%{?_isa} libwayland-egl%{?_isa}
 Provides:       neuzot-pingdial-ipc = %{dial_protocol}
 Conflicts:      (neuzot-mouse without neuzot-mouse-ipc = %{dial_protocol})
 
 %description -n neuzot-pingdial
 Wayland radial menu, window-specific commands and a layout editor.
+Settings and previews run independently. Right-click gestures use neuzot-mouse.
 Source commit: %{commit}
 
 %prep
@@ -47,6 +54,8 @@ test -f Cargo.lock
 test -f smithay/Cargo.toml
 
 %build
+rustc --version
+cargo --version
 # Isolate artifacts from any target-dir in the user's Cargo configuration.
 cargo build --release --locked -p neuzot-mouse -p neuzot-pingdial --bins \
     --offline --target-dir "${CARGO_TARGET_DIR:-target}"
@@ -63,11 +72,13 @@ for definition in Input/Bindings/settings/mouse.json Application/PingDial/settin
     install -Dm0644 "$definition" "%{buildroot}%{_datadir}/neuzot/${definition%/settings/*}/${definition##*/}"
 done
 
+# Both packages may be installed alone. Only their common parent directory is shared.
 %files
 %{_bindir}/neuzot-mouse
 %{_bindir}/neuzot-mouse-settings
 %{_userunitdir}/neuzot-mouse.service
 %{_datadir}/applications/org.neuzot.MouseSettings.desktop
+%dir %{_datadir}/neuzot
 %dir %{_datadir}/neuzot/Input
 %dir %{_datadir}/neuzot/Input/Bindings
 %{_datadir}/neuzot/Input/Bindings/mouse.json
@@ -76,6 +87,7 @@ done
 %{_bindir}/neuzot-pingdial
 %{_userunitdir}/neuzot-pingdial.service
 %{_datadir}/applications/org.neuzot.PingDialSettings.desktop
+%dir %{_datadir}/neuzot
 %dir %{_datadir}/neuzot/Application
 %dir %{_datadir}/neuzot/Application/PingDial
 %{_datadir}/neuzot/Application/PingDial/pingdial.json
