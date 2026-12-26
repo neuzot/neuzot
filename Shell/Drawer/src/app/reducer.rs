@@ -1340,6 +1340,9 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         ClickAction::TranslateToggleSettings => {
             state.translate.settings_open = !state.translate.settings_open;
             state.translate.history_open = false;
+            if state.translate.settings_open {
+                effects.push(SideEffect::ReloadPopupConfig);
+            }
             effects.push(SideEffect::Redraw);
         }
         ClickAction::TranslateToggleGlossary => {
@@ -3145,7 +3148,28 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn translate_swap_glossary_and_popup_options_are_pure() {
+    fn popup_settings_refresh_on_open_and_save_only_real_edits() {
+        let mut st = mock_domain();
+        st.drawer.active_tab = TabId::Translate;
+        let toggle = || AppCommand::Click(ClickAction::TranslateToggleSettings);
+        assert_eq!(
+            reduce(&mut st, toggle()),
+            vec![SideEffect::ReloadPopupConfig, SideEffect::Redraw]
+        );
+        st.popup_cfg.font_size = 42.0;
+        let previous = st.popup_cfg.clone();
+        let increase = || AppCommand::Click(ClickAction::PopupFontInc);
+        assert_eq!(
+            reduce(&mut st, increase()),
+            vec![SideEffect::SavePopupConfig { previous }, SideEffect::Redraw]
+        );
+        assert_eq!(st.popup_cfg.font_size, 44.0);
+        assert!(reduce(&mut st, increase()).is_empty());
+        assert_eq!(reduce(&mut st, toggle()), vec![SideEffect::Redraw]);
+    }
+
+    #[test]
+    fn translate_swap_and_glossary_are_pure() {
         let mut st = mock_domain();
         st.drawer.active_tab = TabId::Translate;
         st.translate.input.text = "drawer".into();

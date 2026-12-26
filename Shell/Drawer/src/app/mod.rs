@@ -125,6 +125,7 @@ pub enum SideEffect {
         gen_id: u64,
         job: Box<crate::services::ai_materials::Job>,
     },
+    ReloadPopupConfig,
     SavePopupConfig { previous: neuzot_popup_settings::PopupTranslateConfig },
     ReloadTheme(ThemeMode),
     ApplyAppearance(neuzot_proto::desktop::Appearance),

@@ -1,6 +1,5 @@
 pub use neuzot_shell_common::config;
 use neuzot_shell_common::{comp_ipc, paths, theme};
-use neuzot_popup_settings::PopupTranslateConfig;
 mod accessibility;
 mod app;
 mod apps;
@@ -635,7 +634,7 @@ fn run_daemon() {
         ai: AiState::from_config()
             .with_sessions(crate::services::ai_history::load_ai_sessions()),
         translate: TranslateState::new(load_translate_history(), load_glossary()).with_preferences(),
-        popup_cfg: PopupTranslateConfig::load(),
+        popup_cfg: Default::default(),
         apps: {
             let all_apps = load_desktop_apps();
             let frecency = load_app_frecency(&all_apps);

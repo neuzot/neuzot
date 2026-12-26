@@ -447,6 +447,9 @@ impl AppState {
                 }
                 SideEffect::Redraw => self.domain.drawer.dirty = true,
                 SideEffect::SaveGlossary => save_glossary(&self.domain.translate.glossary),
+                SideEffect::ReloadPopupConfig => {
+                    self.domain.popup_cfg = neuzot_popup_settings::PopupTranslateConfig::load();
+                }
                 SideEffect::SavePopupConfig { previous } => {
                     match self.domain.popup_cfg.save_changes(&previous) {
                         Ok(merged) => self.domain.popup_cfg = merged,
