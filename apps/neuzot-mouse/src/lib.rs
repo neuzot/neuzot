@@ -1,11 +1,12 @@
 pub mod actions;
-pub mod chord;
+pub use neuzot_bindings::chord;
 pub mod context;
 pub mod gesture;
 pub mod input;
 pub mod math;
 pub mod overlay;
 pub mod render;
+mod right_press;
 pub mod theme;
 pub mod settings;
 pub mod gpu;

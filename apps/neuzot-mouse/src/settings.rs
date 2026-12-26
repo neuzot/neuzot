@@ -18,10 +18,10 @@ fn enabled() -> bool { true }
 pub const DEFAULT: Settings = Settings {
     dial_enabled: true,
     popup_enabled: true,
-    open_px: 1,
+    open_px: 47,
     hold_ms: 150,
     dead_px: 35,
-    side_ms: 300,
+    side_ms: 200,
     browser: [0, 1, 2, 3, 4, 5, 6, 7],
 };
 static CURRENT: RwLock<Settings> = RwLock::new(DEFAULT);
@@ -105,6 +105,22 @@ mod tests {
             assert!(serde_json::from_value::<Settings>(serde_json::to_value(cfg).unwrap()).unwrap() == cfg);
         }
     }
+    #[test]
+    fn default_side_hold_promotes_once_at_200ms() {
+        use crate::chord::{ChordAction, SideChordMachine};
+        use evdev::Key;
+        use std::time::{Duration, Instant};
+        let mut m = SideChordMachine::new();
+        let now = Instant::now();
+        m.on_side_down(now, super::DEFAULT.side_ms);
+        assert!(m.on_tick(now + Duration::from_millis(199)).is_empty());
+        assert_eq!(m.on_tick(now + Duration::from_millis(200)),
+                   vec![ChordAction::KeyEvent(Key::KEY_LEFTMETA, 1)]);
+        assert!(m.on_tick(now + Duration::from_millis(201)).is_empty());
+        assert_eq!(m.release_all(), vec![ChordAction::KeyEvent(Key::KEY_LEFTMETA, 0)]);
+        assert!(m.release_all().is_empty());
+    }
+
     #[test]
     fn validate_settings() {
         let mut edited = DEFAULT;

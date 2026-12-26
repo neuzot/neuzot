@@ -25,9 +25,9 @@ pub fn slot_center_deg(idx: usize) -> f32 {
     idx as f32 * 45.0
 }
 
-pub fn resolve_slot(dx: f32, dy: f32) -> i32 {
+pub fn resolve_slot(dx: f32, dy: f32, dead_px: u16) -> i32 {
     let dist = (dx * dx + dy * dy).sqrt();
-    if dist < crate::settings::current().dead_px as f32 {
+    if dist < f32::from(dead_px) {
         return -1;
     }
 
@@ -61,6 +61,10 @@ pub fn resolve_slot(dx: f32, dy: f32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolve_slot(dx: f32, dy: f32) -> i32 {
+        super::resolve_slot(dx, dy, 35)
+    }
 
     #[test]
     fn deadzone_returns_none() {

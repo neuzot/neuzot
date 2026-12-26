@@ -11,6 +11,7 @@ use evdev::{AttributeSet, Device, EventType, InputEvent, InputEventKind, Key, Re
 use crate::chord::{ChordAction, SideChordMachine};
 use crate::context::{WindowContext, classify_app};
 use crate::gesture::{GestureEvent, GestureMachine};
+use crate::right_press::{NativeButton, NativeClick};
 use neuzot_shell_common::comp_ipc;
 
 /// Emergency self-kill threshold: if more than this many events arrive in 1 second,
@@ -35,80 +36,12 @@ pub enum OverlayCmd {
     Hide,
 }
 
-// Compositor hit testing is asynchronous. A delayed reply must never press
-// the right button for the next gesture, or replay an already emitted tap.
-#[derive(Default)]
-struct RightPress {
-    stamp: Option<u128>,
-    forwarded: bool,
-    released: bool,
-}
-
-#[derive(Debug, PartialEq)]
-enum NativeButton {
-    Down,
-    Up,
-    Tap,
-}
-
-impl RightPress {
-    fn begin(&mut self, at: u128) {
-        *self = Self {
-            stamp: Some(at),
-            ..Self::default()
-        };
-    }
-
-    fn native_target(&mut self, at: u128) -> Option<NativeButton> {
-        if self.stamp != Some(at) || self.forwarded {
-            return None;
-        }
-        if self.released {
-            self.stamp = None;
-            return Some(NativeButton::Tap);
-        }
-        self.forwarded = true;
-        Some(NativeButton::Down)
-    }
-
-    fn release(&mut self, tap: bool) -> Option<NativeButton> {
-        self.stamp?;
-        if self.forwarded {
-            *self = Self::default();
-            Some(NativeButton::Up)
-        } else if tap {
-            *self = Self::default();
-            Some(NativeButton::Tap)
-        } else {
-            self.released = true;
-            None
-        }
-    }
-}
-
 fn emit_native(vdev: &mut evdev::uinput::VirtualDevice, event: NativeButton) {
     let _ = match event {
         NativeButton::Down => emit_key_event(vdev, Key::BTN_RIGHT, 1),
         NativeButton::Up => emit_key_event(vdev, Key::BTN_RIGHT, 0),
         NativeButton::Tap => emit_tap_key(vdev, Key::BTN_RIGHT),
     };
-}
-
-#[test]
-fn native_click_and_late_hit_test_are_delivered_once() {
-    use NativeButton::*;
-    let mut press = RightPress::default();
-    press.begin(1);
-    assert_eq!(press.release(true), Some(Tap));
-    assert_eq!(press.native_target(1), None);
-    press.begin(2);
-    assert_eq!(press.native_target(1), None);
-    assert_eq!(press.native_target(2), Some(Down));
-    assert_eq!(press.release(false), Some(Up));
-    press.begin(3);
-    assert_eq!(press.release(false), None);
-    assert_eq!(press.native_target(3), Some(Tap));
-    assert_eq!(press.native_target(3), None);
 }
 
 pub struct GrabGuard {
@@ -514,7 +447,7 @@ pub fn spawn_input_thread(
         .name("neuzot-mouse-input".to_string())
         .spawn(move || {
             let mut machine = GestureMachine::new();
-            let mut press = RightPress::default();
+            let mut native_click = NativeClick::default();
             let mut native_right = false;
             let mut chord = SideChordMachine::new();
             let mut watchdog = FloodWatchdog::new();
@@ -526,7 +459,7 @@ pub fn spawn_input_thread(
                 }
 
                 while let Ok(at) = native_rx.try_recv() {
-                    if let Some(event) = press.native_target(at) {
+                    if let Some(event) = native_click.native_target(at) {
                         flush_batch(&mut vdev, &mut forward_batch);
                         emit_native(&mut vdev, event);
                     }
@@ -555,8 +488,11 @@ pub fn spawn_input_thread(
                                 match ev.kind() {
                                     InputEventKind::Key(Key::BTN_SIDE) => {
                                         flush_batch(&mut vdev, &mut forward_batch);
-                                        let actions = chord.on_side_button(ev.value(), now);
-                                        emit_chord_actions(&mut vdev, &actions);
+                                        match ev.value() {
+                                            1 => chord.on_side_down(now, crate::settings::current().side_ms),
+                                            0 => emit_chord_actions(&mut vdev, &chord.on_side_up(now)),
+                                            _ => {}
+                                        }
                                     }
                                     InputEventKind::Key(Key::BTN_EXTRA) => {
                                         flush_batch(&mut vdev, &mut forward_batch);
@@ -585,24 +521,24 @@ pub fn spawn_input_thread(
                                         let value = ev.value();
                                         // Keep press and release paired even if settings change mid-drag.
                                         if value == 1 {
-                                            native_right = !crate::settings::current().dial_enabled;
+                                            let settings = crate::settings::current();
+                                            native_right = !settings.dial_enabled;
+                                            if !native_right {
+                                                let pressed_at = crate::drawer::now();
+                                                if native_click.forwarded {
+                                                    emit_native(&mut vdev, NativeButton::Up);
+                                                }
+                                                native_click.begin(pressed_at);
+                                                let _ = overlay_tx.send(OverlayCmd::Prepare { pressed_at });
+                                                machine.begin(now, &settings);
+                                            }
                                         }
                                         if native_right {
                                             forward_batch.push(InputEvent::new(ev.event_type(), ev.code(), value));
                                             if value == 0 { native_right = false; }
-                                            continue;
-                                        }
-                                        if value == 1 {
-                                            let pressed_at = crate::drawer::now();
-                                            if press.forwarded {
-                                                emit_native(&mut vdev, NativeButton::Up);
-                                            }
-                                            press.begin(pressed_at);
-                                            let _ = overlay_tx.send(OverlayCmd::Prepare { pressed_at });
-                                            machine.on_rbutton_down(now);
                                         } else if value == 0 {
                                             let gev = machine.on_rbutton_up(now);
-                                            if let Some(event) = press.release(gev == GestureEvent::PassThroughRightClick) {
+                                            if let Some(event) = native_click.release(gev == GestureEvent::PassThroughRightClick) {
                                                 flush_batch(&mut vdev, &mut forward_batch);
                                                 emit_native(&mut vdev, event);
                                                 let _ = overlay_tx.send(OverlayCmd::Hide);
@@ -692,7 +628,7 @@ pub fn spawn_input_thread(
                 }
             }
 
-            if press.forwarded { emit_native(&mut vdev, NativeButton::Up); }
+            if native_click.forwarded { emit_native(&mut vdev, NativeButton::Up); }
             let cleanup = chord.release_all();
             emit_chord_actions(&mut vdev, &cleanup);
             drop(guards);

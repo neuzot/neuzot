@@ -2505,6 +2505,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-bindings"
+version = "0.1.0"
+dependencies = [
+ "evdev",
+]
+
+[[package]]
 name = "neuzot-comp"
 version = "0.1.0"
 dependencies = [
@@ -2660,6 +2667,7 @@ dependencies = [
  "glyphon",
  "image",
  "libc",
+ "neuzot-bindings",
  "neuzot-input",
  "neuzot-proto",
  "neuzot-shell-common",

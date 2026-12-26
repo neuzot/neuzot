@@ -47,6 +47,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY smithay ./smithay
 COPY crates ./crates
 COPY apps ./apps
+COPY Input ./Input
 
 RUN cargo build --release --locked --workspace
 

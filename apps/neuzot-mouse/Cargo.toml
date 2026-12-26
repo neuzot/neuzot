@@ -10,6 +10,7 @@ name = "neuzot-mouse-popup"
 path = "src/popup/main.rs"
 
 [dependencies]
+neuzot-bindings = { path = "../../Input/Bindings" }
 rice-input = { package = "neuzot-input", path = "../../crates/neuzot-input" }
 neuzot-shell-common = { path = "../../crates/neuzot-shell-common" }
 rusto-rs = "0.4"

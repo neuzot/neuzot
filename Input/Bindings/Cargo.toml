@@ -1,0 +1,8 @@
+[package]
+name = "neuzot-bindings"
+version = "0.1.0"
+edition = "2024"
+description = "Neuzot input triggers and button chords"
+
+[dependencies]
+evdev = "0.12"

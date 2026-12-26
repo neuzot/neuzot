@@ -16,14 +16,14 @@ pub enum ChordAction {
 ///
 /// - `BTN_SIDE` (Back) + `BTN_RIGHT` -> Copy (`Ctrl+C`)
 /// - `BTN_SIDE` (Back) + `BTN_LEFT`  -> Paste (`Ctrl+V`)
-/// - `BTN_SIDE` (Back) + wheel / hold (>=300ms) -> `Super_L` held
-/// - `BTN_SIDE` (Back) alone tap (<300ms) -> `BTN_SIDE` tap
+/// - `BTN_SIDE` (Back) + wheel / hold -> `Super_L` held
+/// - `BTN_SIDE` (Back) alone tap before the hold deadline -> `BTN_SIDE` tap
 /// - `BTN_EXTRA` (Forward) + `BTN_LEFT`  -> `Enter`
 /// - `BTN_EXTRA` (Forward) + `BTN_RIGHT` -> `Esc`
 /// - `BTN_EXTRA` (Forward) alone tap -> `BTN_EXTRA` tap
 #[derive(Debug, Default)]
 pub struct SideChordMachine {
-    side_down_at: Option<Instant>,
+    side_deadline: Option<Instant>,
     side_super_active: bool,
     side_chord_used: bool,
 
@@ -40,26 +40,22 @@ impl SideChordMachine {
     }
 
     pub fn is_modifier_held(&self) -> bool {
-        self.side_down_at.is_some() || self.extra_down
+        self.side_deadline.is_some() || self.extra_down
     }
 
-    pub fn on_side_button(&mut self, value: i32, now: Instant) -> Vec<ChordAction> {
+    pub fn on_side_down(&mut self, now: Instant, hold_ms: u64) {
+        if self.side_deadline.is_none() {
+            self.side_deadline = Some(now + Duration::from_millis(hold_ms));
+        }
+    }
+
+    pub fn on_side_up(&mut self, now: Instant) -> Vec<ChordAction> {
         let mut out = Vec::new();
-        if value == 1 {
-            if self.side_down_at.is_none() {
-                self.side_down_at = Some(now);
-                self.side_super_active = false;
-                self.side_chord_used = false;
-            }
-        } else if value == 0 && self.side_down_at.is_some() {
-            let down_at = self.side_down_at.take().unwrap();
+        if let Some(deadline) = self.side_deadline.take() {
             if self.side_super_active {
                 self.side_super_active = false;
                 out.push(ChordAction::KeyEvent(Key::KEY_LEFTMETA, 0));
-            } else if !self.side_chord_used
-                && now.duration_since(down_at)
-                    < Duration::from_millis(crate::settings::current().side_ms)
-            {
+            } else if !self.side_chord_used && now < deadline {
                 out.push(ChordAction::TapKey(Key::BTN_SIDE));
             }
             self.side_chord_used = false;
@@ -92,7 +88,7 @@ impl SideChordMachine {
             return Some(Vec::new());
         }
         if value == 1 {
-            if self.side_down_at.is_some() {
+            if self.side_deadline.is_some() {
                 let mut out = Vec::new();
                 if self.side_super_active {
                     self.side_super_active = false;
@@ -122,7 +118,7 @@ impl SideChordMachine {
             return Some(Vec::new());
         }
         if value == 1 {
-            if self.side_down_at.is_some() {
+            if self.side_deadline.is_some() {
                 let mut out = Vec::new();
                 if self.side_super_active {
                     self.side_super_active = false;
@@ -147,7 +143,7 @@ impl SideChordMachine {
     /// Scrolling with `BTN_SIDE` held engages Super before the first wheel event.
     pub fn on_wheel(&mut self) -> Vec<ChordAction> {
         let mut out = Vec::new();
-        if self.side_down_at.is_some() && !self.side_super_active && !self.side_chord_used {
+        if self.side_deadline.is_some() && !self.side_super_active && !self.side_chord_used {
             self.side_super_active = true;
             out.push(ChordAction::KeyEvent(Key::KEY_LEFTMETA, 1));
         }
@@ -157,11 +153,10 @@ impl SideChordMachine {
     /// Periodic tick to promote a held `BTN_SIDE` into `Super_L` after threshold.
     pub fn on_tick(&mut self, now: Instant) -> Vec<ChordAction> {
         let mut out = Vec::new();
-        if let Some(down_at) = self.side_down_at
+        if let Some(deadline) = self.side_deadline
             && !self.side_super_active
             && !self.side_chord_used
-            && now.duration_since(down_at)
-                >= Duration::from_millis(crate::settings::current().side_ms)
+            && now >= deadline
         {
             self.side_super_active = true;
             out.push(ChordAction::KeyEvent(Key::KEY_LEFTMETA, 1));
@@ -176,7 +171,7 @@ impl SideChordMachine {
             self.side_super_active = false;
             out.push(ChordAction::KeyEvent(Key::KEY_LEFTMETA, 0));
         }
-        self.side_down_at = None;
+        self.side_deadline = None;
         self.side_chord_used = false;
         self.extra_down = false;
         self.extra_chord_used = false;
@@ -191,10 +186,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn side_hold_uses_the_first_down_until_release() {
+        let mut m = SideChordMachine::new();
+        let now = Instant::now();
+        m.on_side_down(now, 300);
+        m.on_side_down(now + Duration::from_millis(10), 100);
+        assert!(m.on_tick(now + Duration::from_millis(200)).is_empty());
+        assert_eq!(
+            m.on_side_up(now + Duration::from_millis(250)),
+            vec![ChordAction::TapKey(Key::BTN_SIDE)]
+        );
+        let next = now + Duration::from_secs(1);
+        m.on_side_down(next, 100);
+        assert_eq!(
+            m.on_tick(next + Duration::from_millis(100)),
+            vec![ChordAction::KeyEvent(Key::KEY_LEFTMETA, 1)]
+        );
+        assert_eq!(
+            m.on_side_up(next + Duration::from_millis(105)),
+            vec![ChordAction::KeyEvent(Key::KEY_LEFTMETA, 0)]
+        );
+    }
+
+    #[test]
+    fn side_release_without_a_tick_never_taps_at_the_deadline() {
+        let mut m = SideChordMachine::new();
+        let now = Instant::now();
+        m.on_side_down(now, 200);
+        assert_eq!(
+            m.on_side_up(now + Duration::from_millis(199)),
+            vec![ChordAction::TapKey(Key::BTN_SIDE)]
+        );
+        let next = now + Duration::from_secs(1);
+        m.on_side_down(next, 200);
+        assert!(m.on_side_up(next + Duration::from_millis(200)).is_empty());
+        assert!(m.on_tick(next + Duration::from_millis(201)).is_empty());
+    }
+
+    #[test]
     fn side_plus_right_copies_and_swallows_releases() {
         let mut m = SideChordMachine::new();
         let t0 = Instant::now();
-        assert!(m.on_side_button(1, t0).is_empty());
+        m.on_side_down(t0, 300);
 
         let actions = m.on_right_button(1).expect("right down consumed");
         assert_eq!(
@@ -203,10 +236,7 @@ mod tests {
         );
 
         // Side released before right: no BTN_SIDE tap, and right up still swallowed.
-        assert!(
-            m.on_side_button(0, t0 + Duration::from_millis(50))
-                .is_empty()
-        );
+        assert!(m.on_side_up(t0 + Duration::from_millis(50)).is_empty());
         assert_eq!(m.on_right_button(0), Some(Vec::new()));
         // Subsequent normal right click passes through.
         assert_eq!(m.on_right_button(1), None);
@@ -216,7 +246,7 @@ mod tests {
     fn side_plus_left_pastes_even_after_super_hold_engaged() {
         let mut m = SideChordMachine::new();
         let t0 = Instant::now();
-        assert!(m.on_side_button(1, t0).is_empty());
+        m.on_side_down(t0, 300);
         assert_eq!(
             m.on_tick(t0 + Duration::from_millis(350)),
             vec![ChordAction::KeyEvent(Key::KEY_LEFTMETA, 1)]
@@ -231,30 +261,27 @@ mod tests {
             ]
         );
         assert_eq!(m.on_left_button(0), Some(Vec::new()));
-        assert!(
-            m.on_side_button(0, t0 + Duration::from_millis(400))
-                .is_empty()
-        );
+        assert!(m.on_side_up(t0 + Duration::from_millis(400)).is_empty());
     }
 
     #[test]
     fn side_alone_tap_emits_btn_side_and_hold_emits_super() {
         let mut m = SideChordMachine::new();
         let t0 = Instant::now();
-        assert!(m.on_side_button(1, t0).is_empty());
+        m.on_side_down(t0, 300);
         assert_eq!(
-            m.on_side_button(0, t0 + Duration::from_millis(120)),
+            m.on_side_up(t0 + Duration::from_millis(120)),
             vec![ChordAction::TapKey(Key::BTN_SIDE)]
         );
 
         let t1 = t0 + Duration::from_secs(1);
-        assert!(m.on_side_button(1, t1).is_empty());
+        m.on_side_down(t1, 300);
         assert_eq!(
             m.on_tick(t1 + Duration::from_millis(310)),
             vec![ChordAction::KeyEvent(Key::KEY_LEFTMETA, 1)]
         );
         assert_eq!(
-            m.on_side_button(0, t1 + Duration::from_millis(500)),
+            m.on_side_up(t1 + Duration::from_millis(500)),
             vec![ChordAction::KeyEvent(Key::KEY_LEFTMETA, 0)]
         );
     }
@@ -290,13 +317,13 @@ mod tests {
     fn side_plus_wheel_engages_super_immediately() {
         let mut m = SideChordMachine::new();
         let t0 = Instant::now();
-        assert!(m.on_side_button(1, t0).is_empty());
+        m.on_side_down(t0, 300);
         assert_eq!(
             m.on_wheel(),
             vec![ChordAction::KeyEvent(Key::KEY_LEFTMETA, 1)]
         );
         assert_eq!(
-            m.on_side_button(0, t0 + Duration::from_millis(80)),
+            m.on_side_up(t0 + Duration::from_millis(80)),
             vec![ChordAction::KeyEvent(Key::KEY_LEFTMETA, 0)]
         );
     }
