@@ -3,9 +3,9 @@
 | 바꿀 동작 | 개인 설정 | 동작을 결정하는 원본 |
 |---|---|---|
 | 다이얼 열기 | `open_px`, `hold_ms` | [마우스 설정](../../Input/Bindings/settings/mouse.json)과 [호출 판정](../../Input/Bindings/src/gesture.rs). 거리 또는 시간 중 하나가 기준에 도달하면 열린다. |
-| 측면 버튼 복사 | `side.right_click` 등 | [버튼 매핑](../../Input/Bindings/settings/mouse.json)과 [조합 판정](../../Input/Bindings/src/chord.rs). 등록되지 않은 출력 키를 추가하면 Mouse 재시작이 필요하다. |
+| 뒤로 버튼 + 우클릭으로 복사 | `side.right_click` 기본값 `Ctrl+C` | [버튼 매핑](../../Input/Bindings/settings/mouse.json)과 [조합 판정](../../Input/Bindings/src/chord.rs). 등록되지 않은 출력 키를 추가하면 Mouse 재시작이 필요하다. |
 | 열린 뒤 중앙 취소 영역 | `dead_px` | [다이얼 설정](settings/pingdial.json)과 [방향 판정](src/math.rs) |
-| 오른쪽 명령 | `browser.r`, `drawer.r` | [대상](src/target.rs)과 [명령](src/actions.rs). Firefox와 Chromium은 브라우저 배치를 공유한다. Firefox만 바꾸는 설정은 아직 없다. |
+| 오른쪽 명령 | `browser.r`, `drawer.r` | [대상](src/target.rs), [앱 분류](src/context.rs), [명령](src/actions.rs). Firefox와 Chromium은 브라우저 배치를 공유한다. Firefox만 바꾸는 설정은 아직 없다. |
 | 번역 결과 크기 | Drawer → 번역 → 설정 → 커서 옆 팝업 | [TranslatePopup](../TranslatePopup/README.md). 드로어가 편집하고 팝업이 저장한다. |
 
 `neuzot-mouse-settings --list`로 호출과 버튼을, `neuzot-pingdial --settings --list`로 표시와 명령을 확인한다.
