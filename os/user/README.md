@@ -10,6 +10,7 @@ Files under the user's bin and systemd directories are installed copies.
 
 From the repository root, run this as the desktop user. It compares file
 contents and permissions against the current checkout without writing.
+One extra trailing blank line in legacy systemd units is ignored.
 Exit status 0 means all files match. Status 1 indicates differences.
 
 ```sh
@@ -20,7 +21,7 @@ os/scripts/install-user-session.py
 
 Keep the old installation record and rollback files when retiring the updater.
 The standalone installer refuses `--apply` with exit status 2 when it finds
-a system session at `/usr/bin/neuzot-session` for the current home,
+a system session at `/usr/bin/neuzot-session` for the account’s login home,
 `.local/bin/nz`, `.local/state/neuzot/nz-update/` or the equivalent current
 user state directory under `$XDG_STATE_HOME`. Use an empty staging home to
 check the session files. Leave the updater and its compatibility commands

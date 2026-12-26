@@ -77,6 +77,9 @@ grep -Fxq 'ConditionPathExists=%h/.local/bin/neuzot-extractord' "$units/neuzot-t
 grep -Fq 'ExecStart=%h/.local/bin/neuzot-extractord ' "$units/neuzot-text-extractor.service"
 grep -Fxq 'Environment=NEUZOT_OCR_MODELS=%D/neuzot/rusto-models' "$units/neuzot-text-extractor.service"
 if grep -rF '/home/' "$units"; then exit 1; fi
+# Previous systemd units had a final blank line. Keep them intact.
+printf '\n' >> "$units/neuzot-tray.service"
+./install-user-session.py
 # The installer must reject an unexpected symlink before changing any other file.
 mv "$bin/neuzot-doctor" "$sandbox/saved"
 ln -s "$sandbox/saved" "$bin/neuzot-doctor"

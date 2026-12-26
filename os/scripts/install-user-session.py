@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import pwd
 import shlex
 import shutil
 import sys
@@ -53,7 +54,9 @@ def managed_home(home):
     states = {home / ".local/state"}
     if home == Path.home().resolve() and os.environ.get("XDG_STATE_HOME"):
         states.add(Path(os.environ["XDG_STATE_HOME"]))
-    if home == Path.home().resolve() and Path("/usr/bin/neuzot-session").exists():
+    # A test or staging process may set HOME to a temporary directory.
+    # Still protect the account's real home if specified via --home.
+    if Path("/usr/bin/neuzot-session").exists() and home == Path(pwd.getpwuid(os.getuid()).pw_dir).resolve():
         return True
     return (home / ".local/bin/nz").is_file() or any(
         (state / "neuzot/nz-update").is_dir() for state in states
@@ -76,8 +79,13 @@ def install(home, apply):
         if rel in seen or path.resolve() != path or (path.exists() and not path.is_file()):
             raise ValueError(f"Refusing duplicate or non-regular target: {path}")
         seen.add(rel)
-        if path.exists() and path.read_bytes() == data and path.stat().st_mode & 0o777 == mode:
-            continue
+        if path.exists() and path.stat().st_mode & 0o777 == mode:
+            existing = path.read_bytes()
+            if existing == data:
+                continue
+            # Older systemd templates rendered by ConfigParser end with a blank line.
+            if rel.parent == Path(".config/systemd/user") and existing == data + b"\n":
+                continue
         print(rel)
         changes.append((rel, data, mode))
     if not changes:
@@ -112,7 +120,7 @@ def install(home, apply):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--apply", action="store_true", help="install only in a home without nz")
+    parser.add_argument("--apply", action="store_true", help="install in an unmanaged home")
     parser.add_argument("--home", type=Path, default=Path.home(), help="target home directory")
     args = parser.parse_args()
     raise SystemExit(install(args.home.resolve(), args.apply))
