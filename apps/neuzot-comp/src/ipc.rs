@@ -133,6 +133,17 @@ impl LockWatchers {
     }
 }
 
+#[cfg(test)]
+fn assert_eof(mut client: UnixStream) {
+    // A concurrent fork can briefly hold the peer until exec closes its fds.
+    // Require actual EOF within the deadline. Data and timeouts both fail.
+    client.set_nonblocking(false).unwrap();
+    client
+        .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+        .unwrap();
+    assert_eq!(client.read(&mut [0]).unwrap(), 0);
+}
+
 #[test]
 fn unlocked_connections_expire_permanently_at_lock() {
     let mut watchers = LockWatchers::default();
@@ -150,9 +161,9 @@ fn unlocked_connections_expire_permanently_at_lock() {
     for _ in 0..64 {
         connect(false).read_exact(&mut bytes).unwrap();
     }
-    assert_eq!(connect(true).read(&mut bytes).unwrap(), 0);
+    assert_eof(connect(true));
     watchers.revoke();
-    assert_eq!(client.read(&mut bytes).unwrap(), 0);
+    assert_eof(client);
 }
 
 struct Pending {

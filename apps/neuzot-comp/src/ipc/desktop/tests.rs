@@ -4,7 +4,7 @@ use neuzot_proto::desktop::OpenWindow;
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 
 use super::*;
-use crate::layout::LayoutMode;
+use crate::{ipc::assert_eof, layout::LayoutMode};
 
 fn fixture() -> (
     Display<NeuzotCompState>,
@@ -88,20 +88,20 @@ fn new_subscribers_get_one_current_snapshot_then_only_changes() {
     assert_eq!(read_frame(&mut second).workspace, 6);
     state.locked = true;
     state.finish_client_dispatch();
-    assert_eq!(second.read(&mut [0]).unwrap(), 0);
+    assert_eof(second);
 }
 
 #[test]
 fn unauthorized_or_expired_connections_receive_no_window_data() {
     let (mut display, _events, mut state) = fixture();
-    let mut outsider = subscribe(&mut state, "neuzot-test");
+    let outsider = subscribe(&mut state, "neuzot-test");
     let first = wayland(&mut state);
     let second = wayland(&mut state);
-    let mut other_display = subscribe(&mut state, "neuzot-other");
+    let other_display = subscribe(&mut state, "neuzot-other");
     let mut valid = subscribe(&mut state, "neuzot-test");
     state.finish_client_dispatch();
-    assert_eq!(outsider.read(&mut [0]).unwrap(), 0);
-    assert_eq!(other_display.read(&mut [0]).unwrap(), 0);
+    assert_eof(outsider);
+    assert_eof(other_display);
     assert_eq!(read_frame(&mut valid).workspace, 1);
 
     drop(first);
@@ -116,7 +116,7 @@ fn unauthorized_or_expired_connections_receive_no_window_data() {
     let mut fresh = subscribe(&mut state, "neuzot-test");
     state.switch_workspace(2);
     state.finish_client_dispatch();
-    assert_eq!(valid.read(&mut [0]).unwrap(), 0);
+    assert_eof(valid);
     assert_eq!(read_frame(&mut fresh).workspace, 3);
 }
 
@@ -138,9 +138,9 @@ fn a_matching_display_and_uid_do_not_authorize_another_pid() {
             ..Default::default()
         }],
     });
-    let mut outsider = subscribe(&mut state, "neuzot-test");
+    let outsider = subscribe(&mut state, "neuzot-test");
     state.finish_client_dispatch();
-    assert_eq!(outsider.read(&mut [0]).unwrap(), 0);
+    assert_eof(outsider);
 }
 
 #[test]
