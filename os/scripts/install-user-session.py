@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare session files with this checkout. Use nz update for nz-managed homes."""
+"""Compare legacy session files or stage them in a clean home."""
 import argparse
 import configparser
 import io
@@ -49,12 +49,10 @@ def local_service(path):
 
 
 def files(home):
-    """Yield the session entries used by both nz update and standalone installs."""
+    """Yield legacy session entries, excluding RPM-owned launchers and units."""
     for folder in (USR / "local/bin", USER / "bin"):
         for path in sorted(folder.glob("neuzot-*")):
             yield Path(".local/bin") / path.name, path.read_bytes(), 0o755
-    for path in sorted((USR / "local/libexec/neuzot").iterdir()):
-        yield Path(".local/libexec/neuzot") / path.name, path.read_bytes(), 0o755
     for share in (USR / "share", USER / "share"):
         for path in sorted((share / "applications").glob("*.desktop")):
             yield Path(".local/share/applications") / path.name, path.read_bytes(), 0o644
@@ -67,6 +65,8 @@ def files(home):
                     lines[index] = f"Exec={shlex.quote(str(exe))}\n"
             yield Path(".local/share/dbus-1/services") / path.name, "".join(lines).encode(), 0o644
     units = Path(".config/systemd/user")
+    toast = OS.parent / "Shell/Notify/integration/neuzot-clipboard-toast.service"
+    yield units / toast.name, toast.read_bytes(), 0o644
     for path in sorted((USR / "lib/systemd/user").glob("neuzot-*.service")):
         yield units / path.name, local_service(path), 0o644
     for path in sorted((USER / "systemd").glob("neuzot-*")):
@@ -86,8 +86,8 @@ def managed_by_nz(home):
 def install(home, apply):
     if apply and managed_by_nz(home):
         print(
-            f"Refusing --apply for {home}. Use nz update to install binaries "
-            "and session files from main, or omit --apply to compare this checkout.",
+            f"Refusing --apply for {home} with a legacy installation record. "
+            "Omit --apply to compare or stage in an empty --home DIR.",
             file=sys.stderr,
         )
         return 2

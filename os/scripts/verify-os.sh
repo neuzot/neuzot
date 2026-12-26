@@ -15,7 +15,7 @@ fi
 echo "PASS: Zero symlinks under os/"
 
 # 2. Shell syntax checks
-for sh in os/scripts/*.sh os/rootfs/usr/local/bin/neuzot-* os/rootfs/usr/local/libexec/neuzot/*; do
+for sh in os/scripts/*.sh os/rootfs/usr/local/bin/neuzot-* Appearance/Wallpaper/bin/* Appearance/Wallpaper/libexec/*; do
     [[ $sh != */neuzot-profile ]] || continue
     bash -n "$sh"
     echo "PASS: bash -n $sh"
@@ -93,9 +93,17 @@ if grep -rInEi 'mango(wc|wm|nag)?|\bmmsg\b|NEUZOT_WM' "${sources[@]}" os \
 elif [[ $? != 1 ]]; then
     exit 1
 fi
-for helper in bin/neuzot-{wallpaper,screenshot} libexec/neuzot/{adaptive-theme,widget-colors,fcitx5-theme}; do
-    [[ -x os/rootfs/usr/local/$helper ]] || { echo "FAIL: $helper is not executable" >&2; exit 1; }
+for helper in os/rootfs/usr/local/bin/neuzot-screenshot Appearance/Wallpaper/bin/neuzot-wallpaper \
+              Appearance/Wallpaper/libexec/{adaptive-theme,widget-colors,fcitx5-theme}; do
+    [[ -x "$helper" ]] || { echo "FAIL: $helper is not executable" >&2; exit 1; }
 done
+for target in os/rootfs/usr/lib/systemd/user/neuzot-session.target os/user/systemd/neuzot-session.target; do
+    grep '^Wants=' "$target" | grep -Fwq neuzot-wallpaper.service
+done
+grep -Fxq 'ExecStart=/usr/bin/neuzot-wallpaper' Appearance/Wallpaper/install/neuzot-wallpaper.service
+grep -Fxq 'COPY --chmod=0755 Appearance/Wallpaper/bin/neuzot-wallpaper /usr/bin/' os/Containerfile
+grep -Fxq 'COPY --chmod=0755 Appearance/Wallpaper/libexec/ /usr/libexec/neuzot/' os/Containerfile
+grep -Fxq 'COPY Appearance/Wallpaper/install/neuzot-wallpaper.service /usr/lib/systemd/user/' os/Containerfile
 echo "PASS: native compositor commands and desktop helpers"
 
 # 4. Systemd user units ExecStart binary verification

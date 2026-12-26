@@ -120,6 +120,9 @@ RUN dnf install -y \
 # Root filesystem overlay: greetd config, systemd user units, session launcher,
 # Wayland session entry, and the XDG portal backend configuration.
 COPY os/rootfs/ /
+COPY --chmod=0755 Appearance/Wallpaper/bin/neuzot-wallpaper /usr/bin/
+COPY --chmod=0755 Appearance/Wallpaper/libexec/ /usr/libexec/neuzot/
+COPY Appearance/Wallpaper/install/neuzot-wallpaper.service /usr/lib/systemd/user/
 COPY Application/ImageViewer/install/org.neuzot.ImageViewer.desktop /usr/share/applications/
 
 # Neuzot 0S binaries from the builder stage.

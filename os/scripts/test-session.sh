@@ -40,14 +40,12 @@ done
 
 startup() {
     : >"$TRACE"
-    # Wait for the background wallpaper command to close its output pipe.
     local output
     output=$(./neuzot-autostart)
     [[ -z $output ]]
     grep -qx 'systemctl --user start --no-block neuzot-session.target' "$TRACE"
-    grep -q '^neuzot-wallpaper ' "$TRACE"
     # The session target starts the daemons. Login must leave user data alone.
-    if grep -Eq '^neuzot-(drawer|store) ' "$TRACE"; then exit 1; fi
+    if grep -Eq '^neuzot-(drawer|store|wallpaper) ' "$TRACE"; then exit 1; fi
 }
 
 startup

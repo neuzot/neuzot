@@ -21,7 +21,7 @@ expect_managed() {
     local result=0
     ./install-user-session.py --apply "$@" >"$sandbox/stdout" 2>"$sandbox/stderr" || result=$?
     [[ $result == 2 ]]
-    grep -Fq 'nz update' "$sandbox/stderr"
+    grep -Fq 'Refusing --apply' "$sandbox/stderr"
     grep -qx old "$bin/neuzot-ctl"
     [[ ! -e "$units" ]]
     if compgen -G "$session_state/session-backup-*" >/dev/null; then exit 1; fi
@@ -61,12 +61,14 @@ if ./install-user-session.py --home "$stage" --apply 2>/dev/null; then exit 1; f
 grep -qx old "$HOME"/.local/state/neuzot/session-backup-*/.local/bin/neuzot-ctl
 ./install-user-session.py
 # RPM-owned entries must never shadow the system installation in a fresh home.
-for entry in "$units"/neuzot-{mouse,pingdial}.service \
+for entry in "$units"/neuzot-{mouse,pingdial,wallpaper}.service \
              "$HOME"/.local/share/applications/org.neuzot.{Mouse,PingDial}Settings.desktop \
              "$HOME"/.local/share/applications/org.neuzot.ImageViewer.desktop \
-             "$bin"/neuzot-{mouse,mouse-settings,pingdial,image-viewer}; do
+             "$HOME"/.local/libexec/neuzot/{adaptive-theme,widget-colors,fcitx5-theme} \
+             "$bin"/neuzot-{mouse,mouse-settings,pingdial,image-viewer,wallpaper}; do
     [[ ! -e "$entry" && ! -L "$entry" ]]
 done
+cmp "$units/neuzot-clipboard-toast.service" ../../Shell/Notify/integration/neuzot-clipboard-toast.service
 grep -Fxq "Exec='$bin/neuzot-store'" "$HOME/.local/share/dbus-1/services/org.neuzot.Store.service"
 grep -Fxq 'ExecStart=%h/.local/bin/neuzot-drawer --replace' "$units/neuzot-drawer.service"
 grep -Fxq 'ExecStart=%h/.local/bin/neuzot-store serve' "$units/neuzot-store.service"

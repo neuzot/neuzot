@@ -7,10 +7,12 @@ helpers=${0%/*}
 neuzot=$config/neuzot
 palette=$neuzot/colors.css
 ui=$neuzot/ui.json
-matugen=${CARGO_HOME:-$HOME/.cargo}/bin/matugen
+# Prefer the shared tool. Keep the existing Cargo installation usable during migration.
+matugen=/usr/bin/matugen
+[[ -x $matugen ]] || matugen=${CARGO_HOME:-$HOME/.cargo}/bin/matugen
 [[ -x $matugen ]] || matugen=$(command -v matugen) || {
-    echo 'Automatic colors require matugen' >&2
-    exit 1
+    echo 'Wallpaper selected. Install matugen to generate adaptive colors.' >&2
+    exit 0
 }
 
 data=$("$matugen" image "$image" --json hex -m dark --source-color-index 0)

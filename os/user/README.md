@@ -1,7 +1,7 @@
 # Neuzot user session
 
 The OS image and the per-user installation share the launchers, control commands,
-theme helpers and core services in `os/rootfs/usr`. The installer adapts the
+and core services in `os/rootfs/usr`. The installer adapts the
 binary prefix and service options for a user manager. The local session target,
 optional services and extra tools live here. Edit these sources in Neuzot.
 Files under the user's bin and systemd directories are installed copies.
@@ -31,7 +31,9 @@ For a fresh home, run `os/scripts/install-user-session.py --apply` to install
 the session from this checkout. Use `--home DIR` on both the install and check
 commands to stage in a separate home.
 
-The standalone installer writes to `~/.local/{bin,libexec/neuzot}`,
+Install the system wallpaper package before using the new target. It supplies
+the launcher, theme helpers and user unit. Both targets start it once.
+The standalone installer writes to `~/.local/bin`,
 `~/.config/systemd/user` and the desktop and D-Bus entries in `~/.local/share`.
 It backs up existing files it replaces under `~/.local/state/neuzot/session-backup-*`.
 It leaves Rust binaries, personal settings, drop-ins, enablement and running

@@ -6,5 +6,5 @@ After=graphical-session-pre.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=%h/.local/bin/neuzot-wallpaper
+ExecStart=/usr/bin/neuzot-wallpaper
 Slice=session.slice
