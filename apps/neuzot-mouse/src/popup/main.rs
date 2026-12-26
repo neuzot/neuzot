@@ -88,7 +88,7 @@ impl AppState {
     }
     fn command(&mut self, cmd: IpcCommand) {
         if matches!(cmd, IpcCommand::Selection | IpcCommand::Cursor)
-            && neuzot_mouse::settings::load().is_ok_and(|s| !s.popup_enabled)
+            && matches!(neuzot_mouse::legacy::popup_enabled(), Ok(false))
         {
             return;
         }

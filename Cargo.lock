@@ -2509,6 +2509,8 @@ name = "neuzot-bindings"
 version = "0.1.0"
 dependencies = [
  "evdev",
+ "neuzot-config",
+ "serde_json",
 ]
 
 [[package]]
@@ -2526,6 +2528,15 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "zbus",
+]
+
+[[package]]
+name = "neuzot-config"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2668,7 +2679,9 @@ dependencies = [
  "image",
  "libc",
  "neuzot-bindings",
+ "neuzot-config",
  "neuzot-input",
+ "neuzot-pingdial",
  "neuzot-proto",
  "neuzot-shell-common",
  "neuzot-ui",
@@ -2704,6 +2717,15 @@ dependencies = [
  "wayland-client",
  "wayland-protocols-wlr",
  "zbus",
+]
+
+[[package]]
+name = "neuzot-pingdial"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "neuzot-proto",
+ "serde_json",
 ]
 
 [[package]]
@@ -2747,6 +2769,7 @@ version = "0.1.0"
 dependencies = [
  "glyphon",
  "libc",
+ "neuzot-config",
  "neuzot-input",
  "neuzot-proto",
  "neuzot-ui",

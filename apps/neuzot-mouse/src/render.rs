@@ -6,7 +6,7 @@ use tiny_skia::{
     Pixmap, PixmapPaint, Point, SpreadMode, Stroke, Transform,
 };
 
-use crate::actions::{SlotAction, slots_in};
+use crate::actions::{SlotAction, slots_for_settings};
 use crate::context::AppCategory;
 use crate::math::{
     CORE, GUI_SIZE, R_CARD, R_DIAG, R_INNER, R_SYMBOL, is_cardinal, slot_center_deg, slot_span_deg,
@@ -19,6 +19,7 @@ use crate::theme::{
 
 pub struct DialRenderer {
     pub(crate) language: neuzot_ui::UiLanguage,
+    pub(crate) dial: neuzot_pingdial::settings::Settings,
     backgrounds: [Option<Pixmap>; 9],
     font_system: FontSystem,
     swash_cache: SwashCache,
@@ -34,6 +35,7 @@ impl DialRenderer {
     pub fn new() -> Self {
         Self {
             language: neuzot_ui::UiLanguage::current(),
+            dial: crate::settings::current().dial,
             backgrounds: Default::default(),
             font_system: FontSystem::new(),
             swash_cache: SwashCache::new(),
@@ -376,7 +378,7 @@ impl PreBufferCache {
         }
         let frame = &mut self.entries.entry(key).or_default()[slot_to_frame_idx(active_idx)];
         if frame.is_empty() {
-            let slots = slots_in(category, renderer.language);
+            let slots = slots_for_settings(category, renderer.language, &renderer.dial);
             let pixmap = renderer.render_dial(active_idx, title, &slots, app_icon);
             frame.resize(FRAME_BYTES, 0);
             pixmap_to_argb8888(&pixmap, frame);

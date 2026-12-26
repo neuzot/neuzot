@@ -22,6 +22,7 @@ const WATCHDOG_MAX_EVENTS_PER_SEC: u32 = 25_000;
 pub enum OverlayCmd {
     Prepare {
         pressed_at: u128,
+        dial: neuzot_pingdial::settings::Settings,
     },
     Show {
         active_idx: i32,
@@ -139,7 +140,9 @@ pub fn find_source_devices() -> Vec<Device> {
     devices
 }
 
-fn build_virtual_device(sources: &[Device]) -> std::io::Result<evdev::uinput::VirtualDevice> {
+fn build_virtual_device(
+    sources: &[Device],
+) -> std::io::Result<(evdev::uinput::VirtualDevice, AttributeSet<Key>)> {
     let mut keys = AttributeSet::<Key>::new();
     for source in sources {
         if let Some(src_keys) = source.supported_keys() {
@@ -148,20 +151,8 @@ fn build_virtual_device(sources: &[Device]) -> std::io::Result<evdev::uinput::Vi
             }
         }
     }
-    // Only register mouse buttons + minimal action/chord keys needed by neuzot-mouse.
+    // Native buttons must work even if no binding definitions could be loaded.
     for k in [
-        Key::KEY_LEFTMETA,
-        Key::KEY_LEFTCTRL,
-        Key::KEY_ESC,
-        Key::KEY_ENTER,
-        Key::KEY_C,
-        Key::KEY_V,
-        Key::KEY_L,
-        Key::KEY_T,
-        Key::KEY_N,
-        Key::KEY_W,
-        Key::KEY_PAGEUP,
-        Key::KEY_PAGEDOWN,
         Key::BTN_LEFT,
         Key::BTN_RIGHT,
         Key::BTN_MIDDLE,
@@ -169,6 +160,9 @@ fn build_virtual_device(sources: &[Device]) -> std::io::Result<evdev::uinput::Vi
         Key::BTN_EXTRA,
     ] {
         keys.insert(k);
+    }
+    for key in crate::settings::current().bindings.mapping.output_keys() {
+        keys.insert(key);
     }
 
     let mut rel_axes = AttributeSet::<RelativeAxisType>::new();
@@ -190,11 +184,12 @@ fn build_virtual_device(sources: &[Device]) -> std::io::Result<evdev::uinput::Vi
         rel_axes.insert(r);
     }
 
-    VirtualDeviceBuilder::new()?
+    let device = VirtualDeviceBuilder::new()?
         .name("neuzot-mouse-out")
         .with_keys(&keys)?
         .with_relative_axes(&rel_axes)?
-        .build()
+        .build()?;
+    Ok((device, keys))
 }
 
 fn flush_batch(vdev: &mut evdev::uinput::VirtualDevice, batch: &mut Vec<InputEvent>) {
@@ -402,7 +397,7 @@ pub fn spawn_input_thread(
     overlay_tx: smithay_client_toolkit::reexports::calloop::channel::Sender<OverlayCmd>,
     native_rx: Receiver<u128>,
     shutdown: Arc<AtomicBool>,
-) -> std::io::Result<thread::JoinHandle<()>> {
+) -> std::io::Result<(thread::JoinHandle<()>, AttributeSet<Key>)> {
     let sources = find_source_devices();
     if sources.is_empty() {
         return Err(std::io::Error::new(
@@ -411,7 +406,7 @@ pub fn spawn_input_thread(
         ));
     }
 
-    let mut vdev = build_virtual_device(&sources)?;
+    let (mut vdev, registered) = build_virtual_device(&sources)?;
     wait_for_output(socket, &mut vdev)?;
     // Reopen after the wait so motion already delivered natively isn't replayed.
     let mut guards = Vec::with_capacity(sources.len());
@@ -488,15 +483,21 @@ pub fn spawn_input_thread(
                                 match ev.kind() {
                                     InputEventKind::Key(Key::BTN_SIDE) => {
                                         flush_batch(&mut vdev, &mut forward_batch);
-                                        match ev.value() {
-                                            1 => chord.on_side_down(now, crate::settings::current().side_ms),
-                                            0 => emit_chord_actions(&mut vdev, &chord.on_side_up(now)),
-                                            _ => {}
-                                        }
+                                        let actions = match ev.value() {
+                                            1 => {
+                                                let settings = crate::settings::current();
+                                                let bindings = &settings.bindings;
+                                                chord.on_side_down(now, bindings.side_ms, &bindings.mapping)
+                                            }
+                                            0 => chord.on_side_up(now),
+                                            _ => continue,
+                                        };
+                                        emit_chord_actions(&mut vdev, &actions);
                                     }
                                     InputEventKind::Key(Key::BTN_EXTRA) => {
                                         flush_batch(&mut vdev, &mut forward_batch);
-                                        let actions = chord.on_extra_button(ev.value());
+                                        let settings = crate::settings::current();
+                                        let actions = chord.on_extra_button(ev.value(), &settings.bindings.mapping);
                                         emit_chord_actions(&mut vdev, &actions);
                                     }
                                     InputEventKind::Key(Key::BTN_LEFT) => {
@@ -522,14 +523,17 @@ pub fn spawn_input_thread(
                                         // Keep press and release paired even if settings change mid-drag.
                                         if value == 1 {
                                             let settings = crate::settings::current();
-                                            native_right = !settings.dial_enabled;
+                                            native_right = !settings.bindings.dial_enabled || settings.dial.dead_px == 0;
                                             if !native_right {
                                                 let pressed_at = crate::drawer::now();
                                                 if native_click.forwarded {
                                                     emit_native(&mut vdev, NativeButton::Up);
                                                 }
                                                 native_click.begin(pressed_at);
-                                                let _ = overlay_tx.send(OverlayCmd::Prepare { pressed_at });
+                                                let _ = overlay_tx.send(OverlayCmd::Prepare {
+                                                    pressed_at,
+                                                    dial: settings.dial,
+                                                });
                                                 machine.begin(now, &settings);
                                             }
                                         }
@@ -634,7 +638,7 @@ pub fn spawn_input_thread(
             drop(guards);
         })?;
 
-    Ok(handle)
+    Ok((handle, registered))
 }
 
 pub fn setup_signal_handlers(shutdown: Arc<AtomicBool>) -> std::io::Result<()> {

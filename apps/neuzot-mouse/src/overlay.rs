@@ -77,8 +77,16 @@ impl OverlayApp {
                     }
                 }
             }
-            OverlayCmd::Prepare { pressed_at } => {
+            OverlayCmd::Prepare { pressed_at, dial } => {
                 self.hide(conn);
+                // Both renderers and the release action use the layout captured on press.
+                if self.renderer.dial != dial {
+                    self.renderer.dial = dial;
+                    self.prebuffer = PreBufferCache::new();
+                    if let Some(gpu) = self.gpu.as_mut() {
+                        gpu.invalidate();
+                    }
+                }
                 let (placement, context) = std::thread::scope(|scope| {
                     let target = scope.spawn(|| crate::input::press_context(pressed_at));
                     (
@@ -143,6 +151,19 @@ impl OverlayApp {
                 self.hide(conn);
             }
         }
+    }
+
+    pub fn selected_action(
+        &self,
+        active_idx: i32,
+    ) -> Option<(crate::actions::ActionKind, Option<u64>)> {
+        let ctx = self.context.as_ref()?;
+        let slots = crate::actions::slots_for_settings(
+            ctx.category,
+            self.renderer.language,
+            &self.renderer.dial,
+        );
+        Some((slots.get(active_idx as usize)?.kind, ctx.window_id))
     }
 
     pub fn hide(&mut self, conn: &Connection) {

@@ -1,0 +1,21 @@
+{
+  "dead_px":   { "type": "integer", "default": 35, "min": 5, "max": 150, "unit": "px", "description": "다이얼 중앙에서 이 거리 미만이면 방향을 선택하지 않습니다." },
+
+  "browser.u":  { "type": "command", "default": "browser.fullscreen",   "description": "브라우저 위쪽 명령" },
+  "browser.ru": { "type": "command", "default": "browser.open-tab",     "description": "브라우저 오른쪽 위 명령" },
+  "browser.r":  { "type": "command", "default": "browser.next-tab",     "description": "브라우저 오른쪽 명령" },
+  "browser.rd": { "type": "command", "default": "browser.open-window",  "description": "브라우저 오른쪽 아래 명령" },
+  "browser.d":  { "type": "command", "default": "browser.fullscreen",   "description": "브라우저 아래쪽 명령" },
+  "browser.ld": { "type": "command", "default": "browser.close-tab",    "description": "브라우저 왼쪽 아래 명령" },
+  "browser.l":  { "type": "command", "default": "browser.previous-tab", "description": "브라우저 왼쪽 명령" },
+  "browser.lu": { "type": "command", "default": "browser.unavailable",  "description": "브라우저 왼쪽 위 명령" },
+
+  "drawer.u":  { "type": "command", "default": "drawer.tab.ai",        "description": "드로어 위쪽 명령" },
+  "drawer.ru": { "type": "command", "default": "drawer.tab.translate", "description": "드로어 오른쪽 위 명령" },
+  "drawer.r":  { "type": "command", "default": "drawer.next-tab",      "description": "드로어 오른쪽 명령" },
+  "drawer.rd": { "type": "command", "default": "drawer.tab.apps",      "description": "드로어 오른쪽 아래 명령" },
+  "drawer.d":  { "type": "command", "default": "drawer.close",         "description": "드로어 아래쪽 명령" },
+  "drawer.ld": { "type": "command", "default": "drawer.tab.term",      "description": "드로어 왼쪽 아래 명령" },
+  "drawer.l":  { "type": "command", "default": "drawer.prev-tab",      "description": "드로어 왼쪽 명령" },
+  "drawer.lu": { "type": "command", "default": "drawer.tab.system",    "description": "드로어 왼쪽 위 명령" }
+}

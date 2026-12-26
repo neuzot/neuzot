@@ -36,12 +36,12 @@ impl GestureMachine {
 
     pub(crate) fn begin(&mut self, now: Instant, settings: &Settings) {
         let limits = Limits {
-            open_px: settings.open_px,
-            hold_ms: settings.hold_ms,
+            open_px: settings.bindings.open_px,
+            hold_ms: settings.bindings.hold_ms,
         };
         *self = Self {
             press: Some(RightPress::begin(now, limits)),
-            dead_px: settings.dead_px,
+            dead_px: settings.dial.dead_px,
             ..Self::default()
         };
     }
@@ -165,13 +165,9 @@ mod tests {
         for (dx, dy) in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
             let mut m = GestureMachine::new();
             let now = Instant::now();
-            m.begin(
-                now,
-                &crate::settings::Settings {
-                    open_px: 1,
-                    ..crate::settings::DEFAULT
-                },
-            );
+            let mut settings = crate::settings::defaults();
+            settings.bindings.open_px = 1;
+            m.begin(now, &settings);
             assert_eq!(m.on_rel_move(0., 0., now), GestureEvent::None);
             assert_eq!(
                 m.on_rel_move(dx, dy, now),
@@ -196,13 +192,9 @@ mod tests {
     fn distance_threshold_opens_dial() {
         let mut m = GestureMachine::new();
         let t0 = Instant::now();
-        m.begin(
-            t0,
-            &crate::settings::Settings {
-                open_px: 1,
-                ..crate::settings::DEFAULT
-            },
-        );
+        let mut settings = crate::settings::defaults();
+        settings.bindings.open_px = 1;
+        m.begin(t0, &settings);
         let ev = m.on_rel_move(0.0, -20.0, t0 + Duration::from_millis(10));
         match ev {
             GestureEvent::OpenDial { active_idx } => assert_eq!(active_idx, -1),
@@ -219,11 +211,11 @@ mod tests {
     fn press_keeps_its_thresholds_until_release() {
         let mut m = GestureMachine::new();
         let now = Instant::now();
-        let mut settings = crate::settings::DEFAULT;
+        let mut settings = crate::settings::defaults();
         m.begin(now, &settings);
-        settings.open_px = 1;
-        settings.hold_ms = 300;
-        settings.dead_px = 60;
+        settings.bindings.open_px = 1;
+        settings.bindings.hold_ms = 300;
+        settings.dial.dead_px = 60;
         assert_eq!(m.on_rel_move(35., 0., now), GestureEvent::None);
         assert_eq!(
             m.on_tick(now + Duration::from_millis(150)),

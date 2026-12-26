@@ -14,7 +14,7 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{Connection, globals::registry_queue_init};
 
-use neuzot_mouse::actions::{execute_action, slots_for_category};
+use neuzot_mouse::actions::execute_action;
 use neuzot_mouse::context::IconCache;
 use neuzot_mouse::input::{
     OverlayCmd, native_press_channel, setup_signal_handlers, spawn_input_thread,
@@ -24,7 +24,8 @@ use neuzot_mouse::overlay::OverlayApp;
 use neuzot_mouse::render::{DialRenderer, PreBufferCache};
 
 fn main() {
-    neuzot_mouse::settings::reload();
+    let mut settings = neuzot_mouse::settings::Loader::installed();
+    settings.reload(None);
     let shutdown = Arc::new(AtomicBool::new(false));
     if let Err(e) = setup_signal_handlers(shutdown.clone()) {
         eprintln!("[neuzot-mouse] failed to register signal handlers: {e}");
@@ -93,6 +94,7 @@ fn main() {
         app.handle_cmd(
             OverlayCmd::Prepare {
                 pressed_at: neuzot_mouse::drawer::now(),
+                dial: neuzot_mouse::settings::current().dial,
             },
             &conn,
         );
@@ -123,11 +125,11 @@ fn main() {
     let (overlay_tx, overlay_rx) = channel::channel::<OverlayCmd>();
     let (native_tx, native_rx) = native_press_channel();
 
-    let input_handle =
+    let (input_handle, registered) =
         match spawn_input_thread(conn.as_fd(), overlay_tx, native_rx, shutdown.clone()) {
-            Ok(h) => {
-                eprintln!("[neuzot-mouse] started (Ping Dial daemon active)");
-                Some(h)
+            Ok(device) => {
+                eprintln!("[neuzot-mouse] input ready");
+                device
             }
             Err(e) => {
                 eprintln!("[neuzot-mouse] failed to start input grab thread: {e}");
@@ -143,26 +145,19 @@ fn main() {
                 return;
             };
             let conn = &overlay_conn;
-            let target = app
-                .context
-                .as_ref()
-                .map(|ctx| (ctx.category, ctx.window_id));
+            let action = match cmd {
+                OverlayCmd::ExecuteAndHide { active_idx } => app.selected_action(active_idx),
+                _ => None,
+            };
             app.handle_cmd(cmd, conn);
-            match cmd {
-                OverlayCmd::Prepare { pressed_at }
-                    if !app.context.as_ref().is_some_and(|ctx| ctx.supports_dial()) =>
-                {
-                    app.hide(conn);
-                    let _ = native_tx.send(pressed_at);
-                }
-                OverlayCmd::ExecuteAndHide { active_idx } => {
-                    if let Some((cat, id)) = target
-                        && let Some(slot) = slots_for_category(cat).get(active_idx as usize)
-                    {
-                        execute_action(slot.kind, id);
-                    }
-                }
-                _ => {}
+            if let OverlayCmd::Prepare { pressed_at, .. } = cmd
+                && !app.context.as_ref().is_some_and(|ctx| ctx.supports_dial())
+            {
+                app.hide(conn);
+                let _ = native_tx.send(pressed_at);
+            }
+            if let Some((kind, id)) = action {
+                execute_action(kind, id);
             }
         })
         .expect("failed to register gesture notifications");
@@ -170,14 +165,9 @@ fn main() {
     let mut last_check = std::time::Instant::now();
     while !shutdown.load(Ordering::Relaxed) {
         app.refresh_language(&conn);
-        if app.layer_surface.is_none() && last_check.elapsed() >= Duration::from_secs(1) {
+        if last_check.elapsed() >= Duration::from_secs(1) {
             last_check = std::time::Instant::now();
-            if neuzot_mouse::settings::reload() {
-                app.prebuffer = PreBufferCache::new();
-                if let Some(gpu) = app.gpu.as_mut() {
-                    gpu.invalidate();
-                }
-            }
+            settings.reload(Some(&registered));
         }
         if let Err(e) = event_loop.dispatch(Some(Duration::from_millis(100)), &mut app) {
             eprintln!("[neuzot-mouse] event loop error: {e}");
@@ -187,8 +177,6 @@ fn main() {
 
     app.hide(&conn);
     shutdown.store(true, Ordering::Relaxed);
-    if let Some(h) = input_handle {
-        let _ = h.join();
-    }
+    let _ = input_handle.join();
     eprintln!("[neuzot-mouse] shut down cleanly");
 }

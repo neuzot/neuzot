@@ -1,5 +1,6 @@
 use neuzot_ui::UiLanguage;
 use crate::context::AppCategory;
+use neuzot_pingdial::settings::{DrawerCommand, LEGACY_BROWSER_IDS, Settings, Slot, legacy_browser_slot};
 use neuzot_proto::browser::BrowserCommand;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,61 +17,97 @@ pub struct SlotAction {
     pub kind: ActionKind,
 }
 
+/// Only check local endpoints when settings are reloaded. Execution still has
+/// to succeed against the original provider and window, with no fallback.
+pub fn dial_settings(resolved: &neuzot_config::Resolved, issues: &mut Vec<String>) -> Settings {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    use std::{env, path::Path};
+
+    let socket = |path: &Path| path.metadata().is_ok_and(|m| m.file_type().is_socket());
+    let compositor = socket(&neuzot_shell_common::comp_ipc::neuzot_comp_socket_path());
+    let (primary, legacy) = neuzot_proto::drawer::socket_paths(
+        &neuzot_shell_common::paths::runtime_dir(),
+        env::var_os("NEUZOT_DRAWER_SOCK"),
+        env::var_os("RICE_SHELL_SOCK"),
+    );
+    let drawer = socket(&primary) || legacy.as_deref().is_some_and(socket);
+    let popup = env::current_exe()
+        .and_then(|exe| exe.with_file_name("neuzot-mouse-popup").metadata())
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+
+    Settings::from_resolved_with(resolved, issues, |id| match id.split_once('.') {
+        Some(("browser", _)) => compositor,
+        Some(("drawer", _)) => drawer,
+        Some(("translate", _)) => compositor && popup,
+        _ => false,
+    })
+}
+
 pub fn slots_for_category(cat: AppCategory) -> [SlotAction; 8] {
     slots_in(cat, UiLanguage::current())
 }
 
 pub(crate) fn slots_in(cat: AppCategory, lang: UiLanguage) -> [SlotAction; 8] {
-    match cat {
-        AppCategory::Drawer => [
-            ("AI", "tab ai"),
-            (lang.pick("번역", "Translate"), "tab translate"),
-            (lang.pick("다음 탭", "Next tab"), "drawer next-tab"),
-            (lang.pick("앱", "Apps"), "tab apps"),
-            (lang.pick("닫기", "Close"), "drawer close"),
-            (lang.pick("터미널", "Terminal"), "tab term"),
-            (lang.pick("이전 탭", "Previous tab"), "drawer prev-tab"),
-            (lang.pick("시스템", "System"), "tab system"),
-        ]
-        .map(|(title, command)| SlotAction {
-            title,
-            kind: ActionKind::Drawer(command),
-        }),
-        AppCategory::Browser => {
-            let choices = browser_choices(lang);
-            crate::settings::current()
-                .browser
-                .map(|i| choices[i].clone())
-        }
-        _ => std::array::from_fn(|_| SlotAction {
-            title: "",
-            kind: ActionKind::None,
-        }),
-    }
+    slots_for_settings(cat, lang, &crate::settings::current().dial)
 }
 
-// Stable indices are persisted in mouse.json. Never remap an existing gesture
-// to a different action when a backend capability is missing.
+pub fn slots_for_settings(cat: AppCategory, lang: UiLanguage, dial: &Settings) -> [SlotAction; 8] {
+    let slots = match cat {
+        AppCategory::Drawer => dial.drawer,
+        AppCategory::Browser => dial.browser,
+        _ => [Slot::Disabled; 8],
+    };
+    slots.map(|slot| slot_action(slot, lang))
+}
+
+fn slot_action(slot: Slot, lang: UiLanguage) -> SlotAction {
+    let (title, kind) = match slot {
+        Slot::Drawer(command) => {
+            use DrawerCommand::*;
+            let (title, ipc) = match command {
+                Ai => ("AI", "tab ai"),
+                Translate => (lang.pick("번역", "Translate"), "tab translate"),
+                NextTab => (lang.pick("다음 탭", "Next tab"), "drawer next-tab"),
+                Apps => (lang.pick("앱", "Apps"), "tab apps"),
+                Close => (lang.pick("닫기", "Close"), "drawer close"),
+                Terminal => (lang.pick("터미널", "Terminal"), "tab term"),
+                PreviousTab => (lang.pick("이전 탭", "Previous tab"), "drawer prev-tab"),
+                System => (lang.pick("시스템", "System"), "tab system"),
+            };
+            (title, ActionKind::Drawer(ipc))
+        }
+        Slot::Browser(command) => {
+            use BrowserCommand::*;
+            let title = match command {
+                Fullscreen => lang.pick("전체 화면", "Fullscreen"),
+                OpenTab => lang.pick("주소 → 새 탭", "Open in tab"),
+                Next => lang.pick("다음 탭", "Next tab"),
+                OpenWindow => lang.pick("주소 → 새 창", "New window"),
+                Close => lang.pick("탭 닫기", "Close tab"),
+                Previous => lang.pick("이전 탭", "Previous tab"),
+            };
+            (title, ActionKind::Browser(command))
+        }
+        Slot::TranslateSelection => (
+            lang.pick("선택 번역", "Translate text"),
+            ActionKind::Extract("selection"),
+        ),
+        Slot::TranslateCursor => (
+            lang.pick("커서 단어 번역", "Cursor word"),
+            ActionKind::Extract("pointer"),
+        ),
+        Slot::Disabled => ("", ActionKind::None),
+        Slot::Blocked => (lang.pick("사용 불가", "Unavailable"), ActionKind::None),
+        Slot::Unavailable => (lang.pick("모니터 이동 불가", "Unavailable"), ActionKind::None),
+    };
+    SlotAction { title, kind }
+}
+
+// Only the legacy editor uses numeric choices.
 pub fn browser_choices(lang: UiLanguage) -> Vec<SlotAction> {
-    use BrowserCommand::*;
-    let original = [
-        (lang.pick("전체 화면", "Fullscreen"), Some(Fullscreen)),
-        (lang.pick("주소 → 새 탭", "Open in tab"), Some(OpenTab)),
-        (lang.pick("다음 탭", "Next tab"), Some(Next)),
-        (lang.pick("주소 → 새 창", "New window"), Some(OpenWindow)),
-        (lang.pick("전체 화면", "Fullscreen"), Some(Fullscreen)),
-        (lang.pick("탭 닫기", "Close tab"), Some(Close)),
-        (lang.pick("이전 탭", "Previous tab"), Some(Previous)),
-        (lang.pick("모니터 이동 불가", "Unavailable"), None),
-    ]
-    .map(|(title, cmd)| SlotAction {
-        title,
-        kind: cmd.map_or(ActionKind::None, ActionKind::Browser),
-    });
-    let mut choices = Vec::from(original);
-    choices.push(SlotAction { title: lang.pick("선택 번역", "Translate text"), kind: ActionKind::Extract("selection") });
-    choices.push(SlotAction { title: lang.pick("커서 단어 번역", "Cursor word"), kind: ActionKind::Extract("pointer") });
-    choices
+    (0..LEGACY_BROWSER_IDS.len())
+        .map(|i| slot_action(legacy_browser_slot(i), lang))
+        .collect()
 }
 
 pub fn execute_action(kind: ActionKind, window_id: Option<u64>) {

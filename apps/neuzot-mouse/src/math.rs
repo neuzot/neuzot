@@ -7,7 +7,7 @@ pub const R_SYMBOL: f32 = 114.0;
 pub const SPAN_CARD: f32 = 54.0;
 pub const SPAN_DIAG: f32 = 36.0;
 
-pub const DIR_KEYS: [&str; 8] = ["u", "ru", "r", "rd", "d", "ld", "l", "lu"];
+pub use neuzot_pingdial::settings::DIR_KEYS;
 
 pub fn is_cardinal(idx: usize) -> bool {
     idx.is_multiple_of(2)

@@ -1,7 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
+    "Shared/Config",
     "Input/Bindings",
+    "Application/PingDial",
     "crates/neuzot-formats",
     "crates/neuzot-shell-common",
     "crates/neuzot-proto",

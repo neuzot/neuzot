@@ -1,6 +1,6 @@
 //! One device and pipeline per daemon. Only the presentation surface belongs to a gesture.
 use crate::{
-    actions::slots_in,
+    actions::slots_for_settings,
     context::AppCategory,
     math::*,
     render::{DialRenderer, slot_to_frame_idx},
@@ -213,7 +213,7 @@ impl DialGpu {
             let pixmap = renderer.foreground(
                 idx,
                 &crate::context::format_display_name(&ctx.app_id, ctx.category, renderer.language),
-                &slots_in(ctx.category, renderer.language),
+                &slots_for_settings(ctx.category, renderer.language, &renderer.dial),
                 icon,
                 tiny_skia::Pixmap::new(GUI_SIZE, GUI_SIZE).unwrap(),
             );

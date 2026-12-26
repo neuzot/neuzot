@@ -1,0 +1,50 @@
+{
+  "dial_enabled": {
+    "type": "boolean", "default": true,
+    "description": "우클릭으로 다이얼 열기"
+  },
+  "open_px": {
+    "type": "integer", "default": 47, "min": 1, "max": 80, "unit": "px",
+    "description": "다이얼을 여는 이동 거리"
+  },
+  "hold_ms": {
+    "type": "integer", "default": 150, "min": 50, "max": 1000, "unit": "ms",
+    "description": "다이얼을 여는 우클릭 유지 시간"
+  },
+  "side_ms": {
+    "type": "integer", "default": 200, "min": 100, "max": 1200, "unit": "ms",
+    "description": "뒤로 버튼을 길게 누른 것으로 판단하는 시간"
+  },
+  "side.tap": {
+    "type": "command", "default": "BTN_SIDE",
+    "description": "뒤로 버튼 짧게 누르기"
+  },
+  "side.left_click": {
+    "type": "command", "default": "Ctrl+V",
+    "description": "뒤로 버튼을 누른 채 좌클릭"
+  },
+  "side.right_click": {
+    "type": "command", "default": "Ctrl+C",
+    "description": "뒤로 버튼을 누른 채 우클릭"
+  },
+  "side.hold": {
+    "type": "command", "default": "Super",
+    "description": "뒤로 버튼을 길게 누르면 유지할 수정키"
+  },
+  "side.wheel": {
+    "type": "command", "default": "Super",
+    "description": "뒤로 버튼을 누른 채 스크롤할 때 유지할 수정키"
+  },
+  "extra.tap": {
+    "type": "command", "default": "BTN_EXTRA",
+    "description": "앞으로 버튼 짧게 누르기"
+  },
+  "extra.left_click": {
+    "type": "command", "default": "Enter",
+    "description": "앞으로 버튼을 누른 채 좌클릭"
+  },
+  "extra.right_click": {
+    "type": "command", "default": "Esc",
+    "description": "앞으로 버튼을 누른 채 우클릭"
+  }
+}

@@ -1,7 +1,7 @@
 use eframe::egui::{self, RichText};
 use neuzot_mouse::{
     actions::browser_choices,
-    settings::{self, DEFAULT, Settings},
+    legacy::{self as settings, DEFAULT, Settings},
 };
 
 use neuzot_ui::UiLanguage;

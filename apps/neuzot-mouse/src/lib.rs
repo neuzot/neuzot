@@ -9,5 +9,6 @@ pub mod render;
 mod right_press;
 pub mod theme;
 pub mod settings;
+pub mod legacy;
 pub mod gpu;
 pub mod drawer;

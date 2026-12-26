@@ -48,6 +48,8 @@ COPY smithay ./smithay
 COPY crates ./crates
 COPY apps ./apps
 COPY Input ./Input
+COPY Shared ./Shared
+COPY Application ./Application
 
 RUN cargo build --release --locked --workspace
 

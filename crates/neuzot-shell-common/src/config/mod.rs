@@ -7,13 +7,8 @@ pub use ui_config::{
     save_ui_config, ui_config_path,
 };
 
-use serde_json::{Value, json};
-use std::{
-    fs,
-    io::{self, Write},
-    os::unix::fs::OpenOptionsExt,
-    path::PathBuf,
-};
+use serde_json::Value;
+use std::{fs, io};
 
 use crate::paths;
 
@@ -35,45 +30,8 @@ pub fn load_app_config() -> AppConfig {
     }
 }
 
-/// Serialize the read/modify/rename sequence across the drawer, popup and
-/// KeyHub. Lock a stable sibling: the JSON inode changes on every rename.
-pub fn update_json(
-    path: PathBuf,
-    change: impl FnOnce(&mut Value) -> io::Result<()>,
-) -> io::Result<()> {
-    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    fs::create_dir_all(parent)?;
-    let lock = fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path.with_extension("json.lock"))?;
-    lock.lock()?;
-    let mut data = match fs::read(&path) {
-        Ok(b) => serde_json::from_slice::<Value>(&b)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
-        Err(e) => return Err(e),
-    };
-    if !data.is_object() {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    change(&mut data)?;
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = fs::File::options()
-        .create_new(true)
-        .mode(0o600)
-        .write(true)
-        .open(&temp)?;
-    let result = file
-        .write_all(&serde_json::to_vec_pretty(&data)?)
-        .and_then(|_| fs::rename(&temp, &path));
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result
-}
+// Keep the established import path for shell clients.
+pub use neuzot_config::update_json;
 
 fn merge_config(saved: &mut Value, patch: Value) {
     if let (Some(obj), Value::Object(fields)) = (saved.as_object_mut(), &patch) {
