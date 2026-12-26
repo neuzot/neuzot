@@ -57,18 +57,20 @@ PYTHON
 )
 mapfile -t sources < <(awk '{print $2}' <<<"$workspace" | sort -u)
 check_installed() {
-    local bin=$1
-    awk -v bin="$bin" '
+    local bin=$1 prefix=${2:-/usr/local/bin}
+    awk -v bin="$bin" -v prefix="$prefix" '
         $1 == "FROM" { runtime = ($2 ~ /fedora-bootc:/) }
         runtime && $1 == "COPY" && $2 == "--from=builder" &&
-            $3 == "/src/target/release/" bin && $4 == "/usr/local/bin/" bin { found = 1 }
+            $3 == "/src/target/release/" bin && $4 == prefix "/" bin { found = 1 }
         END { exit !found }
     ' os/Containerfile || {
         echo "FAIL: Missing runtime installation for $bin" >&2
         exit 1
     }
 }
-for bin in neuzot-comp neuzot-drawer neuzot-image-viewer neuzot-memo neuzot-store neuzot-portal neuzot-polkit neuzot-notify neuzot-tray neuzot-lock neuzot-keyhub neuzot-keyhub-prompt neuzot-mouse-popup; do
+check_installed neuzot-image-viewer /usr/bin
+grep -Fxq "COPY Application/ImageViewer/install/org.neuzot.ImageViewer.desktop /usr/share/applications/" os/Containerfile
+for bin in neuzot-comp neuzot-drawer neuzot-memo neuzot-store neuzot-portal neuzot-polkit neuzot-notify neuzot-tray neuzot-lock neuzot-keyhub neuzot-keyhub-prompt neuzot-mouse-popup; do
     check_installed "$bin"
 done
 echo "PASS: Local Smithay, locked build, desktop binaries, drawer helpers and greetd"
@@ -117,7 +119,7 @@ for f in \
     os/config.toml \
     os/README.md \
     os/rootfs/usr/share/applications/org.neuzot.Memo.desktop \
-    os/rootfs/usr/share/applications/org.neuzot.ImageViewer.desktop \
+    Application/ImageViewer/install/org.neuzot.ImageViewer.desktop \
     os/rootfs/etc/greetd/config.toml \
     os/rootfs/usr/share/wayland-sessions/neuzot.desktop \
     os/rootfs/usr/share/xdg-desktop-portal/neuzot-portals.conf \

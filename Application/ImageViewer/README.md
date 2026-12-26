@@ -25,7 +25,12 @@ which advertises only `image/png` and `image/jpeg`. Installing the handler makes
 it a choice; selecting a default in a profile is separate. Existing file
 actions continue to follow the profile's desktop association.
 
-Offline check: `tools/lab run neuzot-image-viewer os --goal 'PNG/JPEG viewer'`.
+[RPM recipe](../../os/rpm/neuzot-image-viewer.spec) and the image use
+`/usr/bin/neuzot-image-viewer` and the same [desktop entry](install/org.neuzot.ImageViewer.desktop).
+An existing user entry with the same ID wins over the system entry. Check both
+`type -a neuzot-image-viewer` and the desktop entry before a switch. Preserve
+the old home pair outside the search paths until the packaged version passes
+a launch check. For the first rollback, restore both files together.
 
 ## Release check and opt-in
 
@@ -34,7 +39,7 @@ toolchain and dependencies:
 
 ```bash
 CARGO_TARGET_DIR="$(mktemp -d)" cargo build --release --locked --offline -p neuzot-image-viewer
-desktop-file-validate os/rootfs/usr/share/applications/org.neuzot.ImageViewer.desktop
+desktop-file-validate Application/ImageViewer/install/org.neuzot.ImageViewer.desktop
 ```
 
 For a pre-install smoke test, run the built executable by its absolute path

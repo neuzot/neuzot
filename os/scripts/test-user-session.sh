@@ -63,7 +63,8 @@ grep -qx old "$HOME"/.local/state/neuzot/session-backup-*/.local/bin/neuzot-ctl
 # RPM-owned entries must never shadow the system installation in a fresh home.
 for entry in "$units"/neuzot-{mouse,pingdial}.service \
              "$HOME"/.local/share/applications/org.neuzot.{Mouse,PingDial}Settings.desktop \
-             "$bin"/neuzot-{mouse,mouse-settings,pingdial}; do
+             "$HOME"/.local/share/applications/org.neuzot.ImageViewer.desktop \
+             "$bin"/neuzot-{mouse,mouse-settings,pingdial,image-viewer}; do
     [[ ! -e "$entry" && ! -L "$entry" ]]
 done
 grep -Fxq "Exec='$bin/neuzot-store'" "$HOME/.local/share/dbus-1/services/org.neuzot.Store.service"
