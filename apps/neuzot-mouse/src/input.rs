@@ -9,33 +9,13 @@ use evdev::uinput::VirtualDeviceBuilder;
 use evdev::{AttributeSet, Device, EventType, InputEvent, InputEventKind, Key, RelativeAxisType};
 
 use crate::chord::{ChordAction, SideChordMachine};
-use crate::context::{WindowContext, classify_app};
 use crate::gesture::{GestureEvent, GestureMachine};
 use crate::right_press::{NativeButton, NativeClick};
-use neuzot_shell_common::comp_ipc;
+use neuzot_pingdial::overlay::OverlayCmd;
 
 /// Emergency self-kill threshold: if more than this many events arrive in 1 second,
 /// assume a virtual-device feedback loop and immediately ungrab + exit.
 const WATCHDOG_MAX_EVENTS_PER_SEC: u32 = 25_000;
-
-#[derive(Debug, Clone, Copy)]
-pub enum OverlayCmd {
-    Prepare {
-        pressed_at: u128,
-        dial: neuzot_pingdial::settings::Settings,
-    },
-    Show {
-        active_idx: i32,
-        recognized: Instant,
-    },
-    Update {
-        active_idx: i32,
-    },
-    ExecuteAndHide {
-        active_idx: i32,
-    },
-    Hide,
-}
 
 fn emit_native(vdev: &mut evdev::uinput::VirtualDevice, event: NativeButton) {
     let _ = match event {
@@ -254,56 +234,6 @@ fn forward_axis(
     }
 }
 
-fn client_context(window_id: Option<u64>, app_id: String) -> WindowContext {
-    let category = classify_app(&app_id);
-    WindowContext {
-        window_id,
-        app_id,
-        category,
-    }
-}
-
-fn drawer_context() -> WindowContext {
-    WindowContext {
-        window_id: None,
-        app_id: String::new(),
-        category: crate::context::AppCategory::Drawer,
-    }
-}
-
-fn parse_dial_target(value: &serde_json::Value) -> Option<WindowContext> {
-    match value {
-        serde_json::Value::Null => Some(client_context(None, String::new())),
-        serde_json::Value::String(kind) if kind == "drawer" => Some(drawer_context()),
-        _ => Some(client_context(
-            Some(value.get("id")?.as_u64()?),
-            value.get("app_id")?.as_str()?.to_owned(),
-        )),
-    }
-}
-
-pub(crate) fn press_context(at: u128) -> Option<WindowContext> {
-    let value = comp_ipc::query_comp_json(&format!("dial-target {at}"))?;
-    parse_dial_target(&value)
-}
-
-#[test]
-fn dial_target_preserves_client_identity_and_blocks_other_layers() {
-    use crate::context::AppCategory;
-    use serde_json::json;
-    let ctx = parse_dial_target(&json!({"id": 12, "app_id": "firefox"})).unwrap();
-    assert_eq!(
-        (ctx.window_id, ctx.category),
-        (Some(12), AppCategory::Browser)
-    );
-    assert_eq!(
-        parse_dial_target(&json!("drawer")).unwrap().category,
-        AppCategory::Drawer
-    );
-    assert!(parse_dial_target(&json!("blocked")).is_none());
-    assert!(parse_dial_target(&json!({"app_id":"firefox"})).is_none());
-}
-
 struct FloodWatchdog {
     window_start: Instant,
     count: u32,
@@ -443,6 +373,7 @@ pub fn spawn_input_thread(
         .spawn(move || {
             let mut machine = GestureMachine::new();
             let mut native_click = NativeClick::default();
+            let mut id = 0_u128;
             let mut native_right = false;
             let mut chord = SideChordMachine::new();
             let mut watchdog = FloodWatchdog::new();
@@ -453,8 +384,8 @@ pub fn spawn_input_thread(
                     break;
                 }
 
-                while let Ok(at) = native_rx.try_recv() {
-                    if let Some(event) = native_click.native_target(at) {
+                while let Ok(reply_id) = native_rx.try_recv() {
+                    if let Some(event) = native_click.native_target(reply_id) {
                         flush_batch(&mut vdev, &mut forward_batch);
                         emit_native(&mut vdev, event);
                     }
@@ -525,12 +456,14 @@ pub fn spawn_input_thread(
                                             let settings = crate::settings::current();
                                             native_right = !settings.bindings.dial_enabled || settings.dial.dead_px == 0;
                                             if !native_right {
-                                                let pressed_at = crate::drawer::now();
+                                                id += 1;
+                                                let pressed_at = crate::right_press::now();
                                                 if native_click.forwarded {
                                                     emit_native(&mut vdev, NativeButton::Up);
                                                 }
-                                                native_click.begin(pressed_at);
+                                                native_click.begin(id);
                                                 let _ = overlay_tx.send(OverlayCmd::Prepare {
+                                                    id,
                                                     pressed_at,
                                                     dial: settings.dial,
                                                 });
@@ -545,11 +478,11 @@ pub fn spawn_input_thread(
                                             if let Some(event) = native_click.release(gev == GestureEvent::PassThroughRightClick) {
                                                 flush_batch(&mut vdev, &mut forward_batch);
                                                 emit_native(&mut vdev, event);
-                                                let _ = overlay_tx.send(OverlayCmd::Hide);
-                                            } else if let GestureEvent::ExecuteAndClose { active_idx } = gev {
-                                                let _ = overlay_tx.send(OverlayCmd::ExecuteAndHide { active_idx });
+                                                let _ = overlay_tx.send(OverlayCmd::Cancel { id });
+                                            } else if let GestureEvent::ExecuteAndClose { .. } = gev {
+                                                let _ = overlay_tx.send(OverlayCmd::Commit { id });
                                             } else {
-                                                let _ = overlay_tx.send(OverlayCmd::Hide);
+                                                let _ = overlay_tx.send(OverlayCmd::Cancel { id });
                                             }
                                         }
                                     }
@@ -568,10 +501,10 @@ pub fn spawn_input_thread(
 
                                         match forward_axis(&mut forward_batch, &mut machine, axis, ev.value(), now) {
                                             GestureEvent::OpenDial { active_idx } => {
-                                                let _ = overlay_tx.send(OverlayCmd::Show { active_idx, recognized: Instant::now() });
+                                                let _ = overlay_tx.send(OverlayCmd::Show { id, active_idx, recognized: Instant::now() });
                                             }
                                             GestureEvent::SelectionChanged { active_idx } => {
-                                                let _ = overlay_tx.send(OverlayCmd::Update { active_idx });
+                                                let _ = overlay_tx.send(OverlayCmd::Update { id, active_idx });
                                             }
                                             _ => {}
                                         }
@@ -615,7 +548,7 @@ pub fn spawn_input_thread(
 
                 let tick_ev = machine.on_tick(now);
                 if let GestureEvent::OpenDial { active_idx } = tick_ev {
-                    let _ = overlay_tx.send(OverlayCmd::Show { active_idx, recognized: Instant::now() });
+                    let _ = overlay_tx.send(OverlayCmd::Show { id, active_idx, recognized: Instant::now() });
                 }
 
                 // Wait up to 8ms for any mouse device fd to become readable.

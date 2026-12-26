@@ -19,9 +19,9 @@ use wayland_client::{
 };
 
 use crate::context::{IconCache, WindowContext};
-use crate::input::OverlayCmd;
 use crate::math::GUI_SIZE;
 use crate::render::{DialRenderer, PreBufferCache};
+use crate::selection::Session;
 
 fn cursor_monitor_local() -> Option<(i32, i32, String)> {
     use neuzot_shell_common::comp_ipc;
@@ -41,7 +41,32 @@ fn cursor_monitor_local() -> Option<(i32, i32, String)> {
     ))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum OverlayCmd {
+    Prepare {
+        id: u128,
+        pressed_at: u128,
+        dial: crate::settings::Settings,
+    },
+    Show {
+        id: u128,
+        active_idx: i32,
+        recognized: std::time::Instant,
+    },
+    Update {
+        id: u128,
+        active_idx: i32,
+    },
+    Commit {
+        id: u128,
+    },
+    Cancel {
+        id: u128,
+    },
+}
+
 pub struct OverlayApp {
+    session: Option<Session>,
     pub registry_state: RegistryState,
     pub compositor_state: CompositorState,
     pub output_state: OutputState,
@@ -62,12 +87,69 @@ pub struct OverlayApp {
 }
 
 impl OverlayApp {
+    pub fn new(
+        globals: &wayland_client::globals::GlobalList,
+        qh: QueueHandle<Self>,
+        dial: crate::settings::Settings,
+    ) -> Self {
+        let compositor_state =
+            CompositorState::bind(globals, &qh).expect("wl_compositor unavailable");
+        let layer_shell = LayerShell::bind(globals, &qh).expect("zwlr_layer_shell_v1 unavailable");
+        let shm = Shm::bind(globals, &qh).expect("wl_shm unavailable");
+        let pool = SlotPool::new((GUI_SIZE * GUI_SIZE * 4 * 2) as usize, &shm)
+            .expect("failed to create SHM SlotPool");
+
+        let mut renderer = DialRenderer::new();
+        renderer.dial = dial;
+        let mut prebuffer = PreBufferCache::new();
+        // Avoid creating a Vulkan swapchain for each short-lived layer surface.
+        let gpu = std::env::var_os("NEUZOT_MOUSE_VULKAN")
+            .filter(|v| v == "1")
+            .and_then(|_| {
+                crate::gpu::DialGpu::new()
+                    .map_err(|e| {
+                        eprintln!("[neuzot-mouse] GPU unavailable: {e}, using SHM");
+                    })
+                    .ok()
+            });
+        if gpu.is_none() {
+            prebuffer.warm_defaults(&mut renderer);
+        }
+
+        Self {
+            registry_state: RegistryState::new(globals),
+            compositor_state,
+            output_state: OutputState::new(globals, &qh),
+            layer_shell,
+            shm,
+            pool,
+            qh,
+            layer_surface: None,
+            configured: false,
+            visible: false,
+            recognized: None,
+            active_idx: -1,
+            context: None,
+            session: None,
+            renderer,
+            gpu,
+            prebuffer,
+            icon_cache: IconCache::new(),
+        }
+    }
+
+    pub fn ready(&self, id: u128) -> bool {
+        self.session.as_ref().is_some_and(|s| s.matches(id))
+    }
+
     pub fn handle_cmd(&mut self, cmd: OverlayCmd, conn: &Connection) {
         match cmd {
             OverlayCmd::Show {
+                id,
                 active_idx,
                 recognized,
-            } => {
+            } if self.ready(id) => {
+                self.session.as_mut().unwrap().select(id, active_idx);
                 if self.layer_surface.is_some() {
                     self.visible = true;
                     self.recognized = Some(recognized);
@@ -77,7 +159,12 @@ impl OverlayApp {
                     }
                 }
             }
-            OverlayCmd::Prepare { pressed_at, dial } => {
+            OverlayCmd::Prepare {
+                id,
+                pressed_at,
+                dial,
+            } => {
+                self.session = None;
                 self.hide(conn);
                 // Both renderers and the release action use the layout captured on press.
                 if self.renderer.dial != dial {
@@ -88,21 +175,19 @@ impl OverlayApp {
                     }
                 }
                 let (placement, context) = std::thread::scope(|scope| {
-                    let target = scope.spawn(|| crate::input::press_context(pressed_at));
-                    (
-                        cursor_monitor_local(),
-                        target.join().ok().flatten(),
-                    )
+                    let target = scope.spawn(|| crate::target::press_context(pressed_at));
+                    (cursor_monitor_local(), target.join().ok().flatten())
                 });
-                let (Some((local_x, local_y, monitor_name)), Some(context)) = (placement, context) else {
+                let (Some((local_x, local_y, monitor_name)), Some(context)) = (placement, context)
+                else {
                     return;
                 };
                 self.active_idx = -1;
-                let supports_dial = context.supports_dial();
-                self.context = Some(context);
-                if !supports_dial && !std::env::args().any(|a| a == "--preview") {
+                if !context.supports_dial() && id != 0 {
                     return;
                 }
+                self.session = Some(Session::new(id, context.category, context.window_id, dial));
+                self.context = Some(context);
 
                 let target_output = self.output_state.outputs().find(|out| {
                     self.output_state
@@ -136,7 +221,8 @@ impl OverlayApp {
                 self.configured = false;
                 let _ = conn.flush();
             }
-            OverlayCmd::Update { active_idx } => {
+            OverlayCmd::Update { id, active_idx } if self.visible && self.ready(id) => {
+                self.session.as_mut().unwrap().select(id, active_idx);
                 if active_idx != self.active_idx {
                     self.active_idx = active_idx;
                     if self.configured {
@@ -144,26 +230,23 @@ impl OverlayApp {
                     }
                 }
             }
-            OverlayCmd::ExecuteAndHide { .. } => {
+            OverlayCmd::Commit { id } if self.ready(id) => {
+                let Some(mut session) = self.session.take() else {
+                    return;
+                };
+                self.hide(conn);
+                if let Some((kind, window)) = session.commit(id) {
+                    crate::actions::execute_action(kind, window);
+                }
+            }
+            OverlayCmd::Cancel { id } if self.ready(id) => {
+                if let Some(mut session) = self.session.take() {
+                    session.cancel(id);
+                }
                 self.hide(conn);
             }
-            OverlayCmd::Hide => {
-                self.hide(conn);
-            }
+            _ => {} // Events for an old, refused or closed input.
         }
-    }
-
-    pub fn selected_action(
-        &self,
-        active_idx: i32,
-    ) -> Option<(crate::actions::ActionKind, Option<u64>)> {
-        let ctx = self.context.as_ref()?;
-        let slots = crate::actions::slots_for_settings(
-            ctx.category,
-            self.renderer.language,
-            &self.renderer.dial,
-        );
-        Some((slots.get(active_idx as usize)?.kind, ctx.window_id))
     }
 
     pub fn hide(&mut self, conn: &Connection) {
@@ -179,7 +262,10 @@ impl OverlayApp {
     }
 
     pub fn refresh_language(&mut self, conn: &Connection) {
-        if self.visible && self.configured && self.renderer.language != neuzot_ui::UiLanguage::current() {
+        if self.visible
+            && self.configured
+            && self.renderer.language != neuzot_ui::UiLanguage::current()
+        {
             self.draw(conn);
         }
     }
@@ -192,7 +278,9 @@ impl OverlayApp {
             return;
         };
         self.renderer.language = neuzot_ui::UiLanguage::current();
-        let Some(ctx) = self.context.as_ref() else { return; };
+        let Some(ctx) = self.context.as_ref() else {
+            return;
+        };
         let category = ctx.category;
         let app_id = &ctx.app_id;
         let icon = if !app_id.is_empty() && self.active_idx < 0 {
@@ -306,6 +394,7 @@ impl ShmHandler for OverlayApp {
 impl LayerShellHandler for OverlayApp {
     fn closed(&mut self, conn: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
         if self.layer_surface.as_ref() == Some(layer) {
+            self.session = None;
             self.hide(conn);
         }
     }

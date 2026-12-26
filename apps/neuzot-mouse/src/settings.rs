@@ -67,7 +67,7 @@ impl Loader {
             registered,
             &mut issues,
         );
-        let dial = crate::actions::dial_settings(&self.dial, &mut issues);
+        let dial = neuzot_pingdial::actions::dial_settings(&self.dial, &mut issues);
         let next = Settings { bindings, dial };
         if next != *previous {
             *CURRENT.write().unwrap() = Arc::new(next);

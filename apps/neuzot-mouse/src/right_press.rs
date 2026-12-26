@@ -1,6 +1,13 @@
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use neuzot_bindings::gesture::{Limits, Trigger};
+
+pub fn now() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
 
 /// Relative motion always stays in device units from the initial button down.
 pub(crate) struct RightPress {
@@ -33,7 +40,7 @@ impl RightPress {
 // the right button for the next gesture, or replay an already emitted tap.
 #[derive(Default)]
 pub(crate) struct NativeClick {
-    stamp: Option<u128>,
+    id: Option<u128>,
     pub(crate) forwarded: bool,
     released: bool,
 }
@@ -46,19 +53,19 @@ pub(crate) enum NativeButton {
 }
 
 impl NativeClick {
-    pub(crate) fn begin(&mut self, at: u128) {
+    pub(crate) fn begin(&mut self, id: u128) {
         *self = Self {
-            stamp: Some(at),
+            id: Some(id),
             ..Self::default()
         };
     }
 
-    pub(crate) fn native_target(&mut self, at: u128) -> Option<NativeButton> {
-        if self.stamp != Some(at) || self.forwarded {
+    pub(crate) fn native_target(&mut self, id: u128) -> Option<NativeButton> {
+        if self.id != Some(id) || self.forwarded {
             return None;
         }
         if self.released {
-            self.stamp = None;
+            self.id = None;
             return Some(NativeButton::Tap);
         }
         self.forwarded = true;
@@ -66,7 +73,7 @@ impl NativeClick {
     }
 
     pub(crate) fn release(&mut self, tap: bool) -> Option<NativeButton> {
-        self.stamp?;
+        self.id?;
         if self.forwarded {
             *self = Self::default();
             Some(NativeButton::Up)

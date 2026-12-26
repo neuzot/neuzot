@@ -4,24 +4,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use smithay_client_toolkit::{
-    compositor::CompositorState,
-    output::OutputState,
-    reexports::{calloop::EventLoop, calloop_wayland_source::WaylandSource},
-    registry::RegistryState,
-    shell::wlr_layer::LayerShell,
-    shm::{Shm, slot::SlotPool},
+use neuzot_mouse::input::{native_press_channel, setup_signal_handlers, spawn_input_thread};
+use neuzot_pingdial::overlay::{OverlayApp, OverlayCmd};
+use smithay_client_toolkit::reexports::{
+    calloop::EventLoop, calloop_wayland_source::WaylandSource,
 };
 use wayland_client::{Connection, globals::registry_queue_init};
-
-use neuzot_mouse::actions::execute_action;
-use neuzot_mouse::context::IconCache;
-use neuzot_mouse::input::{
-    OverlayCmd, native_press_channel, setup_signal_handlers, spawn_input_thread,
-};
-use neuzot_mouse::math::GUI_SIZE;
-use neuzot_mouse::overlay::OverlayApp;
-use neuzot_mouse::render::{DialRenderer, PreBufferCache};
 
 fn main() {
     let mut settings = neuzot_mouse::settings::Loader::installed();
@@ -36,47 +24,7 @@ fn main() {
         registry_queue_init::<OverlayApp>(&conn).expect("failed to init Wayland registry");
     let qh = event_queue.handle();
 
-    let compositor_state = CompositorState::bind(&globals, &qh).expect("wl_compositor unavailable");
-    let layer_shell = LayerShell::bind(&globals, &qh).expect("zwlr_layer_shell_v1 unavailable");
-    let shm = Shm::bind(&globals, &qh).expect("wl_shm unavailable");
-    let pool = SlotPool::new((GUI_SIZE * GUI_SIZE * 4 * 2) as usize, &shm)
-        .expect("failed to create SHM SlotPool");
-
-    let mut renderer = DialRenderer::new();
-    let mut prebuffer = PreBufferCache::new();
-    // Avoid creating a Vulkan swapchain for each short-lived layer surface.
-    let gpu = std::env::var_os("NEUZOT_MOUSE_VULKAN")
-        .filter(|v| v == "1")
-        .and_then(|_| {
-            neuzot_mouse::gpu::DialGpu::new()
-                .map_err(|e| {
-                    eprintln!("[neuzot-mouse] GPU unavailable: {e}, using SHM");
-                })
-                .ok()
-        });
-    if gpu.is_none() {
-        prebuffer.warm_defaults(&mut renderer);
-    }
-
-    let mut app = OverlayApp {
-        registry_state: RegistryState::new(&globals),
-        compositor_state,
-        output_state: OutputState::new(&globals, &qh),
-        layer_shell,
-        shm,
-        pool,
-        qh,
-        layer_surface: None,
-        configured: false,
-        visible: false,
-        recognized: None,
-        active_idx: -1,
-        context: None,
-        renderer,
-        gpu,
-        prebuffer,
-        icon_cache: IconCache::new(),
-    };
+    let mut app = OverlayApp::new(&globals, qh, neuzot_mouse::settings::current().dial);
 
     // Populate output metadata (names, logical geometry) before the input thread can
     // request the first overlay, so monitor matching is reliable on multi-head setups.
@@ -93,13 +41,15 @@ fn main() {
     if std::env::args().any(|arg| arg == "--preview") {
         app.handle_cmd(
             OverlayCmd::Prepare {
-                pressed_at: neuzot_mouse::drawer::now(),
+                id: 0,
+                pressed_at: neuzot_mouse::right_press::now(),
                 dial: neuzot_mouse::settings::current().dial,
             },
             &conn,
         );
         app.handle_cmd(
             OverlayCmd::Show {
+                id: 0,
                 active_idx: 2,
                 recognized: std::time::Instant::now(),
             },
@@ -145,19 +95,11 @@ fn main() {
                 return;
             };
             let conn = &overlay_conn;
-            let action = match cmd {
-                OverlayCmd::ExecuteAndHide { active_idx } => app.selected_action(active_idx),
-                _ => None,
-            };
             app.handle_cmd(cmd, conn);
-            if let OverlayCmd::Prepare { pressed_at, .. } = cmd
-                && !app.context.as_ref().is_some_and(|ctx| ctx.supports_dial())
+            if let OverlayCmd::Prepare { id, .. } = cmd
+                && !app.ready(id)
             {
-                app.hide(conn);
-                let _ = native_tx.send(pressed_at);
-            }
-            if let Some((kind, id)) = action {
-                execute_action(kind, id);
+                let _ = native_tx.send(id);
             }
         })
         .expect("failed to register gesture notifications");

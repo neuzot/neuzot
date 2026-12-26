@@ -60,11 +60,6 @@ pub const DIAG_STOPS: [(f32, f32); 6] = [
     (1.0, 0.88),
 ];
 
-pub const CARD_POSITIONS: [f32; 7] = [0.0, 0.38, 0.62, 0.74, 0.84, 0.93, 1.0];
-pub const CARD_FACTORS: [f32; 7] = [0.0, 0.0, 0.10, 0.35, 0.70, 0.94, 1.0];
-pub const DIAG_POSITIONS: [f32; 6] = [0.0, 0.40, 0.65, 0.80, 0.92, 1.0];
-pub const DIAG_FACTORS: [f32; 6] = [0.0, 0.0, 0.12, 0.35, 0.65, 0.88];
-
 pub fn lerp_argb(start: u32, end: u32, factor: f32) -> tiny_skia::Color {
     let t = factor.clamp(0.0, 1.0);
     let mix = |s: u32, e: u32| -> u8 { (s as f32 + (e as f32 - s as f32) * t).round() as u8 };

@@ -2,9 +2,9 @@ use std::time::Instant;
 
 use neuzot_bindings::gesture::Limits;
 
-use crate::math::resolve_slot;
 use crate::right_press::RightPress;
 use crate::settings::Settings;
+use neuzot_pingdial::selection::{Outcome, Selection};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GestureEvent {
@@ -22,7 +22,7 @@ pub struct GestureMachine {
     dead_px: u16,
     // None until the dial opens. A visible dial can have no selection (-1).
     active_idx: Option<i32>,
-    selected_once: bool,
+    selection: Selection,
 }
 
 impl GestureMachine {
@@ -55,8 +55,10 @@ impl GestureMachine {
             return GestureEvent::None;
         }
 
-        let active_idx = resolve_slot(press.total_dx, press.total_dy, self.dead_px);
-        self.selected_once |= active_idx >= 0;
+        let active_idx = self
+            .selection
+            .select(press.total_dx, press.total_dy, self.dead_px)
+            .map_or(-1, i32::from);
         match self.active_idx.replace(active_idx) {
             None => GestureEvent::OpenDial { active_idx },
             Some(previous) if previous != active_idx => {
@@ -78,13 +80,15 @@ impl GestureMachine {
         let Some(press) = self.press.take() else {
             return GestureEvent::None;
         };
-        match self.active_idx.take() {
-            None => GestureEvent::PassThroughRightClick,
-            Some(active_idx) if active_idx >= 0 => GestureEvent::ExecuteAndClose { active_idx },
-            Some(_) if !self.selected_once && press.before_hold(now) => {
-                GestureEvent::PassThroughRightClick
-            }
-            Some(_) => GestureEvent::CancelAndClose,
+        if self.active_idx.take().is_none() {
+            return GestureEvent::PassThroughRightClick;
+        }
+        match self.selection.finish(press.before_hold(now)) {
+            Outcome::Execute(idx) => GestureEvent::ExecuteAndClose {
+                active_idx: i32::from(idx),
+            },
+            Outcome::Tap => GestureEvent::PassThroughRightClick,
+            Outcome::Cancel => GestureEvent::CancelAndClose,
         }
     }
 

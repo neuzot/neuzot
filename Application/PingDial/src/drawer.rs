@@ -1,15 +1,8 @@
 use std::{
     io::{self, BufRead, BufReader, Write},
     os::unix::net::UnixStream,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
-
-pub fn now() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos()
-}
 
 fn connect() -> io::Result<UnixStream> {
     let stream = neuzot_shell_common::drawer_socket::endpoint().connect()?;
@@ -27,23 +20,10 @@ fn query(command: &str) -> io::Result<String> {
     Ok(reply.trim().to_owned())
 }
 
-/// None means the terminal is inactive. An active, empty terminal must
-/// never fall through to a PRIMARY offer from another client.
-pub fn pty_selection() -> io::Result<Option<bool>> {
-    match query("text-pty status") {
-        Ok(s) if s == "null" => Ok(None),
-        Ok(s) if s == "false" => Ok(Some(false)),
-        Ok(s) if s.starts_with('{') => Ok(Some(true)),
-        Ok(_) => Err(io::ErrorKind::InvalidData.into()),
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
-            Ok(None)
-        }
-        Err(e) => Err(e),
-    }
-}
-
 pub fn extract(selection: bool) {
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
     std::thread::spawn(move || {
         let _ = std::process::Command::new(exe.with_file_name("neuzot-mouse-popup"))
             .arg(if selection { "selection" } else { "cursor" })

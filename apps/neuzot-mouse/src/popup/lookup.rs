@@ -5,13 +5,38 @@ use neuzot_shell_common::services::translate_provider::BrowserContext;
 use serde_json::Value;
 use std::{
     env,
-    io::{Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+
+/// None means the terminal is inactive. An active, empty terminal must
+/// never fall through to a PRIMARY offer from another client.
+fn pty_selection() -> io::Result<Option<bool>> {
+    let query = || -> io::Result<String> {
+        let mut stream = neuzot_shell_common::drawer_socket::endpoint().connect()?;
+        let timeout = Some(Duration::from_millis(120));
+        stream.set_read_timeout(timeout)?;
+        stream.set_write_timeout(timeout)?;
+        writeln!(stream, "text-pty status")?;
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply)?;
+        Ok(reply.trim().to_owned())
+    };
+    match query() {
+        Ok(s) if s == "null" => Ok(None),
+        Ok(s) if s == "false" => Ok(Some(false)),
+        Ok(s) if s.starts_with('{') => Ok(Some(true)),
+        Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
@@ -89,7 +114,7 @@ fn route(scope: Scope) -> Option<Route> {
     if scope == Scope::Selection && target.is_null() {
         // A real PRIMARY offer can lack a unique window (XWayland, or two
         // windows on one connection). Never guess which window owns it.
-        return match neuzot_mouse::drawer::pty_selection().ok()? {
+        return match pty_selection().ok()? {
             Some(true) => Some(Route::Service {
                 path,
                 fallback: None,

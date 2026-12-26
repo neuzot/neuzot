@@ -175,3 +175,10 @@ mod tests {
         assert_eq!(restored.drawer[0], Slot::Blocked);
     }
 }
+
+#[cfg(test)]
+pub(crate) fn test_layout() -> Settings {
+    let schema = include_str!("../settings/pingdial.json");
+    let config = neuzot_config::resolve(schema, None, None, None);
+    Settings::from_resolved(&config, &mut Vec::new())
+}

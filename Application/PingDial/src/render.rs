@@ -19,7 +19,7 @@ use crate::theme::{
 
 pub struct DialRenderer {
     pub(crate) language: neuzot_ui::UiLanguage,
-    pub(crate) dial: neuzot_pingdial::settings::Settings,
+    pub(crate) dial: crate::settings::Settings,
     backgrounds: [Option<Pixmap>; 9],
     font_system: FontSystem,
     swash_cache: SwashCache,
@@ -35,7 +35,7 @@ impl DialRenderer {
     pub fn new() -> Self {
         Self {
             language: neuzot_ui::UiLanguage::current(),
-            dial: crate::settings::current().dial,
+            dial: crate::settings::Settings::default(),
             backgrounds: Default::default(),
             font_system: FontSystem::new(),
             swash_cache: SwashCache::new(),

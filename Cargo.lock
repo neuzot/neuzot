@@ -2672,7 +2672,6 @@ dependencies = [
 name = "neuzot-mouse"
 version = "0.1.0"
 dependencies = [
- "cosmic-text",
  "eframe",
  "evdev",
  "glyphon",
@@ -2685,20 +2684,14 @@ dependencies = [
  "neuzot-proto",
  "neuzot-shell-common",
  "neuzot-ui",
- "png 0.17.16",
- "pollster",
- "raw-window-handle",
- "resvg",
  "rusto-core",
  "rusto-rs",
  "serde",
  "serde_json",
  "signal-hook",
  "smithay-client-toolkit 0.21.1",
- "tiny-skia",
  "wayland-client",
  "wayland-protocols",
- "wgpu",
  "zbus",
 ]
 
@@ -2723,9 +2716,20 @@ dependencies = [
 name = "neuzot-pingdial"
 version = "0.1.0"
 dependencies = [
+ "cosmic-text",
  "neuzot-config",
  "neuzot-proto",
+ "neuzot-shell-common",
+ "neuzot-ui",
+ "png 0.17.16",
+ "pollster",
+ "raw-window-handle",
+ "resvg",
  "serde_json",
+ "smithay-client-toolkit 0.21.1",
+ "tiny-skia",
+ "wayland-client",
+ "wgpu",
 ]
 
 [[package]]

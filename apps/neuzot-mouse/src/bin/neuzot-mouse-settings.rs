@@ -1,8 +1,6 @@
 use eframe::egui::{self, RichText};
-use neuzot_mouse::{
-    actions::browser_choices,
-    legacy::{self as settings, DEFAULT, Settings},
-};
+use neuzot_pingdial::actions::browser_choices;
+use neuzot_mouse::legacy::{self as settings, DEFAULT, Settings};
 
 use neuzot_ui::UiLanguage;
 

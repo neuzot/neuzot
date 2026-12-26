@@ -1,7 +1,7 @@
-use neuzot_ui::UiLanguage;
 use crate::context::AppCategory;
-use neuzot_pingdial::settings::{DrawerCommand, LEGACY_BROWSER_IDS, Settings, Slot, legacy_browser_slot};
+use crate::settings::{DrawerCommand, LEGACY_BROWSER_IDS, Settings, Slot, legacy_browser_slot};
 use neuzot_proto::browser::BrowserCommand;
+use neuzot_ui::UiLanguage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionKind {
@@ -43,12 +43,14 @@ pub fn dial_settings(resolved: &neuzot_config::Resolved, issues: &mut Vec<String
     })
 }
 
-pub fn slots_for_category(cat: AppCategory) -> [SlotAction; 8] {
+#[cfg(test)]
+pub(crate) fn slots_for_category(cat: AppCategory) -> [SlotAction; 8] {
     slots_in(cat, UiLanguage::current())
 }
 
-pub(crate) fn slots_in(cat: AppCategory, lang: UiLanguage) -> [SlotAction; 8] {
-    slots_for_settings(cat, lang, &crate::settings::current().dial)
+#[cfg(test)]
+fn slots_in(cat: AppCategory, lang: UiLanguage) -> [SlotAction; 8] {
+    slots_for_settings(cat, lang, &crate::settings::test_layout())
 }
 
 pub fn slots_for_settings(cat: AppCategory, lang: UiLanguage, dial: &Settings) -> [SlotAction; 8] {
@@ -98,7 +100,10 @@ fn slot_action(slot: Slot, lang: UiLanguage) -> SlotAction {
         ),
         Slot::Disabled => ("", ActionKind::None),
         Slot::Blocked => (lang.pick("사용 불가", "Unavailable"), ActionKind::None),
-        Slot::Unavailable => (lang.pick("모니터 이동 불가", "Unavailable"), ActionKind::None),
+        Slot::Unavailable => (
+            lang.pick("모니터 이동 불가", "Unavailable"),
+            ActionKind::None,
+        ),
     };
     SlotAction { title, kind }
 }
@@ -110,7 +115,7 @@ pub fn browser_choices(lang: UiLanguage) -> Vec<SlotAction> {
         .collect()
 }
 
-pub fn execute_action(kind: ActionKind, window_id: Option<u64>) {
+pub(crate) fn execute_action(kind: ActionKind, window_id: Option<u64>) {
     match kind {
         ActionKind::Drawer(cmd) => crate::drawer::execute(cmd),
         ActionKind::Browser(cmd) => {
@@ -124,9 +129,19 @@ pub fn execute_action(kind: ActionKind, window_id: Option<u64>) {
         }
         ActionKind::Extract(kind) => {
             let Some(id) = window_id else { return };
-            let Some(line) = neuzot_shell_common::comp_ipc::send_comp_ipc(&format!("text-target {kind}")) else {return};
-            let Ok(target) = serde_json::from_str::<serde_json::Value>(&line) else {return};
-            if target["identity"]["window_id"].as_str().and_then(|s| s.parse::<u64>().ok()) == Some(id) {
+            let Some(line) =
+                neuzot_shell_common::comp_ipc::send_comp_ipc(&format!("text-target {kind}"))
+            else {
+                return;
+            };
+            let Ok(target) = serde_json::from_str::<serde_json::Value>(&line) else {
+                return;
+            };
+            if target["identity"]["window_id"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                == Some(id)
+            {
                 crate::drawer::extract(kind == "selection");
             }
         }
