@@ -1,13 +1,13 @@
 # 독립 알림과 OSD 전환
 
-이 디렉터리의 어댑터는 자동 설치되지 않는다. 실행 중인 이전 세션을 유지하려면 다음 로그인에 함께 적용한다. 새 프로세스는 같은 사용자 세션의 D-Bus, `WAYLAND_DISPLAY`, 절대 경로인 `XDG_RUNTIME_DIR`를 사용해야 한다.
+Desktop RPM과 OS 이미지는 복사 알림 유닛을 제공한다. 계정별 활성화와 Fcitx5 애드온 설치는 선택 사항이다. 실행 중인 이전 세션을 유지하려면 다음 로그인에 함께 적용한다. 새 프로세스는 같은 사용자 세션의 D-Bus, `WAYLAND_DISPLAY`, 절대 경로인 `XDG_RUNTIME_DIR`를 사용해야 한다.
 
 ## 배포 순서
 
 1. 새 `neuzot-notify`를 먼저 시작한다. 실행 파일만 교체해도 기존 프로세스는 계속 옛 드로어에 토스트를 보낸다. `neuzot-notify dnd status`로 D-Bus 응답을 확인하고 `neuzot-notify osd copy`로 화면 위에 ✓가 한 번 나타나는지 확인한다. 이때 기존 드로어는 계속 자신의 IPC 요청을 처리할 수 있다.
 2. 새 드로어로 전환한다. 이 버전은 자체 OSD를 그리지 않으므로 구형 알림 데몬과 조합하면 표시가 누락된다. 롤백할 때도 어댑터와 드로어를 먼저 되돌린다.
 3. Fcitx5 개발 헤더가 있는 환경에서 이 디렉터리의 소스로 `c++ -fuse-ld=bfd -std=c++20 -shared -fPIC neuzotosd.cpp -o libneuzotosd.so $(pkg-config --cflags --libs Fcitx5Core)`를 실행한다. 기존 사용자 애드온과 같은 검색 경로에 `libneuzotosd.so` (`~/.local/lib/fcitx5/`)와 `neuzotosd.conf` (`~/.local/share/fcitx5/addon/`)를 설치한다. 기존 `toast` 애드온을 끄고 `neuzotosd`를 켠다. `~/.config/fcitx5/config`의 `[Behavior/DisabledAddons]` 목록이 비어 있으면 `0=toast`를 추가한다. 기존 항목이 있으면 이어지는 번호를 쓴다. Fcitx5 전역 설정의 `ShowInputMethodInformation`도 `False`로 바꿔 중복 표시를 막는다. 후보창, 조합, 키 매핑은 바꾸지 않는다. 포커스가 있는 입력 문맥에서 `keyboard-us` 계열과 `hangul` 또는 `colemakhangul` 사이의 실제 전환만 알린다.
-4. 기존 `~/.config/systemd/user/neuzot-clipboard-toast.service`를 같은 이름의 이 유닛으로 교체하고 사용자 매니저에 다시 읽힌다. 별도의 감시자를 추가하지 않는다. 기존 `wl-paste --watch`가 데이터 선택을 통지하면 표준 입력을 닫고 `neuzot-notify osd copy`로 ✓만 요청한다. 선택 해제는 무시한다. 클립보드 데이터는 전달·기록·저장하지 않는다. 기존 감시 방식과 마찬가지로 앱이 선택을 다시 등록하는 동작과 직접 복사를 구분하지 않는다.
+4. 공용 설치로 전환할 때는 기존 홈 유닛을 검색 경로 밖에 보관하고 사용자 매니저에 다시 읽힌다. 복사 알림을 쓰던 계정은 `systemctl --user enable neuzot-clipboard-toast.service`로 다음 로그인부터 활성화한다. 홈 설치를 유지할 경우 [기존 설치기](../../../os/scripts/install-user-session.py)가 알림 실행 경로를 변환한다. 별도의 감시자를 추가하지 않는다. 기존 `wl-paste --watch`가 데이터 선택을 통지하면 표준 입력을 닫고 `neuzot-notify osd copy`로 ✓만 요청한다. 선택 해제는 무시한다. 클립보드 데이터는 전달·기록·저장하지 않는다. 기존 감시 방식과 마찬가지로 앱이 선택을 다시 등록하는 동작과 직접 복사를 구분하지 않는다.
 5. 기존 음량 키의 `neuzot-drawer ipc volume up|down|mute|mic-mute` 호출은 유지한다. 밝기 키에는 `neuzot-drawer ipc brightness up`과 `neuzot-drawer ipc brightness down`을 연결할 수 있다. 외부 도구가 이미 장치를 조작하는 키에는 `volume show` 또는 `brightness show`만 연결한다. 장치 제어에는 `wpctl`, `brightnessctl`의 backlight 장치와 접근 권한, `timeout`이 필요하다.
 
 ## IPC와 표시

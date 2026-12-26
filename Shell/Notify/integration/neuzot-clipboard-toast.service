@@ -5,7 +5,7 @@ After=neuzot-notify.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/wl-paste --watch /usr/bin/sh -c 'case "$${CLIPBOARD_STATE:-data}" in data|sensitive) PATH="$$HOME/.local/bin:/usr/local/bin:$$PATH" exec neuzot-notify osd copy </dev/null;; esac'
+ExecStart=/usr/bin/wl-paste --watch /usr/bin/sh -c 'case "$${CLIPBOARD_STATE:-data}" in data|sensitive) exec "$$0" osd copy </dev/null;; esac' /usr/bin/neuzot-notify
 StandardOutput=null
 StandardError=null
 Restart=on-failure

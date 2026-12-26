@@ -110,6 +110,14 @@ grep -Fxq 'ExecStart=/usr/bin/neuzot-wallpaper' Appearance/Wallpaper/install/neu
 grep -Fxq 'COPY --chmod=0755 Appearance/Wallpaper/bin/neuzot-wallpaper /usr/bin/' os/Containerfile
 grep -Fxq 'COPY --chmod=0755 Appearance/Wallpaper/libexec/ /usr/libexec/neuzot/' os/Containerfile
 grep -Fxq 'COPY Appearance/Wallpaper/install/neuzot-wallpaper.service /usr/lib/systemd/user/' os/Containerfile
+# Auto-lock is an image default and an opt-in on an existing host.
+target=os/rootfs/usr/lib/systemd/user/neuzot-session.target
+grep -Fxq 'After=graphical-session-pre.target' "$target"
+grep -Fxq 'Wants=graphical-session-pre.target' "$target"
+if grep -Fq 'neuzot-idle.service' "$target"; then exit 1; fi
+grep -Fxq 'WantedBy=neuzot-session.target' os/rootfs/usr/lib/systemd/user/neuzot-idle.service
+grep -Fq 'systemctl --global enable neuzot-idle.service' os/Containerfile
+grep -Fxq 'COPY Shell/Notify/integration/neuzot-clipboard-toast.service /usr/lib/systemd/user/' os/Containerfile
 echo "PASS: native compositor commands and desktop helpers"
 
 # 4. Systemd user units ExecStart binary verification

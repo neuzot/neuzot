@@ -9,7 +9,7 @@
 
 Name:           neuzot-desktop
 Version:        0.1.0
-Release:        1.git%{shortcommit}%{?dist}
+Release:        2.git%{shortcommit}%{?dist}
 Summary:        Neuzot Wayland desktop session and shell
 License:        LicenseRef-Neuzot
 Source0:        neuzot-%{commit}.tar.gz
@@ -26,6 +26,8 @@ BuildRequires:  pkgconfig(libinput) pkgconfig(libudev) pkgconfig(libsystemd)
 BuildRequires:  pkgconfig(libdrm) pkgconfig(gbm) pkgconfig(egl) pkgconfig(gl)
 BuildRequires:  pkgconfig(pixman-1) pkgconfig(vulkan) pkgconfig(fontconfig) pkgconfig(freetype2)
 Requires:       neuzot-wallpaper
+# Earlier PingDial only recognizes home and /usr/local compositors.
+Conflicts:      neuzot-pingdial < 0.1.0-4
 Requires:       bash coreutils python3 sed util-linux-core
 Requires:       systemd dbus-tools dbus-daemon glib2 polkit pam
 Requires:       xdg-desktop-portal xdg-desktop-portal-wlr xdg-utils
@@ -67,6 +69,7 @@ for name in autostart session profile ctl; do
 done
 install -Dm0755 Display/bin/neuzot-screenshot "%{buildroot}%{_bindir}/neuzot-screenshot"
 
+install -Dm0644 Shell/Notify/integration/neuzot-clipboard-toast.service -t "%{buildroot}%{_userunitdir}"
 cd os/rootfs/usr
 install -Dm0644 lib/systemd/user/*.service lib/systemd/user/*.target \
     -t "%{buildroot}%{_userunitdir}"
@@ -82,6 +85,12 @@ for entry in "%{buildroot}%{_userunitdir}"/*.service \
              "%{buildroot}%{_datadir}/applications"/*.desktop \
              "%{buildroot}%{_datadir}/wayland-sessions"/*.desktop; do
     executable=$(sed -nE 's/^Exec(Start)?=([^[:space:]]+).*/\2/p' "$entry")
+    if test "$entry" = "%{buildroot}%{_userunitdir}/neuzot-clipboard-toast.service"; then
+        test "$executable" = "%{_bindir}/wl-paste"
+        grep -q ' %{_bindir}/neuzot-notify$' "$entry"
+        test -x "%{buildroot}%{_bindir}/neuzot-notify"
+        continue
+    fi
     case "$executable" in
         %{_bindir}/neuzot-*) test -x "%{buildroot}$executable" ;;
         *) echo "Unexpected executable in $entry: $executable" >&2; exit 1 ;;
@@ -109,6 +118,7 @@ done
 %{_bindir}/neuzot-profile
 %{_bindir}/neuzot-ctl
 %{_bindir}/neuzot-screenshot
+%{_userunitdir}/neuzot-clipboard-toast.service
 %{_userunitdir}/neuzot-drawer.service
 %{_userunitdir}/neuzot-idle.service
 %{_userunitdir}/neuzot-notify.service

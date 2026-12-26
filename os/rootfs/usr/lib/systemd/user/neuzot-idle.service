@@ -8,3 +8,6 @@ Restart=on-failure
 RestartSec=2
 ExecStart=/usr/bin/neuzot-lock idle --lock-secs 300
 Slice=session.slice
+
+[Install]
+WantedBy=neuzot-session.target

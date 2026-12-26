@@ -44,7 +44,9 @@ services alone. Run `systemctl --user daemon-reload` after installing into
 your home to load unit definitions without restarting services. Session
 changes take effect at the next login. The optional wheel and text extractor
 units need their own dependencies and enablement. Xremap needs a local keyboard
-configuration. The OS image keeps its own startup target.
+configuration. The OS image enables automatic lock globally. On a host that
+installs the RPM, opt in with `systemctl --user enable neuzot-idle.service`.
+Use `neuzot-ctl idle on` to start it just for the current session.
 
 ## Desktop migration
 
@@ -53,6 +55,9 @@ can be staged separately. [Desktop](../rpm/neuzot-desktop.spec) needs Wallpaper 
 the session, compositor, shell, portal, authentication helpers and text extractor.
 It ships a Wayland session entry but leaves the host's greetd configuration alone.
 The [image template](../rootfs/etc/greetd/config.toml) is for a clean image.
+When PingDial is installed, use Mouse and PingDial release 4 or later before
+switching to the Desktop RPM. Earlier PingDial releases cannot find the
+translation popup when the compositor runs from `/usr/bin`.
 
 1. Check `rpmkeys --checksig`, then `rpm -U --test` with the intended signed binary RPMs.
    Compare `rpm -qpl` with existing files, including unowned ones. Preserve local copies,
@@ -62,7 +67,14 @@ The [image template](../rootfs/etc/greetd/config.toml) is for a clean image.
    files out of the search path. Keep user settings and MIME defaults.
 3. Switch Desktop from a tested recovery console with the graphical session stopped.
    Keep the compositor, Drawer, KeyHub, portal, popup, extractor and browser host together.
-   Review both D-Bus activators and the user target, including per-user opt-ins.
+   Move shadowing home definitions out of the search path together, including
+   the legacy session target, clipboard toast unit and both D-Bus activators.
+   Reload the user manager. Restore only the per-user choices already in use.
+   For example, `systemctl --user add-wants neuzot-session.target neuzot-fcitx5.service neuzot-xremap.service`
+   retains existing local input helpers. Use `systemctl --user enable neuzot-clipboard-toast.service`
+   for copy feedback. Use `systemctl --user reenable neuzot-text-extractor.service`
+   to replace an existing link to the retired home unit. Verify the targets of the
+   links in `neuzot-session.target.wants` before starting a graphical session.
    Update host login commands last. Preserve automatic login policy, authentication
    checks and personal overrides. Check the actual user units and executable paths.
 4. If login, input, IPC or recovery fails, restore the previous set in the console.

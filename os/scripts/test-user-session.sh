@@ -68,7 +68,8 @@ for entry in "$units"/neuzot-{mouse,pingdial,wallpaper}.service \
              "$bin"/neuzot-{mouse,mouse-settings,pingdial,image-viewer,wallpaper}; do
     [[ ! -e "$entry" && ! -L "$entry" ]]
 done
-cmp "$units/neuzot-clipboard-toast.service" ../../Shell/Notify/integration/neuzot-clipboard-toast.service
+grep -Fq ' /usr/bin/neuzot-notify' ../../Shell/Notify/integration/neuzot-clipboard-toast.service
+grep -Fq ' %h/.local/bin/neuzot-notify' "$units/neuzot-clipboard-toast.service"
 grep -Fxq "Exec='$bin/neuzot-store'" "$HOME/.local/share/dbus-1/services/org.neuzot.Store.service"
 grep -Fxq 'ExecStart=%h/.local/bin/neuzot-drawer --replace' "$units/neuzot-drawer.service"
 grep -Fxq 'ExecStart=%h/.local/bin/neuzot-store serve' "$units/neuzot-store.service"

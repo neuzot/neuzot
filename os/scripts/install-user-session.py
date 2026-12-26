@@ -18,7 +18,9 @@ USER = OS / "user"
 def local_service(path):
     # Only the prefix changes. The installed service policy lives in one template.
     text = path.read_text()
-    if "ExecStart=/usr/bin/neuzot-" not in text:
+    command = next((s for s in text.splitlines() if s.startswith("ExecStart=")), "")
+    if not (command.startswith("ExecStart=/usr/bin/neuzot-")
+            or (path.name == "neuzot-clipboard-toast.service" and command.endswith(" /usr/bin/neuzot-notify"))):
         raise ValueError(f"Unexpected command in {path}")
     return text.replace("/usr/bin/neuzot-", "%h/.local/bin/neuzot-").encode()
 
@@ -42,7 +44,7 @@ def files(home):
             yield Path(".local/share/dbus-1/services") / path.name, "".join(lines).encode(), 0o644
     units = Path(".config/systemd/user")
     toast = REPO / "Shell/Notify/integration/neuzot-clipboard-toast.service"
-    yield units / toast.name, toast.read_bytes(), 0o644
+    yield units / toast.name, local_service(toast), 0o644
     for path in sorted((USR / "lib/systemd/user").glob("neuzot-*.service")):
         yield units / path.name, local_service(path), 0o644
     for path in sorted((USER / "systemd").glob("neuzot-*")):

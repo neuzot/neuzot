@@ -126,6 +126,7 @@ COPY --chmod=0755 Appearance/Wallpaper/bin/neuzot-wallpaper /usr/bin/
 COPY --chmod=0755 Appearance/Wallpaper/libexec/ /usr/libexec/neuzot/
 COPY Appearance/Wallpaper/install/neuzot-wallpaper.service /usr/lib/systemd/user/
 COPY Application/ImageViewer/install/org.neuzot.ImageViewer.desktop /usr/share/applications/
+COPY Shell/Notify/integration/neuzot-clipboard-toast.service /usr/lib/systemd/user/
 
 # Neuzot 0S binaries from the builder stage.
 COPY --from=builder /src/target/release/neuzot-comp   /usr/bin/neuzot-comp
@@ -150,6 +151,7 @@ COPY --from=builder /src/target/release/neuzot-native-host /usr/bin/neuzot-nativ
 RUN systemctl enable greetd.service \
     && systemctl enable NetworkManager.service \
     && systemctl enable bluetooth.service \
+    && systemctl --global enable neuzot-idle.service \
     && systemctl set-default graphical.target
 
 LABEL org.opencontainers.image.title="Neuzot 0S" \
