@@ -18,12 +18,18 @@ os/scripts/install-user-session.py
 
 ## Homes managed by nz
 
-Use `nz update` for normal updates. It reads the session file list from the
-same GitHub `main` revision it builds, then installs the binaries and session
+The legacy `nz update` command reads the session file list from the same
+GitHub `main` revision it builds, then installs the binaries and session
 files under one lock. It records the installation in
 `${XDG_STATE_HOME:-$HOME/.local/state}/neuzot/nz-update/core.json` and stores
 backups alongside it in `backup-*`. Local checkout edits only affect the check
 above. The check may report differences when the checkout differs from `main`.
+
+Before switching to the Mouse or PingDial RPMs, check the updater's binary
+selection and its existing installation records. `nz update`, `nz deploy`
+and `nz rollback` can recreate or remove home copies even when the session
+installer no longer lists them. Keep the home installation in place until
+these commands and their wrappers exclude the RPM-owned files.
 
 The standalone installer refuses `--apply` with exit status 2 when the target
 home contains `.local/bin/nz` or `.local/state/neuzot/nz-update/`. For the
@@ -42,9 +48,39 @@ It backs up existing files it replaces under `~/.local/state/neuzot/session-back
 It leaves Rust binaries, personal settings, drop-ins, enablement and running
 services alone. Run `systemctl --user daemon-reload` after installing into
 your home to load unit definitions without restarting services. Session
-changes take effect at the next login. The optional mouse, wheel and text extractor
+changes take effect at the next login. The optional wheel and text extractor
 units need their own dependencies and enablement. Xremap needs a local keyboard
 configuration. The OS image keeps its own startup target.
+
+## Mouse and PingDial
+
+[One RPM spec](../rpm/neuzot-mouse.spec) builds two independently installable
+packages. Each supplies its own user service in `/usr/lib/systemd/user` and
+settings launcher in `/usr/share/applications`. The session installer leaves
+these files alone. Existing copies in the home directory can still take
+precedence. Check `systemctl --user show -p FragmentPath -p ExecStart neuzot-mouse.service neuzot-pingdial.service`
+before switching services. Installing the RPMs leaves per-user enablement unchanged.
+
+| Package and installation sources | Settings command | Personal overrides |
+|---|---|---|
+| [neuzot-mouse](../../Input/Mouse/install/) | `/usr/bin/neuzot-mouse-settings` | `~/Config/Input/Bindings/mouse.json` |
+| [neuzot-pingdial](../../Application/PingDial/install/) | `/usr/bin/neuzot-pingdial --settings` | `~/Config/Application/PingDial/pingdial.json` |
+
+Set the side-button hold delay (`side_ms`) and right-click gesture thresholds
+in Mouse. Set the center dead zone and menu commands in PingDial.
+`dial_enabled` in Mouse controls invocation. The PingDial user unit controls
+startup at login. The same relative settings paths under `/usr/share/neuzot`
+and `/etc/neuzot` supply defaults and host overrides, respectively.
+The [translation popup](../../Application/TranslatePopup/README.md)
+retains its own installation and settings.
+
+Append `--list`, `--set KEY JSON` or `--reset KEY` to either settings command.
+For example, `neuzot-pingdial --settings --set browser.r '"browser.next-tab"'`
+changes the right slot for all supported browsers. To review the old
+`mouse.json` before switching, run `cargo run --locked -p neuzot-pingdial
+--example import-mouse` from the checkout with both definitions installed.
+Append `-- --apply` only to import the reviewed differences. It does not
+change the old file or enable services.
 
 ## Local profiles
 
@@ -80,7 +116,9 @@ neuzot-profile save       # refresh the active snapshot from the desktop
 
 Each folder holds `session.env` and snapshots of `comp.json`, `keybinds.json`,
 `mouse.json`, `current_wallpaper`, `ui.json` and `translate_popup.json` when
-present. Change active desktop settings through the normal UI or live files.
+present. The legacy `mouse.json` snapshot still includes the popup switch.
+Profile changes leave Mouse and PingDial overrides under `~/Config` alone.
+Change active desktop settings through the normal UI or live files.
 The launcher saves those changes to the outgoing profile just before a switch.
 Edit an inactive profile's snapshots to customize it before selection. Missing
 files in the incoming profile leave live settings unchanged. An invalid JSON

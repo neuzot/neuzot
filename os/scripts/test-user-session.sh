@@ -60,6 +60,12 @@ if ./install-user-session.py --home "$stage" --apply 2>/dev/null; then exit 1; f
 ./install-user-session.py --apply >/dev/null
 grep -qx old "$HOME"/.local/state/neuzot/session-backup-*/.local/bin/neuzot-ctl
 ./install-user-session.py
+# RPM-owned entries must never shadow the system installation in a fresh home.
+for entry in "$units"/neuzot-{mouse,pingdial}.service \
+             "$HOME"/.local/share/applications/org.neuzot.{Mouse,PingDial}Settings.desktop \
+             "$bin"/neuzot-{mouse,mouse-settings,pingdial}; do
+    [[ ! -e "$entry" && ! -L "$entry" ]]
+done
 grep -Fxq "Exec='$bin/neuzot-store'" "$HOME/.local/share/dbus-1/services/org.neuzot.Store.service"
 grep -Fxq 'ExecStart=%h/.local/bin/neuzot-drawer --replace' "$units/neuzot-drawer.service"
 grep -Fxq 'ExecStart=%h/.local/bin/neuzot-store serve' "$units/neuzot-store.service"

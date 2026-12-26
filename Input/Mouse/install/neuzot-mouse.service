@@ -1,12 +1,12 @@
 [Unit]
-Description=Neuzot 0S Mouse Ping Dial Gesture Daemon (neuzot-mouse)
+Description=Neuzot Mouse input and button mappings
 PartOf=neuzot-session.target
 After=graphical-session-pre.target neuzot-xremap.service
-ConditionPathExists=%h/.local/bin/neuzot-mouse
+ConditionPathExists=/usr/bin/neuzot-mouse
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/neuzot-mouse
+ExecStart=/usr/bin/neuzot-mouse
 Restart=on-failure
 RestartSec=2
 Slice=session.slice

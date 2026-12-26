@@ -1,13 +1,10 @@
-# 느좃마우스
+# 번역 팝업
 
-`neuzot-mouse-settings`에서 다이얼 메뉴와 팝업 번역기를 각각 켜거나 끈 뒤 저장한다.
-`~/.config/neuzot/mouse.json`에 `dial_enabled` 또는 `popup_enabled`가 없으면 해당 기능은 기본으로 켜진다.
-
-| 실행 파일 | 담당 기능 |
-| --- | --- |
-| `neuzot-mouse` | 마우스 입력과 다이얼 메뉴. 다이얼을 끄면 일반 우클릭과 드래그를 앱에 전달한다. |
-| `neuzot-mouse-popup` | 선택 영역과 포인터 단어 추출, 번역 요청 취소, 결과 표시, 복사 및 사전 저장 |
-| `neuzot-mouse-settings` | 두 기능의 사용 여부와 제스처 설정 |
+`neuzot-mouse-popup`은 선택 영역이나 포인터 아래 단어를 추출하고 번역 결과를 표시한다.
+요청 취소, 결과 복사, 사전 저장도 담당한다.
+`neuzot-mouse-settings`에서 팝업 사용 여부를 바꾸면 기존 설치와 호환되도록
+`~/.config/neuzot/mouse.json`의 `popup_enabled`에 저장한다. 기본값은 켜짐이다.
+언어와 번역 방식은 [팝업 설정](src/settings.rs)이 관리한다.
 
 ## 팝업 실행
 
@@ -19,8 +16,12 @@
 | `neuzot-mouse-popup quit` | 팝업 프로세스를 종료한다. 다음 유효한 요청 시 다시 시작한다. |
 
 유효한 요청이 들어오면 Wayland 디스플레이별로 팝업 프로세스 하나를 시작한다.
-프로세스 사이의 명령 소켓에는 명령 이름만 보낸다. 설정을 끄면 이후 실행 요청을 무시한다.
-이미 열려 있는 팝업은 Esc로 닫을 수 있다.
+팝업을 끄면 새 번역을 시작하지 않는다. 이미 열려 있는 팝업은 Esc로 닫을 수 있다.
+
+[PingDial](../PingDial/src/actions.rs)은 버튼을 누른 창의 ID를 `selection@<창ID>` 또는
+`cursor@<창ID>`로 전달한다. 팝업의 수신 확인이 없거나 추출 전후에 원래 창을 확인할 수
+없으면 요청을 취소한다. 창 지정 요청은 브라우저 확장이나 AT-SPI로만 처리한다.
+창 ID를 뺀 명령, PRIMARY, 터미널 또는 OCR로 재시도하지 않는다.
 
 ## 배포와 호환성
 
@@ -28,13 +29,15 @@
 드로어와 다이얼이 종료된 상태에서도 팝업을 실행할 수 있다.
 기존 `neuzot-drawer ipc translate popup`, `translate cursor`, `translate popup-close` 명령은
 드로어 실행 파일과 같은 디렉터리의 `neuzot-mouse-popup`에 전달된다.
-두 패키지를 함께 업데이트할 때는 팝업 실행 파일을 먼저 설치한다.
-다이얼의 기존 번역 항목은 드로어 번역 탭을 연다.
+팝업과 추출기는 Mouse·PingDial RPM에 포함되지 않는다. 다이얼 번역을 사용하려면
+팝업과 추출기 모두 창 ID를 지원해야 한다. 기존 드로어와 함께 업데이트할 때는 팝업을 먼저 설치한다.
 
 ## 텍스트 추출기 연결
 
-[사용자 서비스](../../os/user/systemd/neuzot-text-extractor.service)가 같은 워크스페이스의 [텍스트 추출기](../neuzot-text-extractor/README.md) `neuzot-extractord`를 실행한다. 팝업은 `$XDG_RUNTIME_DIR/neuzot-text/extractor.sock`으로 요청을 보낸다.
+[사용자 서비스](../../os/user/systemd/neuzot-text-extractor.service)가 같은 워크스페이스의 [텍스트 추출기](../../apps/neuzot-text-extractor/README.md) `neuzot-extractord`를 실행한다. 팝업은 `$XDG_RUNTIME_DIR/neuzot-text/extractor.sock`으로 요청을 보낸다.
 컴포지터가 `text_target_version = 1`을 제공하면 브라우저 확장, 접근성 인터페이스(AT-SPI), 드로어 터미널의 텍스트를 추출기로 조회한다.
+
+창 ID를 지정하지 않은 기존 키보드·드로어 요청에는 다음 호환 동작이 적용된다.
 
 - XWayland 또는 같은 연결을 공유하는 여러 창 때문에 선택을 특정 창에 연결할 수 없을 때는 현재 PRIMARY 선택만 읽는다. 드로어 터미널이 활성화돼 있으면 터미널의 선택을 따른다. 읽는 도중 선택이 바뀌면 결과를 버린다.
 - 추출기가 `unsupported`를 반환하고 해당 앱에 브라우저 연결과 AT-SPI 등록이 모두 없는 경우에만 호환 경로를 사용한다. 선택 번역은 PRIMARY를 읽고, 커서 번역은 해당 창과 모니터가 겹치는 포인터 주변만 메모리에서 OCR로 읽는다. 포인터가 바뀌거나 단어를 직접 가리키지 않으면 번역하지 않는다.

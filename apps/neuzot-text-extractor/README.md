@@ -1,6 +1,6 @@
 # 느좃 텍스트 추출기 (Neuzot Text Extractor)
 
-[마우스 팝업](../neuzot-mouse/README.md)이 요청한 선택 영역이나 포인터 아래 글을 읽어 반환한다. Neuzot 워크스페이스에서 함께 빌드하고 별도 사용자 서비스로 실행한다. 아래 명령은 저장소 루트에서 실행한다.
+[번역 팝업](../../Application/TranslatePopup/README.md)이 요청한 선택 영역이나 포인터 아래 글을 읽어 반환한다. Neuzot 워크스페이스에서 함께 빌드하고 별도 사용자 서비스로 실행한다. 아래 명령은 저장소 루트에서 실행한다.
 
 ## 동작 계약
 
@@ -24,7 +24,7 @@
 
 - [컴포지터](../neuzot-comp/src/ipc.rs)가 `text-target selection`과 `text-target pointer`로 대상 창과 좌표를 판정한다.
 - [드로어](../neuzot-drawer/src/app/ipc_dispatch.rs)가 `text-pty`로 내장 터미널의 선택 상태와 원문을 제공한다.
-- [팝업](../neuzot-mouse/src/popup/lookup.rs)이 추출기 소켓과 호환 경로를 선택한다. 팝업 자체의 [커서 OCR](../neuzot-mouse/src/popup/cursor_ocr.rs)도 남아 있다.
+- [팝업](../../Application/TranslatePopup/src/lookup.rs)이 추출기 소켓과 호환 경로를 선택한다. 팝업 자체의 [커서 OCR](../../Application/TranslatePopup/src/cursor_ocr.rs)도 남아 있다.
 - 브라우저의 포인터 대상 판정과 선택 처리에는 [MouseTooltipTranslator](https://github.com/ttop32/MouseTooltipTranslator)를 참고했다.
 
 ## 빌드와 테스트

@@ -1,0 +1,17 @@
+[Unit]
+Description=Neuzot PingDial radial menu
+PartOf=neuzot-session.target
+After=graphical-session-pre.target
+ConditionPathExists=/usr/bin/neuzot-pingdial
+StartLimitIntervalSec=30s
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/neuzot-pingdial
+Restart=on-failure
+RestartSec=2
+Slice=session.slice
+
+[Install]
+WantedBy=neuzot-session.target

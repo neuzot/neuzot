@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Neuzot Mouse Settings
+Name[ko]=느좃마우스 설정
+Comment=Configure mouse buttons and PingDial activation
+Comment[ko]=측면 버튼과 다이얼 호출 조건 설정
+Exec=/usr/bin/neuzot-mouse-settings
+Icon=input-mouse
+Categories=Settings;HardwareSettings;
+Keywords=mouse;gesture;마우스;제스처;
+Terminal=false

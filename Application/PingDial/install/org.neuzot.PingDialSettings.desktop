@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Neuzot PingDial Settings
+Name[ko]=PingDial 설정
+Comment=Configure radial menu commands and the center dead zone
+Comment[ko]=다이얼 방향별 명령과 중앙 무효 영역 설정
+Exec=/usr/bin/neuzot-pingdial --settings
+Icon=input-mouse
+Categories=Settings;DesktopSettings;
+Keywords=mouse;gesture;dial;마우스;제스처;다이얼;
+Terminal=false
