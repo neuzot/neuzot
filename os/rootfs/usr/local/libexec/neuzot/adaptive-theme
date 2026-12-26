@@ -7,7 +7,7 @@ helpers=${0%/*}
 neuzot=$config/neuzot
 palette=$neuzot/colors.css
 ui=$neuzot/ui.json
-matugen=$HOME/.cargo/bin/matugen
+matugen=${CARGO_HOME:-$HOME/.cargo}/bin/matugen
 [[ -x $matugen ]] || matugen=$(command -v matugen) || {
     echo 'Automatic colors require matugen' >&2
     exit 1
