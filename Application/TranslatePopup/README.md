@@ -4,7 +4,10 @@
 요청 취소, 결과 복사, 사전 저장도 담당한다.
 `neuzot-mouse-settings`에서 팝업 사용 여부를 바꾸면 기존 설치와 호환되도록
 `~/.config/neuzot/mouse.json`의 `popup_enabled`에 저장한다. 기본값은 켜짐이다.
-언어와 번역 방식은 [팝업 설정](src/settings.rs)이 관리한다.
+언어, 번역 방식과 결과 글자 크기는 [팝업 설정](src/settings.rs)이 관리한다.
+Drawer → 번역 → 설정 → 커서 옆 팝업에서 결과 글자 크기를 바꾸면 다음 번역부터 반영된다.
+이전 크기로 복귀할 때도 같은 화면을 쓴다. 저장 위치는 호환성을 위해
+`$XDG_CONFIG_HOME/neuzot/translate_popup.json`(기본 `~/.config/neuzot/translate_popup.json`)의 `font_size`다.
 
 ## 팝업 실행
 
