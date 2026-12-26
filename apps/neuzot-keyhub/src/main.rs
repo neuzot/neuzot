@@ -4,7 +4,6 @@ mod transition;
 use neuzot_shell_common::{
     config,
     keyhub::{self, Request, Snapshot},
-    paths,
     services::ai_backend::try_spawn_auth_terminal,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -30,7 +29,7 @@ fn handle(req: Request) -> Result<Snapshot, String> {
         return Err("해당 CLI가 설치되어 있지 않습니다".into());
     }
     let save_translation = |id: &str| {
-        config::update_json(paths::rice_config_file("keyhub.json"), |v| {
+        config::update_json(keyhub::config_path(), |v| {
             v["translation"] = json!(id);
             Ok(())
         })
@@ -39,10 +38,7 @@ fn handle(req: Request) -> Result<Snapshot, String> {
     match &req {
         Request::Chat(_) => {
             // Preserve the previous translation choice when splitting legacy shared settings.
-            if !paths::rice_config_file("keyhub.json")
-                .try_exists()
-                .map_err(|_| failed)?
-            {
+            if !keyhub::config_path().try_exists().map_err(|_| failed)? {
                 save_translation(&state.translation).map_err(|_| failed)?;
             }
             config::update_app_config(|cfg| cfg.ai.backend = id.clone()).map_err(|_| failed)?;

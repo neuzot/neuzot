@@ -78,7 +78,7 @@ impl UiLanguage {
                     .unwrap_or_else(|| PathBuf::from("/tmp"))
                     .join(".config")
             })
-            .join("rice-shell/ui.json")
+            .join("neuzot/ui.json")
     }
 
     /// Sample once per frame or interaction. The drawer uses its in-memory setting.

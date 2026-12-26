@@ -98,7 +98,7 @@ struct AppearanceSample {
 fn appearance() -> Observer<AppearanceSample> {
     let config = paths::config_home();
     let palette = [
-        paths::rice_state_file("drawer.state"),
+        paths::drawer_state(),
         config::ui_config_path(),
         theme::colors_css_path(),
         config.join("gtk-3.0/settings.ini"),

@@ -33,7 +33,7 @@ impl Consent {
         }
     }
     fn path() -> std::path::PathBuf {
-        crate::paths::rice_config_file("translate_consent.json")
+        crate::paths::config_path("translate_consent.json")
     }
     pub fn load() -> Option<Self> {
         serde_json::from_slice(&std::fs::read(Self::path()).ok()?).ok()

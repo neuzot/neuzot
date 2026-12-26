@@ -62,19 +62,29 @@ pub fn runtime_dir() -> PathBuf {
     PathBuf::from("/tmp")
 }
 
-/// Returns `$HOME/.config/rice-shell/<name>`.
-pub fn rice_config_file(name: &str) -> PathBuf {
-    config_home().join("rice-shell").join(name)
+const APP_DIR: &str = "neuzot";
+
+/// Paths inside Neuzot's XDG directories. The *_home functions above return
+/// the base directories shared with other applications.
+pub fn config_path(name: &str) -> PathBuf {
+    config_home().join(APP_DIR).join(name)
 }
 
-/// Returns `$HOME/.local/share/rice-shell/<name>`.
-pub fn rice_data_file(name: &str) -> PathBuf {
-    data_home().join("rice-shell").join(name)
+pub fn data_path(name: &str) -> PathBuf {
+    data_home().join(APP_DIR).join(name)
 }
 
-/// Returns `$HOME/.local/state/rice-shell/<name>`.
-pub fn rice_state_file(name: &str) -> PathBuf {
-    state_home().join("rice-shell").join(name)
+pub fn state_path(name: &str) -> PathBuf {
+    state_home().join(APP_DIR).join(name)
+}
+
+pub fn drawer_state() -> PathBuf {
+    state_path("drawer.state")
+}
+
+/// The shell's AGY profile is separate from the user's interactive CLI.
+pub fn agy_home() -> PathBuf {
+    data_path("agy-home")
 }
 
 /// Returns `$HOME/.local/src/KBD`.
@@ -99,6 +109,20 @@ pub fn atomic_write_json<T: serde::Serialize + ?Sized>(path: &Path, value: &T) {
 mod tests {
     use super::*;
     use std::ffi::OsString;
+
+    #[test]
+    fn shell_and_standalone_clients_share_neuzot_directories() {
+        let config = config_home().join("neuzot");
+        assert_eq!(crate::config::config_path(), config.join("config.json"));
+        assert_eq!(crate::config::ui_config_path(), config.join("ui.json"));
+        assert_eq!(crate::keyhub::config_path(), config.join("keyhub.json"));
+        assert_eq!(
+            crate::popup_config::PopupTranslateConfig::path(),
+            config.join("translate_popup.json")
+        );
+        assert_eq!(agy_home(), data_home().join("neuzot/agy-home"));
+        assert_eq!(drawer_state(), state_home().join("neuzot/drawer.state"));
+    }
 
     #[test]
     fn xdg_override_only_accepts_absolute_paths() {

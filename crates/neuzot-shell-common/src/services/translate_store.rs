@@ -3,7 +3,7 @@ use crate::paths;
 pub const MAX_TRANSLATE_HISTORY: usize = 50;
 
 pub fn translate_history_path() -> std::path::PathBuf {
-    paths::rice_data_file("translate_history.json")
+    paths::data_path("translate_history.json")
 }
 
 pub fn parse_translate_history(
@@ -36,7 +36,7 @@ pub fn save_translate_history(history: &[(String, String, String)]) {
 }
 
 pub fn glossary_path() -> std::path::PathBuf {
-    paths::rice_data_file("glossary.json")
+    paths::data_path("glossary.json")
 }
 
 pub fn parse_glossary(raw: &str) -> Result<Vec<(String, String)>, serde_json::Error> {

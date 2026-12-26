@@ -135,7 +135,7 @@ impl Default for MemoState {
             .filter(|path| path.is_absolute())
             .unwrap_or_else(|| crate::paths::data_home().join("neuzot-memo"));
         let mut state = Self::at(directory);
-        state.prefs = fs::read(crate::paths::rice_config_file("memo.json"))
+        state.prefs = fs::read(crate::paths::config_path("memo.json"))
             .ok()
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
@@ -240,7 +240,7 @@ impl MemoState {
         self.menu = None;
         if prefs != self.prefs {
             crate::paths::atomic_write_json(
-                &crate::paths::rice_config_file("memo.json"),
+                &crate::paths::config_path("memo.json"),
                 &self.prefs,
             );
         }

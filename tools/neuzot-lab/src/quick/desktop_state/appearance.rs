@@ -105,7 +105,7 @@ pub(super) fn run(socket: &str, path: &Path, runtime: &Path) -> Result<()> {
     drawer_ipc(path, "theme light")?;
     drawer(path, true, [0x5b, 0x7a, 0x67])?;
     banner(socket, true, "light")?;
-    let prefs = Path::new(&env::var("HOME")?).join(".local/state/rice-shell/drawer.state");
+    let prefs = Path::new(&env::var("HOME")?).join(".local/state/neuzot/drawer.state");
     ensure!(
         fs::read_to_string(&prefs)?.trim() == "22.00 440 0 light none left",
         "drawer geometry changed"

@@ -9,7 +9,7 @@ Type=exec
 RuntimeDirectory=neuzot-text
 RuntimeDirectoryMode=0700
 UMask=0077
-Environment=NEUZOT_OCR_MODELS=%h/.local/share/rice-shell/rusto-models
+Environment=NEUZOT_OCR_MODELS=%D/neuzot/rusto-models
 ExecStart=%h/.local/bin/neuzot-extractord %t/neuzot-text/extractor.sock --desktop
 Restart=on-failure
 RestartSec=2

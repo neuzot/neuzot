@@ -268,7 +268,7 @@ pub fn valid_key(value: &[u8]) -> bool {
 
 /// Use an independent home for API mode so the user's OAuth profile is untouched.
 fn api_home(id: &str, relative: &str, settings: &str) -> io::Result<PathBuf> {
-    let home = paths::rice_data_file(&format!("{id}-api-home"));
+    let home = paths::data_path(&format!("{id}-api-home"));
     let path = home.join(relative);
     fs::DirBuilder::new()
         .recursive(true)

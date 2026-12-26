@@ -99,7 +99,7 @@ python3 "$app/browser/package.py" "$bin/neuzot-native-host"
 ### OCR
 
 ```sh
-NEUZOT_OCR_MODELS="$HOME/.local/share/rice-shell/rusto-models" \
+NEUZOT_OCR_MODELS="${XDG_DATA_HOME:-$HOME/.local/share}/neuzot/rusto-models" \
   cargo test --locked -p neuzot-text-extractor --lib synthetic_image -- --ignored
 ```
 

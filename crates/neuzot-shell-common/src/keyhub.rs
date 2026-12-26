@@ -52,8 +52,12 @@ pub fn socket_path() -> io::Result<PathBuf> {
     Ok(path)
 }
 
+pub fn config_path() -> PathBuf {
+    paths::config_path("keyhub.json")
+}
+
 pub fn translation_backend() -> String {
-    let saved = fs::read(paths::rice_config_file("keyhub.json"))
+    let saved = fs::read(config_path())
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
     saved

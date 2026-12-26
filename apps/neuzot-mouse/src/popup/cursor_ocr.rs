@@ -49,7 +49,7 @@ struct MonitorRect {
 
 fn init_rusto_engine() -> Result<Mutex<RustO>, String> {
     rusto::init();
-    let cache_dir = paths::rice_data_file("rusto-models");
+    let cache_dir = paths::data_path("rusto-models");
     let _ = fs::create_dir_all(&cache_dir);
 
     let downloaded = rusto::download_model_pipeline(

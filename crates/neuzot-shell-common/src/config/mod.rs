@@ -18,7 +18,7 @@ use std::{
 use crate::paths;
 
 pub fn config_path() -> std::path::PathBuf {
-    paths::rice_config_file("config.json")
+    paths::config_path("config.json")
 }
 
 pub fn load_app_config() -> AppConfig {

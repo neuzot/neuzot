@@ -1,7 +1,7 @@
 //! Persistent Raycast-style Clipboard History & Snippet store for `neuzot-shell`.
 //!
 //! Captures Wayland clipboard updates in a background thread via `wl-paste --watch`
-//! and persists entries + snippets as JSON under `~/.local/share/rice-shell/`.
+//! and persists entries + snippets as JSON under `~/.local/share/neuzot/`.
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -165,7 +165,7 @@ fn make_preview(s: &str) -> String {
 }
 
 fn store_path() -> PathBuf {
-    paths::rice_data_file("clipboard_history.json")
+    paths::data_path("clipboard_history.json")
 }
 
 pub fn load_store() -> ClipboardStoreData {

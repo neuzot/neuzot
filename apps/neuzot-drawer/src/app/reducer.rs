@@ -18,7 +18,7 @@ use crate::ui::markdown::{MdBlock, terminal_command};
 use std::path::{Path, PathBuf};
 
 fn wallpaper_config_path() -> PathBuf {
-    crate::paths::config_home().join("neuzot/current_wallpaper")
+    crate::paths::config_path("current_wallpaper")
 }
 
 fn wallpaper_dir() -> PathBuf {

@@ -4,7 +4,9 @@ set -euo pipefail
 image=$1
 config=$2
 helpers=${0%/*}
-palette=$config/neuzot/colors.css
+neuzot=$config/neuzot
+palette=$neuzot/colors.css
+ui=$neuzot/ui.json
 matugen=$HOME/.cargo/bin/matugen
 [[ -x $matugen ]] || matugen=$(command -v matugen) || {
     echo 'Automatic colors require matugen' >&2
@@ -30,7 +32,7 @@ rgb() {
     printf '%d, %d, %d' "0x${hex:1:2}" "0x${hex:3:2}" "0x${hex:5:2}"
 }
 
-tmp=$(mktemp "$config/neuzot/.palette.XXXXXX")
+tmp=$(mktemp "$neuzot/.palette.XXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 cat >"$tmp" <<CSS
 @define-color base_bg rgba($(rgb surface), 0.82);
@@ -56,8 +58,8 @@ CSS
 mv -f -- "$tmp" "$palette"
 trap - EXIT
 
-if [[ -f $config/rice-shell/ui.json ]]; then
-    "$helpers/widget-colors" "$image" "$config/rice-shell/ui.json" || echo 'Widget colors unchanged' >&2
+if [[ -f $ui ]]; then
+    "$helpers/widget-colors" "$image" "$ui" || echo 'Widget colors unchanged' >&2
 fi
 if [[ -d $config/fcitx5 ]] || command -v fcitx5 >/dev/null; then
     "$helpers/fcitx5-theme" "$image" "$config" "${color[primary]}"

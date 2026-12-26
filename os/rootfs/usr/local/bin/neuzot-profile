@@ -10,20 +10,21 @@ import sys
 import tempfile
 
 HOME = Path.home()
-CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
-if not CONFIG.is_absolute():
-    CONFIG = HOME / ".config"
-ROOT = CONFIG / "neuzot/profiles"
+CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
+if not CONFIG_HOME.is_absolute():
+    CONFIG_HOME = HOME / ".config"
+CONFIG = CONFIG_HOME / "neuzot"
+ROOT = CONFIG / "profiles"
 ACTIVE = ROOT / ".active"
 NEXT = ROOT / ".next"
 # Applications write to their original paths. Never copy a whole config directory.
 FILES = {
-    "comp.json": CONFIG / "neuzot/comp.json",
-    "keybinds.json": CONFIG / "neuzot/keybinds.json",
+    "comp.json": CONFIG / "comp.json",
+    "keybinds.json": CONFIG / "keybinds.json",
     "mouse.json": HOME / ".config/neuzot/mouse.json",
-    "current_wallpaper": CONFIG / "neuzot/current_wallpaper",
-    "ui.json": CONFIG / "rice-shell/ui.json",
-    "translate_popup.json": CONFIG / "rice-shell/translate_popup.json",
+    "current_wallpaper": CONFIG / "current_wallpaper",
+    "ui.json": CONFIG / "ui.json",
+    "translate_popup.json": CONFIG / "translate_popup.json",
 }
 KEYS = set("""
     QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME QT_FONT_DPI GDK_DPI_SCALE

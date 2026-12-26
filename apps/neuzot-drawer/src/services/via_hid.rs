@@ -49,7 +49,7 @@ impl ViaCacheFile {
 }
 
 pub(super) fn cache_path(keyboard_id: &str) -> PathBuf {
-    paths::rice_state_file(&format!("via-cache-{keyboard_id}.json"))
+    paths::state_path(&format!("via-cache-{keyboard_id}.json"))
 }
 
 /// Loads keycode layers for a VIA-capable keyboard.

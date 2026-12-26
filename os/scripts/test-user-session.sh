@@ -13,7 +13,7 @@ config=$XDG_CONFIG_HOME/neuzot
 profiles=$config/profiles
 units=$HOME/.config/systemd/user
 session_state="$HOME/.local/state/neuzot"
-mkdir -p "$bin" "$config" "$HOME/.config/neuzot" "$XDG_CONFIG_HOME/rice-shell"
+mkdir -p "$bin" "$config" "$HOME/.config/neuzot"
 echo 'old' > "$bin/neuzot-ctl"
 
 # A managed home must never get an independent installation or backup.
@@ -64,6 +64,7 @@ grep -Fxq "Exec='$bin/neuzot-store'" "$HOME/.local/share/dbus-1/services/org.neu
 grep -Fxq 'ExecStart=%h/.local/bin/neuzot-drawer --replace' "$units/neuzot-drawer.service"
 grep -Fxq 'ExecStart=%h/.local/bin/neuzot-store serve' "$units/neuzot-store.service"
 grep -Fxq 'DelegateSubgroup=drawer' "$units/neuzot-drawer.service"
+grep -Fxq 'Environment=NEUZOT_OCR_MODELS=%D/neuzot/rusto-models' "$units/neuzot-text-extractor.service"
 if grep -rF '/home/' "$units"; then exit 1; fi
 # The installer must reject an unexpected symlink before changing any other file.
 mv "$bin/neuzot-doctor" "$sandbox/saved"
@@ -79,11 +80,14 @@ profile="$bin/neuzot-profile"
 printf '{"bindings":[]}\n' > "$config/keybinds.json"
 echo '{"gap_inner":2}' > "$config/comp.json"
 echo '{"hold_ms":300}' > "$HOME/.config/neuzot/mouse.json"
-echo '{"language":"ko"}' > "$XDG_CONFIG_HOME/rice-shell/ui.json"
-touch "$config/google-calendar-client.json" "$XDG_CONFIG_HOME/rice-shell/config.json"
+echo '{"language":"ko"}' > "$config/ui.json"
+echo '{"target":"ko"}' > "$config/translate_popup.json"
+touch "$config/google-calendar-client.json" "$config/config.json"
 "$profile" new default
 [[ $(stat -c %a "$profiles") == 700 && $(stat -c %a "$profiles/default/session.env") == 600 ]]
 [[ ! -e $profiles/default/google-calendar-client.json && ! -e $profiles/default/config.json ]]
+cmp "$config/ui.json" "$profiles/default/ui.json"
+cmp "$config/translate_popup.json" "$profiles/default/translate_popup.json"
 cat > "$profiles/default/session.env" <<'ENV'
 QT_FONT_DPI=140
 GTK_IM_MODULE=fcitx
@@ -96,6 +100,8 @@ echo 'PATH=/untrusted' >> "$profiles/work/session.env"
 if "$profile" use work 2>/dev/null; then exit 1; fi
 sed -i '/^PATH=/d;s/140/112/' "$profiles/work/session.env"
 echo '{"gap_inner":9}' > "$profiles/work/comp.json"
+echo '{"language":"en"}' > "$profiles/work/ui.json"
+echo '{"target":"en"}' > "$profiles/work/translate_popup.json"
 "$profile" use work
 "$profile" cancel
 [[ ! -e $profiles/.next ]]
@@ -138,6 +144,8 @@ NEUZOT_SESSION_RESTORE=1 "$bin/neuzot-session"
 grep -Fx "work neuzot-test :99 112 fcitx @im=fcitx /usr/lib64/fcitx5:$HOME/.local/lib/fcitx5" "$HOME/start"
 [[ ! -e "$HOME/executed" ]]
 cmp "$profiles/work/keybinds.json" "$config/keybinds.json"
+cmp "$profiles/work/ui.json" "$config/ui.json"
+cmp "$profiles/work/translate_popup.json" "$config/translate_popup.json"
 grep -Fx '{"bindings":[],"version":2}' "$config/keybinds.pending"
 if grep -E 'neuzot-(store|drawer|wallpaper)' "$HOME/trace"; then exit 1; fi
 grep -Fx '{"gap_inner":9}' "$config/comp.json"

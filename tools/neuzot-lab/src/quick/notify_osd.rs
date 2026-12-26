@@ -136,7 +136,7 @@ Gtk.main()
         Ok(owns_pointer()?.then_some(()))
     })?;
     let mut service = start(socket, &endpoint)?;
-    let settings = Path::new(&env::var("HOME")?).join(".config/rice-shell");
+    let settings = Path::new(&env::var("HOME")?).join(".config/neuzot");
     fs::create_dir_all(&settings)?;
     let language = |lang: &str| {
         fs::write(

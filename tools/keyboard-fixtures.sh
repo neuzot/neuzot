@@ -4,7 +4,7 @@ set -eu
 root=${1:?expected an empty temporary directory}
 test -d "$root"
 kbd=$root/.local/src/KBD
-state=$root/.local/state/rice-shell
+state=$root/.local/state/neuzot
 test ! -e "$kbd" && test ! -e "$state/via-cache-gmk70.json" || exit 1
 mkdir -p "$kbd" "$state"
 cat > "$kbd/keyboards.json" <<'JSON'

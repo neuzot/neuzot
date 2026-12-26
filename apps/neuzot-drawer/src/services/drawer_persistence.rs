@@ -46,7 +46,7 @@ pub fn detect_system_font_size() -> f32 {
 
 pub fn load_persisted_drawer_state() -> PersistedDrawerState {
     let default_font = detect_system_font_size();
-    let path = paths::rice_state_file("drawer.state");
+    let path = paths::drawer_state();
     let Ok(raw) = std::fs::read_to_string(&path) else {
         // Use the wide preset on first launch when it fits in one third of the output.
         let wide = crate::comp_ipc::query_monitors_json().is_some_and(|data| {
@@ -115,7 +115,7 @@ pub fn format_persisted_drawer_state(state: &PersistedDrawerState) -> String {
 }
 
 pub fn save_persisted_drawer_state(state: &PersistedDrawerState) {
-    let path = paths::rice_state_file("drawer.state");
+    let path = paths::drawer_state();
     let content = format_persisted_drawer_state(state);
     if let Err(error) = crate::state::theme_state::write_settings(&path, content.as_bytes()) {
         eprintln!("[drawer] could not save settings: {error}");

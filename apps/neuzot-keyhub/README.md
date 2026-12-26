@@ -10,7 +10,7 @@
 - **키 추가**, **키 변경**, **삭제**는 개인 금고를 열면 표시된다. 기존 키허브 시스템 키링에 AI 키를 보관하던 경우에는 개인 금고를 만들기 전까지 해당 키링을 사용한다. 입력은 별도 가림 창에서 받는다. 삭제에는 확인이 필요하다. CLI를 제거한 뒤에도 등록한 키는 삭제할 수 있다.
 - **새로고침**은 설치 상태와 키 등록 여부를 다시 읽는다. 키링이 잠기면 **잠금 해제**로 복구 암호를 입력한다. 잠긴 동안 등록 목록은 표시하지 않는다.
 - 활성화한 키링에서 등록한 키를 가져오지 못하면 실행을 중단한다. 키를 등록하지 않은 제공자는 기존 CLI 로그인과 기존 환경 설정을 계속 사용한다. 개인 설정 파일을 자동으로 읽어 이관하거나 삭제하지 않는다.
-- 채팅은 `$XDG_CONFIG_HOME/rice-shell/config.json`의 `ai.backend`, 심층 번역은 같은 디렉터리의 `keyhub.json`에 `translation`으로 저장한다. 첫 분리 전에는 같은 설정을 따른다. 채팅 기본값을 처음 변경할 때 이전 심층 번역 선택을 보존한다.
+- 채팅은 `$XDG_CONFIG_HOME/neuzot/config.json`의 `ai.backend`, 심층 번역은 같은 디렉터리의 `keyhub.json`에 `translation`으로 저장한다. 첫 분리 전에는 같은 설정을 따른다. 채팅 기본값을 처음 변경할 때 이전 심층 번역 선택을 보존한다.
 
 ## 개인 금고
 
@@ -60,7 +60,7 @@ neuzot-keyhub api unlock
 | [Claude Code](https://code.claude.com/docs/en/authentication) | `claude` | `ANTHROPIC_API_KEY` |
 | [Codex exec](https://developers.openai.com/codex/noninteractive/) | `codex` | `CODEX_API_KEY` |
 
-키 전달은 채팅과 심층 번역의 내장 CLI 실행 경로에 한정한다. Gemini와 AGY는 기존 OAuth 프로필과 분리한 `$XDG_DATA_HOME/rice-shell/<id>-api-home`을 사용한다. API 키 사용은 제공자 요금이 발생할 수 있고, CLI 버전과 계정 설정에 따라 추가 승인이 필요할 수 있다. 기존 OAuth 토큰과 CLI 설정은 각 도구에서 관리한다.
+키 전달은 채팅과 심층 번역의 내장 CLI 실행 경로에 한정한다. Gemini와 AGY는 기존 OAuth 프로필과 분리한 `$XDG_DATA_HOME/neuzot/<id>-api-home`을 사용한다. API 키 사용은 제공자 요금이 발생할 수 있고, CLI 버전과 계정 설정에 따라 추가 승인이 필요할 수 있다. 기존 OAuth 토큰과 CLI 설정은 각 도구에서 관리한다.
 
 ## 프로세스와 신뢰 범위
 

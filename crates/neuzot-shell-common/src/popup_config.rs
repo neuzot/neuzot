@@ -35,7 +35,7 @@ impl Default for PopupTranslateConfig {
 
 impl PopupTranslateConfig {
     pub fn path() -> PathBuf {
-        crate::paths::rice_config_file("translate_popup.json")
+        crate::paths::config_path("translate_popup.json")
     }
 
     pub fn load() -> Self {

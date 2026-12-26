@@ -183,7 +183,7 @@ pub(super) fn run(socket: &str) -> Result<()> {
     let runtime = env::var("XDG_RUNTIME_DIR")?;
     let runtime = Path::new(&runtime);
     let path = runtime.join("drawer.sock");
-    let dir = Path::new(&env::var("HOME")?).join(".local/state/rice-shell");
+    let dir = Path::new(&env::var("HOME")?).join(".local/state/neuzot");
     fs::create_dir_all(&dir)?;
     fs::write(
         dir.join("drawer.state"),

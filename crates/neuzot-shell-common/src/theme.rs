@@ -394,7 +394,7 @@ pub fn parse_css_color(s: &str) -> Option<(u8, u8, u8, f32)> {
 }
 
 pub fn colors_css_path() -> std::path::PathBuf {
-    config_home().join("neuzot/colors.css")
+    crate::paths::config_path("colors.css")
 }
 
 fn apply_system_colors_css(theme: &mut Theme) {
@@ -755,7 +755,7 @@ pub fn appearance_tokens(value: Appearance) -> neuzot_ui::ThemeTokens {
 
 pub fn shell_preference() -> (ThemeMode, Option<String>) {
     let raw =
-        std::fs::read_to_string(crate::paths::rice_state_file("drawer.state")).unwrap_or_default();
+        std::fs::read_to_string(crate::paths::drawer_state()).unwrap_or_default();
     saved_appearance(&raw.split_whitespace().collect::<Vec<_>>())
 }
 

@@ -19,7 +19,7 @@ pub struct AiSessionRecord {
 }
 
 pub fn ai_sessions_path() -> std::path::PathBuf {
-    paths::rice_data_file("ai_sessions.json")
+    paths::data_path("ai_sessions.json")
 }
 
 pub fn load_ai_sessions() -> Vec<AiSessionRecord> {

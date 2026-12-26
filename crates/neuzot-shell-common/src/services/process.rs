@@ -160,33 +160,21 @@ impl ProviderEnv {
     }
 
     pub fn from_system() -> Self {
-        let agy_home = paths::data_home().join("rice-shell/agy-home");
+        let agy_home = paths::agy_home();
         let _ = fs::create_dir_all(&agy_home);
+        let secrets = paths::config_path("secrets.env");
         let ai = crate::config::load_app_config().ai.profiles().translation;
         Self {
-            secrets_path: resolve_config_file("secrets.env"),
+            secrets_path: secrets.is_file().then_some(secrets),
             agy_home,
             agy_model: ai.agy_id,
             codex_effort: ai.codex_effort,
             codex_model: ai.codex_model,
-            papago_dir: paths::data_home().join("rice-shell/papago"),
+            papago_dir: paths::data_path("papago"),
             node_bin: find_node_binary(),
             has_trans: command_exists("trans"),
         }
     }
-}
-
-/// Resolves a rice-shell config file from `$HOME/.config/rice-shell`.
-pub fn resolve_config_file(filename: &str) -> Option<PathBuf> {
-    let primary = paths::rice_config_file(filename);
-    if primary.is_file() {
-        return Some(primary);
-    }
-    let fallback = paths::home_dir().join(".config/rice-shell").join(filename);
-    if fallback != primary && fallback.is_file() {
-        return Some(fallback);
-    }
-    None
 }
 
 pub fn command_exists(bin: &str) -> bool {

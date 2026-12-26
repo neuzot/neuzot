@@ -141,7 +141,7 @@ pub fn manifest_path() -> PathBuf {
 }
 
 fn active_state_path() -> PathBuf {
-    paths::rice_state_file("kbd-active.json")
+    paths::state_path("kbd-active.json")
 }
 
 fn load_manifest() -> Vec<KbdSpec> {

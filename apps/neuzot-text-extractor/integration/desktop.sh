@@ -4,11 +4,11 @@ set -euo pipefail
 umask 077
 export NEUZOT_TEXT_SOCKET="$XDG_RUNTIME_DIR/text.sock" XDG_SESSION_TYPE=wayland
 export PATH="$HOME/bin:/target/debug:$PATH"
-mkdir -p "$HOME/.config/rice-shell" "$HOME/bin"
-printf '%s\n' '{"mode":"fast","target":"ko"}' > "$HOME/.config/rice-shell/translate_popup.json"
+config=${XDG_CONFIG_HOME:-$HOME/.config}/neuzot
+mkdir -p "$config" "$HOME/bin"
+printf '%s\n' '{"mode":"fast","target":"ko"}' > "$config/translate_popup.json"
 # Only the disposable Lab profile gets these two shortcuts.
-mkdir -p "$HOME/.config/neuzot"
-cat > "$HOME/.config/neuzot/keybinds.json" <<'JSON'
+cat > "$config/keybinds.json" <<'JSON'
 {
   "bindings": [
     {"mods": ["ctrl"], "key": "space", "action": "spawn neuzot-mouse-popup selection"},

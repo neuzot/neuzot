@@ -109,9 +109,9 @@ fn exercise(socket: &str, host: &str, other: u64, locale: Locale) -> Result<()> 
     let home = tempfile::tempdir()?;
     let config = home.path().join(".config");
     let data = home.path().join(".local/share");
-    fs::create_dir_all(config.join("rice-shell"))?;
+    fs::create_dir_all(config.join("neuzot"))?;
     fs::write(
-        config.join("rice-shell/ui.json"),
+        config.join("neuzot/ui.json"),
         serde_json::to_vec(&serde_json::json!({"language": language}))?,
     )?;
     no_vault(&data)?;

@@ -17,6 +17,7 @@
 **/.config/neuzot/
 **/.config/rice-shell/
 **/.config/environment.d/
+**/.local/share/neuzot/
 **/.local/state/neuzot/
 neuzot-env.sh
 /config.json

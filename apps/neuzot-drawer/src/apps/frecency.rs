@@ -16,7 +16,7 @@ struct FrecencyFileV2 {
 }
 
 pub fn load_app_frecency(apps: &[AppEntry]) -> HashMap<String, FrecencyEntry> {
-    let path = paths::rice_data_file("app_frecency.json");
+    let path = paths::data_path("app_frecency.json");
     let Ok(raw) = fs::read_to_string(&path) else {
         return HashMap::new();
     };
@@ -57,7 +57,7 @@ fn migrate_legacy_name_map(
 }
 
 pub fn save_app_frecency(map: &HashMap<String, FrecencyEntry>) {
-    let path = paths::rice_data_file("app_frecency.json");
+    let path = paths::data_path("app_frecency.json");
     let file = FrecencyFileV2 {
         schema_version: FRECENCY_SCHEMA_V2,
         entries: map.clone(),

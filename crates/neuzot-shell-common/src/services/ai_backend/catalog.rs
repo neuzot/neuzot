@@ -148,7 +148,7 @@ pub fn installed_catalog(backend: &str) -> AiCatalog {
     let cwd = std::env::current_dir().ok();
     let config = match backend {
         "codex" => super::AgentPaths::current().codex.clone(),
-        "agy" => crate::paths::data_home().join("rice-shell/agy-home/.gemini"),
+        "agy" => crate::paths::agy_home().join(".gemini"),
         "claude" => std::env::var_os("CLAUDE_CONFIG_DIR")
             .filter(|p| !p.is_empty())
             .map(PathBuf::from)

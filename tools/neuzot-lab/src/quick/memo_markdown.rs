@@ -484,13 +484,13 @@ fn preferences() -> Result<PathBuf> {
     Ok(env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or(PathBuf::from(env::var("HOME")?).join(".config"))
-        .join("rice-shell/memo.json"))
+        .join("neuzot/memo.json"))
 }
 
 fn session<'a>(socket: &'a str, pass: &'static str) -> Result<Session<'a>> {
     resize_host(1280, 800)?;
     let dir = PathBuf::from(env::var("NEUZOT_SMOKE_DIR")?);
-    let state = Path::new(&env::var("HOME")?).join(".local/state/rice-shell");
+    let state = Path::new(&env::var("HOME")?).join(".local/state/neuzot");
     fs::create_dir_all(&state)?;
     fs::write(
         state.join("drawer.state"),
