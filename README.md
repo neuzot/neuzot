@@ -14,6 +14,12 @@ cargo build
 기능 저장소에 변경을 먼저 푸시한 뒤 상위 저장소에서 해당 경로의 커밋을 갱신한다.
 `os/rpm`과 `os/user`는 `os`에서 먼저 갱신한 뒤 상위 저장소에 반영한다.
 
+개별 RPM은 [빌드 명령](https://github.com/neuzot/neuzot-os/blob/main/scripts/build-rpm.py)에
+패키지 이름을 넘긴다. 예를 들어 `os/scripts/build-rpm.py --rustup neuzot-portal`은 Portal과
+빌드에 필요한 모듈만 사용한다. Fedora의 Rust 패키지를 쓰면 `--rustup`을 생략한다.
+[Desktop](https://github.com/neuzot/neuzot-packages/blob/main/neuzot-desktop.spec)은 설치할 기능을 지정한다.
+[OS 이미지](https://github.com/neuzot/neuzot-os/blob/main/Containerfile)도 같은 RPM을 설치한다.
+
 | 바꾸려는 것 | 먼저 볼 원본 | 연결 지점 |
 |---|---|---|
 | 로그인·시작·종료 | [Session/bin](https://github.com/neuzot/neuzot-session) | [세션 타깃과 사용자 유닛](https://github.com/neuzot/neuzot-os/tree/main/rootfs/usr/lib/systemd/user), [D-Bus](https://github.com/neuzot/neuzot-os/tree/main/rootfs/usr/share/dbus-1/services) |
@@ -116,10 +122,10 @@ RPM 교체와 복귀는 패키지 소유 파일에 적용된다. 홈 파일은 �
 Portal을 예로 든다. 조회 중에는 설정값, 환경 전체, 인증 정보, 명령 인자를 공유하지 않는다.
 
 1. `type -a neuzot-portal`과 `rpm -qf /usr/bin/neuzot-portal`로 경로와 소유 패키지를 찾는다.
-   `rpm -qi neuzot-desktop`의 `Source commit`을 확인한다. 패키지별로 기준 커밋이 다를 수 있다.
+   `rpm -qif /usr/bin/neuzot-portal`의 `Source commit`을 확인한다. 패키지별로 기준 커밋이 다를 수 있다.
 2. 상위 저장소에서 `git diff --submodule=log <커밋> HEAD -- Session/Portal Storage/FileSystem`으로 설치 후 변경을 확인한다.
    작업 중인 파일과 미추적 파일은 `git -C Session/Portal status -sb -uall`처럼 해당 저장소에서 확인한다.
-   `rpm -V neuzot-desktop`은 디스크와 패키지 기록을 비교한다. 차이가 나면 먼저 관리자가 의도한 수정인지 확인한다.
+   `rpm -Vf /usr/bin/neuzot-portal`은 소유 패키지의 기록과 디스크를 비교한다. 차이가 나면 먼저 관리자가 의도한 수정인지 확인한다.
 3. `systemctl --user show neuzot-portal.service -p FragmentPath -p DropInPaths -p MainPID`로 실제 유닛과 PID를 확인한다.
    실행 경로는 해당 유닛의 `ExecStart`와 D-Bus 등록에서 확인한다. 같은 이름의 홈 파일이 우선할 수 있다.
 4. 직접 실행되는 바이너리는 `stat -Lc '%d:%i' /proc/<PID>/exe /usr/bin/neuzot-portal`로 장치 번호와 inode를 비교한다.
