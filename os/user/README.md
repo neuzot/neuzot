@@ -226,8 +226,16 @@ files in the incoming profile leave live settings unchanged. An invalid JSON
 object or unsupported environment key defers the switch. Ordinary logins only
 read the active environment. The wallpaper file stores a path, not image data.
 
-Edit active shortcuts in `$XDG_CONFIG_HOME/neuzot/keybinds.json` (default
-`~/.config/neuzot/keybinds.json`). A profile switch can restore this file.
+Use `neuzot-ctl settings shortcuts --path` to find the active bindings.
+Run `neuzot-ctl settings shortcuts` to edit `~/Config/Input/Keyboard/keybinds.json`.
+Before the first edit, an existing XDG file still takes priority over host and OS
+defaults. Each source holds the complete binding list.
+
+When switching profiles, the launcher restores snapshots to the
+[personal settings paths](../../README.md#설정과-설치본-구별하기).
+It keeps the previous XDG copies available for older releases. Restoring
+an earlier RPM set also restores the older lookup rules. Save any changes
+made in the new paths before switching back.
 Ordinary logins ignore legacy `keybinds.pending` and `keybinds.base` files.
 
 Account and provider configuration, credentials, calendar data, chat history
