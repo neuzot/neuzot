@@ -8,15 +8,17 @@
 | 로그인·시작·종료 | [Session/bin](Session/bin/) | [세션 타깃과 사용자 유닛](os/rootfs/usr/lib/systemd/user/), [D-Bus](os/rootfs/usr/share/dbus-1/services/) |
 | 창·포커스·모니터·입력 전달 | [Compositor](Compositor/src/) | [화면 캡처](Display/bin/), [통신 규격](Shared/Protocol/src/) |
 | 마우스·측면 버튼·다이얼 | [호출 조건](Input/Bindings/) · [장치](Input/Mouse/) · [PingDial](Application/PingDial/README.md) | [텍스트 입력과 단축키](Input/Text/), [D100H 장치](Device/D100H/) |
-| 키보드·리매핑 | [QMK·Vial](Input/Keyboard/src/qmk_service.rs) · [VIA 장치](Input/Keyboard/src/via_hid.rs) · [xremap](Input/Keyboard/src/xremap.rs) | [입력기 미처리 키](Input/Text/src/keyboard.rs), [Drawer 경로 표시](Shell/Drawer/src/services/keyboard_mapping.rs) |
+| 키보드·리매핑 | [명세와 키맵 경로](Input/Keyboard/src/manifest.rs) · [기기 선택과 QMK·Vial](Input/Keyboard/src/qmk_service.rs) · [VIA 장치](Input/Keyboard/src/via_hid.rs) · [xremap](Input/Keyboard/src/xremap.rs) | [설정 조회](Input/Keyboard/src/settings.rs), [Drawer 경로 표시](Shell/Drawer/src/services/keyboard_mapping.rs), [입력기 미처리 키](Input/Text/src/keyboard.rs) |
 | 음량·밝기·미디어 | [장치별 오디오](Device/Controls/src/audio.rs) · [조절 키](Device/Controls/src/levels.rs) · [밝기](Device/Controls/src/brightness.rs) · [재생](Device/Controls/src/media.rs) | [상태 수집](Session/Store/src/desktop.rs), [화면 표시](Shell/Drawer/src/osd.rs) |
 | 네트워크·블루투스·화면 모드 | [Wi-Fi](Device/Controls/src/network.rs) · [Bluetooth](Device/Controls/src/bluetooth.rs) · [화면 모드](Device/Controls/src/display.rs) | [Drawer 제어 요청](Shell/Drawer/src/services/control_backend.rs) |
 | 번역 | [팝업](Application/TranslatePopup/README.md) · [팝업 설정](Application/TranslatePopup/Settings/src/lib.rs) · [텍스트 추출](Application/TextExtractor/README.md) | [Drawer 편집 화면](Shell/Drawer/src/ui/translate_tab.rs), [언어·엔진 선택](Shared/Translation/src/policy.rs) · [용어집·이력](Shared/Translation/src/store.rs) |
-| 홈 화면·메모·알림 | [Drawer](Shell/Drawer/) · [Notify](Shell/Notify/) · [Tray](Shell/Tray/) | [클립보드·데스크톱 상태](Session/Store/), [문서 형식](Shared/Formats/) |
+| 메모 | [보기 설정·본문 폴더](Application/Memo/src/lib.rs) · [실행과 조회](Application/Memo/src/main.rs) | [Drawer 편집·본문 저장](Shell/Drawer/src/state/memo.rs), [문서 형식](Shared/Formats/) |
+| 홈 화면·알림 | [Drawer](Shell/Drawer/) · [Notify](Shell/Notify/) · [Tray](Shell/Tray/) | [클립보드·데스크톱 상태](Session/Store/) |
 | 파일·이미지·배경화면 | [파일 연산](Storage/FileSystem/) · [이미지 뷰어](Application/ImageViewer/) · [배경화면](Appearance/Wallpaper/) | [파일 선택 포털](Session/Portal/), [그리기](Shared/UI/) |
 | Git 상태·변경 내역 | [상태 조회와 차이 비교](Storage/FileSystem/src/git.rs) | [표시할 저장소 선택](Shell/Drawer/src/services/sidebar_status.rs) |
 | 인증·권한·잠금 | [KeyHub](Security/KeyHub/) · [Polkit](Security/Polkit/) · [Lock](Security/Lock/) | [통신 상대 확인](Shared/ShellCommon/src/keyhub/credentials.rs) |
 | 설치·업데이트·복구 | [RPM 명세](os/rpm/) · [설치 경로와 복구](os/user/README.md) | [OS 이미지](os/README.md), [빌드·시험](os/scripts/) |
+| 개인 도구 | [가상 데스크톱 이동](os/user/bin/neuzot-ws-cycle) · [진단](os/user/bin/neuzot-doctor) · [가상 휠](os/user/bin/neuzot-wheel-daemon) | [홈 설치기](os/scripts/install-user-session.py) · [가상 데스크톱 전환 처리](Compositor/src/ipc.rs) |
 
 ## 설정과 설치본 구별하기
 
@@ -27,10 +29,11 @@
 |---|---|---|---|
 | 시스템 → 포인터 → 마우스 버튼 | `mouse` | [mouse.json](Input/Bindings/settings/mouse.json) | `~/Config/Input/Bindings/mouse.json` |
 | 시스템 → 포인터 → PingDial 메뉴 | `pingdial` | [pingdial.json](Application/PingDial/settings/pingdial.json) | `~/Config/Application/PingDial/pingdial.json` |
-| 번역 → 설정 → 커서 옆 팝업 → 전체 설정 열기 | `popup` | [popup.json](Application/TranslatePopup/settings/popup.json) | `~/Config/Application/TranslatePopup/popup.json` |
+| 번역 → 설정 → 커서 옆 팝업 | `popup` | [사용 여부·번역 옵션·크기](Application/TranslatePopup/settings/popup.json) · [빠른 조절과 저장](Application/TranslatePopup/Settings/src/lib.rs) | `~/Config/Application/TranslatePopup/popup.json` |
+| 메모 → ⋯ | `memo` | [보기 모드·기호·툴바](Application/Memo/src/lib.rs) | `~/Config/Application/Memo/memo.json` |
 | 시스템 → 창·포인터 | `compositor` | [창 설정](Compositor/Settings/src/lib.rs) · [기본값](Shared/Protocol/src/lib.rs) | `~/Config/Compositor/comp.json` |
 | 시스템 → 키보드 → 단축키 | `shortcuts` | [키 조합과 동작](Input/Text/src/shortcuts.rs) | `~/Config/Input/Keyboard/keybinds.json` |
-| 시스템 → 키보드 | `keyboard` | [키보드 원본 선택](Input/Keyboard/src/lib.rs) | `~/Config/Input/Keyboard/KBD/keyboards.json` |
+| 시스템 → 키보드 | `keyboard` | [키보드 명세와 상대 경로](Input/Keyboard/src/manifest.rs) | `~/Config/Input/Keyboard/KBD/keyboards.json` |
 | 시스템 → 키보드 → xremap | `keyboard --get xremap` | [규칙 순서](Input/Keyboard/src/xremap.rs) · [선택 서비스](Input/Keyboard/integration/neuzot-xremap.service) | `~/Config/Input/Keyboard/xremap/` |
 | 시스템 → 언어·화면 표시 | `ui` | [Drawer 표시 설정](Shared/ShellCommon/src/config/ui_config.rs) | `~/Config/Shell/Drawer/ui.json` |
 
@@ -38,9 +41,11 @@
 neuzot-ctl settings --list
 neuzot-ctl settings mouse --get open_px       # 다이얼 호출 거리
 neuzot-ctl settings pingdial --get drawer.r   # Drawer에서 오른쪽으로 그었을 때의 명령
-neuzot-ctl settings popup --list              # 번역 팝업 설정 전체
+neuzot-ctl settings popup --get popup_enabled
+neuzot-ctl settings memo --get mode
 neuzot-ctl settings compositor --get gap_inner
 neuzot-ctl settings shortcuts --get Super+q
+neuzot-ctl settings keyboard --get keyboards
 neuzot-ctl settings keyboard --get xremap
 neuzot-ctl settings ui --get language
 ```
@@ -48,10 +53,13 @@ neuzot-ctl settings ui --get language
 - [공용 설정 코드](Shared/Config/src/lib.rs)는 원본 경로에서 `settings/`를 빼고
   `/usr/share/neuzot` → `/etc/neuzot` → `~/Config` 순으로 키별 값을 합친다.
   조회 결과에서 `source`는 적용된 값의 출처, `user_path`는 저장할 개인 파일이다.
-  [번역 팝업](Application/TranslatePopup/README.md#개인-설정)은 첫 저장 전까지 이전 설정도 읽는다.
+  [번역 팝업](Application/TranslatePopup/README.md#개인-설정)은 다음 번역부터 변경을 적용한다.
 - 컴포지터는 키별로 설정을 합친다. 단축키는 명령이 섞이지 않도록 개인 → 호스트 → OS 순으로 파일 하나를 읽는다.
-  `keyboard`와 `ui`의 명령줄 조회는 읽기 전용이다. 키보드는 새 위치에 `keyboards.json`이 있을 때만
+  `memo`, `keyboard`, `ui`의 명령줄 조회는 읽기 전용이다. 키보드는 새 위치에 `keyboards.json`이 있을 때만
   해당 디렉터리의 키맵과 레이아웃을 사용하며, 그전에는 `~/.local/src/KBD/`를 계속 쓴다.
+- `keyboard --get keyboards.<id>`는 명세에 적은 키맵과 레이아웃의 경로를 보여 준다. 파일을 수정하면
+  Drawer 키보드 탭의 ↻로 다시 읽는다. 펌웨어 적용은 기기별로 따로 한다. 선택한 기기는
+  `~/.local/state/neuzot/kbd-active.json`에, VIA에서 읽은 사본은 같은 폴더의 `via-cache-<id>.json`에 남는다.
 - xremap은 개인 규칙 디렉터리가 없을 때만 키보드 원본 경로를 따른다. [실행기](Input/Keyboard/src/bin/neuzot-xremap.rs)와
   Drawer는 `common/xremap-*.yml`을 먼저, `apps/*.yml`을 다음에 파일명 순서로 읽는다.
   빈 개인 디렉터리는 이전 규칙을 비활성화한다. 파일 추가·삭제나 경로 변경은 다음 서비스 시작 때 적용된다.
@@ -59,8 +67,12 @@ neuzot-ctl settings ui --get language
   RPM 유닛보다 우선하므로 `systemctl --user show neuzot-xremap.service -p FragmentPath -p ExecStart`로 확인한다.
   이전 RPM으로 복귀할 때는 기존 사용자 유닛과 활성화 링크를 함께 복원한다.
 - 새 개인 파일이 없으면 [기존 설정](Shared/Config/src/paths.rs)(기본 `~/.config/neuzot/`)을 읽는다.
-  배경화면 선택은 `~/Config/Appearance/Wallpaper/current_wallpaper`, 메모 보기 설정은
-  `~/Config/Application/Memo/memo.json`에 저장한다.
+  배경화면 선택은 `~/Config/Appearance/Wallpaper/current_wallpaper`에 저장한다.
+- 메모 보기 설정은 Drawer가 시작할 때 읽고 화면에서 바꾸면 바로 저장한다.
+  [본문과 첨부 파일을 저장할 폴더](Application/Memo/src/lib.rs)는 `NEUZOT_MEMO_DIR`로 지정하며 기본값은 `~/.local/share/neuzot-memo/`다.
+- 개인 도구는 [홈 설치기](os/scripts/install-user-session.py)가 `~/.local/bin/`에 복사한다.
+  설치본을 교체하면 가상 데스크톱 이동과 진단은 다음 실행부터, 가상 휠은 [사용자 서비스](os/user/systemd/neuzot-wheel.service)를 다시 시작할 때 반영된다.
+  Drawer 상단의 공간 번호를 누르거나 `neuzot-ws-cycle next`를 실행하면 컴포지터가 다음 공간을 선택한다.
 
 ### 누가 언제 설정을 바꾸는가
 
@@ -72,8 +84,8 @@ RPM 교체와 복귀는 패키지 소유 파일에 적용된다. 홈 파일은 �
 | OS 기본값·세션 | 개발자는 위 표의 기본값, [실행기](Session/bin/), [유닛](os/rootfs/usr/lib/systemd/user/)을 수정하고 RPM으로 설치한다. 관리자는 `/etc/neuzot`과 `/etc/greetd/config.toml`을 관리한다. | 설치하면 `/usr`의 패키지 파일이 교체된다. 실행 중인 프로세스는 이전 버전을 유지할 수 있다. 세션 구성은 다음 시작 때 읽고 호스트별 변경은 별도로 보존한다. |
 | 창·단축키 | Drawer와 `neuzot-ctl settings`가 위 표의 개인 파일에 저장한다. | [컴포지터](Compositor/src/state.rs)가 변경을 감지하거나 `reload` 요청을 받으면 읽는다. 둘 다 프로필 전환 대상이다. |
 | 테마 | Drawer의 사용자 색상은 `~/Config/Shell/Drawer/ui.json`, 모드·강조색은 [drawer.state](Shell/Drawer/src/services/drawer_persistence.rs)에 저장한다. | [Store](Session/Store/src/desktop.rs)가 외관 변경을 구독자에게 알린다. 프로필은 UI 설정만 교체한다. `~/.local/state/neuzot/drawer.state`와 `~/.config/neuzot/colors.css`는 유지한다. |
-| 마우스 | 포인터 편집기와 CLI가 위 표의 버튼·다이얼 파일을 따로 저장한다. | [Mouse](Input/Mouse/src/main.rs)는 시작 시와 1초마다 버튼 설정을 읽는다. 두 파일 모두 프로필 밖에 있다. 스냅샷의 `mouse.json`은 예전 팝업 스위치다. |
-| [프로필](Session/bin/neuzot-profile) | `neuzot-profile new`와 `save`가 `~/.config/neuzot/profiles/<이름>/`에 지정한 파일만 저장한다. | 일반 로그인은 활성 프로필 환경만 읽는다. `neuzot-profile use 이름`으로 예약하면 다음 로그인 때 전환 전 값을 저장하고 선택한 스냅샷을 개인 경로에 적용한다. xremap 규칙은 유지한다. |
+| 마우스 | 포인터 편집기와 CLI가 위 표의 버튼·다이얼 파일을 따로 저장한다. | [Mouse](Input/Mouse/src/main.rs)는 시작 시와 1초마다 버튼 설정을 읽는다. 두 파일 모두 프로필 밖에 있다. |
+| [프로필](Session/bin/neuzot-profile) | `neuzot-profile new`와 `save`가 `~/.config/neuzot/profiles/<이름>/`에 지정한 파일만 저장한다. [번역 팝업 설정](Application/TranslatePopup/Settings/src/lib.rs)은 사용 여부를 포함해 `translate_popup.json`에 담는다. | 일반 로그인은 활성 프로필 환경만 읽는다. `neuzot-profile use 이름`으로 예약하면 다음 로그인 때 전환 전 값을 저장하고 선택한 스냅샷을 개인 경로에 적용한다. xremap 규칙은 유지한다. |
 | [KeyHub](Security/KeyHub/README.md) | 제공자 선택은 Drawer·KeyHub가 `~/.config/neuzot/config.json`의 `ai.backend`와 같은 폴더의 `keyhub.json`의 `translation`에 저장한다. | 채팅·심층 번역을 시작할 때 선택을 읽는다. 선택과 인증 자료는 프로필에서 제외한다. 앱 키링과 개인 금고는 별도로 보존하며 설정 Git에 넣지 않는다. |
 | 에이전트 | 사용자 공통 지침은 `~/.AI/COMMON.md`에서만 수정한다. 프로필별 안내 파일은 로컬 `~/.AI/README.md`에 정리한다. | 일반 프로필은 새 세션에서 안내를 읽는다. Vanilla는 별도로 격리한다. `~/.AI`는 Neuzot RPM·프로필·`~/Config` 복원 범위 밖이다. |
 
