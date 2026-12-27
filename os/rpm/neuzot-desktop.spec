@@ -9,7 +9,7 @@
 
 Name:           neuzot-desktop
 Version:        0.1.0
-Release:        4.git%{shortcommit}%{?dist}
+Release:        5.git%{shortcommit}%{?dist}
 Summary:        Neuzot Wayland desktop session and shell
 License:        LicenseRef-Neuzot
 Source0:        neuzot-%{commit}.tar.gz

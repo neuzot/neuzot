@@ -115,6 +115,11 @@ grep -Fxq 'COPY Appearance/Wallpaper/install/neuzot-wallpaper.service /usr/lib/s
 target=os/rootfs/usr/lib/systemd/user/neuzot-session.target
 grep -Fxq 'After=graphical-session-pre.target' "$target"
 grep -Fxq 'Wants=graphical-session-pre.target' "$target"
+# Session cleanup stops neuzot-session.target even if another login remains.
+grep '^Wants=' "$target" | grep -Fwq neuzot-portal.service
+for owner in neuzot-session.target graphical-session.target; do
+    grep '^PartOf=' os/rootfs/usr/lib/systemd/user/neuzot-portal.service | grep -Fwq "$owner"
+done
 if grep -Fq 'neuzot-idle.service' "$target"; then exit 1; fi
 grep -Fxq 'WantedBy=neuzot-session.target' os/rootfs/usr/lib/systemd/user/neuzot-idle.service
 grep -Fq 'systemctl --global enable neuzot-idle.service' os/Containerfile
