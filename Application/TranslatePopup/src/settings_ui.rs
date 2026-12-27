@@ -33,5 +33,20 @@ impl Page for Popup {
 }
 
 pub fn run(args: &[String]) -> editor::Result<()> {
+    // The profile launcher runs before Wayland. Only personal overrides go
+    // through the pipe, never on the command line or through the editor.
+    if let [flag, rest @ ..] = args
+        && flag == "--profile"
+    {
+        let folder = match rest {
+            [] => None,
+            [path] => Some(std::path::Path::new(path)),
+            _ => return Err("expected --profile [directory]".into()),
+        };
+        let (popup, current) = serde_json::from_reader(std::io::stdin().lock())?;
+        let snapshot = neuzot_popup_settings::profile_snapshot(folder, popup, current);
+        serde_json::to_writer_pretty(std::io::stdout().lock(), &snapshot)?;
+        return Ok(());
+    }
     editor::run(|| Popup, args)
 }

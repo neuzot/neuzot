@@ -1,4 +1,8 @@
 {
+  "popup_enabled": {
+    "type": "boolean", "default": true,
+    "description": "선택 영역과 포인터 아래 단어의 번역 팝업 사용"
+  },
   "mode": {
     "type": "choice", "default": "auto",
     "choices": ["auto", "fast", "papago", "deep", "wiki"],
@@ -32,7 +36,7 @@
   },
   "width": {
     "type": "integer", "default": 640, "min": 360, "max": 1200, "unit": "px",
-    "description": "팝업 최대 너비 (420 px 미만은 420 px로 표시)"
+    "description": "팝업 최대 너비 (조작부가 들어갈 공간은 유지)"
   },
   "height": {
     "type": "integer", "default": 320, "min": 160, "max": 800, "unit": "px",

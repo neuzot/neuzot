@@ -1346,6 +1346,9 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.translate.glossary_open = !state.translate.glossary_open;
             effects.push(SideEffect::Redraw);
         }
+        ClickAction::PopupToggleEnabled => {
+            edit_popup(state, effects, PopupTranslateConfig::toggle_enabled);
+        }
         ClickAction::PopupCycleMode => {
             edit_popup(state, effects, PopupTranslateConfig::cycle_popup_mode);
         }

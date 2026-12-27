@@ -5,7 +5,7 @@
 pub mod editor;
 pub mod paths;
 mod store;
-pub use store::update_json;
+pub use store::{LegacyKey, update_json};
 
 pub const BINDINGS_PATH: &str = "Input/Bindings/mouse.json";
 
@@ -25,7 +25,7 @@ pub enum Kind {
     Command,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Field {
     #[serde(rename = "type")]
     pub kind: Kind,
@@ -163,6 +163,7 @@ pub struct Resolved {
     definition: PathBuf,
     user_path: PathBuf,
     legacy_path: Option<PathBuf>,
+    legacy_key: Option<LegacyKey>,
     user_values: BTreeMap<String, Value>,
     schema: BTreeMap<String, Field>,
     entries: BTreeMap<String, Entry>,

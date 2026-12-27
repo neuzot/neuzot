@@ -5,25 +5,23 @@
 
 ## 개인 설정
 
-Drawer → 번역 → 설정 → 커서 옆 팝업 → **전체 설정 열기** 또는 `neuzot-ctl settings popup`으로 연다.
-빠른 조절과 전체 편집기는 [같은 파일](Settings/src/lib.rs)을 읽고 쓴다. 다음 번역부터 반영된다.
+Drawer → 번역 → 설정 → 커서 옆 팝업에서 **팝업 사용**을 켜고 끈다.
+**전체 설정 열기** 또는 `neuzot-ctl settings popup`으로 모든 항목을 편집한다.
+[빠른 조절](../../Shell/Drawer/src/ui/translate_tab.rs)과 [전체 편집기](src/settings_ui.rs)는
+[같은 설정 코드](Settings/src/lib.rs)로 `~/Config/Application/TranslatePopup/popup.json`을 읽고 쓴다. 다음 번역부터 반영된다.
 
 ```sh
 neuzot-ctl settings popup --list
+neuzot-ctl settings popup --get popup_enabled
+neuzot-ctl settings popup --set popup_enabled false
 neuzot-ctl settings popup --get font_size
 neuzot-ctl settings popup --set font_size 24.5
 neuzot-ctl settings popup --set mode '"fast"'
 neuzot-ctl settings popup --reset mode     # 이 키만 컴퓨터 설정 또는 기본값을 상속
 ```
 
-- [설정 정의](settings/popup.json)에서 번역 방식·언어·말투, 대안 번역·용어집, 글자 크기·조작부·너비를 찾는다.
-  `height`는 호환용으로 보존한다. [팝업 높이](src/tr_popup.rs)는 내용에 맞춰 자동으로 결정된다.
-- 개인 파일은 `~/Config/Application/TranslatePopup/popup.json`이다. 이 파일이 없을 때만
-  `$XDG_CONFIG_HOME/neuzot/translate_popup.json`(기본 `~/.config/neuzot/translate_popup.json`)을 읽는다.
-  처음 저장할 때 유효한 항목만 새 파일로 옮기며 이전 파일은 유지한다.
-  모든 키를 상속해도 새 파일의 `{}`를 남겨야 이전 설정이 다시 적용되지 않는다.
-- 팝업 사용 여부는 마우스 버튼 편집기(`neuzot-ctl settings mouse`)에서 바꾼다.
-  기존 설치와 호환되도록 `~/.config/neuzot/mouse.json`의 `popup_enabled`에 저장한다. 기본값은 켜짐이다.
+[설정 정의](settings/popup.json)에서 기본값, 숫자 범위, 번역 방식·언어·말투의 선택 순서를 바꾼다.
+[팝업 화면](src/tr_popup.rs)은 내용과 모니터에 맞춰 크기를 결정한다.
 
 ## 팝업 실행
 
@@ -49,7 +47,7 @@ neuzot-ctl settings popup --reset mode     # 이 키만 컴퓨터 설정 또는 
 [번역 요청과 브라우저 문맥](../../Shared/Translation/src/request.rs), [용어집·이력](../../Shared/Translation/src/store.rs)은 두 화면이 공유한다.
 실제 실행 전 [전송 동의와 모델 선택](../../Shared/ShellCommon/src/translate_state/routing.rs)을 거쳐
 [번역 제공자](../../Shared/ShellCommon/src/services/translate_provider.rs)를 호출한다.
-Mouse 설정 화면과 PingDial의 기존 설정 가져오기는 [이전 mouse.json 호환 코드](Settings/src/legacy.rs)를 쓴다.
+[마우스 설정 화면](../../Input/Mouse/src/bin/neuzot-mouse-settings.rs)의 **번역 팝업 설정 열기**도 같은 전체 편집기를 연다.
 드로어와 다이얼이 종료된 상태에서도 팝업을 실행할 수 있다.
 기존 `neuzot-drawer ipc translate popup`, `translate cursor`, `translate popup-close` 명령은
 드로어 실행 파일과 같은 디렉터리의 `neuzot-mouse-popup`에 전달된다.

@@ -152,6 +152,7 @@ pub enum ClickAction {
     TranslateToggleHistory,
     TranslateToggleSettings,
     TranslateToggleGlossary,
+    PopupToggleEnabled,
     PopupCycleMode,
     PopupCycleTarget,
     PopupCycleTone,

@@ -145,7 +145,7 @@ impl AppState {
     fn command(&mut self, cmd: IpcCommand) {
         match cmd {
             IpcCommand::Lookup { scope, window } => {
-                if matches!(popup_enabled(), Ok(false)) {
+                if !popup_enabled() {
                     if window.is_some() {
                         toast(
                             UiLanguage::current()

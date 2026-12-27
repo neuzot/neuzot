@@ -1,66 +1,116 @@
-use std::{io, path::Path};
+//! The editor, quick controls and renderer share the effective popup definition.
+use std::{
+    collections::BTreeMap,
+    io,
+    path::Path,
+    sync::{Arc, LazyLock},
+};
 
-use neuzot_config::{Resolved, Roots, paths};
-use neuzot_translation::{TargetLang, TranslateMode, TranslateTone};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
-pub mod legacy;
+use neuzot_config::{Field, LegacyKey, Resolved, Roots, paths};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
 
 pub const RELATIVE_PATH: &str = "Application/TranslatePopup/popup.json";
 const DEFINITION: &str = include_str!("../../settings/popup.json");
+const SWITCH: &str = "popup_enabled";
+static BUNDLED: LazyLock<Resolved> =
+    LazyLock::new(|| neuzot_config::resolve(DEFINITION, None, None, None));
 
 pub fn settings(roots: &Roots, previous: Option<&Resolved>) -> Resolved {
     resolve(roots, &paths::config_path("translate_popup.json"), previous)
 }
 
-fn resolve(roots: &Roots, legacy: &Path, previous: Option<&Resolved>) -> Resolved {
-    roots.load_with_legacy(RELATIVE_PATH, DEFINITION, legacy, previous)
+fn legacy_switch(home: &Path, profile: Option<&Path>) -> LegacyKey {
+    // The old mouse editor ignored XDG_CONFIG_HOME. Profiles used a flat snapshot.
+    LegacyKey {
+        name: SWITCH,
+        path: match profile {
+            Some(folder) => folder.join("mouse.json"),
+            None => home.join(".config/neuzot/mouse.json"),
+        },
+    }
 }
 
-pub const POPUP_WIDTH: u32 = 640;
-pub const POPUP_HEIGHT: u32 = 320;
+fn resolve(roots: &Roots, legacy: &Path, previous: Option<&Resolved>) -> Resolved {
+    let switch = roots.user.parent().map(|home| legacy_switch(home, None));
+    roots.load_with_legacy(RELATIVE_PATH, DEFINITION, legacy, switch, previous)
+}
+
+/// Preserve personal overrides, never the resolved host or OS defaults.
+/// An old switch-only profile overlays the current popup without resetting it.
+pub fn profile_snapshot(
+    folder: Option<&Path>,
+    popup: Option<Map<String, Value>>,
+    current: Option<Map<String, Value>>,
+) -> Option<Map<String, Value>> {
+    let key = legacy_switch(&paths::home_dir(), folder);
+    let existing = popup.as_ref().and_then(|values| values.get(key.name));
+    let fallback = key.fallback(existing, &BUNDLED);
+    if folder.is_some() && popup.is_none() {
+        let mut values = current.unwrap_or_default();
+        values.insert(key.name.into(), fallback?);
+        return Some(values);
+    }
+    let mut values = popup.unwrap_or_default();
+    values.entry(key.name).or_insert(fallback.unwrap_or(Value::Null));
+    Some(values)
+}
+
+pub fn popup_enabled() -> bool {
+    Roots::installed()
+        .and_then(|roots| value(&settings(&roots, None), SWITCH))
+        .unwrap_or_else(|_| PopupTranslateConfig::default().popup_enabled)
+}
+
+fn value<T: DeserializeOwned>(current: &Resolved, key: &str) -> io::Result<T> {
+    // A broken definition for one key must not discard the other preferences.
+    let raw = current.get(key).or_else(|| BUNDLED.get(key)).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, format!("missing popup setting [{key}]"))
+    })?;
+    Ok(serde_json::from_value(raw.clone())?)
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PopupTranslateConfig {
-    pub mode: String,   // "auto" | "fast" | "papago" | "deep" | "wiki"
-    pub target: String, // "auto" | "en" | "ko" | "ja"
-    pub tone: String,   // "default" | "formal" | "tech" | "casual"
+    pub popup_enabled: bool,
+    pub mode: String,
+    pub target: String,
+    pub tone: String,
     pub alt_mode: bool,
     pub font_size: f32,
     pub large_chrome: bool,
     pub width: u32,
     pub height: u32,
     pub use_glossary: bool,
+    #[serde(skip)]
+    fields: Arc<BTreeMap<String, Field>>,
 }
 
 impl Default for PopupTranslateConfig {
     fn default() -> Self {
-        Self {
-            mode: "auto".to_string(),
-            target: "auto".to_string(),
-            tone: "default".to_string(),
-            alt_mode: false,
-            font_size: 26.0,
-            large_chrome: false,
-            width: POPUP_WIDTH,
-            height: POPUP_HEIGHT,
-            use_glossary: true,
-        }
+        static DEFAULT: LazyLock<PopupTranslateConfig> = LazyLock::new(|| {
+            PopupTranslateConfig::from_settings(&BUNDLED).expect("invalid bundled popup.json")
+        });
+        DEFAULT.clone()
     }
 }
 
-pub use crate::legacy::{popup_enabled, set_popup_enabled};
-
 impl PopupTranslateConfig {
     fn from_settings(current: &Resolved) -> io::Result<Self> {
-        let values = current
-            .schema()
-            .keys()
-            .filter_map(|key| current.get(key).map(|value| (key.clone(), value.clone())))
-            .collect();
-        Ok(serde_json::from_value(Value::Object(values))?)
+        Ok(Self {
+            popup_enabled: value(current, SWITCH)?,
+            mode: value(current, "mode")?,
+            target: value(current, "target")?,
+            tone: value(current, "tone")?,
+            alt_mode: value(current, "alt_mode")?,
+            font_size: value(current, "font_size")?,
+            large_chrome: value(current, "large_chrome")?,
+            width: value(current, "width")?,
+            height: value(current, "height")?,
+            use_glossary: value(current, "use_glossary")?,
+            fields: Arc::new(current.schema().clone()),
+        })
     }
 
     pub fn load() -> Self {
@@ -110,35 +160,41 @@ impl PopupTranslateConfig {
         Self::from_settings(&resolve(roots, legacy, None))
     }
 
+    fn field(&self, key: &str) -> &Field {
+        self.fields.get(key).unwrap_or_else(|| &BUNDLED.schema()[key])
+    }
+
+    fn cycle(&self, key: &str, current: &str) -> String {
+        let choices = &self.field(key).choices;
+        let next = choices.iter().position(|v| v == current).map_or(0, |i| i + 1);
+        choices.get(next).or(choices.first()).cloned().unwrap_or_else(|| current.into())
+    }
+
+    pub fn toggle_enabled(&mut self) {
+        self.popup_enabled = !self.popup_enabled;
+    }
+
     pub fn cycle_popup_mode(&mut self) {
-        self.mode = TranslateMode::parse_or_default(&self.mode)
-            .cycle()
-            .as_str()
-            .to_string();
+        self.mode = self.cycle("mode", &self.mode);
     }
 
     pub fn cycle_popup_target(&mut self) {
-        self.target = TargetLang::parse_or_default(&self.target)
-            .cycle()
-            .as_str()
-            .to_string();
+        self.target = self.cycle("target", &self.target);
     }
 
     pub fn cycle_popup_tone(&mut self) {
-        self.tone = TranslateTone::parse_or_default(&self.tone)
-            .cycle()
-            .as_str()
-            .to_string();
+        self.tone = self.cycle("tone", &self.tone);
     }
 
     pub fn cycle_popup_size(&mut self) {
-        let nw = match self.width {
-            w if w < 640 => 640,
-            w if w < 800 => 800,
-            w if w < 1000 => 1000,
-            _ => 480,
-        };
-        self.width = nw;
+        let field = self.field("width");
+        let presets = [640, 800, 1000, 480]
+            .into_iter()
+            .filter(|&w| field.accepts(&Value::from(w)));
+        let next = presets.clone().find(|&w| w > self.width).or_else(|| presets.min());
+        if let Some(next) = next {
+            self.width = next;
+        }
     }
 
     pub fn toggle_alt(&mut self) {
@@ -155,7 +211,10 @@ impl PopupTranslateConfig {
 
     pub fn adjust_font(&mut self, increase: bool) {
         let step = if increase { 2.0 } else { -2.0 };
-        self.font_size = (self.font_size + step).clamp(12.0, 48.0);
+        let field = self.field("font_size");
+        if let (Some(min), Some(max)) = (field.min, field.max) {
+            self.font_size = (self.font_size + step).clamp(min as f32, max as f32);
+        }
     }
 }
 

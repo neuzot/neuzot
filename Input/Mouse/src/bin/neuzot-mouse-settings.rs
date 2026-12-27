@@ -3,7 +3,6 @@ use neuzot_config::{
     Resolved,
     editor::{self, Page, egui},
 };
-use neuzot_popup_settings::{popup_enabled, set_popup_enabled};
 use std::{fs, io, process::Command};
 
 const SERVICE: &str = "neuzot-pingdial.service";
@@ -36,7 +35,6 @@ fn registered() -> Option<evdev::AttributeSet<evdev::Key>> {
 
 #[derive(Default)]
 struct Mouse {
-    popup: Option<bool>,
     notice: String,
 }
 
@@ -67,13 +65,6 @@ impl Page for Mouse {
                 "차단"
             }
         ));
-        self.popup = match popup_enabled() {
-            Ok(value) => Some(value),
-            Err(e) => {
-                messages.push(format!("팝업 설정 읽기 실패 · {e}"));
-                None
-            }
-        };
         messages
     }
 
@@ -99,20 +90,23 @@ impl Page for Mouse {
 
     fn header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui.button("PingDial 설정 열기").clicked() {
-                let result = std::env::current_exe().and_then(|exe| {
-                    Command::new(exe.with_file_name("neuzot-pingdial"))
-                        .arg("--settings")
-                        .spawn()
-                });
-                match result {
-                    Ok(mut child) => {
-                        self.notice.clear();
-                        std::thread::spawn(move || {
-                            let _ = child.wait();
-                        });
+            for (label, binary) in [
+                ("PingDial 설정 열기", "neuzot-pingdial"),
+                ("번역 팝업 설정 열기", "neuzot-mouse-popup"),
+            ] {
+                if ui.button(label).clicked() {
+                    let result = std::env::current_exe().and_then(|exe| {
+                        Command::new(exe.with_file_name(binary)).arg("--settings").spawn()
+                    });
+                    match result {
+                        Ok(mut child) => {
+                            self.notice.clear();
+                            std::thread::spawn(move || {
+                                let _ = child.wait();
+                            });
+                        }
+                        Err(e) => self.notice = format!("{label} 실패 · {e}"),
                     }
-                    Err(e) => self.notice = format!("PingDial을 열 수 없습니다. {e}"),
                 }
             }
             if ui.button("PingDial 자동 시작 및 실행").clicked() {
@@ -126,18 +120,6 @@ impl Page for Mouse {
                     Ok(out) => String::from_utf8_lossy(&out.stderr).into_owned(),
                     Err(e) => e.to_string(),
                 };
-            }
-            if let Some(previous) = self.popup {
-                let mut value = previous;
-                if ui.checkbox(&mut value, "번역 팝업").changed() {
-                    match set_popup_enabled(previous, value) {
-                        Ok(()) => {
-                            self.popup = Some(value);
-                            self.notice.clear();
-                        }
-                        Err(e) => self.notice = e.to_string(),
-                    }
-                }
             }
         });
         if !self.notice.is_empty() {

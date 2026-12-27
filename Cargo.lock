@@ -2724,7 +2724,6 @@ dependencies = [
  "libc",
  "neuzot-bindings",
  "neuzot-config",
- "neuzot-popup-settings",
  "neuzot-proto",
  "serde_json",
  "signal-hook",
@@ -2755,7 +2754,6 @@ dependencies = [
  "cosmic-text",
  "neuzot-bindings",
  "neuzot-config",
- "neuzot-popup-settings",
  "neuzot-proto",
  "neuzot-shell-common",
  "neuzot-ui",
@@ -2764,6 +2762,7 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "rustix 1.1.6",
+ "serde",
  "serde_json",
  "signal-hook",
  "smithay-client-toolkit 0.21.1",
@@ -2791,7 +2790,6 @@ name = "neuzot-popup-settings"
 version = "0.1.0"
 dependencies = [
  "neuzot-config",
- "neuzot-translation",
  "serde",
  "serde_json",
  "tempfile",

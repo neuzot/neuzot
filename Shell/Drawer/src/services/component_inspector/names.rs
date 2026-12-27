@@ -374,6 +374,7 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
         TranslateToggleHistory => name(translate, "기록", "History", "TranslateToggleHistory"),
         TranslateToggleSettings => name(translate, "설정", "Settings", "TranslateToggleSettings"),
         TranslateToggleGlossary => name(translate, "용어집", "Glossary", "TranslateToggleGlossary"),
+        PopupToggleEnabled => name(popup, "팝업 사용", "Enable popup", "PopupToggleEnabled"),
         PopupCycleMode => name(popup, "번역 모드", "Mode", "PopupCycleMode"),
         PopupCycleTarget => name(popup, "번역 언어", "Target language", "PopupCycleTarget"),
         PopupCycleTone => name(popup, "말투", "Tone", "PopupCycleTone"),

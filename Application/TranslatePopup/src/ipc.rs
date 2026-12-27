@@ -122,7 +122,7 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
     }
     let cmd = IpcCommand::parse(&arg).ok_or("invalid popup command or window ID")?;
     if let IpcCommand::Lookup { scope, window } = cmd {
-        if matches!(neuzot_popup_settings::popup_enabled(), Ok(false)) {
+        if !neuzot_popup_settings::popup_enabled() {
             if cmd.targeted() {
                 return Err("translation popup disabled".into());
             }

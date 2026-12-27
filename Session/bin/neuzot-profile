@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 
@@ -19,15 +20,14 @@ USER_CONFIG = HOME / "Config"
 ROOT = CONFIG / "profiles"
 ACTIVE = ROOT / ".active"
 NEXT = ROOT / ".next"
+POPUP = "translate_popup.json"
 # Keep the original flat snapshot names. Only these live files belong to a profile.
 FILES = {
     "comp.json": USER_CONFIG / "Compositor/comp.json",
     "keybinds.json": USER_CONFIG / "Input/Keyboard/keybinds.json",
-    # The popup switch still lives here. Mouse and PingDial overrides stay global.
-    "mouse.json": HOME / ".config/neuzot/mouse.json",
     "current_wallpaper": USER_CONFIG / "Appearance/Wallpaper/current_wallpaper",
     "ui.json": USER_CONFIG / "Shell/Drawer/ui.json",
-    "translate_popup.json": USER_CONFIG / "Application/TranslatePopup/popup.json",
+    POPUP: USER_CONFIG / "Application/TranslatePopup/popup.json",
 }
 KEYS = set("""
     QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME QT_FONT_DPI GDK_DPI_SCALE
@@ -94,7 +94,24 @@ def environment(folder):
     return result
 
 
-def settings(folder=None):
+def popup_snapshot(values, folder, current):
+    """Let the matching popup binary handle its own snapshot format."""
+    args = [Path(__file__).resolve().with_name("neuzot-mouse-popup"), "--settings", "--profile"]
+    if folder is not None:
+        args.append(folder)
+    popup = json.loads(values[POPUP]) if POPUP in values else None
+    base = json.loads(current[POPUP]) if popup is None and current and POPUP in current else None
+    result = subprocess.run(args, input=json.dumps([popup, base]).encode(), stdout=subprocess.PIPE)
+    if result.returncode:
+        raise ValueError("Could not read translation popup preferences")
+    snapshot = json.loads(result.stdout)
+    if snapshot != popup:
+        if not isinstance(snapshot, dict):
+            raise ValueError("Invalid translation popup snapshot")
+        values[POPUP] = result.stdout
+
+
+def settings(folder=None, current=None):
     result = {}
     for name, live in FILES.items():
         path = folder / name if folder else live
@@ -111,6 +128,7 @@ def settings(folder=None):
                                             not isinstance(obj.get("bindings"), list)):
                 raise ValueError(f"Invalid settings: {path}")
         result[name] = data
+    popup_snapshot(result, folder, current)
     return result
 
 
@@ -121,8 +139,8 @@ def save(folder, values):
 
 def switch(active, target):
     env = environment(target)
-    incoming = settings(target)
     current = settings()
+    incoming = settings(target, current)
     save(active, current)
     # Roll back actual destinations. A fallback snapshot may have no native file.
     changed = {}

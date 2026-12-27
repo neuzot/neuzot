@@ -1,6 +1,6 @@
 use crate::ipc::IpcCommand;
 use crate::theme::Theme;
-use neuzot_popup_settings::{POPUP_HEIGHT, POPUP_WIDTH, PopupTranslateConfig};
+use neuzot_popup_settings::PopupTranslateConfig;
 use neuzot_shell_common::{
     services::ai_backend::{execution::Report, policy::Selection},
     translate_state::routing::Plan,
@@ -212,8 +212,7 @@ pub struct TranslatePopup {
     pub pending_close: bool,
     pub width: u32,
     pub height: u32,
-    pub min_width: u32,
-    pub min_height: u32,
+    pub max_width: u32,
     pub dirty: bool,
     pub source: String,
     pub result: String,
@@ -256,15 +255,15 @@ pub struct TranslatePopup {
 
 impl TranslatePopup {
     pub fn new() -> Self {
+        let defaults = PopupTranslateConfig::default();
         Self {
             renderer: None,
             layer_surface: None,
             configured: false,
             pending_close: false,
-            width: POPUP_WIDTH,
-            height: POPUP_HEIGHT,
-            min_width: POPUP_WIDTH,
-            min_height: POPUP_HEIGHT,
+            width: defaults.width,
+            height: defaults.height,
+            max_width: defaults.width,
             dirty: false,
             source: String::new(),
             result: String::new(),
@@ -288,10 +287,10 @@ impl TranslatePopup {
             source_target: None,
             lookup_cancelled: Arc::new(AtomicBool::new(false)),
             pid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-            tone: "default".to_string(),
-            alt_mode: false,
-            font_size: 26.0,
-            large_chrome: false,
+            tone: defaults.tone,
+            alt_mode: defaults.alt_mode,
+            font_size: defaults.font_size,
+            large_chrome: defaults.large_chrome,
             watch_active: Arc::new(AtomicBool::new(false)),
             res_box: [0.0; 4],
             hitboxes: Vec::new(),
@@ -588,11 +587,12 @@ impl TranslatePopup {
     }
 
     /// Computes `(width, height)` fitted to current content:
-    /// - Width fits content tightly up to user-configured `max_width` (`self.min_width` field holds max_width).
+    /// - Width fits the content up to the user-configured maximum.
     /// - Height expands freely to fit all wrapped lines so translations are never clipped.
     pub fn compute_content_size(&self) -> (u32, u32) {
-        let max_w = self.min_width.clamp(420, 1400);
-        let min_w = 340_u32.min(max_w);
+        // Controls need this much space even with a narrower saved width.
+        const CONTROLS_WIDTH: u32 = 420;
+        let max_w = self.max_width.max(CONTROLS_WIDTH);
         let pad = 18.0_f32;
 
         let mut active_text = self.presentation();
@@ -608,8 +608,8 @@ impl TranslatePopup {
         let src_w = Self::estimate_line_width(&src_preview, 15.0) + pad * 2.0 + 16.0;
         let res_w = res_max_line_w + pad * 2.0 + 24.0;
         // Let short translations use the saved width budget for readable controls.
-        let footer_min_w = (if self.large_chrome { 800 } else { 420 }).min(max_w) as f32;
-        let pop_w = (res_w.max(src_w).max(footer_min_w).ceil() as u32).clamp(min_w, max_w);
+        let footer_min_w = if self.large_chrome { 800 } else { CONTROLS_WIDTH };
+        let pop_w = (res_w.max(src_w).ceil() as u32).max(footer_min_w).min(max_w);
 
         let inner_w = (pop_w as f32 - pad * 2.0).max(120.0);
         let mut wrapped_lines: u32 = 0;
@@ -702,10 +702,9 @@ impl TranslatePopup {
         self.target_lang = target_lang;
         self.tone = cfg.tone.clone();
         self.alt_mode = cfg.alt_mode;
-        self.font_size = cfg.font_size.clamp(12.0, 48.0);
+        self.font_size = cfg.font_size;
         self.large_chrome = cfg.large_chrome;
-        self.min_width = cfg.width.clamp(360, 1200);
-        self.min_height = cfg.height.clamp(160, 800);
+        self.max_width = cfg.width;
         self.scroll = 0.0;
         self.max_scroll = 0.0;
         if !self.is_open() {
@@ -1510,7 +1509,7 @@ mod tests {
         assert!(wide.extra_height as f32 >= (30.0 + 72.0 + 26.0 + 18.0) * (wide.zoom - 1.0));
         let mut popup = TranslatePopup::new();
         let old_result = popup.font_size;
-        popup.min_width = 800;
+        popup.max_width = 800;
         popup.result = "Test".into();
         assert_eq!(popup.compute_content_size().0, 420);
         popup.large_chrome = true;
@@ -1563,7 +1562,7 @@ mod tests {
     #[test]
     fn content_size_fits_up_to_max_width_and_expands_height_unclipped() {
         let mut p = TranslatePopup::new();
-        p.min_width = 800; // max_width setting
+        p.max_width = 800;
         p.font_size = 24.0;
 
         // 1. 짧은 텍스트는 800보다 콤팩트하게 맞춤

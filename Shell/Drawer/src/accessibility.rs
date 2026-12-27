@@ -337,6 +337,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
             TranslateToggleHistory => lang.pick("번역 기록", "Translation history"),
             TranslateToggleSettings => lang.pick("번역 설정", "Translation settings"),
             TranslateToggleGlossary => lang.pick("용어집", "Glossary"),
+            PopupToggleEnabled => lang.pick("번역 팝업 사용 전환", "Toggle translation popup"),
             PopupCycleMode => lang.pick("팝업 번역 모드", "Popup translation mode"),
             PopupCycleTarget => lang.pick("팝업 번역 언어", "Popup target language"),
             PopupCycleTone => lang.pick("팝업 말투", "Popup tone"),

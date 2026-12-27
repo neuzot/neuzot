@@ -1239,8 +1239,21 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
             let chrome_y = f_ry + step;
             cfg_ui.button_styled(
                 ButtonStyle::Secondary,
-                [body_x + cfg_pad, chrome_y, avail_w - 2.0 * cfg_pad, cfg_row_h, ui_frame.radius_sm],
-                &format!("{}: {}", lang.pick("팝업 메뉴 크게", "Larger popup controls"),
+                [body_x + cfg_pad, chrome_y, col_w, cfg_row_h, ui_frame.radius_sm],
+                &format!("{}: {}", lang.pick("팝업 사용", "Popup"),
+                    if pcfg.popup_enabled { lang.pick("켬", "On") } else { lang.pick("끔", "Off") }),
+                (10.5 * s * ui, domain.theme.theme.text_primary),
+                crate::ui::ButtonFlags {
+                    active: pcfg.popup_enabled,
+                    force_hover: false,
+                    bold: pcfg.popup_enabled,
+                },
+                ClickAction::PopupToggleEnabled,
+            );
+            cfg_ui.button_styled(
+                ButtonStyle::Secondary,
+                [f_ctrl_x, chrome_y, col_w, cfg_row_h, ui_frame.radius_sm],
+                &format!("{}: {}", lang.pick("메뉴 크게", "Large controls"),
                     if pcfg.large_chrome { lang.pick("켬", "On") } else { lang.pick("끔", "Off") }),
                 (10.5 * s * ui, domain.theme.theme.text_primary),
                 crate::ui::ButtonFlags {

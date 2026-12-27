@@ -1,12 +1,13 @@
 //! One-time import. Run with cargo run -p neuzot-pingdial --example import-mouse.
 //! Add -- --apply to write the proposed user overrides. No daemon calls this.
 
+mod legacy;
+
 use std::{env, fs, io};
 
 use neuzot_bindings::settings as bindings;
 use neuzot_config::{Resolved, Roots};
 use neuzot_pingdial::settings as dial;
-use neuzot_popup_settings::legacy;
 use serde_json::Value;
 
 fn main() -> io::Result<()> {
@@ -153,12 +154,12 @@ mod tests {
         write(
             &roots.os,
             bindings::RELATIVE_PATH,
-            include_str!("../../../Input/Bindings/settings/mouse.json"),
+            include_str!("../../../../Input/Bindings/settings/mouse.json"),
         );
         write(
             &roots.os,
             dial::RELATIVE_PATH,
-            include_str!("../settings/pingdial.json"),
+            include_str!("../../settings/pingdial.json"),
         );
         check(&roots);
         fs::remove_dir_all(dir).unwrap();
@@ -201,7 +202,6 @@ mod tests {
             write(&roots.user, bindings::RELATIVE_PATH, pinned);
             let source = Some(legacy::Settings {
                 dial_enabled: false,
-                popup_enabled: false,
                 hold_ms: 300,
                 dead_px: 40,
                 browser: [8, 1, 2, 3, 4, 5, 9, 7],
