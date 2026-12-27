@@ -2566,6 +2566,7 @@ dependencies = [
  "neuzot-popup-settings",
  "neuzot-proto",
  "neuzot-shell-common",
+ "neuzot-translation",
  "neuzot-ui",
  "notify",
  "png 0.17.16",
@@ -2764,7 +2765,8 @@ dependencies = [
 name = "neuzot-popup-settings"
 version = "0.1.0"
 dependencies = [
- "neuzot-shell-common",
+ "neuzot-config",
+ "neuzot-translation",
  "serde",
  "serde_json",
 ]
@@ -2801,6 +2803,7 @@ dependencies = [
  "neuzot-config",
  "neuzot-input",
  "neuzot-proto",
+ "neuzot-translation",
  "neuzot-ui",
  "serde",
  "serde_json",
@@ -2847,6 +2850,7 @@ dependencies = [
  "neuzot-input",
  "neuzot-popup-settings",
  "neuzot-shell-common",
+ "neuzot-translation",
  "neuzot-ui",
  "rusto-core",
  "rusto-rs",
@@ -2855,6 +2859,15 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "zbus",
+]
+
+[[package]]
+name = "neuzot-translation"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

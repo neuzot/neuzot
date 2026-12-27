@@ -12,12 +12,12 @@ use neuzot_shell_common::{
     services::{
         ai_backend::{self, AiEvent},
         process::kill_pid,
-        translate_provider::{TranslateRequest, spawn_translate},
-        translate_store::load_glossary,
+        translate_provider::spawn_translate,
     },
     theme,
-    translate_state::{TargetLang, TranslateMode, TranslatePolicy, TranslateState, routing},
+    translate_state::{TranslateState, routing},
 };
+use neuzot_translation::{TargetLang, TranslateMode, TranslatePolicy, TranslateRequest, store::load_glossary};
 use neuzot_popup_settings::{PopupTranslateConfig, popup_enabled};
 use neuzot_ui::UiLanguage;
 use smithay_client_toolkit::{

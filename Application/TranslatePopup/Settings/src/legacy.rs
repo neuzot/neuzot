@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use neuzot_shell_common::config::update_json;
+use neuzot_config::update_json;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

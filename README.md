@@ -11,7 +11,7 @@
 | 키보드·리매핑 | [QMK·Vial](Input/Keyboard/src/qmk_service.rs) · [VIA 장치](Input/Keyboard/src/via_hid.rs) · [xremap](Input/Keyboard/src/xremap.rs) | [입력기 미처리 키](Input/Text/src/keyboard.rs), [Drawer 경로 표시](Shell/Drawer/src/services/keyboard_mapping.rs) |
 | 음량·밝기·미디어 | [장치별 오디오](Device/Controls/src/audio.rs) · [조절 키](Device/Controls/src/levels.rs) · [밝기](Device/Controls/src/brightness.rs) · [재생](Device/Controls/src/media.rs) | [상태 수집](Session/Store/src/desktop.rs), [화면 표시](Shell/Drawer/src/osd.rs) |
 | 네트워크·블루투스·화면 모드 | [Wi-Fi](Device/Controls/src/network.rs) · [Bluetooth](Device/Controls/src/bluetooth.rs) · [화면 모드](Device/Controls/src/display.rs) | [Drawer 제어 요청](Shell/Drawer/src/services/control_backend.rs) |
-| 번역 | [팝업](Application/TranslatePopup/README.md) · [팝업 설정](Application/TranslatePopup/Settings/src/lib.rs) · [텍스트 추출](Application/TextExtractor/README.md) | [Drawer 편집 화면](Shell/Drawer/src/ui/translate_tab.rs), [공용 번역 코드](Shared/ShellCommon/src/services/) |
+| 번역 | [팝업](Application/TranslatePopup/README.md) · [팝업 설정](Application/TranslatePopup/Settings/src/lib.rs) · [텍스트 추출](Application/TextExtractor/README.md) | [Drawer 편집 화면](Shell/Drawer/src/ui/translate_tab.rs), [언어·엔진 선택](Shared/Translation/src/policy.rs) · [용어집·이력](Shared/Translation/src/store.rs) |
 | 홈 화면·메모·알림 | [Drawer](Shell/Drawer/) · [Notify](Shell/Notify/) · [Tray](Shell/Tray/) | [클립보드·데스크톱 상태](Session/Store/), [문서 형식](Shared/Formats/) |
 | 파일·이미지·배경화면 | [파일 연산](Storage/FileSystem/) · [이미지 뷰어](Application/ImageViewer/) · [배경화면](Appearance/Wallpaper/) | [파일 선택 포털](Session/Portal/), [그리기](Shared/UI/) |
 | Git 상태·변경 내역 | [상태 조회와 차이 비교](Storage/FileSystem/src/git.rs) | [표시할 저장소 선택](Shell/Drawer/src/services/sidebar_status.rs) |

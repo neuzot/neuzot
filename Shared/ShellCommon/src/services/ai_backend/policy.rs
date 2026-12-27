@@ -164,7 +164,7 @@ impl Task {
         use Task::*;
         match (provider, self) {
             ("agy", Translation | Wiki)
-                if source.is_none_or(crate::services::translate_provider::long_source) =>
+                if source.is_none_or(neuzot_translation::long_source) =>
             {
                 (&["gemini-4-neon", "gemini-4-hydrogen"], Low)
             }

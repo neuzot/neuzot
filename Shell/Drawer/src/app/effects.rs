@@ -12,13 +12,13 @@ use crate::services::{
     },
     process::{copy_to_clipboard, copy_to_clipboard_with_status, kill_pid, launch_detached},
     translate_provider::spawn_translate,
-    translate_store::save_glossary,
 };
 use crate::state::TabId;
 use crate::state::files::Notice as FileNotice;
 use crate::theme;
 use crate::ui::ClickAction;
 use neuzot_keyboard::load_kbd_keymap;
+use neuzot_translation::store::save_glossary;
 
 fn focus_window(id: u64) -> bool {
     comp_ipc::send_comp_ipc(&format!("focus-id {id}")).as_deref() == Some("ok")

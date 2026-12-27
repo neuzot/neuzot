@@ -219,7 +219,7 @@ pub enum AiEvent {
     },
     PopupTarget {
         gen_id: u64,
-        context: Option<Box<super::translate_provider::BrowserContext>>,
+        context: Option<Box<neuzot_translation::BrowserContext>>,
         result: Result<Option<(String, &'static str)>, String>,
     },
     ClipboardDone { request_id: u64, text: String },

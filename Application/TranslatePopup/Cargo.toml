@@ -9,6 +9,7 @@ name = "neuzot-mouse-popup"
 path = "src/main.rs"
 
 [dependencies]
+neuzot-translation = { path = "../../Shared/Translation" }
 neuzot-popup-settings = { path = "Settings" }
 rice-input = { package = "neuzot-input", path = "../../Input/Text" }
 neuzot-shell-common = { path = "../../Shared/ShellCommon" }

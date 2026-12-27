@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+neuzot-translation = { path = "../Translation" }
 neuzot-config = { path = "../Config" }
 glyphon = "0.12"
 libc = "0.2"

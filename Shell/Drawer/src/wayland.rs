@@ -38,7 +38,7 @@ use crate::services::process::{copy_to_clipboard, copy_to_clipboard_with_status}
 use crate::state::TabId;
 use crate::state::memo::{Action as MemoAction, MemoView, Menu as MemoMenu};
 use crate::state::files::Action as FileAction;
-use crate::state::translate_state::TranslateMode;
+use neuzot_translation::TranslateMode;
 use crate::ui::ClickAction;
 use crate::{AppState, SurfaceMode};
 

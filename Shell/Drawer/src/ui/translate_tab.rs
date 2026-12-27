@@ -2,7 +2,7 @@ use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 use crate::renderer::{CapsuleInstance, TextAlign, TextItem};
 use crate::state::DomainState;
 use crate::state::request::Action as RequestAction;
-use crate::state::translate_state::{TargetLang, TranslateMode, TranslateTone};
+use neuzot_translation::{TargetLang, TranslateMode, TranslateTone};
 use crate::ui::tabs::TabDrawCtx;
 use crate::ui::{ButtonStyle, ClickAction, UiFrame, selection_range_for_display};
 

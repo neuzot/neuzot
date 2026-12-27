@@ -9,7 +9,7 @@ use crate::state::files::{Action as FileAction, Preference};
 use crate::state::control_state::{ControlSection, DashboardPage, ReturnTo};
 use crate::state::kbd_state::SystemSubTab;
 use crate::state::git_files::{Action as GitAction, GitView};
-use crate::state::translate_state::{TargetLang, TranslateMode};
+use neuzot_translation::{TargetLang, TranslateMode};
 use crate::state::{DomainState, TabId};
 use crate::theme;
 use crate::ui::ClickAction;
@@ -2295,14 +2295,14 @@ pub(super) mod tests {
         use crate::config::UiLanguage;
         let mut st = mock_domain();
         st.ai.input.text = "보존할 메시지".into();
-        st.translate.force_target = crate::state::translate_state::TargetLang::Ja;
+        st.translate.force_target = neuzot_translation::TargetLang::Ja;
         for language in [UiLanguage::En, UiLanguage::Ko] {
             let effects = reduce(&mut st, AppCommand::Click(ClickAction::SetLanguage(language)));
             assert!(effects.contains(&SideEffect::SaveUiConfig));
             assert!(effects.contains(&SideEffect::Redraw));
             assert_eq!(st.theme.ui_config.language, language);
             assert_eq!(st.ai.input.text, "보존할 메시지");
-            assert_eq!(st.translate.force_target, crate::state::translate_state::TargetLang::Ja);
+            assert_eq!(st.translate.force_target, neuzot_translation::TargetLang::Ja);
         }
     }
 

@@ -2,9 +2,10 @@ use crate::ipc::IpcCommand;
 use crate::theme::Theme;
 use neuzot_popup_settings::{POPUP_HEIGHT, POPUP_WIDTH, PopupTranslateConfig};
 use neuzot_shell_common::{
-    services::{ai_backend::{execution::Report, policy::Selection}, translate_provider::TranslateRequest},
+    services::ai_backend::{execution::Report, policy::Selection},
     translate_state::routing::Plan,
 };
+use neuzot_translation::{BrowserContext, TranslateRequest};
 use neuzot_ui::UiLanguage;
 use neuzot_ui::glass::{CapsuleInstance, GlassRenderer, TextAlign, TextItem};
 use smithay_client_toolkit::reexports::calloop::channel::Sender as CalloopSender;
@@ -232,7 +233,7 @@ pub struct TranslatePopup {
     pub language: UiLanguage,
     pub origin: &'static str,
     pub(super) cache: crate::cache::TranslationCache,
-    pub(super) browser_context: Option<Box<neuzot_shell_common::services::translate_provider::BrowserContext>>,
+    pub(super) browser_context: Option<Box<BrowserContext>>,
     pub(super) source_target: Option<crate::DialTarget>,
     pub lookup_cancelled: Arc<AtomicBool>,
     pub pid: Arc<std::sync::atomic::AtomicU32>,

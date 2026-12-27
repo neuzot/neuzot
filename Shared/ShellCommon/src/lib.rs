@@ -12,5 +12,4 @@ pub mod services {
     pub mod ai_backend;
     pub mod process;
     pub mod translate_provider;
-    pub mod translate_store;
 }

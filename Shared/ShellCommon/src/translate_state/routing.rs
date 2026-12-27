@@ -1,19 +1,15 @@
 //! Resolve the method and ask for any missing consent before launching a CLI.
 //! Both surfaces review the same immutable request. A retry is a new request.
-use super::{TranslateMode, TranslatePolicy, TranslateTone};
-use crate::{
-    config::UiLanguage,
-    services::{
-        ai_backend::{
-            AvailableModel, agy_turns, backend_display_name,
-            context::fits_input,
-            policy::{self, ChoiceError, ModelProfile, Selection, Task, TranslationReason},
-            split_notice,
-        },
-        translate_provider::{
-            TranslateRequest, build_deep_translate_prompt, long_source, matching_glossary,
-        },
-    },
+use crate::config::UiLanguage;
+use crate::services::ai_backend::{
+    AvailableModel, agy_turns, backend_display_name,
+    context::fits_input,
+    policy::{self, ChoiceError, ModelProfile, Selection, Task, TranslationReason},
+    split_notice,
+};
+use neuzot_translation::{
+    TranslateMode, TranslatePolicy, TranslateRequest, TranslateTone, build_deep_translate_prompt,
+    long_source, matching_glossary,
 };
 use serde::{Deserialize, Serialize};
 
@@ -251,7 +247,7 @@ pub fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::translate_provider::BrowserContext;
+    use neuzot_translation::BrowserContext;
 
     fn request(source: &str) -> TranslateRequest {
         TranslateRequest {

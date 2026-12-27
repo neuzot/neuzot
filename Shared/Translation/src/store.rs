@@ -1,4 +1,4 @@
-use crate::paths;
+use neuzot_config::paths;
 
 pub const MAX_TRANSLATE_HISTORY: usize = 50;
 
@@ -96,4 +96,3 @@ mod tests {
         assert!(parse_glossary("not-json").is_err());
     }
 }
-

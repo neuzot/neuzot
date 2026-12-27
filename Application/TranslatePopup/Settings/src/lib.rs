@@ -1,10 +1,7 @@
 use std::{io, path::PathBuf};
 
-use neuzot_shell_common::{
-    config::update_json,
-    paths,
-    translate_state::{TargetLang, TranslateMode, TranslateTone},
-};
+use neuzot_config::{paths, update_json};
+use neuzot_translation::{TargetLang, TranslateMode, TranslateTone};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

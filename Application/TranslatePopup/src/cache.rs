@@ -1,6 +1,6 @@
 //! Session-local popup results. Only a matching successful completion can
 //! promote a pending translation into the cache.
-use neuzot_shell_common::services::translate_provider::TranslateRequest;
+use neuzot_translation::TranslateRequest;
 use std::collections::VecDeque;
 use std::mem::{size_of, size_of_val};
 use std::time::{Duration, Instant};
@@ -124,7 +124,7 @@ impl TranslationCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neuzot_shell_common::services::translate_provider::BrowserContext;
+    use neuzot_translation::BrowserContext;
 
     fn request() -> TranslateRequest {
         TranslateRequest {

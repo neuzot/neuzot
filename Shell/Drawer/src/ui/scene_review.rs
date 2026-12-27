@@ -1948,8 +1948,9 @@ fn translation_confirmation_keeps_recipient_and_actions_in_a_narrow_drawer() {
     use crate::{
         app::{AppCommand, reducer::reduce},
         config::UiLanguage,
-        state::{request::Action, translate_state::TranslateMode},
+        state::request::Action,
     };
+    use neuzot_translation::TranslateMode;
     for lang in [UiLanguage::Ko, UiLanguage::En] {
         let mut d = test_domain();
         d.drawer.active_tab = TabId::Translate;

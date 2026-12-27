@@ -9,10 +9,9 @@ pub(crate) mod requests;
 
 use neuzot_device_controls::levels::LevelAction;
 use crate::services::ai_backend::policy::Selection;
-use crate::services::translate_provider::TranslateRequest;
 use crate::state::TabId;
 use crate::state::drawer::DrawerSide;
-use crate::state::translate_state::TranslateMode;
+use neuzot_translation::{TranslateMode, TranslateRequest};
 use crate::theme::ThemeMode;
 use crate::ui::ClickAction;
 

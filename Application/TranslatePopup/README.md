@@ -28,7 +28,11 @@ Drawer → 번역 → 설정 → 커서 옆 팝업에서 결과 글자 크기를
 
 ## 배포와 호환성
 
-팝업과 드로어는 [설정 라이브러리](Settings/src/lib.rs)와 `neuzot-shell-common`의 번역 엔진을 함께 쓴다.
+팝업과 Drawer는 [설정 라이브러리](Settings/src/lib.rs)를 함께 쓴다.
+[선택 항목](../../Shared/Translation/src/options.rs), [자동 언어·방식 결정](../../Shared/Translation/src/policy.rs),
+[번역 요청과 브라우저 문맥](../../Shared/Translation/src/request.rs), [용어집·이력](../../Shared/Translation/src/store.rs)은 두 화면이 공유한다.
+실제 실행 전 [전송 동의와 모델 선택](../../Shared/ShellCommon/src/translate_state/routing.rs)을 거쳐
+[번역 제공자](../../Shared/ShellCommon/src/services/translate_provider.rs)를 호출한다.
 Mouse 설정 화면과 PingDial의 기존 설정 가져오기는 [이전 mouse.json 호환 코드](Settings/src/legacy.rs)를 쓴다.
 드로어와 다이얼이 종료된 상태에서도 팝업을 실행할 수 있다.
 기존 `neuzot-drawer ipc translate popup`, `translate cursor`, `translate popup-close` 명령은

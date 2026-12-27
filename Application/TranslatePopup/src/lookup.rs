@@ -1,7 +1,7 @@
 //! Resolve only the text requested by the user. A missing application bridge
 //! is distinct from a refusal, a blank hit, and a failed or stale request.
 use crate::{comp_ipc::query_comp_json, cursor_ocr};
-use neuzot_shell_common::services::translate_provider::BrowserContext;
+use neuzot_translation::BrowserContext;
 use serde_json::Value;
 use std::{
     env,

@@ -21,6 +21,7 @@ members = [
     "Shared/Formats",
     "Shared/Protocol",
     "Shared/ShellCommon",
+    "Shared/Translation",
     "Shared/UI",
     "Shell/Drawer",
     "Shell/Notify",

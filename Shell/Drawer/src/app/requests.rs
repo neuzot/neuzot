@@ -1,6 +1,7 @@
 //! Assemble an immutable request before starting a provider. Only an explicit
 //! UI action can commit a pending alternative or a transfer of prior material.
 use super::SideEffect;
+use neuzot_translation::{TranslateMode, TranslatePolicy, TranslateRequest};
 use crate::{
     services::{
         ai_backend::{
@@ -10,12 +11,11 @@ use crate::{
             split_notice,
         },
         ai_materials::Job,
-        translate_provider::TranslateRequest,
     },
     state::{
         DomainState, TabId,
         request::{Action, Panel, Purpose},
-        translate_state::{TranslateMode, TranslatePolicy, routing},
+        translate_state::routing,
     },
 };
 
