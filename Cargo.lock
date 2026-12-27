@@ -2575,6 +2575,7 @@ dependencies = [
  "neuzot-formats",
  "neuzot-input",
  "neuzot-keyboard",
+ "neuzot-memo",
  "neuzot-popup-settings",
  "neuzot-proto",
  "neuzot-shell-common",
@@ -2704,6 +2705,15 @@ dependencies = [
  "smithay-client-toolkit 0.21.1",
  "wayland-client",
  "wayland-protocols",
+]
+
+[[package]]
+name = "neuzot-memo"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

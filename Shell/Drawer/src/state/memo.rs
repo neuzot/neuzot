@@ -7,8 +7,8 @@ pub(crate) mod edit;
 mod images;
 pub(crate) mod markdown;
 
+pub(crate) use neuzot_memo::{Mode, Preferences};
 use rice_input::InputBuffer;
-use serde::{Deserialize, Serialize};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -32,60 +32,6 @@ pub enum MemoStatus {
     Saved,
     RecoveredCopy,
     Error,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    #[default]
-    Edit,
-    Preview,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct Preferences {
-    pub mode: Mode,
-    pub always_show_markers: bool,
-    pub toolbar: bool,
-}
-
-const PREFS_FILE: &str = "Application/Memo/memo.json";
-
-fn save_preferences(before: Preferences, next: Preferences) -> io::Result<()> {
-    let target = crate::paths::user_file(PREFS_FILE);
-    crate::config::update_json(target.clone(), |raw| {
-        if !target.try_exists()? {
-            match fs::read(crate::paths::config_path("memo.json")) {
-                Ok(bytes) => *raw = serde_json::from_slice(&bytes)?,
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-        }
-        if !raw.is_object() {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        // Do not replace unreadable settings, extensions or unrelated edits.
-        let _: Preferences = serde_json::from_value(raw.clone())?;
-        let previous = serde_json::to_value(before)?;
-        let updated = serde_json::to_value(next)?;
-        for (key, value) in updated.as_object().ok_or(ErrorKind::InvalidData)? {
-            if previous[key] != *value {
-                raw[key] = value.clone();
-            }
-        }
-        Ok(())
-    })
-}
-
-impl Default for Preferences {
-    fn default() -> Self {
-        Self {
-            mode: Mode::Edit,
-            always_show_markers: false,
-            toolbar: true,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,16 +104,10 @@ pub struct MemoState {
 
 impl Default for MemoState {
     fn default() -> Self {
-        let directory = std::env::var_os("NEUZOT_MEMO_DIR")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .unwrap_or_else(|| crate::paths::data_home().join("neuzot-memo"));
-        let mut state = Self::at(directory);
-        state.prefs = fs::read(crate::paths::personal_source(PREFS_FILE, "memo.json"))
-            .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default();
-        state
+        Self {
+            prefs: Preferences::load().unwrap_or_default(),
+            ..Self::at(neuzot_memo::directory())
+        }
     }
 }
 
@@ -235,14 +175,8 @@ impl MemoState {
         }
         let prefs = self.prefs;
         match action {
-            Action::SetMode(mode) if mode == prefs.mode => return,
-            Action::SwitchMode | Action::SetMode(_) => {
-                self.session = self.session.wrapping_add(1);
-                self.prefs.mode = match prefs.mode {
-                    Mode::Edit => Mode::Preview,
-                    Mode::Preview => Mode::Edit,
-                };
-            }
+            Action::SwitchMode => self.prefs.mode = prefs.mode.next(),
+            Action::SetMode(mode) if mode != prefs.mode => self.prefs.mode = mode,
             Action::Menu => {
                 self.menu = self.menu.is_none().then_some(Menu::Settings);
                 return;
@@ -265,8 +199,11 @@ impl MemoState {
             }
             _ => return,
         }
+        if self.prefs.mode != prefs.mode {
+            self.session = self.session.wrapping_add(1);
+        }
         self.menu = None;
-        if prefs != self.prefs && let Err(e) = save_preferences(prefs, self.prefs) {
+        if let Err(e) = self.prefs.save_changes(prefs) {
             eprintln!("[memo] could not save view preferences: {e}");
             self.status = MemoStatus::Error;
         }

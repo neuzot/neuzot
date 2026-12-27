@@ -30,7 +30,7 @@ Usage: neuzot-ctl <command> [args...]
 Commands:
   status                       Show Neuzot 0S services and compositor state
   settings --list              List settings editors and availability as JSON lines
-  settings mouse|pingdial|popup|compositor|shortcuts|keyboard|ui
+  settings mouse|pingdial|popup|memo|compositor|shortcuts|keyboard|ui
                                Open a settings editor or its Drawer tab
     [--list | --get KEY | --set KEY JSON | --reset KEY]
                                Inspect or edit settings without opening a window
@@ -56,12 +56,12 @@ EOF
 settings_usage() {
     cat <<'EOF'
 Usage: neuzot-ctl settings --list
-       neuzot-ctl settings mouse|pingdial|popup|compositor|shortcuts|keyboard|ui [--list | --get KEY | --set KEY JSON | --reset KEY]
+       neuzot-ctl settings mouse|pingdial|popup|memo|compositor|shortcuts|keyboard|ui [--list | --get KEY | --set KEY JSON | --reset KEY]
 
 Use --list alone for one JSON object per editor (id, label, available).
 Use --list or --get KEY to inspect a feature without opening a window.
 Mouse, PingDial, popup and compositor accept --set KEY JSON and --reset KEY.
-Shortcuts accept --get CHORD (e.g. Super+q). Keyboard and UI queries are read-only.
+Shortcuts accept --get CHORD (e.g. Super+q). Memo, keyboard and UI queries are read-only.
 EOF
 }
 
@@ -73,6 +73,7 @@ cmd_settings() {
         "mouse|Mouse buttons|/usr/bin/neuzot-mouse-settings"
         "pingdial|PingDial menu|/usr/bin/neuzot-pingdial|--settings"
         "popup|Translation popup|/usr/bin/neuzot-mouse-popup|--settings"
+        "memo|Memo view|/usr/bin/neuzot-memo"
         "compositor|Windows and pointer|/usr/bin/neuzot-comp|settings"
         "shortcuts|Keyboard shortcuts|/usr/bin/neuzot-comp|settings"
         "keyboard|Keyboard layouts|/usr/bin/neuzot-drawer|--keyboard-settings"

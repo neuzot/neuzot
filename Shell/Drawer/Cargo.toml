@@ -10,6 +10,7 @@ neuzot-comp-settings = { path = "../../Compositor/Settings" }
 neuzot-translation = { path = "../../Shared/Translation" }
 neuzot-device-controls = { path = "../../Device/Controls" }
 neuzot-keyboard = { path = "../../Input/Keyboard" }
+neuzot-memo = { path = "../../Application/Memo" }
 neuzot-popup-settings = { path = "../../Application/TranslatePopup/Settings" }
 neuzot-formats = { path = "../../Shared/Formats" }
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }

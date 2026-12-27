@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "Application/ImageViewer",
+    "Application/Memo",
     "Application/PingDial",
     "Application/TextExtractor",
     "Application/TranslatePopup",
