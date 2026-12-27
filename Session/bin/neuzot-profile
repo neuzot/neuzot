@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 
@@ -14,17 +15,19 @@ CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
 if not CONFIG_HOME.is_absolute():
     CONFIG_HOME = HOME / ".config"
 CONFIG = CONFIG_HOME / "neuzot"
+USER_CONFIG = HOME / "Config"
 ROOT = CONFIG / "profiles"
 ACTIVE = ROOT / ".active"
 NEXT = ROOT / ".next"
-# Applications write to their original paths. Never copy a whole config directory.
+# Keep the original flat snapshot names. Only these live files belong to a profile.
 FILES = {
-    "comp.json": CONFIG / "comp.json",
-    "keybinds.json": CONFIG / "keybinds.json",
+    "comp.json": USER_CONFIG / "Compositor/comp.json",
+    "keybinds.json": USER_CONFIG / "Input/Keyboard/keybinds.json",
+    # The popup switch still lives here. Mouse and PingDial overrides stay global.
     "mouse.json": HOME / ".config/neuzot/mouse.json",
-    "current_wallpaper": CONFIG / "current_wallpaper",
-    "ui.json": CONFIG / "ui.json",
-    "translate_popup.json": CONFIG / "translate_popup.json",
+    "current_wallpaper": USER_CONFIG / "Appearance/Wallpaper/current_wallpaper",
+    "ui.json": USER_CONFIG / "Shell/Drawer/ui.json",
+    "translate_popup.json": USER_CONFIG / "Application/TranslatePopup/popup.json",
 }
 KEYS = set("""
     QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME QT_FONT_DPI GDK_DPI_SCALE
@@ -46,11 +49,26 @@ def selected(marker):
     return None
 
 
+def read_file(path):
+    if path.is_relative_to(USER_CONFIG):
+        for parent in path.parents:
+            if parent == HOME:
+                break
+            if parent.is_symlink():
+                raise ValueError(f"Unexpected symlink: {parent}")
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        raise ValueError(f"Expected regular file: {path}")
+    return path.read_bytes()
+
+
 def write(path, data):
-    if path.is_symlink():
-        raise ValueError(f"Refusing to replace symlink: {path}")
-    if path.exists() and path.read_bytes() == data:
-        return
+    previous = read_file(path)
+    if previous == data:
+        return previous
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         tmp = Path(f.name)
@@ -60,6 +78,7 @@ def write(path, data):
             tmp.replace(path)
         finally:
             tmp.unlink(missing_ok=True)
+    return previous
 
 
 def environment(folder):
@@ -79,11 +98,13 @@ def settings(folder=None):
     result = {}
     for name, live in FILES.items():
         path = folder / name if folder else live
-        if path.is_symlink():
-            raise ValueError(f"Expected regular file: {path}")
-        if not path.exists():
+        data = read_file(path)
+        # Only a missing live file permits fallback. A reset such as {} wins.
+        if data is None and not folder and live.is_relative_to(USER_CONFIG):
+            path = CONFIG / name
+            data = read_file(path)
+        if data is None:
             continue
-        data = path.read_bytes()
         if name.endswith(".json"):
             obj = json.loads(data)
             if not isinstance(obj, dict) or (name == "keybinds.json" and
@@ -103,19 +124,19 @@ def switch(active, target):
     incoming = settings(target)
     current = settings()
     save(active, current)
-    # A failed write must not leave the user with a mixed set of settings.
-    changed = []
+    # Roll back actual destinations. A fallback snapshot may have no native file.
+    changed = {}
     try:
         for name, data in incoming.items():
-            write(FILES[name], data)
-            changed.append(name)
+            path = FILES[name]
+            changed[path] = write(path, data)
         write(ACTIVE, target.name.encode())
     except (OSError, ValueError):
-        for name in reversed(changed):
-            if name in current:
-                write(FILES[name], current[name])
+        for path, previous in reversed(changed.items()):
+            if previous is None:
+                path.unlink(missing_ok=True)
             else:
-                FILES[name].unlink(missing_ok=True)
+                write(path, previous)
         raise
     return env
 

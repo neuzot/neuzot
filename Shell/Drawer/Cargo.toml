@@ -6,6 +6,7 @@ default-run = "neuzot-drawer"
 description = "Lightweight Rust + sctk + wgpu Wayland desktop shell with Liquid Glass theme"
 
 [dependencies]
+neuzot-comp-settings = { path = "../../Compositor/Settings" }
 neuzot-translation = { path = "../../Shared/Translation" }
 neuzot-device-controls = { path = "../../Device/Controls" }
 neuzot-keyboard = { path = "../../Input/Keyboard" }

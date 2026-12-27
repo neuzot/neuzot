@@ -2518,6 +2518,7 @@ name = "neuzot-comp"
 version = "0.1.0"
 dependencies = [
  "image",
+ "neuzot-comp-settings",
  "neuzot-input",
  "neuzot-proto",
  "serde",
@@ -2528,6 +2529,16 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "zbus",
+]
+
+[[package]]
+name = "neuzot-comp-settings"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "neuzot-proto",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2558,6 +2569,7 @@ dependencies = [
  "glyphon",
  "libc",
  "mermaid-rs-renderer",
+ "neuzot-comp-settings",
  "neuzot-device-controls",
  "neuzot-file-system",
  "neuzot-formats",
@@ -2642,8 +2654,11 @@ dependencies = [
 name = "neuzot-input"
 version = "0.1.0"
 dependencies = [
+ "neuzot-config",
  "neuzot-proto",
  "serde_json",
+ "shell-words",
+ "tempfile",
  "xkbcommon",
 ]
 

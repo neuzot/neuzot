@@ -5,9 +5,15 @@ edition = "2024"
 description = "Neuzot text editing, IME preedit and optional desktop shortcut parsing"
 
 [features]
-shortcuts = ["dep:neuzot-proto", "dep:serde_json", "dep:xkbcommon"]
+shortcuts = [
+    "dep:neuzot-config", "dep:neuzot-proto", "dep:serde_json",
+    "dep:shell-words", "dep:tempfile", "dep:xkbcommon",
+]
 
 [dependencies]
+neuzot-config = { path = "../../Shared/Config", optional = true }
 neuzot-proto = { path = "../../Shared/Protocol", optional = true }
 serde_json = { version = "1", optional = true }
+shell-words = { version = "1", optional = true }
+tempfile = { version = "3", optional = true }
 xkbcommon = { version = "0.8", optional = true }

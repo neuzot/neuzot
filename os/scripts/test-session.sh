@@ -41,7 +41,7 @@ done
 # Keep this test independent of the optional editors on the actual system.
 mkdir "$scratch/editors"
 sed 's|/usr/bin/neuzot-|$HOME/editors/neuzot-|g' neuzot-ctl >"$scratch/ctl"
-for name in neuzot-mouse-settings neuzot-pingdial neuzot-mouse-popup; do
+for name in neuzot-mouse-settings neuzot-pingdial neuzot-mouse-popup neuzot-comp neuzot-drawer; do
     cat >"$scratch/editors/$name" <<'STUB'
 #!/usr/bin/bash
 printf '%s\0' "${0##*/}" "$@" >"$HOME/settings-argv"
@@ -54,10 +54,22 @@ check_settings_list() {
 {"id":"mouse","label":"Mouse buttons","available":$1}
 {"id":"pingdial","label":"PingDial menu","available":$2}
 {"id":"popup","label":"Translation popup","available":$3}
+{"id":"compositor","label":"Windows and pointer","available":$4}
+{"id":"shortcuts","label":"Keyboard shortcuts","available":$4}
+{"id":"keyboard","label":"Keyboard layouts","available":$5}
+{"id":"ui","label":"Drawer appearance","available":$5}
 EOF
     test ! -e "$scratch/settings-argv"
 }
-check_settings_list true true true
+check_settings_list true true true true true
+for feature in compositor shortcuts; do
+    bash "$scratch/ctl" settings "$feature" --get 'Super+q'
+    printf '%s\0' neuzot-comp settings "$feature" --get 'Super+q' | cmp - "$scratch/settings-argv"
+done
+for feature in keyboard ui; do
+    bash "$scratch/ctl" settings "$feature" --list
+    printf '%s\0' neuzot-drawer "--$feature-settings" --list | cmp - "$scratch/settings-argv"
+done
 bash "$scratch/ctl" settings mouse --get open_px
 printf '%s\0' neuzot-mouse-settings --get open_px | cmp - "$scratch/settings-argv"
 bash "$scratch/ctl" settings pingdial --set browser.r '"two words"'
@@ -71,13 +83,14 @@ bash "$scratch/ctl" settings popup "${popup_args[@]}"
 printf '%s\0' neuzot-mouse-popup --settings "${popup_args[@]}" | cmp - "$scratch/settings-argv"
 rm -- "$scratch/settings-argv"
 mv "$scratch/editors/neuzot-pingdial" "$scratch/"
-check_settings_list true false true
+check_settings_list true false true true true
 cp "$scratch/editors/neuzot-mouse-popup" "$scratch/"
 chmod -x "$scratch/editors/neuzot-mouse-popup"
 mv "$scratch/editors/neuzot-mouse-settings" "$scratch/"
 mkdir "$scratch/editors/neuzot-mouse-settings"
-check_settings_list false false false
-for feature in mouse pingdial popup; do
+chmod -x "$scratch/editors/neuzot-comp" "$scratch/editors/neuzot-drawer"
+check_settings_list false false false false false
+for feature in mouse pingdial popup compositor shortcuts keyboard ui; do
     if bash "$scratch/ctl" settings "$feature" 2>/dev/null; then exit 1; else [[ $? == 127 ]]; fi
 done
 if bash "$scratch/ctl" settings unknown 2>/dev/null; then exit 1; else [[ $? == 2 ]]; fi

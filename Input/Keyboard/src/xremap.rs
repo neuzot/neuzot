@@ -111,6 +111,31 @@ fn device_match(filter: &Value, usb: Option<(u16, u16)>) -> Option<bool> {
     (!unknown).then_some(false)
 }
 
+/// Same file set and order as run-xremap.sh. Discovery never parses a rule.
+pub(crate) fn source_files(root: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
+    let mut files = Vec::new();
+    for (dir, prefix) in [("common", "xremap-"), ("apps", "")] {
+        let mut group = vec![];
+        for entry in fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') || !name.starts_with(prefix) || !name.ends_with(".yml") {
+                continue;
+            }
+            let stamp = path
+                .metadata()
+                .ok()
+                .filter(|m| m.is_file())
+                .and_then(|m| m.modified().ok());
+            group.push((path, stamp));
+        }
+        group.sort();
+        files.extend(group);
+    }
+    files
+}
+
 impl Remaps {
     pub fn rules(&self) -> &[Rule] {
         &self.rules
@@ -152,27 +177,7 @@ impl Remaps {
     }
 
     fn refresh_from(&mut self, root: &Path, usb: Option<(u16, u16)>, force: bool) -> bool {
-        let mut files = Vec::new();
-        // Same file set as run-xremap.sh. Parse only on change or explicit refresh.
-        for (dir, prefix) in [("common", "xremap-"), ("apps", "")] {
-            let mut group = vec![];
-            for entry in fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
-                let path = entry.path();
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with('.') || !name.starts_with(prefix) || !name.ends_with(".yml") {
-                    continue;
-                }
-                let stamp = entry
-                    .metadata()
-                    .ok()
-                    .filter(|m| m.is_file())
-                    .and_then(|m| m.modified().ok());
-                group.push((path, stamp));
-            }
-            group.sort();
-            files.extend(group);
-        }
+        let files = source_files(root);
         if !force && self.usb == usb && self.files == files {
             return false;
         }

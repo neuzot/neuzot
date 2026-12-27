@@ -19,7 +19,14 @@ mod tests {
     fn shell_and_standalone_clients_share_neuzot_directories() {
         let config = config_home().join("neuzot");
         assert_eq!(crate::config::config_path(), config.join("config.json"));
-        assert_eq!(crate::config::ui_config_path(), config.join("ui.json"));
+        assert_eq!(
+            crate::config::ui_config_path(),
+            personal_source("Shell/Drawer/ui.json", "ui.json")
+        );
+        assert_eq!(
+            crate::config::UiLanguage::user_config_path(),
+            user_file("Shell/Drawer/ui.json")
+        );
         assert_eq!(crate::keyhub::config_path(), config.join("keyhub.json"));
         assert_eq!(agy_home(), data_home().join("neuzot/agy-home"));
         assert_eq!(drawer_state(), state_home().join("neuzot/drawer.state"));

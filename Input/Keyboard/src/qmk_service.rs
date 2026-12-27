@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{kbd_config_dir, via_hid};
+use crate::{LEGACY_DIR, MANIFEST, USER_DIR, kbd_config_dir, via_hid};
 use neuzot_config::paths;
 
 mod adapter;
@@ -87,9 +87,9 @@ struct Manifest {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-struct KbdSpec {
+pub(crate) struct KbdSpec {
     #[serde(default)]
-    id: String,
+    pub(crate) id: String,
     #[serde(default)]
     name: String,
     #[serde(default)]
@@ -99,11 +99,11 @@ struct KbdSpec {
     #[serde(default)]
     format: String,
     #[serde(default)]
-    keymap: String,
+    pub(crate) keymap: String,
     #[serde(default)]
-    via_layout: String,
+    pub(crate) via_layout: String,
     #[serde(default)]
-    layout_json: String,
+    pub(crate) layout_json: String,
     #[serde(default)]
     layout_name: String,
     #[serde(default)]
@@ -137,21 +137,23 @@ struct ActiveKeyboard {
     active_id: String,
 }
 
-pub fn manifest_path() -> PathBuf {
-    kbd_config_dir().join("keyboards.json")
-}
-
 fn active_state_path() -> PathBuf {
     paths::state_path("kbd-active.json")
 }
 
-fn load_manifest(path: &Path) -> Vec<KbdSpec> {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
+pub(crate) fn load_manifest(path: &Path) -> Result<Vec<KbdSpec>, String> {
+    let raw = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     serde_json::from_str::<Manifest>(&raw)
         .map(|m| m.keyboards)
-        .unwrap_or_default()
+        // A serde error can contain a private command or mapping.
+        .map_err(|e| {
+            format!(
+                "{}: invalid manifest at {}:{}",
+                path.display(),
+                e.line(),
+                e.column()
+            )
+        })
 }
 
 fn load_persisted_active() -> Option<String> {
@@ -183,13 +185,14 @@ pub fn load_keyboard_keymap(id: &str) -> KbdKeymapData {
 }
 
 fn load_keymap(requested: Option<&str>) -> KbdKeymapData {
-    let specs = load_manifest(&manifest_path());
+    let root = kbd_config_dir();
+    let specs = load_manifest(&root.join(MANIFEST)).unwrap_or_default();
     let connected = connected_keyboard_ids(&specs);
     let active = requested
         .filter(|id| specs.iter().any(|s| s.id == *id))
         .map(str::to_owned)
         .unwrap_or_else(|| choose_active(&specs, &connected, load_persisted_active().as_deref()));
-    build_keymap(&specs, &active, &connected, |spec, layout| {
+    build_keymap(&root, &specs, &active, &connected, |spec, layout| {
         via_hid::load_via_layers(&spec.id, &spec.vendor, &spec.product, layout)
     })
 }
@@ -253,6 +256,7 @@ fn parse_hex_id(raw: &str) -> Option<u16> {
 }
 
 fn build_keymap(
+    root: &Path,
     specs: &[KbdSpec],
     active_id: &str,
     connected: &[String],
@@ -264,15 +268,15 @@ fn build_keymap(
         .or_else(|| specs.first())
     else {
         return KbdKeymapData {
-            keymap_path: manifest_path(),
+            keymap_path: root.join(MANIFEST),
             ..Default::default()
         };
     };
-    let keymap_path = kbd_config_dir().join(&spec.keymap);
+    let keymap_path = root.join(&spec.keymap);
     let adapter = adapter::for_model(&spec.id);
     let layout_file = if spec.via_layout.is_empty() { &spec.layout_json } else { &spec.via_layout };
     let layout = (!layout_file.is_empty())
-        .then(|| fs::read_to_string(kbd_config_dir().join(layout_file)).ok())
+        .then(|| fs::read_to_string(root.join(layout_file)).ok())
         .flatten();
     let qmk = layout.as_deref().and_then(|raw| qmk_layout(raw, &spec.layout_name));
     let via = qmk
@@ -316,7 +320,7 @@ fn build_keymap(
     let guides = if let Some((live, ver)) = via_meta {
         build_via_guides(&layers, live, ver)
     } else {
-        build_guides(spec, &keymap_path, raw.as_deref(), &layers)
+        build_guides(root, spec, &keymap_path, raw.as_deref(), &layers)
     };
     let geometry = adapter.geometry(qmk.as_ref(), layout.as_deref(), raw.as_deref());
     let source = match via_meta {
@@ -940,8 +944,9 @@ fn build_via_guides(layers: &[KbdLayer], live: bool, protocol_version: u16) -> V
 }
 
 fn build_guides(
+    root: &Path,
     spec: &KbdSpec,
-    keymap_path: &std::path::Path,
+    keymap_path: &Path,
     raw: Option<&str>,
     layers: &[KbdLayer],
 ) -> Vec<KbdGuideItem> {
@@ -954,7 +959,7 @@ fn build_guides(
             }
             guides.extend(extract_layer_summary_guides(layers));
         } else {
-            let combined = collect_qmk_sources(keymap_path, raw_src);
+            let combined = collect_qmk_sources(root, keymap_path, raw_src);
             if let Some(item) = extract_layer_switch_guide(layers, raw_src, true) {
                 guides.push(item);
             }
@@ -979,10 +984,9 @@ fn build_guides(
     guides
 }
 
-fn collect_qmk_sources(keymap_path: &std::path::Path, raw: &str) -> String {
+fn collect_qmk_sources(kbd_root: &Path, keymap_path: &Path, raw: &str) -> String {
     let mut combined = String::from(raw);
     let mut visited = Vec::new();
-    let kbd_root = kbd_config_dir();
     let parent = keymap_path.parent();
 
     for line in raw.lines() {
@@ -1454,9 +1458,12 @@ fn format_flash_guide(flash: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let compact = trimmed
-        .replace("$HOME/.local/src/KBD/", "")
-        .replace("~/.local/src/KBD/", "");
+    let mut compact = trimmed.to_owned();
+    for dir in [USER_DIR, LEGACY_DIR] {
+        compact = compact
+            .replace(&format!("$HOME/{dir}/"), "")
+            .replace(&format!("~/{dir}/"), "");
+    }
     Some(compact)
 }
 
@@ -1536,23 +1543,33 @@ case CMB_COMM_DOT:
 
     #[test]
     fn missing_manifest_has_no_fabricated_keyboard() {
-        let data = build_keymap(&[], "corne", &[], |_, _| unreachable!());
+        let root = Path::new("empty");
+        let data = build_keymap(root, &[], "corne", &[], |_, _| unreachable!());
         assert!(data.keyboards.is_empty());
         assert!(data.layers.is_empty() && data.guides.is_empty() && data.geometry.is_empty());
-        assert_eq!(data.keymap_path, manifest_path());
+        assert_eq!(data.keymap_path, root.join(MANIFEST));
     }
 
     #[test]
-    fn keyboard_sources_stay_in_home_and_snapshots_in_state() {
-        assert_eq!(
-            manifest_path(),
-            paths::home_dir().join(".local/src/KBD/keyboards.json")
-        );
+    fn keyboard_snapshots_stay_in_state() {
         assert_eq!(active_state_path(), paths::state_path("kbd-active.json"));
         assert_eq!(
             via_hid::cache_path("gmk70"),
             paths::state_path("via-cache-gmk70.json")
         );
+    }
+
+    #[test]
+    fn relative_includes_and_shared_headers_use_the_selected_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("KBD");
+        fs::create_dir_all(root.join("board")).unwrap();
+        fs::create_dir(root.join("common")).unwrap();
+        fs::write(root.join("common/shared.h"), "shared").unwrap();
+        fs::write(dir.path().join("external.h"), "outside").unwrap();
+        let raw = "#include \"shared.h\"\n#include \"../../external.h\"";
+        let combined = collect_qmk_sources(&root, &root.join("board/keymap.c"), raw);
+        assert_eq!(combined, format!("{raw}\nshared\noutside"));
     }
 
     #[test]
@@ -1577,13 +1594,13 @@ case CMB_COMM_DOT:
             &manifest,
             &serde_json::json!({
                 "keyboards": [
-                    {"id": "corne", "keymap": qmk},
+                    {"id": "corne", "keymap": "keymap.c"},
                     {"id": "m0110", "format": "vial_text", "keymap": vial},
-                    {"id": "gmk70", "via_layout": via}
+                    {"id": "gmk70", "via_layout": "via.json"}
                 ]
             }),
         );
-        let specs = load_manifest(&manifest);
+        let specs = load_manifest(&manifest).unwrap();
         let connected = ["m0110".to_string(), "gmk70".to_string()];
         assert_eq!(choose_active(&specs, &connected, Some("corne")), "m0110");
         assert_eq!(choose_active(&specs, &connected, Some("gmk70")), "gmk70");
@@ -1596,7 +1613,7 @@ case CMB_COMM_DOT:
             ("gmk70", KeymapSource::ViaCache, "BT1"),
             ("gmk70", KeymapSource::ViaLive, "BT1"),
         ] {
-            let data = build_keymap(&specs, id, &connected, |spec, layout| {
+            let data = build_keymap(dir.path(), &specs, id, &connected, |spec, layout| {
                 assert_eq!(spec.id, "gmk70");
                 assert_eq!(layout.layout.len(), 2);
                 Some(via_hid::ViaReadResult {

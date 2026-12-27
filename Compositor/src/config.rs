@@ -1,36 +1,29 @@
 use std::{fs, path::PathBuf, time::SystemTime};
 
-use neuzot_input::shortcuts::{self, config_root};
+use neuzot_input::shortcuts;
 pub use neuzot_input::shortcuts::{keybinds_path, KeyBinding};
-use neuzot_proto::{CompSettings, WindowDecorationMode, COMP_SETTINGS_REL_PATH};
+use neuzot_proto::{CompSettings, WindowDecorationMode};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as XdgDecoMode;
 use tracing::{info, warn};
 
 use crate::layout::LayoutConfig;
 
-pub fn comp_settings_path() -> Option<PathBuf> {
-    config_root().map(|root| root.join(COMP_SETTINGS_REL_PATH))
+pub fn load_comp_settings(previous: Option<&CompSettings>) -> (CompSettings, Option<neuzot_comp_settings::Stamp>) {
+    let stamp = neuzot_comp_settings::stamp();
+    let settings = neuzot_comp_settings::load().unwrap_or_else(|err| {
+        warn!(%err, "Cannot load comp.json; retaining previous settings");
+        previous.cloned().unwrap_or_default()
+    });
+    (settings, stamp)
 }
 
-pub fn load_comp_settings(previous: Option<&CompSettings>) -> (CompSettings, Option<SystemTime>) {
-    let Some(path) = comp_settings_path() else {
-        return (CompSettings::default(), None);
-    };
-    let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
-    match fs::read_to_string(&path) {
-        Ok(raw) => match serde_json::from_str::<CompSettings>(&raw) {
-            Ok(cfg) => {
-                info!(path = %path.display(), deco = ?cfg.decoration_mode, "Loaded comp settings");
-                (cfg, mtime)
-            }
-            Err(err) => {
-                warn!(path = %path.display(), %err, "Invalid comp.json; retaining previous settings");
-                (previous.cloned().unwrap_or_default(), mtime)
-            }
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (CompSettings::default(), None),
-        Err(_) => (previous.cloned().unwrap_or_default(), mtime),
-    }
+pub type BindingStamp = Option<(PathBuf, Option<SystemTime>)>;
+
+pub fn keybinds_stamp() -> BindingStamp {
+    keybinds_path().map(|path| {
+        let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        (path, mtime)
+    })
 }
 
 #[cfg(test)]
@@ -38,21 +31,20 @@ pub fn parse_keybinds_json(raw: &str) -> Result<Vec<KeyBinding>, String> {
     shortcuts::parse(raw, |_, _| {})
 }
 
-pub fn load_keybinds(previous: &[KeyBinding]) -> (Vec<KeyBinding>, Option<SystemTime>) {
-    let Some(path) = keybinds_path() else {
+pub fn load_keybinds(previous: &[KeyBinding]) -> (Vec<KeyBinding>, BindingStamp) {
+    let Some((path, mtime)) = keybinds_stamp() else {
         return (Vec::new(), None);
     };
-    let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
     match shortcuts::load(&path, |index, reason| {
         warn!(index, reason, "Skipping keybind");
     }) {
         Ok(bindings) => {
             info!(path = %path.display(), count = bindings.len(), "Loaded keybinds");
-            (bindings, mtime)
+            (bindings, Some((path, mtime)))
         }
         Err(err) => {
             warn!(path = %path.display(), %err, "Cannot load keybinds.json, retaining previous bindings");
-            (previous.to_vec(), mtime)
+            (previous.to_vec(), Some((path, mtime)))
         }
     }
 }

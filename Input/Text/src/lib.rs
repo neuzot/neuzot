@@ -5,6 +5,29 @@ pub mod keyboard;
 #[cfg(feature = "shortcuts")]
 pub mod shortcuts;
 
+#[cfg(feature = "shortcuts")]
+/// Open a personal document without interpreting its path as shell input.
+pub fn edit_file(path: &std::path::Path) -> Result<(), String> {
+    use std::{env, process::Command};
+    let editor = ["VISUAL", "EDITOR"]
+        .into_iter()
+        .filter_map(|name| env::var(name).ok())
+        .find(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "xdg-open".into());
+    // Support editor options without interpolating paths or actions into a shell.
+    let words = shell_words::split(&editor).map_err(|e| e.to_string())?;
+    let (program, args) = words.split_first().ok_or("Missing editor")?;
+    let status = Command::new(program)
+        .args(args)
+        .arg(path)
+        .status()
+        .map_err(|e| format!("{program}: {}: {e}", path.display()))?;
+    if !status.success() {
+        return Err(format!("{program}: {}: {status}", path.display()));
+    }
+    Ok(())
+}
+
 const MAX_UNDO_HISTORY: usize = 100;
 
 /// Clamps `cursor` to `buf.len()` and backs up to a valid UTF-8 char boundary.

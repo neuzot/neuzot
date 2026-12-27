@@ -1346,7 +1346,7 @@ fn draw_appearance_panel(
 
     draw_divider(ui_frame, &mut cur_y);
 
-    // ── 10. Window & Compositor (neuzot-comp via ~/.config/neuzot/comp.json) ──
+    // ── 10. Window & Compositor (neuzot-comp via ~/Config/Compositor/comp.json) ──
     if draw_section_header(ui_frame, &mut cur_y, 9) {
         let comp = &theme_state.comp_settings;
 

@@ -537,6 +537,8 @@ pub(crate) mod tests {
                 accent_override: None,
                 ui_config: UiConfig::default(),
                 comp_settings: neuzot_proto::CompSettings::default(),
+                comp_stamp: None,
+                ui_source: Default::default(),
                 ui_config_mtime: None,
                 last_hot_reload: std::time::Instant::now(),
             },

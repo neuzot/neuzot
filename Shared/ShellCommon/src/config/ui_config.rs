@@ -1,5 +1,7 @@
-use std::path::PathBuf;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use std::{fs, io};
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
@@ -213,63 +215,119 @@ pub fn ui_config_path() -> PathBuf {
     UiLanguage::config_path()
 }
 
-pub fn save_ui_config(cfg: &UiConfig) -> Option<SystemTime> {
-    let path = ui_config_path();
-    // Never downgrade a file written by a newer build: we only loaded defaults
-    // because its schema was too new, so saving would destroy the user's data.
-    if let Ok(raw) = std::fs::read_to_string(&path)
-        && let Ok(existing) = serde_json::from_str::<UiConfig>(&raw)
-        && existing.schema_version > UI_CONFIG_SCHEMA
-    {
-        eprintln!(
-            "refusing to overwrite {} (schema v{} > supported v{})",
-            path.display(),
-            existing.schema_version,
-            UI_CONFIG_SCHEMA
-        );
-        return std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+fn validate(raw: &Value) -> io::Result<UiConfig> {
+    use serde::Deserialize;
+    if !raw.is_object() {
+        return Err(io::ErrorKind::InvalidData.into());
     }
-    crate::paths::atomic_write_json(&path, cfg);
-    std::fs::metadata(&path).and_then(|m| m.modified()).ok()
+    let cfg = UiConfig::deserialize(raw).map_err(|_| io::ErrorKind::InvalidData)?;
+    if cfg.schema_version > UI_CONFIG_SCHEMA {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("unsupported UI schema v{}", cfg.schema_version),
+        ));
+    }
+    Ok(cfg)
+}
+
+fn read_document(path: &Path) -> io::Result<Value> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(e),
+    }
+}
+
+fn save_to(user: &Path, legacy: &Path, cfg: &UiConfig) -> io::Result<()> {
+    super::update_json(user.to_owned(), |raw| {
+        // Import once under the destination lock. Even an empty object in the
+        // new location supersedes the old settings. Preserve nested extensions.
+        if !user.try_exists()? {
+            *raw = read_document(legacy)?;
+        }
+        validate(raw)?;
+        super::merge_config(raw, serde_json::to_value(cfg)?);
+        Ok(())
+    })
+}
+
+pub fn save_ui_config(cfg: &UiConfig) -> Option<SystemTime> {
+    let user = UiLanguage::user_config_path();
+    if let Err(e) = save_to(&user, &UiLanguage::legacy_config_path(), cfg) {
+        eprintln!("could not save {} ({})", user.display(), e.kind());
+        return None;
+    }
+    fs::metadata(&user).and_then(|m| m.modified()).ok()
 }
 
 pub fn load_ui_config() -> (UiConfig, Option<SystemTime>) {
     use std::sync::OnceLock;
 
     let path = ui_config_path();
-    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(_) => return (UiConfig::default(), mtime),
-    };
-    let cfg = match serde_json::from_str::<UiConfig>(&raw) {
-        Ok(cfg) if cfg.schema_version <= UI_CONFIG_SCHEMA => cfg,
-        Ok(cfg) => {
-            // Warn once instead of silently resetting on every hot-reload poll.
+    let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let cfg = read_document(&path)
+        .and_then(|raw| validate(&raw))
+        .unwrap_or_else(|e| {
             static WARNED: OnceLock<()> = OnceLock::new();
             WARNED.get_or_init(|| {
-                eprintln!(
-                    "{} has schema v{} (supported v{}); using defaults until it is migrated",
-                    path.display(),
-                    cfg.schema_version,
-                    UI_CONFIG_SCHEMA
-                );
+                eprintln!("cannot read {} ({e}), using UI defaults", path.display());
             });
             UiConfig::default()
-        }
-        Err(e) => {
-            static WARNED: OnceLock<()> = OnceLock::new();
-            WARNED.get_or_init(|| {
-                eprintln!(
-                    "{} is invalid JSON ({}); using defaults until it is repaired",
-                    path.display(),
-                    e
-                );
-            });
-            UiConfig::default()
-        }
-    };
+        });
     (cfg, mtime)
+}
+
+impl UiConfig {
+    /// Inspect only typed numbers, switches and the language enum. Personal
+    /// text, color strings and unrecognized extension fields stay private.
+    pub fn settings_cli(args: &[String]) -> Result<(), String> {
+        let path = ui_config_path();
+        let key = match args {
+            [flag] if flag == "--path" => {
+                println!("{}", path.display());
+                return Ok(());
+            }
+            [flag] if flag == "--list" => None,
+            [flag, key] if flag == "--get" => Some(key.as_str()),
+            _ => return Err("usage: --path | --list | --get KEY".into()),
+        };
+        for row in preferences(&path, &UiLanguage::user_config_path(), key)? {
+            println!("{row}");
+        }
+        Ok(())
+    }
+}
+
+fn preferences(path: &Path, user: &Path, key: Option<&str>) -> Result<Vec<Value>, String> {
+    let raw = read_document(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let cfg = validate(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut rows = vec![];
+    let mut emit = |name: &str, value: &Value| {
+        if key.is_none_or(|key| key == name)
+            && name != "schema_version"
+            && (name == "language" || value.is_number() || value.is_boolean())
+        {
+            rows.push(json!({
+                "key": name, "value": value,
+                "source": path.to_string_lossy(), "user_path": user.to_string_lossy(),
+            }));
+        }
+    };
+    if let Value::Object(fields) = json!(cfg) {
+        for (name, value) in fields {
+            if let Value::Object(group) = &value {
+                for (item, value) in group {
+                    emit(&format!("{name}.{item}"), value);
+                }
+            } else {
+                emit(&name, &value);
+            }
+        }
+    }
+    if rows.is_empty() {
+        return Err("unknown UI setting (see --list)".into());
+    }
+    Ok(rows)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -834,6 +892,65 @@ impl UiColorField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_edits_import_legacy_ui_and_preserve_extensions() {
+        let dir = std::env::temp_dir().join(format!("ui-edit-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let legacy = dir.join("ui.json");
+        let user = dir.join("Shell/Drawer/ui.json");
+        let raw = json!({
+            "language": "en", "inner_pad": 29.0, "ai_hero_words": ["private"],
+            "colors": {"use_custom_colors": true, "extension": 12},
+            "command": "private"
+        });
+        fs::write(&legacy, raw.to_string()).unwrap();
+        let rows = preferences(&legacy, &user, None).unwrap();
+        assert!(!user.parent().unwrap().exists());
+        assert!(!json!(rows).to_string().contains("private"));
+        assert!(preferences(&legacy, &user, Some("colors.extension")).is_err());
+        let row = preferences(&legacy, &user, Some("colors.use_custom_colors")).unwrap();
+        assert_eq!(row[0]["source"], json!(legacy));
+        assert_eq!(row[0]["user_path"], json!(user));
+        assert_eq!(row[0]["value"], true);
+
+        let mut cfg = validate(&raw).unwrap();
+        cfg.language = UiLanguage::Ko;
+        save_to(&user, &legacy, &cfg).unwrap();
+        let saved = read_document(&user).unwrap();
+        assert_eq!(saved["language"], "ko");
+        assert_eq!(saved["inner_pad"], 29.0);
+        assert_eq!(saved["colors"]["extension"], 12);
+        assert_eq!(saved["ai_hero_words"], raw["ai_hero_words"]);
+        assert_eq!(read_document(&legacy).unwrap(), raw);
+
+        fs::write(&user, "{}").unwrap();
+        save_to(&user, &legacy, &UiConfig::default()).unwrap();
+        assert!(read_document(&user).unwrap().get("command").is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_and_newer_ui_files_cannot_be_replaced_by_defaults() {
+        let dir = std::env::temp_dir().join(format!("ui-invalid-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let legacy = dir.join("ui.json");
+        let user = dir.join("Shell/Drawer/ui.json");
+        for raw in [
+            "{",
+            r#"{"schema_version":99}"#,
+            r#"{"inner_pad":"private"}"#,
+        ] {
+            fs::write(&legacy, raw).unwrap();
+            assert!(save_to(&user, &legacy, &UiConfig::default()).is_err());
+            assert!(!user.exists());
+            fs::write(&user, raw).unwrap();
+            assert!(save_to(&user, &legacy, &UiConfig::default()).is_err());
+            assert_eq!(fs::read_to_string(&user).unwrap(), raw);
+            fs::remove_file(&user).unwrap();
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn ui_config_defaults_and_partial_json_round_trip() {

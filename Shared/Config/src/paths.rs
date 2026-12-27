@@ -71,6 +71,24 @@ pub fn config_path(name: &str) -> PathBuf {
     config_home().join(APP_DIR).join(name)
 }
 
+/// Keep single-owner personal documents in their feature directory. Read the
+/// XDG copy only until the first save, including when the new file contains {}.
+pub fn user_file(relative: &str) -> PathBuf {
+    home_dir().join("Config").join(relative)
+}
+
+pub fn personal_source(relative: &str, legacy_name: &str) -> PathBuf {
+    let user = user_file(relative);
+    let legacy = config_path(legacy_name);
+    if user.symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        && legacy.symlink_metadata().is_ok()
+    {
+        legacy
+    } else {
+        user
+    }
+}
+
 pub fn data_path(name: &str) -> PathBuf {
     data_home().join(APP_DIR).join(name)
 }

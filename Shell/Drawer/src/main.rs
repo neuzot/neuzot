@@ -488,6 +488,7 @@ impl AppState {
         if !self.domain.theme.should_poll_hot_reload(std::time::Instant::now()) {
             return;
         }
+        if self.domain.theme.refresh_compositor() { self.domain.drawer.dirty = true; }
         if self.hot_reload_ui_config() {
             self.domain.drawer.dirty = true;
         }
@@ -497,6 +498,22 @@ impl AppState {
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(page @ ("--keyboard-settings" | "--ui-settings")) = args.first().map(String::as_str) {
+        let keyboard = page == "--keyboard-settings";
+        let result = if args.len() == 1 {
+            let tab = if keyboard { "keyboard" } else { "system" };
+            ipc::send_ipc_command(&["tab".into(), tab.into()])
+        } else if keyboard {
+            neuzot_keyboard::settings_cli(&args[1..])
+        } else {
+            config::UiConfig::settings_cli(&args[1..])
+        };
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.first().is_some_and(|s| s == services::diagram::ARG) {
         if services::diagram::child(args.get(1).is_some_and(|s| s == "light")).is_err() {
             std::process::exit(1);

@@ -50,7 +50,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<RunOptions, Stri
                      SETTINGS:\n\
                        neuzot-comp ipc session-start  Enable checkpoints and restore once after desktop startup\n\
                        neuzot-comp ipc session-status Show session recovery progress\n\
-                       ~/.config/neuzot/comp.json & ~/.config/neuzot/keybinds.json (auto-reloaded, or Super + R)\n\
+                       ~/Config/Compositor/comp.json & ~/Config/Input/Keyboard/keybinds.json (auto-reloaded, or Super + R)\n\
                      \n\
                      HOTKEYS (defaults):\n\
                        Super + T / Super + Enter   Spawn kitty inside neuzot-comp\n\
@@ -83,6 +83,16 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<RunOptions, Stri
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Client mode: `neuzot-comp ipc <command...>`
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().map(String::as_str) == Some("settings") {
+        return match raw_args.get(1).map(String::as_str) {
+            Some("compositor") if raw_args.len() == 2 => {
+                neuzot_input::edit_file(&neuzot_comp_settings::edit_path()?).map_err(Into::into)
+            }
+            Some("compositor") => neuzot_comp_settings::cli(&raw_args[2..]).map_err(Into::into),
+            Some("shortcuts") => neuzot_input::shortcuts::settings_cli(&raw_args[2..]).map_err(Into::into),
+            _ => Err("usage: neuzot-comp settings compositor|shortcuts [OPTIONS]".into()),
+        };
+    }
     if raw_args.first().map(String::as_str) == Some("ipc") {
         let resp = ipc::send_ipc_command(&raw_args[1..])?;
         println!("{resp}");

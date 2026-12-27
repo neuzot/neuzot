@@ -50,6 +50,34 @@ pub struct Preferences {
     pub toolbar: bool,
 }
 
+const PREFS_FILE: &str = "Application/Memo/memo.json";
+
+fn save_preferences(before: Preferences, next: Preferences) -> io::Result<()> {
+    let target = crate::paths::user_file(PREFS_FILE);
+    crate::config::update_json(target.clone(), |raw| {
+        if !target.try_exists()? {
+            match fs::read(crate::paths::config_path("memo.json")) {
+                Ok(bytes) => *raw = serde_json::from_slice(&bytes)?,
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if !raw.is_object() {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        // Do not replace unreadable settings, extensions or unrelated edits.
+        let _: Preferences = serde_json::from_value(raw.clone())?;
+        let previous = serde_json::to_value(before)?;
+        let updated = serde_json::to_value(next)?;
+        for (key, value) in updated.as_object().ok_or(ErrorKind::InvalidData)? {
+            if previous[key] != *value {
+                raw[key] = value.clone();
+            }
+        }
+        Ok(())
+    })
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -135,7 +163,7 @@ impl Default for MemoState {
             .filter(|path| path.is_absolute())
             .unwrap_or_else(|| crate::paths::data_home().join("neuzot-memo"));
         let mut state = Self::at(directory);
-        state.prefs = fs::read(crate::paths::config_path("memo.json"))
+        state.prefs = fs::read(crate::paths::personal_source(PREFS_FILE, "memo.json"))
             .ok()
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
@@ -238,11 +266,9 @@ impl MemoState {
             _ => return,
         }
         self.menu = None;
-        if prefs != self.prefs {
-            crate::paths::atomic_write_json(
-                &crate::paths::config_path("memo.json"),
-                &self.prefs,
-            );
+        if prefs != self.prefs && let Err(e) = save_preferences(prefs, self.prefs) {
+            eprintln!("[memo] could not save view preferences: {e}");
+            self.status = MemoStatus::Error;
         }
     }
 

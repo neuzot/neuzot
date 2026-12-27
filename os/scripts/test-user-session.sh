@@ -158,20 +158,20 @@ python3 -c 'import os,socket; socket.socket(socket.AF_UNIX).bind(os.environ["NEU
 NEUZOT_SESSION_RESTORE=1 "$bin/neuzot-session"
 grep -Fx "work neuzot-test :99 112 fcitx @im=fcitx /usr/lib64/fcitx5:$HOME/.local/lib/fcitx5" "$HOME/start"
 [[ ! -e "$HOME/executed" ]]
-cmp "$profiles/work/keybinds.json" "$config/keybinds.json"
-cmp "$profiles/work/ui.json" "$config/ui.json"
-cmp "$profiles/work/translate_popup.json" "$config/translate_popup.json"
+cmp "$profiles/work/keybinds.json" "$HOME/Config/Input/Keyboard/keybinds.json"
+cmp "$profiles/work/ui.json" "$HOME/Config/Shell/Drawer/ui.json"
+cmp "$profiles/work/translate_popup.json" "$HOME/Config/Application/TranslatePopup/popup.json"
 grep -Fx '{"bindings":[],"version":2}' "$config/keybinds.pending"
 if grep -E 'neuzot-(store|drawer|wallpaper)' "$HOME/trace"; then exit 1; fi
-grep -Fx '{"gap_inner":9}' "$config/comp.json"
+grep -Fx '{"gap_inner":9}' "$HOME/Config/Compositor/comp.json"
 grep -Fx '{"gap_inner":4}' "$profiles/default/comp.json"
 "$profile" use default
 "$profile" login | grep -Fx 'QT_FONT_DPI=140'
-grep -Fx '{"gap_inner":4}' "$config/comp.json"
-grep -Fx '{"bindings":[]}' "$config/keybinds.json"
-echo '{"bindings":[],"custom":true}' > "$config/keybinds.json"
+grep -Fx '{"gap_inner":4}' "$HOME/Config/Compositor/comp.json"
+grep -Fx '{"bindings":[]}' "$HOME/Config/Input/Keyboard/keybinds.json"
+echo '{"bindings":[],"custom":true}' > "$HOME/Config/Input/Keyboard/keybinds.json"
 echo '{"bindings":[],"version":3}' > "$config/keybinds.pending"
 "$bin/neuzot-session"
 [[ -e $config/keybinds.pending ]]
-grep -q custom "$config/keybinds.json"
+grep -q custom "$HOME/Config/Input/Keyboard/keybinds.json"
 echo 'PASS: user installation, private profiles, switch, recovery, keymap protection'

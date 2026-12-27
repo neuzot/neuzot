@@ -30,8 +30,8 @@ Usage: neuzot-ctl <command> [args...]
 Commands:
   status                       Show Neuzot 0S services and compositor state
   settings --list              List settings editors and availability as JSON lines
-  settings mouse|pingdial|popup
-                               Open mouse buttons, PingDial or translation popup settings
+  settings mouse|pingdial|popup|compositor|shortcuts|keyboard|ui
+                               Open a settings editor or its Drawer tab
     [--list | --get KEY | --set KEY JSON | --reset KEY]
                                Inspect or edit settings without opening a window
   session [status|enable|disable]
@@ -56,10 +56,12 @@ EOF
 settings_usage() {
     cat <<'EOF'
 Usage: neuzot-ctl settings --list
-       neuzot-ctl settings mouse|pingdial|popup [--list | --get KEY | --set KEY JSON | --reset KEY]
+       neuzot-ctl settings mouse|pingdial|popup|compositor|shortcuts|keyboard|ui [--list | --get KEY | --set KEY JSON | --reset KEY]
 
 Use --list alone for one JSON object per editor (id, label, available).
-Choose an editor to open its window or add --list to inspect its settings.
+Use --list or --get KEY to inspect a feature without opening a window.
+Mouse, PingDial, popup and compositor accept --set KEY JSON and --reset KEY.
+Shortcuts accept --get CHORD (e.g. Super+q). Keyboard and UI queries are read-only.
 EOF
 }
 
@@ -71,6 +73,10 @@ cmd_settings() {
         "mouse|Mouse buttons|/usr/bin/neuzot-mouse-settings"
         "pingdial|PingDial menu|/usr/bin/neuzot-pingdial|--settings"
         "popup|Translation popup|/usr/bin/neuzot-mouse-popup|--settings"
+        "compositor|Windows and pointer|/usr/bin/neuzot-comp|settings"
+        "shortcuts|Keyboard shortcuts|/usr/bin/neuzot-comp|settings"
+        "keyboard|Keyboard layouts|/usr/bin/neuzot-drawer|--keyboard-settings"
+        "ui|Drawer appearance|/usr/bin/neuzot-drawer|--ui-settings"
     )
     case "$feature" in
         ''|-h|--help) settings_usage; return 0 ;;
@@ -90,7 +96,10 @@ cmd_settings() {
             printf 'Settings editor unavailable: %s\n' "$editor" >&2
             return 127
         fi
-        if [[ -n $mode ]]; then set -- "$mode" "$@"; fi
+        case $mode in
+            settings) set -- settings "$id" "$@" ;;
+            ?*) set -- "$mode" "$@" ;;
+        esac
         exec "$editor" "$@"
     done
     if [[ $feature != --list ]]; then settings_usage >&2; return 2; fi

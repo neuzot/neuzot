@@ -21,28 +21,41 @@
 ## 설정과 설치본 구별하기
 
 [neuzot-ctl](Session/bin/neuzot-ctl)의 `settings --list`로 편집기와 설치 여부를 확인한다.
-Drawer와 터미널은 같은 [편집기](Shared/Config/src/editor.rs)를 연다.
+마우스·PingDial·번역 팝업은 Drawer와 터미널에서 같은 [편집기](Shared/Config/src/editor.rs)를 연다.
 
 | Drawer | `neuzot-ctl settings` 다음 인자 | 정의와 기본값 | 개인 설정 |
 |---|---|---|---|
 | 시스템 → 포인터 → 마우스 버튼 | `mouse` | [mouse.json](Input/Bindings/settings/mouse.json) | `~/Config/Input/Bindings/mouse.json` |
 | 시스템 → 포인터 → PingDial 메뉴 | `pingdial` | [pingdial.json](Application/PingDial/settings/pingdial.json) | `~/Config/Application/PingDial/pingdial.json` |
 | 번역 → 설정 → 커서 옆 팝업 → 전체 설정 열기 | `popup` | [popup.json](Application/TranslatePopup/settings/popup.json) | `~/Config/Application/TranslatePopup/popup.json` |
+| 시스템 → 창·포인터 | `compositor` | [창 설정](Compositor/Settings/src/lib.rs) · [기본값](Shared/Protocol/src/lib.rs) | `~/Config/Compositor/comp.json` |
+| 시스템 → 키보드 → 단축키 | `shortcuts` | [키 조합과 동작](Input/Text/src/shortcuts.rs) | `~/Config/Input/Keyboard/keybinds.json` |
+| 시스템 → 키보드 | `keyboard` | [키보드 원본 선택](Input/Keyboard/src/lib.rs) | `~/Config/Input/Keyboard/KBD/keyboards.json` |
+| 시스템 → 언어·화면 표시 | `ui` | [Drawer 표시 설정](Shared/ShellCommon/src/config/ui_config.rs) | `~/Config/Shell/Drawer/ui.json` |
 
 ```sh
 neuzot-ctl settings --list
 neuzot-ctl settings mouse --get open_px       # 다이얼 호출 거리
 neuzot-ctl settings pingdial --get drawer.r   # Drawer에서 오른쪽으로 그었을 때의 명령
 neuzot-ctl settings popup --list              # 번역 팝업 설정 전체
+neuzot-ctl settings compositor --get gap_inner
+neuzot-ctl settings shortcuts --get Super+q
+neuzot-ctl settings keyboard --get xremap
+neuzot-ctl settings ui --get language
 ```
 
 - [공용 설정 코드](Shared/Config/src/lib.rs)는 원본 경로에서 `settings/`를 빼고
   `/usr/share/neuzot` → `/etc/neuzot` → `~/Config` 순으로 키별 값을 합친다.
   조회 결과에서 `source`는 적용된 값의 출처, `user_path`는 저장할 개인 파일이다.
   [번역 팝업](Application/TranslatePopup/README.md#개인-설정)은 첫 저장 전까지 이전 설정도 읽는다.
-- 기존 컴포지터·단축키는 [XDG 경로](Shared/Config/src/paths.rs)를 쓴다.
-  키보드 원본은 [키보드 모듈](Input/Keyboard/src/lib.rs)이 정하는 `~/.local/src/KBD/`에 있다.
-  XDG 기본 설정 위치는 `~/.config/neuzot/`이다. 인증 정보와 개인 자료는 배포 원본에서 제외한다.
+- 컴포지터는 키별로 설정을 합친다. 단축키는 명령이 섞이지 않도록 개인 → 호스트 → OS 순으로 파일 하나를 읽는다.
+  `keyboard`와 `ui`의 명령줄 조회는 읽기 전용이다. 키보드는 새 위치에 `keyboards.json`이 있을 때만
+  해당 디렉터리를 사용하며, 그전에는 펌웨어와 실행 스크립트가 있는 `~/.local/src/KBD/`를 계속 쓴다.
+- 새 개인 파일이 없으면 [기존 설정](Shared/Config/src/paths.rs)(기본 `~/.config/neuzot/`)을 읽는다.
+  배경화면 선택은 `~/Config/Appearance/Wallpaper/current_wallpaper`, 메모 보기 설정은
+  `~/Config/Application/Memo/memo.json`에 저장한다. 기존 [프로필](Session/bin/neuzot-profile)은
+  이전 파일명으로 보관하고 전환할 때 새 위치에 적용한다. 마우스의 기존 팝업 스위치는 예전 위치를 유지한다.
+  Drawer와 KeyHub가 공유하는 `config.json`, 인증 정보, 개인 자료는 별도로 관리한다.
 - 설치 직전에는 `type -a 명령`, `rpm -qf 절대경로`, `systemctl --user show -p FragmentPath -p ExecStart 유닛`으로
   어느 사본이 선택되는지 확인한다. 홈의 같은 이름 유닛·데스크톱 항목·D-Bus 정의가 우선할 수 있다.
   `rpm -qi 패키지`에서 설치 원본 커밋을 확인한다. 계정별 선택 기능과 로그인 정책은 별개다.

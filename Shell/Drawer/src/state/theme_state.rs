@@ -4,51 +4,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::config::UiConfig;
 use crate::theme::{Theme, ThemeMode};
-use neuzot_proto::{COMP_SETTINGS_REL_PATH, CompSettings};
-
-fn comp_settings_path() -> Option<PathBuf> {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-    {
-        return Some(PathBuf::from(xdg).join(COMP_SETTINGS_REL_PATH));
-    }
-    std::env::var("HOME").ok().map(|h| {
-        PathBuf::from(h)
-            .join(".config")
-            .join(COMP_SETTINGS_REL_PATH)
-    })
-}
-
-pub fn load_comp_settings() -> CompSettings {
-    let Some(path) = comp_settings_path() else {
-        return CompSettings::default();
-    };
-    fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<CompSettings>(&raw).ok())
-        .unwrap_or_default()
-}
-
-pub fn save_comp_settings(settings: &CompSettings) {
-    let Some(path) = comp_settings_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(json) = serde_json::to_string_pretty(settings) {
-        let _ = fs::write(&path, json);
-    }
-}
-
-/// Persist an explicit Pointer edit or leave both the old file and UI state untouched.
-pub fn try_save_pointer_settings(settings: &CompSettings) -> std::io::Result<()> {
-    let path = comp_settings_path().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "compositor config directory unavailable")
-    })?;
-    let content = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
-    write_settings(&path, &content)
-}
+use neuzot_proto::CompSettings;
 
 pub(crate) fn write_settings(path: &std::path::Path, content: &[u8]) -> std::io::Result<()> {
     use std::io::{self, Write};
@@ -100,6 +56,8 @@ pub struct ThemeState {
     pub accent_override: Option<String>,
     pub ui_config: UiConfig,
     pub comp_settings: CompSettings,
+    pub comp_stamp: Option<neuzot_comp_settings::Stamp>,
+    pub ui_source: PathBuf,
     pub ui_config_mtime: Option<SystemTime>,
     pub last_hot_reload: Instant,
 }
@@ -117,7 +75,9 @@ impl ThemeState {
             last_dark_mode: ThemeMode::Dark,
             accent_override,
             ui_config,
-            comp_settings: load_comp_settings(),
+            comp_stamp: neuzot_comp_settings::stamp(),
+            comp_settings: neuzot_comp_settings::load().unwrap_or_default(),
+            ui_source: crate::config::ui_config_path(),
             ui_config_mtime,
             last_hot_reload,
         };
@@ -194,6 +154,24 @@ impl ThemeState {
         }
         self.last_hot_reload = now;
         true
+    }
+
+    pub fn refresh_compositor(&mut self) -> bool {
+        let stamp = neuzot_comp_settings::stamp();
+        if stamp == self.comp_stamp {
+            return false;
+        }
+        self.comp_stamp = stamp;
+        match neuzot_comp_settings::load() {
+            Ok(settings) => {
+                self.comp_settings = settings;
+                true
+            }
+            Err(error) => {
+                eprintln!("[drawer] compositor preferences unchanged: {error}");
+                false
+            }
+        }
     }
 
     pub fn ui_config_mtime_changed(&self, mtime: SystemTime) -> bool {

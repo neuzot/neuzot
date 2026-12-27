@@ -3,7 +3,7 @@
 
 Name:           neuzot-wallpaper
 Version:        0.1.0
-Release:        1.git%{shortcommit}%{?dist}
+Release:        2.git%{shortcommit}%{?dist}
 Summary:        Wallpaper selection and adaptive colors for the Neuzot session
 License:        LicenseRef-Neuzot
 BuildArch:      noarch
@@ -15,7 +15,8 @@ Recommends:     matugen ImageMagick pastel
 
 %description
 Select a wallpaper for the current user and optionally generate adaptive
-colors. The session target owns startup. Personal settings stay in XDG paths.
+colors. The session target owns startup. Explicit selections go under
+~/Config/Appearance/Wallpaper. Earlier XDG selections remain readable.
 Source commit: %{commit}
 
 %prep

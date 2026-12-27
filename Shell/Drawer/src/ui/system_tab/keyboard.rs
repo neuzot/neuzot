@@ -931,8 +931,8 @@ pub(crate) fn draw(
                 )
             } else {
                 lang.pick(
-                    "설정된 단축키(neuzot/keybinds.json)가 없습니다.",
-                    "No shortcuts configured (neuzot/keybinds.json).",
+                    "설정된 단축키가 없습니다 (~/Config/Input/Keyboard/keybinds.json).",
+                    "No shortcuts configured (~/Config/Input/Keyboard/keybinds.json).",
                 )
                 .to_string()
             };

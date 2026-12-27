@@ -1,6 +1,9 @@
 use crate::config::UiLanguage;
 use rice_input::shortcuts::{self, KeyBinding};
-use std::{path::Path, time::SystemTime};
+use std::{
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuideHotkey {
@@ -97,6 +100,7 @@ pub struct KeybindSection {
 
 #[derive(Default)]
 pub struct ShortcutCache {
+    path: Option<PathBuf>,
     modified: Option<SystemTime>,
     language: Option<UiLanguage>,
     bindings: Vec<KeyBinding>,
@@ -116,7 +120,8 @@ impl ShortcutCache {
     fn refresh_from(&mut self, path: &Path, lang: UiLanguage, force: bool) -> Option<Vec<GuideHotkey>> {
         let modified = path.metadata().and_then(|m| m.modified()).ok();
         let language_changed = self.language != Some(lang);
-        if force || self.language.is_none() || self.modified != modified {
+        if force || self.path.as_deref() != Some(path) || self.modified != modified {
+            self.path = Some(path.to_owned());
             self.modified = modified;
             let mut skipped = 0;
             match shortcuts::load(path, |_, _| skipped += 1) {
@@ -351,6 +356,27 @@ mod language_tests {
             assert_eq!(sections[1].items[0].desc, "내 화면");
             assert_eq!(sections[2].title, lang.pick("드로어 기본 단축키", "Drawer shortcuts"));
         }
+    }
+
+    #[test]
+    fn source_change_refreshes_bindings_even_when_timestamps_match() {
+        let dir =
+            std::env::temp_dir().join(format!("neuzot-shortcut-layers-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let old = dir.join("legacy.json");
+        let new = dir.join("personal.json");
+        std::fs::write(&old, r#"{"bindings":[{"key":"q","action":"close"}]}"#).unwrap();
+        std::fs::write(&new, r#"{"bindings":[]}"#).unwrap();
+        let time = old.metadata().unwrap().modified().unwrap();
+        std::fs::File::open(&new)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        let mut cache = ShortcutCache::default();
+        assert_eq!(cache.refresh_from(&old, En, false).unwrap().len(), 1);
+        assert!(cache.refresh_from(&new, En, false).unwrap().is_empty());
+        assert_eq!(cache.refresh_from(&old, En, false).unwrap().len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

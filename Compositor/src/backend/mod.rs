@@ -223,7 +223,7 @@ pub fn filter_key_action(
         return FilterResult::Forward;
     }
 
-    // 1. Check user-configured bindings from ~/.config/neuzot/keybinds.json (SSOT).
+    // 1. Check user-configured bindings from the active keyboard shortcut file.
     if !user_bindings.is_empty() {
         for binding in user_bindings {
             if binding.wheel_down.is_none()

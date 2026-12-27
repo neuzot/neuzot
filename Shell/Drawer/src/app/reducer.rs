@@ -18,7 +18,7 @@ use crate::ui::markdown::{MdBlock, terminal_command};
 use std::path::{Path, PathBuf};
 
 fn wallpaper_config_path() -> PathBuf {
-    crate::paths::config_path("current_wallpaper")
+    crate::paths::personal_source("Appearance/Wallpaper/current_wallpaper", "current_wallpaper")
 }
 
 fn wallpaper_dir() -> PathBuf {
@@ -1553,6 +1553,7 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             }
         }
         ClickAction::SettingsCompCycleDecoration => {
+            let previous = state.theme.comp_settings.clone();
             use neuzot_proto::WindowDecorationMode as M;
             state.theme.comp_settings.decoration_mode =
                 match state.theme.comp_settings.decoration_mode {
@@ -1560,10 +1561,11 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                     M::ClientSide => M::Auto,
                     M::Auto => M::ServerSide,
                 };
-            effects.push(SideEffect::SaveCompSettings);
+            effects.push(SideEffect::SaveCompSettings(previous));
             effects.push(SideEffect::Redraw);
         }
         ClickAction::SettingsCompCycleLayout => {
+            let previous = state.theme.comp_settings.clone();
             use neuzot_proto::CompLayoutMode as L;
             state.theme.comp_settings.default_layout =
                 match state.theme.comp_settings.default_layout {
@@ -1572,19 +1574,21 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
                     L::Scroller => L::Floating,
                     L::Floating => L::CenterTile,
                 };
-            effects.push(SideEffect::SaveCompSettings);
+            effects.push(SideEffect::SaveCompSettings(previous));
             effects.push(SideEffect::Redraw);
         }
         ClickAction::SettingsCompGapStep(delta) => {
+            let previous = state.theme.comp_settings.clone();
             let next = (state.theme.comp_settings.gap_inner + delta).clamp(0, 32);
             state.theme.comp_settings.gap_inner = next;
             state.theme.comp_settings.gap_outer = next;
-            effects.push(SideEffect::SaveCompSettings);
+            effects.push(SideEffect::SaveCompSettings(previous));
             effects.push(SideEffect::Redraw);
         }
         ClickAction::SettingsCompToggleBlur => {
+            let previous = state.theme.comp_settings.clone();
             state.theme.comp_settings.blur_enabled = !state.theme.comp_settings.blur_enabled;
-            effects.push(SideEffect::SaveCompSettings);
+            effects.push(SideEffect::SaveCompSettings(previous));
             effects.push(SideEffect::Redraw);
         }
         ClickAction::SettingsUiNumStep(field, dir) => {
@@ -2218,6 +2222,8 @@ pub(super) mod tests {
                 accent_override: None,
                 ui_config: UiConfig::default(),
                 comp_settings: neuzot_proto::CompSettings::default(),
+                comp_stamp: None,
+                ui_source: Default::default(),
                 ui_config_mtime: None,
                 last_hot_reload: std::time::Instant::now(),
             },

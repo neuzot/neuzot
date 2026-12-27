@@ -472,10 +472,11 @@ impl AppState {
                     });
                 }
                 SideEffect::SavePointerPreferences(next) => {
+                    let previous = self.domain.theme.comp_settings.clone();
                     if let Err(error) = super::pointer::persist(
                         &mut self.domain.theme.comp_settings,
                         next,
-                        crate::state::theme_state::try_save_pointer_settings,
+                        |candidate| neuzot_comp_settings::save(&previous, candidate).map(|_| ()),
                     ) {
                         eprintln!("Could not save pointer preferences: {error}");
                         let lang = self.domain.theme.ui_config.language;
@@ -489,8 +490,19 @@ impl AppState {
                     }
                     self.domain.drawer.dirty = true;
                 }
-                SideEffect::SaveCompSettings => {
-                    crate::state::theme_state::save_comp_settings(&self.domain.theme.comp_settings);
+                SideEffect::SaveCompSettings(previous) => {
+                    match neuzot_comp_settings::save(&previous, &self.domain.theme.comp_settings) {
+                        Ok(merged) => self.domain.theme.comp_settings = merged,
+                        Err(error) => {
+                            self.domain.theme.comp_settings = neuzot_comp_settings::load().unwrap_or(previous);
+                            eprintln!("[drawer] could not save compositor preferences: {error}");
+                            let lang = self.domain.theme.ui_config.language;
+                            self.dispatch(AppCommand::Toast(lang.pick(
+                                "창 설정을 저장하지 못했습니다. 현재 설정을 확인해 주세요.",
+                                "Could not save window settings. Check the current values.",
+                            ).into()));
+                        }
+                    }
                 }
                 SideEffect::ResetZoomToSystem => {
                     self.domain.drawer.font_size = detect_system_font_size();
@@ -756,10 +768,27 @@ impl AppState {
                     self.domain.drawer.dirty = true;
                 }
                 SideEffect::OpenCompConfigEditor => {
-                    let path = paths::config_home().join(neuzot_proto::COMP_SETTINGS_REL_PATH);
-                    let _ = launch_detached(std::process::Command::new("sh")
-                        .args(["-c", r#"command -v zed >/dev/null && exec zed "$1" || exec kitty -e ${EDITOR:-nano} "$1""#, "sh"])
-                        .arg(path));
+                    // Drawer has no controlling terminal. Keep its graphical
+                    // editor choice while the CLI resolves the personal file.
+                    let mut cmd = std::process::Command::new("sh");
+                    cmd.args(["-c", r#"
+                        if command -v zed >/dev/null; then
+                            export VISUAL=zed
+                        else
+                            export VISUAL="kitty -e ${EDITOR:-nano}"
+                        fi
+                        exec /usr/bin/neuzot-ctl settings compositor
+                    "#]);
+                    let tx = self.runtime.ipc_tx.clone();
+                    let lang = self.domain.theme.ui_config.language;
+                    let message = lang.pick("창 설정을 열 수 없습니다", "Cannot open compositor settings");
+                    if launch_detached_with_status(&mut cmd, move |ok| {
+                        if !ok {
+                            let _ = tx.send(crate::ipc::IpcCommand::Toast(message.into()));
+                        }
+                    }).is_err() {
+                        self.dispatch(AppCommand::Toast(message.into()));
+                    }
                 }
                 SideEffect::ApplyWallpaper(path) => {
                     let tx = self.runtime.ipc_tx.clone();
@@ -844,10 +873,12 @@ impl AppState {
         let ui_path = crate::config::ui_config_path();
         if let Ok(meta) = std::fs::metadata(&ui_path)
             && let Ok(mtime) = meta.modified()
-            && self.domain.theme.ui_config_mtime_changed(mtime)
+            && (self.domain.theme.ui_source != ui_path || self.domain.theme.ui_config_mtime_changed(mtime))
             && let Ok(raw) = std::fs::read_to_string(&ui_path)
             && let Ok(cfg) = serde_json::from_str::<crate::config::UiConfig>(&raw)
         {
+            if cfg.schema_version > crate::config::UI_CONFIG_SCHEMA { return false; }
+            self.domain.theme.ui_source = ui_path;
             self.domain.theme.apply_reloaded_ui_config(cfg, mtime);
             return true;
         }

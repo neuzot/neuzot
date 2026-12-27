@@ -108,7 +108,7 @@ pub enum SideEffect {
     SaveDrawerPersistence,
     SaveAiSessions,
     SaveUiConfig,
-    SaveCompSettings,
+    SaveCompSettings(neuzot_proto::CompSettings),
     RefreshPointerCapabilities,
     OpenSettingsEditor(crate::state::SettingsEditor),
     SavePointerPreferences(neuzot_proto::PointerSettings),

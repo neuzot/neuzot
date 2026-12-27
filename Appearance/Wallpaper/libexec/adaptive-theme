@@ -6,7 +6,7 @@ config=$2
 helpers=${0%/*}
 neuzot=$config/neuzot
 palette=$neuzot/colors.css
-ui=$neuzot/ui.json
+ui=$HOME/Config/Shell/Drawer/ui.json
 # Prefer the shared tool. Keep the existing Cargo installation usable during migration.
 matugen=/usr/bin/matugen
 [[ -x $matugen ]] || matugen=${CARGO_HOME:-$HOME/.cargo}/bin/matugen
@@ -60,8 +60,13 @@ CSS
 mv -f -- "$tmp" "$palette"
 trap - EXIT
 
-if [[ -f $ui ]]; then
-    "$helpers/widget-colors" "$image" "$ui" || echo 'Widget colors unchanged' >&2
+# Only an explicit selection or theme request may migrate legacy UI settings.
+legacy_ui=''
+if [[ ${3:-} == apply ]]; then
+    legacy_ui=$neuzot/ui.json
+fi
+if [[ -f $ui || -f $legacy_ui ]]; then
+    "$helpers/widget-colors" "$image" "$ui" "$legacy_ui" || echo 'Widget colors unchanged' >&2
 fi
 if [[ -d $config/fcitx5 ]] || command -v fcitx5 >/dev/null; then
     "$helpers/fcitx5-theme" "$image" "$config" "${color[primary]}"

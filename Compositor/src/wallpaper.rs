@@ -30,26 +30,53 @@ pub struct Wallpaper {
     texture: Option<(TextureBuffer<GlesTexture>, (u32, u32))>,
 }
 
-fn selection(config: &Path, directory: &Path) -> Option<PathBuf> {
-    if let Ok(file) = fs::File::open(config) {
-        let mut name = String::new();
-        file.take(4097).read_to_string(&mut name).ok()?;
-        let path = PathBuf::from(name.trim_end_matches(['\r', '\n']));
-        if path.is_absolute() && path.is_file() {
-            return Some(path);
+fn selection(current: &Path, legacy: &Path) -> Option<PathBuf> {
+    let marker = match current.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => legacy,
+        _ => current,
+    };
+    if !marker.is_file() {
+        return None;
+    }
+    let mut name = String::new();
+    fs::File::open(marker)
+        .ok()?
+        .take(4097)
+        .read_to_string(&mut name)
+        .ok()?;
+    let path = PathBuf::from(name.trim_end_matches(['\r', '\n']));
+    (path.is_absolute() && path.is_file()).then_some(path)
+}
+
+// Match the launcher's recursive, byte-sorted fallback without following links.
+fn first_wallpaper(directory: &Path) -> Option<PathBuf> {
+    let mut folders = vec![directory.to_owned()];
+    let mut first: Option<PathBuf> = None;
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file()
+                && matches!(
+                    ImageFormat::from_path(&path),
+                    Ok(ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP)
+                )
+                && first
+                    .as_ref()
+                    .is_none_or(|p| path.as_os_str() < p.as_os_str())
+            {
+                first = Some(path);
+            }
         }
     }
-    fs::read_dir(directory)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|path| {
-            matches!(
-                ImageFormat::from_path(path),
-                Ok(ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP)
-            ) && path.is_file()
-        })
-        .min()
+    first
 }
 
 fn decode(input: impl Read + Seek) -> Result<RgbaImage, Box<dyn std::error::Error>> {
@@ -99,15 +126,26 @@ impl Wallpaper {
                 let Some(home) = env::var_os("HOME").map(PathBuf::from) else {
                     return;
                 };
-                let config = env::var_os("XDG_CONFIG_HOME")
+                let marker = home.join("Config/Appearance/Wallpaper/current_wallpaper");
+                let legacy = env::var_os("XDG_CONFIG_HOME")
                     .map(PathBuf::from)
                     .filter(|p| p.is_absolute())
                     .unwrap_or_else(|| home.join(".config"))
                     .join("neuzot/current_wallpaper");
                 let directory = home.join("Pictures/wallpapers");
+                let mut fallback: Option<PathBuf> = None;
+                let mut scanned = None;
                 let mut previous = None;
                 while requests.recv().is_ok() {
-                    let current = selection(&config, &directory).and_then(|path| {
+                    let selected = selection(&marker, &legacy).or_else(|| {
+                        let stamp = fs::metadata(&directory).and_then(|m| m.modified()).ok();
+                        if scanned != stamp || fallback.as_ref().is_some_and(|p| !p.is_file()) {
+                            fallback = first_wallpaper(&directory);
+                            scanned = stamp;
+                        }
+                        fallback.clone()
+                    });
+                    let current = selected.and_then(|path| {
                         let meta = fs::metadata(&path).ok()?;
                         Some((path, meta.modified().ok()?, meta.len()))
                     });
@@ -195,6 +233,31 @@ impl Wallpaper {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn explicit_selection_shadows_legacy_even_after_reset() {
+        let dir = env::temp_dir().join(format!(
+            "neuzot-wallpaper-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(dir.join("a")).unwrap();
+        let first = dir.join("a/first.PNG");
+        let second = dir.join("b.jpg");
+        let current = dir.join("current");
+        let legacy = dir.join("legacy");
+        fs::write(&first, "").unwrap();
+        fs::write(&second, "").unwrap();
+        assert_eq!(first_wallpaper(&dir), Some(first.clone()));
+        fs::write(&legacy, format!("{}\r\n", second.display())).unwrap();
+        assert_eq!(selection(&current, &legacy), Some(second));
+        fs::write(&current, first.to_str().unwrap()).unwrap();
+        assert_eq!(selection(&current, &legacy), Some(first));
+        fs::write(&current, "").unwrap();
+        assert_eq!(selection(&current, &legacy), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn fill_crops_without_stretching() {

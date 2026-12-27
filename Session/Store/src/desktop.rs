@@ -93,16 +93,15 @@ struct AppearanceSample {
     value: Appearance,
     #[serde(skip)]
     palette: [Option<SystemTime>; 4],
+    #[serde(skip)]
+    ui_path: std::path::PathBuf,
 }
 
 fn appearance() -> Observer<AppearanceSample> {
     let config = paths::config_home();
-    let palette = [
-        paths::drawer_state(),
-        config::ui_config_path(),
-        theme::colors_css_path(),
-        config.join("gtk-3.0/settings.ini"),
-    ];
+    let drawer = paths::drawer_state();
+    let colors = theme::colors_css_path();
+    let gtk = config.join("gtk-3.0/settings.ini");
     let inputs = [
         config.join("dconf/user"),
         config.join("zed/settings.json"),
@@ -113,20 +112,24 @@ fn appearance() -> Observer<AppearanceSample> {
     Observer::new(Duration::from_millis(500), move |forced| {
         let modified =
             |p: &std::path::PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        // Migration can preserve the legacy file's modification time.
+        let ui_path = config::ui_config_path();
         let stamp = (
-            palette.each_ref().map(modified),
+            [&drawer, &ui_path, &colors, &gtk].map(modified),
             inputs.each_ref().map(modified),
+            ui_path,
         );
         // Also recover changes from non-file-backed GSettings providers. Do not
         // spawn gsettings on every tick, or run it on the bus dispatch thread.
-        if !forced && last == Some(stamp) && checked.elapsed() < Duration::from_secs(60) {
+        if !forced && last.as_ref() == Some(&stamp) && checked.elapsed() < Duration::from_secs(60) {
             return None;
         }
-        last = Some(stamp);
+        last = Some(stamp.clone());
         checked = Instant::now();
         Some(AppearanceSample {
             value: theme::observe_appearance(),
             palette: stamp.0,
+            ui_path: stamp.2,
         })
     })
 }
@@ -236,22 +239,24 @@ mod tests {
             light: false,
             accent: [0x17, 0xba, 0x81],
         };
-        for stamp in [
-            None,
-            Some(SystemTime::UNIX_EPOCH),
-            Some(SystemTime::UNIX_EPOCH),
+        for (stamp, path) in [
+            (None, "legacy"),
+            (Some(SystemTime::UNIX_EPOCH), "legacy"),
+            (Some(SystemTime::UNIX_EPOCH), "user"),
+            (Some(SystemTime::UNIX_EPOCH), "user"),
         ] {
             publish(
                 &values,
                 AppearanceSample {
                     value,
                     palette: [stamp; 4],
+                    ui_path: path.into(),
                 },
             );
         }
         let current = rx.borrow();
         let current = current.as_ref().unwrap();
-        assert_eq!(current.revision, 2);
+        assert_eq!(current.revision, 3);
         assert_eq!(
             serde_json::to_value(&current.value).unwrap(),
             serde_json::to_value(value).unwrap()

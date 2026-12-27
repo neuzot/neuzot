@@ -1,7 +1,6 @@
 use std::{
-    fs,
     process::{Command, Stdio},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use neuzot_proto::CompSettings;
@@ -76,7 +75,7 @@ use tracing::{info, warn};
 
 use crate::{
     config::{
-        comp_settings_path, keybinds_path, load_comp_settings, load_keybinds,
+        keybinds_stamp, load_comp_settings, load_keybinds,
         resolve_decoration_mode, to_layout_config, KeyBinding,
     },
     layout::{
@@ -299,10 +298,10 @@ pub struct NeuzotCompState {
     pub settings: CompSettings,
     pub pointer_capabilities: neuzot_proto::PointerCapabilities,
     pub wallpaper: crate::wallpaper::Wallpaper,
-    pub settings_mtime: Option<SystemTime>,
+    pub settings_mtime: Option<neuzot_comp_settings::Stamp>,
     pub keybinds: Vec<KeyBinding>,
     pub wheel_remainder: f64,
-    pub keybinds_mtime: Option<SystemTime>,
+    pub keybinds_mtime: crate::config::BindingStamp,
     pub last_settings_poll: Instant,
 
     pub layout_mode: LayoutMode,
@@ -877,12 +876,8 @@ impl NeuzotCompState {
         }
         self.last_settings_poll = Instant::now();
 
-        let settings_changed = comp_settings_path()
-            .map(|p| fs::metadata(&p).and_then(|m| m.modified()).ok() != self.settings_mtime)
-            .unwrap_or(false);
-        let keybinds_changed = keybinds_path()
-            .map(|p| fs::metadata(&p).and_then(|m| m.modified()).ok() != self.keybinds_mtime)
-            .unwrap_or(false);
+        let settings_changed = neuzot_comp_settings::stamp() != self.settings_mtime;
+        let keybinds_changed = keybinds_stamp() != self.keybinds_mtime;
 
         if settings_changed || keybinds_changed {
             self.reload_settings();
@@ -2290,7 +2285,7 @@ mod tests {
             request_data_device_client_selection(
                 &seat,
                 "application/x-missing".into(),
-                fs::File::open("/dev/null").unwrap().into(),
+                std::fs::File::open("/dev/null").unwrap().into(),
             )
         };
         let deadline = Instant::now() + Duration::from_secs(3);

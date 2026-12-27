@@ -4,7 +4,8 @@ set -euo pipefail
 root=${XDG_CONFIG_HOME:-}
 [[ $root = /* ]] || root=$HOME/.config
 config=$root/neuzot
-current=$config/current_wallpaper
+directory=$HOME/Config/Appearance/Wallpaper
+current=$directory/current_wallpaper
 pictures=$HOME/Pictures/wallpapers
 mode=${1:-}
 case $mode in
@@ -14,8 +15,12 @@ case $mode in
         ;;
     ''|theme)
         target=''
-        if [[ -f $current ]]; then
-            target=$(<"$current")
+        source=$current
+        if [[ ! -e $source && ! -L $source ]]; then
+            source=$config/current_wallpaper
+        fi
+        if [[ -f $source ]]; then
+            target=$(<"$source")
             target=${target%$'\r'}
         fi
         if [[ $target != /* || ! -f $target ]]; then
@@ -34,12 +39,20 @@ esac
 mkdir -p "$config"
 exec 9<"$config"
 flock -x 9
-if [[ ! -f $current || $(<"$current") != "$target" ]]; then
-    tmp=$(mktemp "$config/.wallpaper.XXXXXX")
-    trap 'rm -f -- "$tmp"' EXIT
-    printf '%s\n' "$target" >"$tmp"
-    mv -f -- "$tmp" "$current"
-    trap - EXIT
+# Restoring a session or regenerating colors must not pin an automatic choice.
+if [[ -n $mode && $mode != theme ]]; then
+    for path in "$HOME/Config" "$HOME/Config/Appearance" "$directory" "$current"; do
+        [[ ! -L $path ]] || { echo "Unexpected symlink: $path" >&2; exit 1; }
+    done
+    [[ ! -e $current || -f $current ]] || { echo "Expected regular file: $current" >&2; exit 1; }
+    mkdir -p "$directory"
+    if [[ ! -f $current || $(<"$current") != "$target" ]]; then
+        tmp=$(mktemp "$directory/.wallpaper.XXXXXX")
+        trap 'rm -f -- "$tmp"' EXIT
+        printf '%s\n' "$target" >"$tmp"
+        mv -fT -- "$tmp" "$current"
+        trap - EXIT
+    fi
 fi
 helpers=$(cd -- "$(dirname -- "$0")/../libexec/neuzot" && pwd)
-exec "$helpers/adaptive-theme" "$target" "$root"
+exec "$helpers/adaptive-theme" "$target" "$root" "${mode:+apply}"

@@ -10,7 +10,7 @@
 Name:           neuzot-image-viewer
 Version:        0.1.0
 # Bump the numeric release for each shipped change. Git hashes do not sort by age.
-Release:        1.git%{shortcommit}%{?dist}
+Release:        2.git%{shortcommit}%{?dist}
 Summary:        Neuzot image viewer for PNG and JPEG files
 License:        LicenseRef-Neuzot
 Source0:        neuzot-%{commit}.tar.gz
