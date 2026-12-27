@@ -9,7 +9,7 @@
 
 Name:           neuzot-desktop
 Version:        0.1.0
-Release:        5.git%{shortcommit}%{?dist}
+Release:        6.git%{shortcommit}%{?dist}
 Summary:        Neuzot Wayland desktop session and shell
 License:        LicenseRef-Neuzot
 Source0:        neuzot-%{commit}.tar.gz
@@ -71,6 +71,9 @@ install -Dm0644 Application/TranslatePopup/settings/popup.json \
     "%{buildroot}%{_datadir}/neuzot/Application/TranslatePopup/popup.json"
 install -Dm0755 Display/bin/neuzot-screenshot "%{buildroot}%{_bindir}/neuzot-screenshot"
 
+install -Dm0755 "${CARGO_TARGET_DIR:-target}/release/neuzot-xremap" \
+    "%{buildroot}%{_libexecdir}/neuzot/neuzot-xremap"
+install -Dm0644 Input/Keyboard/integration/neuzot-xremap.service -t "%{buildroot}%{_userunitdir}"
 install -Dm0644 Shell/Notify/integration/neuzot-clipboard-toast.service -t "%{buildroot}%{_userunitdir}"
 cd os/rootfs/usr
 install -Dm0644 lib/systemd/user/*.service lib/systemd/user/*.target \
@@ -94,7 +97,7 @@ for entry in "%{buildroot}%{_userunitdir}"/*.service \
         continue
     fi
     case "$executable" in
-        %{_bindir}/neuzot-*) test -x "%{buildroot}$executable" ;;
+        %{_bindir}/neuzot-*|%{_libexecdir}/neuzot/neuzot-xremap) test -x "%{buildroot}$executable" ;;
         *) echo "Unexpected executable in $entry: $executable" >&2; exit 1 ;;
     esac
 done
@@ -124,6 +127,9 @@ done
 %{_bindir}/neuzot-profile
 %{_bindir}/neuzot-ctl
 %{_bindir}/neuzot-screenshot
+%dir %{_libexecdir}/neuzot
+%{_libexecdir}/neuzot/neuzot-xremap
+%{_userunitdir}/neuzot-xremap.service
 %{_userunitdir}/neuzot-clipboard-toast.service
 %{_userunitdir}/neuzot-drawer.service
 %{_userunitdir}/neuzot-idle.service

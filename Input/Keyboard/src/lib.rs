@@ -29,7 +29,7 @@ fn keyboard_root(home: &Path) -> PathBuf {
     }
 }
 
-/// Keyboard manifests, layouts, shared QMK sources and xremap rules.
+/// Keyboard manifests, layouts and shared QMK sources.
 pub fn kbd_config_dir() -> PathBuf {
     keyboard_root(&neuzot_config::paths::home_dir())
 }

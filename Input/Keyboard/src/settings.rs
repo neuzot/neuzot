@@ -36,13 +36,11 @@ fn describe(home: &Path, key: Option<&str>) -> Result<Vec<Value>, String> {
         rows.push(from_manifest("manifest", json!(manifest)));
     }
     if key.is_none() || key == Some("xremap") {
-        let files: Vec<_> = xremap::source_files(&root)
-            .into_iter()
-            .map(|(path, _)| path.to_string_lossy().into_owned())
-            .collect();
+        let rules = xremap::root_for(home);
+        let files = xremap::rule_paths(&rules).map_err(|e| format!("{}: {e}", rules.display()))?;
         rows.push(json!({
             "key": "xremap", "value": files,
-            "source": root, "user_path": user,
+            "source": rules, "user_path": home.join(xremap::USER_DIR),
         }));
     }
     if key.is_none_or(|k| k == "keyboards" || k.starts_with("keyboards.")) {
@@ -121,6 +119,30 @@ mod tests {
         assert!(rows.contains(&board));
         assert!(!json!(rows).to_string().contains("private"));
         assert!(describe(home.path(), Some("keyboards.old")).is_err());
+    }
+
+    #[test]
+    fn remaps_switch_independently_and_empty_rules_do_not_restore_old_commands() {
+        let home = tempfile::tempdir().unwrap();
+        let old = home.path().join(".local/src/KBD");
+        fs::create_dir_all(old.join("common")).unwrap();
+        fs::write(old.join(MANIFEST), r#"{"keyboards":[{"id":"old"}]}"#).unwrap();
+        fs::write(old.join("common/xremap-old.yml"), "").unwrap();
+        let remaps = || describe(home.path(), Some("xremap")).unwrap().remove(0);
+        let personal = home.path().join("Config/Input/Keyboard/xremap");
+        assert_eq!(remaps()["source"], json!(old));
+        assert_eq!(remaps()["user_path"], json!(personal));
+        assert!(!personal.exists());
+        fs::create_dir_all(personal.join("apps")).unwrap();
+        assert_eq!(remaps()["value"], json!([]));
+        fs::create_dir(personal.join("common")).unwrap();
+        let files = ["common/xremap-z.yml", "apps/a.yml", "apps/z.yml"].map(|s| personal.join(s));
+        for path in files.iter().rev() {
+            fs::write(path, "private").unwrap();
+        }
+        assert_eq!(remaps()["source"], json!(personal));
+        assert_eq!(remaps()["value"], json!(files));
+        assert_eq!(keyboard_root(home.path()), old);
     }
 
     #[test]

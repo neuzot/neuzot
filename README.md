@@ -31,6 +31,7 @@
 | 시스템 → 창·포인터 | `compositor` | [창 설정](Compositor/Settings/src/lib.rs) · [기본값](Shared/Protocol/src/lib.rs) | `~/Config/Compositor/comp.json` |
 | 시스템 → 키보드 → 단축키 | `shortcuts` | [키 조합과 동작](Input/Text/src/shortcuts.rs) | `~/Config/Input/Keyboard/keybinds.json` |
 | 시스템 → 키보드 | `keyboard` | [키보드 원본 선택](Input/Keyboard/src/lib.rs) | `~/Config/Input/Keyboard/KBD/keyboards.json` |
+| 시스템 → 키보드 → xremap | `keyboard --get xremap` | [규칙 순서](Input/Keyboard/src/xremap.rs) · [선택 서비스](Input/Keyboard/integration/neuzot-xremap.service) | `~/Config/Input/Keyboard/xremap/` |
 | 시스템 → 언어·화면 표시 | `ui` | [Drawer 표시 설정](Shared/ShellCommon/src/config/ui_config.rs) | `~/Config/Shell/Drawer/ui.json` |
 
 ```sh
@@ -50,7 +51,13 @@ neuzot-ctl settings ui --get language
   [번역 팝업](Application/TranslatePopup/README.md#개인-설정)은 첫 저장 전까지 이전 설정도 읽는다.
 - 컴포지터는 키별로 설정을 합친다. 단축키는 명령이 섞이지 않도록 개인 → 호스트 → OS 순으로 파일 하나를 읽는다.
   `keyboard`와 `ui`의 명령줄 조회는 읽기 전용이다. 키보드는 새 위치에 `keyboards.json`이 있을 때만
-  해당 디렉터리를 사용하며, 그전에는 펌웨어와 실행 스크립트가 있는 `~/.local/src/KBD/`를 계속 쓴다.
+  해당 디렉터리의 키맵과 레이아웃을 사용하며, 그전에는 `~/.local/src/KBD/`를 계속 쓴다.
+- xremap은 개인 규칙 디렉터리가 없을 때만 키보드 원본 경로를 따른다. [실행기](Input/Keyboard/src/bin/neuzot-xremap.rs)와
+  Drawer는 `common/xremap-*.yml`을 먼저, `apps/*.yml`을 다음에 파일명 순서로 읽는다.
+  빈 개인 디렉터리는 이전 규칙을 비활성화한다. 파일 추가·삭제나 경로 변경은 다음 서비스 시작 때 적용된다.
+  이관 시 개인 규칙만 복사하고 펌웨어와 실행 스크립트는 그대로 둔다. 홈에 이전 유닛이 있으면
+  RPM 유닛보다 우선하므로 `systemctl --user show neuzot-xremap.service -p FragmentPath -p ExecStart`로 확인한다.
+  이전 RPM으로 복귀할 때는 기존 사용자 유닛과 활성화 링크를 함께 복원한다.
 - 새 개인 파일이 없으면 [기존 설정](Shared/Config/src/paths.rs)(기본 `~/.config/neuzot/`)을 읽는다.
   배경화면 선택은 `~/Config/Appearance/Wallpaper/current_wallpaper`, 메모 보기 설정은
   `~/Config/Application/Memo/memo.json`에 저장한다. 기존 [프로필](Session/bin/neuzot-profile)은

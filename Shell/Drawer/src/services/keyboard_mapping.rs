@@ -2,8 +2,8 @@
 //! execution, or attempt to predict application focus or firmware macros.
 use crate::config::UiLanguage;
 use neuzot_keyboard::{
-    KbdKeymapData, KeymapSource, kbd_config_dir,
-    xremap::{Output, Remaps, firmware_key, key_matches, key_name, modifier},
+    KbdKeymapData, KeymapSource,
+    xremap::{self, Output, Remaps, firmware_key, key_matches, key_name, modifier},
 };
 use rice_input::shortcuts::{self, KeyBinding};
 use std::path::PathBuf;
@@ -172,7 +172,7 @@ impl Inspector {
         match row {
             0 if self.selected.is_none() => Some(neuzot_keyboard::manifest_path()),
             0 => Some(map.keymap_path.clone()),
-            1 if route.is_none() => Some(kbd_config_dir()),
+            1 if route.is_none() => Some(xremap::config_dir()),
             1 => route?.source.clone(),
             2 if route.is_none_or(|r| r.from_bindings) => shortcuts::keybinds_path(),
             2 => route?.source.clone(),

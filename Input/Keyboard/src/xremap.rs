@@ -1,8 +1,9 @@
 //! Read-only xremap rules and physical key names. Launch actions are never executed.
-use crate::{KbdKey, kbd_config_dir, via_hid};
+use crate::{KbdKey, keyboard_root, via_hid};
+use neuzot_config::paths;
 use serde_json::Value;
 use std::{
-    fs,
+    fs, io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -111,29 +112,63 @@ fn device_match(filter: &Value, usb: Option<(u16, u16)>) -> Option<bool> {
     (!unknown).then_some(false)
 }
 
-/// Same file set and order as run-xremap.sh. Discovery never parses a rule.
-pub(crate) fn source_files(root: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
+pub(crate) const USER_DIR: &str = "Config/Input/Keyboard/xremap";
+
+/// Only absence permits fallback. An empty personal directory disables old rules.
+pub(crate) fn root_for(home: &Path) -> PathBuf {
+    let personal = home.join(USER_DIR);
+    if personal
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    {
+        keyboard_root(home)
+    } else {
+        personal
+    }
+}
+
+pub fn config_dir() -> PathBuf {
+    root_for(&paths::home_dir())
+}
+
+/// The service, settings query and Drawer all use this order.
+pub fn rule_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
+    Ok(source_files(root)?
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect())
+}
+
+fn source_files(root: &Path) -> io::Result<Vec<(PathBuf, Option<SystemTime>)>> {
     let mut files = Vec::new();
     for (dir, prefix) in [("common", "xremap-"), ("apps", "")] {
         let mut group = vec![];
-        for entry in fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
+        let entries = match fs::read_dir(root.join(dir)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            let entry = entry?;
             let path = entry.path();
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if name.starts_with('.') || !name.starts_with(prefix) || !name.ends_with(".yml") {
                 continue;
             }
-            let stamp = path
-                .metadata()
-                .ok()
-                .filter(|m| m.is_file())
-                .and_then(|m| m.modified().ok());
-            group.push((path, stamp));
+            let meta = path.metadata()?;
+            if !meta.is_file() {
+                return Err(io::Error::other(format!(
+                    "Expected a rule file: {}",
+                    path.display()
+                )));
+            }
+            group.push((path, meta.modified().ok()));
         }
         group.sort();
         files.extend(group);
     }
-    files
+    Ok(files)
 }
 
 impl Remaps {
@@ -173,12 +208,28 @@ impl Remaps {
     }
 
     pub fn refresh(&mut self, usb: Option<(u16, u16)>, force: bool) -> bool {
-        self.refresh_from(&kbd_config_dir(), usb, force)
+        self.refresh_from(&config_dir(), usb, force)
     }
 
     fn refresh_from(&mut self, root: &Path, usb: Option<(u16, u16)>, force: bool) -> bool {
-        let files = source_files(root);
-        if !force && self.usb == usb && self.files == files {
+        let files = match source_files(root) {
+            Ok(files) => files,
+            Err(_) => {
+                if !force && self.files.is_empty() && self.failed > 0 {
+                    return false;
+                }
+                *self = Self {
+                    failed: 1,
+                    ..Self::default()
+                };
+                return true;
+            }
+        };
+        if !force
+            && self.usb == usb
+            && self.files == files
+            && !(files.is_empty() && self.failed > 0)
+        {
             return false;
         }
         self.usb = usb;
@@ -202,7 +253,11 @@ impl Remaps {
     }
 }
 
-fn parse_rules(raw: &str, source: &Path, usb: Option<(u16, u16)>) -> Option<(Vec<String>, Vec<Rule>)> {
+fn parse_rules(
+    raw: &str,
+    source: &Path,
+    usb: Option<(u16, u16)>,
+) -> Option<(Vec<String>, Vec<Rule>)> {
     let doc: Value = yaml_serde::from_str(raw).ok()?;
     let mut rules = vec![];
     for kind in ["modmap", "keymap"] {
@@ -380,7 +435,10 @@ mod tests {
     remap: {Super_L-Up: Super_L-Shift-Up}"#;
         let path = Path::new("common/xremap-test.yml");
         assert!(parse_rules(raw, path, Some((1, 2))).unwrap().1.is_empty());
-        assert_eq!(parse_rules(raw, path, Some((0x1234, 16))).unwrap().1.len(), 1);
+        assert_eq!(
+            parse_rules(raw, path, Some((0x1234, 16))).unwrap().1.len(),
+            1
+        );
         assert!(parse_rules("keymap: [", path, None).is_none());
     }
 

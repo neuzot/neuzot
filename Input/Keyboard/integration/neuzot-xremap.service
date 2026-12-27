@@ -1,0 +1,15 @@
+[Unit]
+Description=Neuzot keyboard remapping with xremap
+PartOf=neuzot-session.target
+After=graphical-session-pre.target
+ConditionFileIsExecutable=%h/.local/bin/xremap
+
+[Service]
+ExecStart=/usr/libexec/neuzot/neuzot-xremap
+KillMode=process
+Restart=on-failure
+RestartSec=2
+Slice=session.slice
+
+[Install]
+WantedBy=neuzot-session.target
