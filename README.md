@@ -18,7 +18,7 @@ cargo build
 패키지 이름을 넘긴다. 예를 들어 `os/scripts/build-rpm.py --rustup neuzot-portal`은 Portal과
 빌드에 필요한 모듈만 사용한다. Fedora의 Rust 패키지를 쓰면 `--rustup`을 생략한다.
 [Desktop](https://github.com/neuzot/neuzot-packages/blob/main/neuzot-desktop.spec)은 설치할 기능을 지정한다.
-[OS 이미지](https://github.com/neuzot/neuzot-os/blob/main/Containerfile)도 같은 RPM을 설치한다.
+[이미지 패키지](https://github.com/neuzot/neuzot-packages/blob/main/neuzot-bootc.spec)는 Desktop과 이미지 뷰어, Fedora 패키지를 지정한다.
 
 | 바꾸려는 것 | 먼저 볼 원본 | 연결 지점 |
 |---|---|---|
@@ -88,7 +88,8 @@ neuzot-ctl settings ui --get language
   배경화면 선택은 `~/Config/Appearance/Wallpaper/current_wallpaper`에 저장한다.
 - 메모 보기 설정은 Drawer가 시작할 때 읽고 화면에서 바꾸면 바로 저장한다.
   [본문과 첨부 파일을 저장할 폴더](https://github.com/neuzot/neuzot-memo/blob/main/src/lib.rs)는 `NEUZOT_MEMO_DIR`로 지정하며 기본값은 `~/.local/share/neuzot-memo/`다.
-- 개인 도구는 [홈 설치기](https://github.com/neuzot/neuzot-os/blob/main/scripts/install-user-session.py)가 `~/.local/bin/`에 복사한다.
+- 개인 도구는 [선택 RPM](https://github.com/neuzot/neuzot-user-tools/blob/main/README.md#build-component-rpms)으로 설치할 수 있다.
+  [기존 홈 설치기](https://github.com/neuzot/neuzot-os/blob/main/scripts/install-user-session.py)의 `~/.local/bin/` 사본과 홈 유닛이 우선할 수 있다.
   설치본을 교체하면 가상 데스크톱 이동과 진단은 다음 실행부터, 가상 휠은 [사용자 서비스](https://github.com/neuzot/neuzot-user-tools/blob/main/systemd/neuzot-wheel.service)를 다시 시작할 때 반영된다.
   Drawer 상단의 공간 번호를 누르거나 `neuzot-ws-cycle next`를 실행하면 컴포지터가 다음 공간을 선택한다.
 
