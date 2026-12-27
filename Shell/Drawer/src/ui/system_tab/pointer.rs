@@ -1,9 +1,6 @@
 use crate::{
     renderer::{TextAlign, TextItem},
-    state::{
-        DomainState,
-        pointer::{Action, Editor},
-    },
+    state::{DomainState, SettingsEditor, pointer::Action},
     ui::{ClickAction, UiFrame},
 };
 use neuzot_proto::PointerSpeed;
@@ -91,14 +88,14 @@ pub(super) fn draw(
     };
     // Launchers are independent of the compositor's device probe.
     let editor_w = (width - metrics.gap) * 0.5;
-    for (editor, left) in [(Editor::MouseButtons, x), (Editor::PingDial, right - editor_w)] {
+    for (editor, left) in [(SettingsEditor::MouseButtons, x), (SettingsEditor::PingDial, right - editor_w)] {
         button(
             frame,
             editor.label(lang),
             left,
             editor_w,
             y + row * 0.5,
-            ClickAction::OpenPointerEditor(editor),
+            ClickAction::OpenSettingsEditor(editor),
         );
     }
     let y = y + row;

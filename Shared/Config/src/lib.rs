@@ -11,7 +11,7 @@ pub const BINDINGS_PATH: &str = "Input/Bindings/mouse.json";
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -19,7 +19,9 @@ use std::{fs, io};
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Integer,
+    Number,
     Boolean,
+    Choice,
     Command,
 }
 
@@ -31,19 +33,44 @@ pub struct Field {
     pub min: Option<u64>,
     pub max: Option<u64>,
     #[serde(default)]
+    pub choices: Vec<String>,
+    #[serde(default)]
     pub unit: String,
     #[serde(default)]
     pub description: String,
 }
 
 impl Field {
+    fn valid_definition(&self) -> bool {
+        if self.kind == Kind::Choice {
+            let mut seen = BTreeSet::new();
+            for id in &self.choices {
+                if id.trim().is_empty() || !seen.insert(id) {
+                    return false;
+                }
+            }
+        }
+        self.accepts(&self.default)
+    }
+
     pub fn accepts(&self, value: &Value) -> bool {
         match self.kind {
-            Kind::Integer => matches!(
-                (self.min, value.as_u64(), self.max),
-                (Some(min), Some(n), Some(max)) if min <= n && n <= max
-            ),
+            Kind::Integer | Kind::Number => {
+                let (Some(min), Some(max)) = (self.min, self.max) else {
+                    return false;
+                };
+                if let Some(n) = value.as_u64() {
+                    return (min..=max).contains(&n);
+                }
+                self.kind == Kind::Number
+                    && value
+                        .as_f64()
+                        .is_some_and(|n| n.is_finite() && (min as f64..=max as f64).contains(&n))
+            }
             Kind::Boolean => value.is_boolean(),
+            Kind::Choice => value
+                .as_str()
+                .is_some_and(|id| self.choices.iter().any(|choice| choice == id)),
             Kind::Command => {
                 value.as_bool() == Some(false)
                     || value.as_str().is_some_and(|s| !s.trim().is_empty())
@@ -135,6 +162,7 @@ struct Entry {
 pub struct Resolved {
     definition: PathBuf,
     user_path: PathBuf,
+    legacy_path: Option<PathBuf>,
     user_values: BTreeMap<String, Value>,
     schema: BTreeMap<String, Field>,
     entries: BTreeMap<String, Entry>,
@@ -154,6 +182,10 @@ impl Resolved {
     /// The explicit override, including disabled or invalid choices.
     pub fn user_value(&self, key: &str) -> Option<&Value> {
         self.user_values.get(key)
+    }
+
+    pub fn legacy_path(&self) -> Option<&Path> {
+        self.legacy_path.as_deref()
     }
 
     pub fn schema(&self) -> &BTreeMap<String, Field> {
@@ -186,7 +218,7 @@ fn merge(
     for (key, raw) in fields {
         let field = serde_json::from_value::<Field>(raw)
             .ok()
-            .filter(|field| field.accepts(&field.default));
+            .filter(Field::valid_definition);
         let Some(field) = field else {
             out.issues
                 .push(format!("{os} [{key}] invalid definition, key disabled"));
@@ -267,6 +299,45 @@ mod tests {
         "browser.r": {"type":"command","default":"browser.next"}
     }"#;
     const HOST: &str = r#"{"open_px":60}"#;
+
+    #[test]
+    fn choice_definitions_require_distinct_names_and_a_listed_default() {
+        let schema = r#"{
+            "valid":{"type":"choice","choices":["ko","en"],"default":"en"},
+            "missing":{"type":"choice","default":"en"},
+            "empty":{"type":"choice","choices":[],"default":"en"},
+            "blank":{"type":"choice","choices":["en"," "],"default":"en"},
+            "duplicate":{"type":"choice","choices":["en","en"],"default":"en"},
+            "wrong_type":{"type":"choice","choices":["en",false],"default":"en"},
+            "unlisted":{"type":"choice","choices":["ko"],"default":"en"}
+        }"#;
+        let current = resolve(schema, None, None, None);
+        assert_eq!(current.schema().len(), 1);
+        assert_eq!(current.get("valid").unwrap(), "en");
+        assert_eq!(current.issues.len(), 6);
+    }
+
+    #[test]
+    fn choices_and_numbers_inherit_valid_values_without_relaxing_integers() {
+        let schema = r#"{
+            "lang":{"type":"choice","choices":["ko","en"],"default":"en"},
+            "size":{"type":"number","min":14,"max":44,"default":26.5},
+            "count":{"type":"integer","min":1,"max":5,"default":2}
+        }"#;
+        let host = Some(r#"{"lang":"ko","size":18.25}"#);
+        let user = Some(r#"{"lang":false,"size":44.1,"count":1.5}"#);
+        let current = resolve(schema, host, user, None);
+        assert_eq!(current.get("lang").unwrap(), "ko");
+        assert_eq!(current.get("size").unwrap(), 18.25);
+        assert_eq!(current.get("count").unwrap(), 2);
+        assert_eq!(current.issues.len(), 3);
+        let size = &current.schema()["size"];
+        assert!(size.accepts(&Value::from(14)));
+        assert!(size.accepts(&Value::from(44.0)));
+        assert!(!size.accepts(&Value::from(13.99)));
+        assert!(!size.accepts(&Value::from("24")));
+        assert!(!current.schema()["lang"].accepts(&Value::from("unknown")));
+    }
 
     #[test]
     fn explicit_value_survives_default_change() {

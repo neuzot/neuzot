@@ -1,0 +1,41 @@
+{
+  "mode": {
+    "type": "choice", "default": "auto",
+    "choices": ["auto", "fast", "papago", "deep", "wiki"],
+    "description": "번역 방식"
+  },
+  "target": {
+    "type": "choice", "default": "auto",
+    "choices": ["auto", "en", "ko", "ja"],
+    "description": "번역할 언어"
+  },
+  "tone": {
+    "type": "choice", "default": "default",
+    "choices": ["default", "formal", "tech", "casual"],
+    "description": "번역 말투"
+  },
+  "alt_mode": {
+    "type": "boolean", "default": false,
+    "description": "대안 번역 표시"
+  },
+  "use_glossary": {
+    "type": "boolean", "default": true,
+    "description": "용어집 사용"
+  },
+  "font_size": {
+    "type": "number", "default": 26.0, "min": 12, "max": 48, "unit": "px",
+    "description": "번역 결과 글자 크기"
+  },
+  "large_chrome": {
+    "type": "boolean", "default": false,
+    "description": "팝업 조작부 크게 표시"
+  },
+  "width": {
+    "type": "integer", "default": 640, "min": 360, "max": 1200, "unit": "px",
+    "description": "팝업 최대 너비 (420 px 미만은 420 px로 표시)"
+  },
+  "height": {
+    "type": "integer", "default": 320, "min": 160, "max": 800, "unit": "px",
+    "description": "이전 높이 설정 (호환용, 현재 높이는 내용에 맞춰 자동 조절)"
+  }
+}

@@ -53,6 +53,7 @@ pub enum IpcCommand {
     ThemeLight,
     AdjustLevel(neuzot_device_controls::levels::LevelAction),
     Toast(String),
+    PopupEditorClosed,
     WallpaperFolderPicked {
         dir: String,
         files: Vec<String>,

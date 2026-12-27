@@ -1702,10 +1702,53 @@ fn file_preview_keeps_list_focus_and_exposes_only_the_current_document() {
 }
 
 #[test]
+fn popup_editor_is_localized_and_separate_from_quick_edits() {
+    use crate::app::{AppCommand, SideEffect, reducer::reduce};
+    use crate::config::UiLanguage::{En, Ko};
+    use crate::state::SettingsEditor;
+    use neuzot_ui::accessibility::{Frame, Rect, Role};
+
+    let mut d = test_domain();
+    d.drawer.active_tab = TabId::Translate;
+    d.drawer.anim_tab_pos = TabId::Translate.index() as f32;
+    d.drawer.width = 320;
+    d.drawer.height = 560;
+    let action = ClickAction::OpenSettingsEditor(SettingsEditor::Popup);
+    assert!(reduce(&mut d, AppCommand::Click(action)).is_empty());
+    d.translate.settings_open = true;
+    for lang in [Ko, En] {
+        d.theme.ui_config.language = lang;
+        for scale in [1, 2] {
+            d.drawer.scale = scale;
+            let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
+            let hit = |action| scene.hitboxes.iter().find(|h| h.action == action).unwrap();
+            let open = hit(action);
+            let quick = hit(ClickAction::PopupCycleTarget);
+            assert!(open.w > 0.0 && open.x + open.w <= 320.1);
+            assert!(open.y + open.h <= quick.y + 0.1);
+            assert!(scene.texts.iter().any(|t| t.text == lang.pick("전체 설정 열기", "All settings")));
+            let mut frame = Frame::window("Translate", Rect::ZERO);
+            crate::accessibility::build(&d, &scene, &mut frame);
+            let node = frame.node(frame.id(&format!("{action:?}")).unwrap());
+            assert_eq!(node.role(), Role::Button);
+            assert_eq!(node.label(), Some(SettingsEditor::Popup.label(lang)));
+        }
+    }
+    assert_eq!(
+        reduce(&mut d, AppCommand::Click(action)),
+        [SideEffect::OpenSettingsEditor(SettingsEditor::Popup)]
+    );
+    let mouse = ClickAction::OpenSettingsEditor(SettingsEditor::MouseButtons);
+    assert!(reduce(&mut d, AppCommand::Click(mouse)).is_empty());
+    d.translate.glossary_open = true;
+    assert!(reduce(&mut d, AppCommand::Click(action)).is_empty());
+}
+
+#[test]
 fn pointer_controls_fit_and_only_expose_supported_actions() {
     use crate::app::{AppCommand, SideEffect, reducer::reduce};
     use crate::config::UiLanguage;
-    use crate::state::{kbd_state::SystemSubTab, pointer::{Action, Editor}};
+    use crate::state::{SettingsEditor, kbd_state::SystemSubTab, pointer::Action};
     use neuzot_ui::accessibility::{Frame, Rect, Role};
     let mut domain = test_domain();
     domain.drawer.width = 360;
@@ -1727,14 +1770,14 @@ fn pointer_controls_fit_and_only_expose_supported_actions() {
             let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
             let mut frame = Frame::window("Pointer", Rect::ZERO);
             crate::accessibility::build(&domain, &scene, &mut frame);
-            for editor in [Editor::MouseButtons, Editor::PingDial] {
-                let action = ClickAction::OpenPointerEditor(editor);
+            for editor in [SettingsEditor::MouseButtons, SettingsEditor::PingDial] {
+                let action = ClickAction::OpenSettingsEditor(editor);
                 let node = frame.node(frame.id(&format!("{action:?}")).unwrap());
                 assert_eq!(node.role(), Role::Button);
                 assert_eq!(node.label(), Some(editor.label(lang)));
                 assert_eq!(
                     reduce(&mut domain, AppCommand::Click(action)),
-                    [SideEffect::OpenPointerEditor(editor)],
+                    [SideEffect::OpenSettingsEditor(editor)],
                 );
             }
         }
@@ -1751,12 +1794,12 @@ fn pointer_controls_fit_and_only_expose_supported_actions() {
         assert!(!actions.contains(&Action::Natural));
         assert!(scene.texts.iter().any(|item| item.text == lang.pick("탭하여 클릭", "Tap to click")));
         let hit = |action| scene.hitboxes.iter().find(|hit| hit.action == action).unwrap();
-        let mouse = hit(ClickAction::OpenPointerEditor(Editor::MouseButtons));
-        let dial = hit(ClickAction::OpenPointerEditor(Editor::PingDial));
+        let mouse = hit(ClickAction::OpenSettingsEditor(SettingsEditor::MouseButtons));
+        let dial = hit(ClickAction::OpenSettingsEditor(SettingsEditor::PingDial));
         let refresh = hit(ClickAction::SettingsPointer(Action::Refresh));
         assert!(mouse.x + mouse.w <= dial.x && dial.y + dial.h <= refresh.y);
         assert!(scene.hitboxes.iter().filter(|hit| {
-            matches!(hit.action, ClickAction::SettingsPointer(_) | ClickAction::OpenPointerEditor(_))
+            matches!(hit.action, ClickAction::SettingsPointer(_) | ClickAction::OpenSettingsEditor(_))
         }).all(|hit| hit.x >= 0. && hit.x + hit.w <= 360.1 && hit.y + hit.h <= 720.1));
     }
 }

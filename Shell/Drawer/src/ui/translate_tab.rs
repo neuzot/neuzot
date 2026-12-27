@@ -1,6 +1,6 @@
 use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 use crate::renderer::{CapsuleInstance, TextAlign, TextItem};
-use crate::state::DomainState;
+use crate::state::{DomainState, SettingsEditor};
 use crate::state::request::Action as RequestAction;
 use neuzot_translation::{TargetLang, TranslateMode, TranslateTone};
 use crate::ui::tabs::TabDrawCtx;
@@ -264,7 +264,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
         };
         let cfg_pad = gap;
         let cfg_row_gap = 4.0 * s;
-        // Seven control rows and two section headings, scaled down together on short screens.
+        // Eight control rows and two section headings, scaled down together on short screens.
         let cfg_row_h = (26.0 * s * ui)
             .min(((body_h - ctrl_h - 4.0 * gap - 8.0 * cfg_row_gap) / 10.0).max(1.0));
         let cfg_h = cfg_pad * 2.0 + cfg_row_h * 10.0 + cfg_row_gap * 8.0;
@@ -1069,16 +1069,16 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                 .profile
                 .effort(&setup.backend)
                 .map_or(lang.pick("자동", "Auto"), |e| e.display_name());
-            for (title, y) in [
-                (lang.pick("드로어 번역", "Drawer"), first),
-                (lang.pick("커서 옆 팝업", "Cursor popup"), second),
+            for (title, y, width) in [
+                (lang.pick("드로어 번역", "Drawer"), first, avail_w - 2.0 * inset),
+                (lang.pick("커서 옆 팝업", "Cursor popup"), second, col_w + cfg_pad - inset),
             ] {
                 cfg_ui.texts.push(TextItem {
                     spans: Vec::new(),
                     text: title.into(),
                     left: body_x + inset,
                     top: y + (cfg_row_h - ctrl_fs * 1.25) * 0.5,
-                    width: avail_w - 2.0 * inset,
+                    width,
                     height: cfg_row_h,
                     font_size: ctrl_fs,
                     color: domain.theme.theme.text_secondary,
@@ -1133,6 +1133,15 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
                     action,
                 );
             }
+            let editor_fs = ctx.metrics.caption.min((col_w - 8.0 * s) / 7.5);
+            cfg_ui.button_styled(
+                ButtonStyle::Secondary,
+                [right - cfg_pad - col_w, second, col_w, cfg_row_h, ui_frame.radius_sm],
+                lang.pick("전체 설정 열기", "All settings"),
+                (editor_fs, domain.theme.theme.text_accent),
+                crate::ui::ButtonFlags { active: false, force_hover: false, bold: true },
+                ClickAction::OpenSettingsEditor(SettingsEditor::Popup),
+            );
             let grid_top = second + cfg_row_h;
 
             let items = [
@@ -1197,7 +1206,7 @@ pub(crate) fn draw_translate_tab(domain: &mut DomainState, ctx: &mut TabDrawCtx<
             );
             cfg_ui.texts.push(TextItem {
                 spans: Vec::new(),
-                text: format!("{:.0} px", pcfg.font_size),
+                text: format!("{} px", pcfg.font_size),
                 left: f_ctrl_x + step_w + 4.0 * s,
                 top: f_ry + (cfg_row_h - 10.5 * s * ui * 1.25) * 0.5,
                 width: mid_w,

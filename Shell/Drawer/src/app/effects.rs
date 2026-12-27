@@ -10,15 +10,48 @@ use crate::services::{
     drawer_persistence::{
         PersistedDrawerState, detect_system_font_size, save_persisted_drawer_state,
     },
-    process::{copy_to_clipboard, copy_to_clipboard_with_status, kill_pid, launch_detached},
+    process::{
+        copy_to_clipboard, copy_to_clipboard_with_status, kill_pid, launch_detached,
+        launch_detached_with_status,
+    },
     translate_provider::spawn_translate,
 };
-use crate::state::TabId;
+use crate::state::{SettingsEditor, TabId};
 use crate::state::files::Notice as FileNotice;
 use crate::theme;
 use crate::ui::ClickAction;
 use neuzot_keyboard::load_kbd_keymap;
 use neuzot_translation::store::save_glossary;
+
+fn settings_editor_command(editor: SettingsEditor) -> std::process::Command {
+    let target = match editor {
+        SettingsEditor::MouseButtons => "mouse",
+        SettingsEditor::PingDial => "pingdial",
+        SettingsEditor::Popup => "popup",
+    };
+    let mut command = std::process::Command::new("/usr/bin/neuzot-ctl");
+    command.args(["settings", target]);
+    command
+}
+
+fn settings_editor_exit(
+    editor: SettingsEditor,
+    lang: crate::config::UiLanguage,
+    ok: bool,
+) -> Option<crate::ipc::IpcCommand> {
+    use crate::ipc::IpcCommand;
+    if ok {
+        return (editor == SettingsEditor::Popup).then_some(IpcCommand::PopupEditorClosed);
+    }
+    Some(IpcCommand::Toast(format!(
+        "{} · {}",
+        editor.label(lang),
+        lang.pick(
+            "설정을 열 수 없습니다. 설치를 확인하세요.",
+            "Could not open settings. Check installation.",
+        ),
+    )))
+}
 
 fn focus_window(id: u64) -> bool {
     comp_ipc::send_comp_ipc(&format!("focus-id {id}")).as_deref() == Some("ok")
@@ -411,21 +444,21 @@ impl AppState {
                     self.domain.theme.ui_config_mtime =
                         crate::config::save_ui_config(&self.domain.theme.ui_config);
                 }
-                SideEffect::OpenPointerEditor(editor) => {
-                    let mut command = super::pointer::editor_command(editor);
-                    match launch_detached(&mut command) {
+                SideEffect::OpenSettingsEditor(editor) => {
+                    let mut command = settings_editor_command(editor);
+                    let lang = self.domain.theme.ui_config.language;
+                    let tx = self.runtime.ipc_tx.clone();
+                    let done = move |ok| {
+                        if let Some(event) = settings_editor_exit(editor, lang, ok) {
+                            let _ = tx.send(event);
+                        }
+                    };
+                    // The dispatcher can start successfully but fail to find the installed editor.
+                    match launch_detached_with_status(&mut command, done.clone()) {
                         Ok(()) => self.set_drawer_focus(false),
                         Err(error) => {
                             eprintln!("Could not launch {command:?}: {error}");
-                            let lang = self.domain.theme.ui_config.language;
-                            self.dispatch(AppCommand::Toast(format!(
-                                "{} · {}",
-                                editor.label(lang),
-                                lang.pick(
-                                    "설정을 열 수 없습니다. 설치를 확인하세요.",
-                                    "Could not open settings. Check installation.",
-                                ),
-                            )));
+                            done(false);
                         }
                     }
                 }
@@ -833,4 +866,31 @@ impl AppState {
         save_persisted_drawer_state(&snapshot);
     }
 
+}
+
+#[test]
+fn settings_editors_use_the_installed_dispatcher_and_report_failures() {
+    use crate::config::UiLanguage::{En, Ko};
+    use crate::ipc::IpcCommand;
+    for (editor, target) in [
+        (SettingsEditor::MouseButtons, "mouse"),
+        (SettingsEditor::PingDial, "pingdial"),
+        (SettingsEditor::Popup, "popup"),
+    ] {
+        let command = settings_editor_command(editor);
+        assert_eq!(command.get_program(), "/usr/bin/neuzot-ctl");
+        assert!(command.get_args().eq(["settings", target]));
+        for lang in [Ko, En] {
+            let Some(IpcCommand::Toast(message)) = settings_editor_exit(editor, lang, false) else {
+                panic!("missing failure notice for {editor:?}");
+            };
+            assert!(message.contains(editor.label(lang)));
+        }
+        let success = settings_editor_exit(editor, En, true);
+        if editor == SettingsEditor::Popup {
+            assert!(matches!(success, Some(IpcCommand::PopupEditorClosed)));
+        } else {
+            assert!(success.is_none());
+        }
+    }
 }

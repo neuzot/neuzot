@@ -144,6 +144,7 @@ COPY --from=builder /src/target/release/neuzot-lock   /usr/bin/neuzot-lock
 COPY --from=builder /src/target/release/neuzot-keyhub /usr/bin/neuzot-keyhub
 COPY --from=builder /src/target/release/neuzot-keyhub-prompt /usr/bin/neuzot-keyhub-prompt
 COPY --from=builder /src/target/release/neuzot-mouse-popup /usr/bin/neuzot-mouse-popup
+COPY Application/TranslatePopup/settings/popup.json /usr/share/neuzot/Application/TranslatePopup/popup.json
 COPY --from=builder /src/target/release/neuzot-extract /usr/bin/neuzot-extract
 COPY --from=builder /src/target/release/neuzot-extractord /usr/bin/neuzot-extractord
 COPY --from=builder /src/target/release/neuzot-native-host /usr/bin/neuzot-native-host

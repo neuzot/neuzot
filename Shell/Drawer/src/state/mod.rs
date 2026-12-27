@@ -73,6 +73,23 @@ impl TabId {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsEditor {
+    MouseButtons,
+    PingDial,
+    Popup,
+}
+
+impl SettingsEditor {
+    pub fn label(self, lang: crate::config::UiLanguage) -> &'static str {
+        match self {
+            Self::MouseButtons => lang.pick("마우스 버튼", "Mouse buttons"),
+            Self::PingDial => lang.pick("PingDial 메뉴", "PingDial menu"),
+            Self::Popup => lang.pick("팝업 전체 설정", "All popup settings"),
+        }
+    }
+}
+
 /// Pure application domain state with zero Wayland/wgpu handles.
 pub struct DomainState {
     pub drawer: DrawerWindowState,

@@ -29,7 +29,9 @@ Usage: neuzot-ctl <command> [args...]
 
 Commands:
   status                       Show Neuzot 0S services and compositor state
-  settings mouse|pingdial      Open button bindings or the radial menu editor
+  settings --list              List settings editors and availability as JSON lines
+  settings mouse|pingdial|popup
+                               Open mouse buttons, PingDial or translation popup settings
     [--list | --get KEY | --set KEY JSON | --reset KEY]
                                Inspect or edit settings without opening a window
   session [status|enable|disable]
@@ -51,23 +53,47 @@ Commands:
 EOF
 }
 
+settings_usage() {
+    cat <<'EOF'
+Usage: neuzot-ctl settings --list
+       neuzot-ctl settings mouse|pingdial|popup [--list | --get KEY | --set KEY JSON | --reset KEY]
+
+Use --list alone for one JSON object per editor (id, label, available).
+Choose an editor to open its window or add --list to inspect its settings.
+EOF
+}
+
 cmd_settings() {
-    # Editors are independent system packages. Never consult PATH for a
-    # retired home copy, and let the feature validate keys and JSON itself.
-    local -a editor
-    local help='Usage: neuzot-ctl settings mouse|pingdial [--list | --get KEY | --set KEY JSON | --reset KEY]'
-    case "${1:-}" in
-        mouse) editor=(/usr/bin/neuzot-mouse-settings) ;;
-        pingdial) editor=(/usr/bin/neuzot-pingdial --settings) ;;
-        ''|-h|--help) echo "$help"; return 0 ;;
-        *) echo "$help" >&2; return 2 ;;
+    local feature=${1:-} entry id label editor mode available
+    # Only these fixed IDs and labels enter JSON. Use the same absolute paths
+    # for discovery and launch, even if an older editor is first on PATH.
+    local -a editors=(
+        "mouse|Mouse buttons|/usr/bin/neuzot-mouse-settings"
+        "pingdial|PingDial menu|/usr/bin/neuzot-pingdial|--settings"
+        "popup|Translation popup|/usr/bin/neuzot-mouse-popup|--settings"
+    )
+    case "$feature" in
+        ''|-h|--help) settings_usage; return 0 ;;
+        --list) if (( $# != 1 )); then settings_usage >&2; return 2; fi ;;
     esac
     shift
-    if [[ ! -f ${editor[0]} || ! -x ${editor[0]} ]]; then
-        printf 'Settings editor unavailable: %s\n' "${editor[0]}" >&2
-        return 127
-    fi
-    exec "${editor[@]}" "$@"
+    for entry in "${editors[@]}"; do
+        IFS='|' read -r id label editor mode <<<"$entry"
+        [[ $feature == --list || $feature == "$id" ]] || continue
+        available=false
+        if [[ -f $editor && -x $editor ]]; then available=true; fi
+        if [[ $feature == --list ]]; then
+            printf '{"id":"%s","label":"%s","available":%s}\n' "$id" "$label" "$available"
+            continue
+        fi
+        if [[ $available == false ]]; then
+            printf 'Settings editor unavailable: %s\n' "$editor" >&2
+            return 127
+        fi
+        if [[ -n $mode ]]; then set -- "$mode" "$@"; fi
+        exec "$editor" "$@"
+    done
+    if [[ $feature != --list ]]; then settings_usage >&2; return 2; fi
 }
 
 cmd_session() {

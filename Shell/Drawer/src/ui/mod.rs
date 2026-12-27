@@ -176,7 +176,7 @@ pub enum ClickAction {
     KeyHub(crate::state::keyhub::Action),
     SetSystemSubTab(crate::state::kbd_state::SystemSubTab),
     SettingsPointer(crate::state::pointer::Action),
-    OpenPointerEditor(crate::state::pointer::Editor),
+    OpenSettingsEditor(crate::state::SettingsEditor),
     SettingsToggleSection(u8),
     SettingsUiNumStep(crate::config::UiNumField, i8),
     SettingsToggleCustomColors,

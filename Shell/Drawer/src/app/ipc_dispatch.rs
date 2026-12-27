@@ -1,5 +1,5 @@
 use crate::AppState;
-use crate::app::{AppCommand, reducer};
+use crate::app::{AppCommand, SideEffect, reducer};
 use crate::ipc::IpcCommand;
 use crate::services::wm_adapter::{
     DrawerFocusState, NeuzotCompWmAdapter, SmartFocusAction, WmAdapter, plan_smart_focus,
@@ -134,6 +134,11 @@ pub(crate) fn dispatch_ipc(state: &mut AppState, cmd: IpcCommand) {
         IpcCommand::ThemeLight => state.dispatch(AppCommand::SetThemeMode(ThemeMode::Light)),
         IpcCommand::AdjustLevel(action) => state.dispatch(AppCommand::AdjustLevel(action)),
         IpcCommand::Toast(msg) => state.dispatch(AppCommand::Toast(msg)),
+        IpcCommand::PopupEditorClosed => {
+            if state.domain.translate.settings_open {
+                state.execute_effects(vec![SideEffect::ReloadPopupConfig, SideEffect::Redraw]);
+            }
+        }
         IpcCommand::WallpaperFolderPicked { dir, files, first } => {
             state.domain.kbd.wallpapers = files;
             let pick = first.clone().or_else(|| state.domain.kbd.wallpapers.first().cloned());

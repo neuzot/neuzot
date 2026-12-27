@@ -10,7 +10,7 @@ use crate::state::control_state::{ControlSection, DashboardPage, ReturnTo};
 use crate::state::kbd_state::SystemSubTab;
 use crate::state::git_files::{Action as GitAction, GitView};
 use neuzot_translation::{TargetLang, TranslateMode};
-use crate::state::{DomainState, TabId};
+use crate::state::{DomainState, SettingsEditor, TabId};
 use crate::theme;
 use crate::ui::ClickAction;
 use neuzot_popup_settings::PopupTranslateConfig;
@@ -1526,11 +1526,19 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
         }
-        ClickAction::OpenPointerEditor(editor) => {
-            if state.drawer.active_tab == TabId::System
-                && state.kbd.system_tab == SystemSubTab::Pointer
-            {
-                effects.push(SideEffect::OpenPointerEditor(editor));
+        ClickAction::OpenSettingsEditor(editor) => {
+            let visible = match editor {
+                SettingsEditor::MouseButtons | SettingsEditor::PingDial => {
+                    state.drawer.active_tab == TabId::System
+                        && state.kbd.system_tab == SystemSubTab::Pointer
+                }
+                SettingsEditor::Popup => {
+                    state.translation_panel() == Some(ClickAction::TranslateToggleSettings)
+                        && state.ai.panel.is_none()
+                }
+            };
+            if visible {
+                effects.push(SideEffect::OpenSettingsEditor(editor));
             }
         }
         ClickAction::SettingsPointer(action) => {
@@ -3162,14 +3170,14 @@ pub(super) mod tests {
             reduce(&mut st, toggle()),
             vec![SideEffect::ReloadPopupConfig, SideEffect::Redraw]
         );
-        st.popup_cfg.font_size = 42.0;
+        st.popup_cfg.font_size = 46.0;
         let previous = st.popup_cfg.clone();
         let increase = || AppCommand::Click(ClickAction::PopupFontInc);
         assert_eq!(
             reduce(&mut st, increase()),
             vec![SideEffect::SavePopupConfig { previous }, SideEffect::Redraw]
         );
-        assert_eq!(st.popup_cfg.font_size, 44.0);
+        assert_eq!(st.popup_cfg.font_size, 48.0);
         assert!(reduce(&mut st, increase()).is_empty());
         assert_eq!(reduce(&mut st, toggle()), vec![SideEffect::Redraw]);
     }

@@ -15,6 +15,10 @@ pub trait Page {
     fn choices(_key: &str) -> Vec<String> {
         Vec::new()
     }
+    /// Also used by --get, which runs without a page or a live desktop.
+    fn load(roots: &Roots, previous: Option<&Resolved>) -> Resolved {
+        roots.load(Self::PATH, previous)
+    }
     fn status(&mut self, current: &Resolved) -> Vec<String>;
     fn header(&mut self, _ui: &mut egui::Ui) {}
     fn saved(&mut self, _key: &str, _current: &Resolved) -> io::Result<()> {
@@ -41,7 +45,7 @@ struct Editor<P> {
 
 impl<P: Page> Editor<P> {
     fn refresh(&mut self) {
-        self.current = self.roots.load(P::PATH, Some(&self.current));
+        self.current = P::load(&self.roots, Some(&self.current));
         self.status = self.current.issues.clone();
         self.status.extend(self.page.status(&self.current));
         self.drafts.clear();
@@ -60,7 +64,7 @@ impl<P: Page> Editor<P> {
         self.drafts.retain(|name, draft| {
             name != key && self.current.get(name).unwrap_or(&Value::Null) != &draft.value
         });
-        self.current = self.roots.load(P::PATH, Some(&self.current));
+        self.current = P::load(&self.roots, Some(&self.current));
         let result = self.page.saved(key, &self.current);
         self.status = self.current.issues.clone();
         self.status.extend(self.page.status(&self.current));
@@ -69,7 +73,7 @@ impl<P: Page> Editor<P> {
 
     fn list(&self) -> io::Result<()> {
         for (key, field) in self.current.schema() {
-            println!("{}", describe::<P>(&self.current, key, field));
+            println!("{}", describe::<P>(&self.roots, &self.current, key, field));
         }
         for line in &self.status {
             eprintln!("{line}");
@@ -112,9 +116,25 @@ impl<P: Page> Editor<P> {
                     }
                     ui.label(format!("{}  ({min}–{max})", field.unit));
                 }
-                Kind::Command => {
-                    let choices = P::choices(key);
-                    if choices.is_empty() {
+                Kind::Number => {
+                    let mut value = draft.as_f64().unwrap_or_default();
+                    let (min, max) = (field.min.unwrap(), field.max.unwrap());
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut value)
+                                .speed(0.1)
+                                .range(min as f64..=max as f64),
+                        )
+                        .changed()
+                    {
+                        *draft = value.into();
+                    }
+                    ui.label(format!("{}  ({min}–{max})", field.unit));
+                }
+                Kind::Choice | Kind::Command => {
+                    let command = field.kind == Kind::Command;
+                    let choices = field_choices::<P>(key, field);
+                    if command && choices.is_empty() {
                         let mut text = draft.as_str().unwrap_or_default().to_owned();
                         if ui
                             .add(
@@ -130,16 +150,18 @@ impl<P: Page> Editor<P> {
                             *draft = false.into();
                         }
                     } else {
-                        let label = draft.as_str().unwrap_or(if draft.is_null() {
-                            "차단됨"
-                        } else {
+                        let label = draft.as_str().unwrap_or(if command && !draft.is_null() {
                             "사용 안 함"
+                        } else {
+                            "차단됨"
                         });
                         egui::ComboBox::from_id_salt(key)
                             .width(224.)
                             .selected_text(label)
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(draft, false.into(), "사용 안 함");
+                                if command {
+                                    ui.selectable_value(draft, false.into(), "사용 안 함");
+                                }
                                 for id in choices {
                                     ui.selectable_value(draft, id.clone().into(), id);
                                 }
@@ -245,19 +267,31 @@ impl<P: Page> eframe::App for Editor<P> {
     }
 }
 
-fn describe<P: Page>(current: &Resolved, key: &str, field: &Field) -> Value {
+fn field_choices<P: Page>(key: &str, field: &Field) -> Vec<String> {
+    match field.kind {
+        Kind::Choice => field.choices.clone(),
+        Kind::Command => P::choices(key),
+        _ => Vec::new(),
+    }
+}
+
+fn describe<P: Page>(roots: &Roots, current: &Resolved, key: &str, field: &Field) -> Value {
     let value = current.get(key).filter(|v| {
         field.kind != Kind::Command || v.as_str().is_none_or(|id| P::valid_command(key, id))
     });
     json!({
         "key": key, "type": field.kind, "value": value, "source": current.path_for(key),
         "description": field.description, "min": field.min, "max": field.max,
-        "unit": field.unit, "default": field.default, "choices": P::choices(key),
+        "unit": field.unit, "default": field.default, "choices": field_choices::<P>(key, field),
+        "os_path": roots.os.join(P::PATH),
+        "host_path": roots.host.join(P::PATH),
+        "user_path": roots.user.join(P::PATH),
+        "overridden": current.user_value(key).is_some(),
     })
 }
 
 fn lookup<P: Page>(roots: &Roots, key: &str) -> io::Result<Value> {
-    let current = roots.load(P::PATH, None);
+    let current = P::load(roots, None);
     for issue in &current.issues {
         eprintln!("{issue}");
     }
@@ -270,17 +304,13 @@ fn lookup<P: Page>(roots: &Roots, key: &str) -> io::Result<Value> {
             format!("{key} · 알 수 없는 설정 키입니다."),
         )
     })?;
-    let mut info = describe::<P>(&current, key, field);
+    let info = describe::<P>(roots, &current, key, field);
     if info["value"].is_null() && current.get(key).is_some() {
         eprintln!(
             "{} [{key}] 지원하지 않는 명령입니다.",
             current.path_for(key).display()
         );
     }
-    info["os_path"] = json!(roots.os.join(P::PATH));
-    info["host_path"] = json!(roots.host.join(P::PATH));
-    info["user_path"] = json!(roots.user.join(P::PATH));
-    info["overridden"] = json!(current.user_value(key).is_some());
     Ok(info)
 }
 
@@ -336,14 +366,16 @@ mod tests {
         fn valid_command(_: &str, id: &str) -> bool {
             id == "next"
         }
+        fn choices(_: &str) -> Vec<String> {
+            vec!["next".to_owned()]
+        }
         fn status(&mut self, _: &Resolved) -> Vec<String> {
             panic!("reading a key should not probe the live desktop")
         }
     }
 
-    #[test]
-    fn lookup_distinguishes_inherited_disabled_and_blocked_commands() {
-        let base = std::env::temp_dir().join(format!("neuzot-lookup-{}", std::process::id()));
+    fn test_roots(name: &str) -> Roots {
+        let base = std::env::temp_dir().join(format!("neuzot-{name}-{}", std::process::id()));
         let roots = Roots {
             os: base.join("os"),
             host: base.join("host"),
@@ -353,6 +385,55 @@ mod tests {
         for dir in [&roots.os, &roots.host, &roots.user] {
             std::fs::create_dir(dir).unwrap();
         }
+        roots
+    }
+
+    #[test]
+    fn list_and_lookup_report_schema_choices_and_override_paths() {
+        let roots = test_roots("choices");
+        std::fs::write(
+            roots.os.join(Commands::PATH),
+            r#"{
+                "lang":{"type":"choice","choices":["ko","en"],"default":"en"},
+                "size":{"type":"number","min":14,"max":44,"default":26}
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(roots.host.join(Commands::PATH), r#"{"lang":"ko"}"#).unwrap();
+        let initial = Commands::load(&roots, None);
+        let set = |key: &str, value: Value| {
+            roots.update_user(
+                Commands::PATH,
+                &initial,
+                key,
+                Some(value),
+                Commands::valid_command,
+            )
+        };
+        assert!(set("lang", json!(false)).is_err());
+        assert!(set("lang", json!("next")).is_err());
+        set("lang", json!("en")).unwrap();
+        set("size", json!(25.5)).unwrap();
+        let current = Commands::load(&roots, None);
+        let info = describe::<Commands>(&roots, &current, "lang", &current.schema()["lang"]);
+        assert_eq!(lookup::<Commands>(&roots, "lang").unwrap(), info);
+        assert_eq!(info["type"], "choice");
+        assert_eq!(info["choices"], json!(["ko", "en"]));
+        assert_eq!(info["value"], "en");
+        assert_eq!(info["source"], info["user_path"]);
+        assert_eq!(info["os_path"], json!(roots.os.join(Commands::PATH)));
+        assert_eq!(info["host_path"], json!(roots.host.join(Commands::PATH)));
+        assert_eq!(info["overridden"], true);
+        let size = lookup::<Commands>(&roots, "size").unwrap();
+        assert_eq!(size["type"], "number");
+        assert_eq!(size["value"], 25.5);
+        assert_eq!(size["choices"], json!([]));
+        std::fs::remove_dir_all(roots.os.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn lookup_distinguishes_inherited_disabled_and_blocked_commands() {
+        let roots = test_roots("lookup");
         std::fs::write(
             roots.os.join(Commands::PATH),
             r#"{"slot":{"type":"command","default":false}}"#,
@@ -363,6 +444,7 @@ mod tests {
         let read = || lookup::<Commands>(&roots, "slot").unwrap();
         let inherited = read();
         assert_eq!(inherited["value"], "next");
+        assert_eq!(inherited["choices"], json!(["next"]));
         assert_eq!(inherited["source"], inherited["host_path"]);
         assert_eq!(inherited["user_path"], json!(path));
         assert_eq!(inherited["overridden"], false);
@@ -376,7 +458,19 @@ mod tests {
         let blocked = read();
         assert!(blocked["value"].is_null());
         assert!(!blocked.to_string().contains("unrecognized"));
+        let current = Commands::load(&roots, None);
+        assert!(
+            roots
+                .update_user(
+                    Commands::PATH,
+                    &current,
+                    "slot",
+                    current.get("slot").cloned(),
+                    Commands::valid_command,
+                )
+                .is_err()
+        );
         assert!(lookup::<Commands>(&roots, "missing").is_err());
-        std::fs::remove_dir_all(base).unwrap();
+        std::fs::remove_dir_all(roots.os.parent().unwrap()).unwrap();
     }
 }

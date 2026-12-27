@@ -390,7 +390,7 @@ fn label(d: &DomainState, a: ClickAction) -> Option<String> {
                 });
             }
             SetSystemSubTab(tab) => tab.label(d.theme.ui_config.language),
-            OpenPointerEditor(editor) => editor.label(lang),
+            OpenSettingsEditor(editor) => editor.label(lang),
             SettingsPointer(action) => {
                 crate::ui::system_tab::pointer_action_label(action, d.theme.ui_config.language)
             },

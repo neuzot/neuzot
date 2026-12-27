@@ -3,6 +3,7 @@ mod cache;
 mod cursor_ocr;
 mod ipc;
 mod lookup;
+mod settings_ui;
 mod tr_popup;
 mod wayland;
 
@@ -635,5 +636,8 @@ fn run(socket: std::os::unix::net::UnixDatagram) -> Result<(), Box<dyn std::erro
     Ok(())
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--settings")) {
+        return settings_ui::run(&std::env::args().skip(2).collect::<Vec<_>>());
+    }
     ipc::start()
 }

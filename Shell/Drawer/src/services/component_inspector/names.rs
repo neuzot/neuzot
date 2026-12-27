@@ -2,7 +2,7 @@ use super::Name;
 use crate::config::{UiColorField, UiLanguage, UiNumField};
 use crate::services::ai_backend::{AI_BACKENDS, AiEffort, CodexSandbox};
 use crate::state::{
-    TabId,
+    SettingsEditor, TabId,
     ai_state::{AI_SLASH_COMMANDS, AiSelector},
     calendar::Navigation,
     control_state::{ControlSection, SidebarPage as Page},
@@ -208,14 +208,15 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
                 files::Preference::Preview => "SettingsFiles::Preview",
             },
         ),
-        OpenPointerEditor(editor) => Name::new(
-            lang.pick("시스템 › 포인터", "System › Pointer"),
-            editor.label(lang),
-            match editor {
-                pointer::Editor::MouseButtons => "OpenPointerEditor::MouseButtons",
-                pointer::Editor::PingDial => "OpenPointerEditor::PingDial",
-            },
-        ),
+        OpenSettingsEditor(editor) => {
+            let pointer = lang.pick("시스템 › 포인터", "System › Pointer");
+            let (section, symbol) = match editor {
+                SettingsEditor::MouseButtons => (pointer, "OpenSettingsEditor::MouseButtons"),
+                SettingsEditor::PingDial => (pointer, "OpenSettingsEditor::PingDial"),
+                SettingsEditor::Popup => (popup, "OpenSettingsEditor::Popup"),
+            };
+            Name::new(section, editor.label(lang), symbol)
+        }
         SettingsPointer(action) => Name::new(
             lang.pick("시스템 › 포인터", "System › Pointer"),
             system_tab::pointer_action_label(action, lang),

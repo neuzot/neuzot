@@ -1,11 +1,22 @@
-use std::{io, path::PathBuf};
+use std::{io, path::Path};
 
-use neuzot_config::{paths, update_json};
+use neuzot_config::{Resolved, Roots, paths};
 use neuzot_translation::{TargetLang, TranslateMode, TranslateTone};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod legacy;
+
+pub const RELATIVE_PATH: &str = "Application/TranslatePopup/popup.json";
+const DEFINITION: &str = include_str!("../../settings/popup.json");
+
+pub fn settings(roots: &Roots, previous: Option<&Resolved>) -> Resolved {
+    resolve(roots, &paths::config_path("translate_popup.json"), previous)
+}
+
+fn resolve(roots: &Roots, legacy: &Path, previous: Option<&Resolved>) -> Resolved {
+    roots.load_with_legacy(RELATIVE_PATH, DEFINITION, legacy, previous)
+}
 
 pub const POPUP_WIDTH: u32 = 640;
 pub const POPUP_HEIGHT: u32 = 320;
@@ -43,55 +54,60 @@ impl Default for PopupTranslateConfig {
 pub use crate::legacy::{popup_enabled, set_popup_enabled};
 
 impl PopupTranslateConfig {
-    pub fn path() -> PathBuf {
-        paths::config_path("translate_popup.json")
+    fn from_settings(current: &Resolved) -> io::Result<Self> {
+        let values = current
+            .schema()
+            .keys()
+            .filter_map(|key| current.get(key).map(|value| (key.clone(), value.clone())))
+            .collect();
+        Ok(serde_json::from_value(Value::Object(values))?)
     }
 
     pub fn load() -> Self {
-        let path = Self::path();
-        match std::fs::read(&path).and_then(|raw| Ok(serde_json::from_slice(&raw)?)) {
-            Ok(cfg) => cfg,
-            Err(e) => {
-                if e.kind() != io::ErrorKind::NotFound {
-                    eprintln!("[translate-popup] cannot read {}: {e}", path.display());
-                }
-                Self::default()
+        let loaded = Roots::installed().and_then(|roots| {
+            let current = settings(&roots, None);
+            for issue in &current.issues {
+                eprintln!("[translate-popup] {issue}");
             }
-        }
+            Self::from_settings(&current)
+        });
+        loaded.unwrap_or_else(|e| {
+            eprintln!("[translate-popup] cannot load settings: {e}");
+            Self::default()
+        })
     }
 
-    /// Apply only this edit to the locked, latest file, including unknown fields.
-    /// Return the merged configuration so both editors see concurrent changes.
+    /// Apply only modified fields. Compare typed values before committing
+    /// so a legacy integer font size and its floating-point form agree.
     pub fn save_changes(&self, previous: &Self) -> io::Result<Self> {
-        let mut merged = None;
-        update_json(Self::path(), |raw| {
-            merged = Some(self.merge_changes(previous, raw)?);
-            Ok(())
-        })?;
-        merged.ok_or_else(|| io::Error::other("popup settings update did not run"))
+        let roots = Roots::installed()?;
+        let legacy = paths::config_path("translate_popup.json");
+        self.save_in(previous, &roots, &legacy)
     }
 
-    fn merge_changes(&self, previous: &Self, raw: &mut Value) -> io::Result<Self> {
-        // Compare typed values so omitted defaults and legacy integer font sizes
-        // compare equal to their in-memory counterparts.
-        let latest: Self = serde_json::from_value(raw.clone())?;
-        let latest = serde_json::to_value(latest)?;
+    fn save_in(&self, previous: &Self, roots: &Roots, legacy: &Path) -> io::Result<Self> {
+        let current = resolve(roots, legacy, None);
+        let latest = serde_json::to_value(Self::from_settings(&current)?)?;
         let before = serde_json::to_value(previous)?;
         let edited = serde_json::to_value(self)?;
-        let fields = edited.as_object().ok_or(io::ErrorKind::InvalidData)?;
-        for (key, value) in fields {
+        let mut changes = Vec::new();
+        for (key, value) in edited.as_object().ok_or(io::ErrorKind::InvalidData)? {
             if *value == before[key] {
                 continue;
             }
             if latest[key] != before[key] {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    format!("translate_popup.json [{key}] changed in another editor"),
+                    format!(
+                        "{} [{key}] changed in another editor",
+                        current.path_for(key).display()
+                    ),
                 ));
             }
-            raw[key] = value.clone();
+            changes.push((key.as_str(), Some(value.clone())));
         }
-        Ok(serde_json::from_value(raw.clone())?)
+        roots.update_user_changes(RELATIVE_PATH, &current, &changes, |_, _| false)?;
+        Self::from_settings(&resolve(roots, legacy, None))
     }
 
     pub fn cycle_popup_mode(&mut self) {
@@ -139,7 +155,7 @@ impl PopupTranslateConfig {
 
     pub fn adjust_font(&mut self, increase: bool) {
         let step = if increase { 2.0 } else { -2.0 };
-        self.font_size = (self.font_size + step).clamp(14.0, 44.0);
+        self.font_size = (self.font_size + step).clamp(12.0, 48.0);
     }
 }
 
@@ -148,39 +164,164 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn fixture() -> (tempfile::TempDir, Roots, std::path::PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let roots = Roots {
+            os: dir.join("os"),
+            host: dir.join("host"),
+            user: dir.join("Config"),
+        };
+        let legacy = dir.join("translate_popup.json");
+        (temp, roots, legacy)
+    }
+
+    fn write(file: &Path, data: Value) {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, data.to_string()).unwrap();
+    }
+
     #[test]
-    fn shares_the_neuzot_config_directory() {
+    fn bundled_definition_matches_recovery_defaults_and_supports_host_overrides() {
+        let (_tmp, roots, old) = fixture();
+        let current = resolve(&roots, &old, None);
+        assert!(current.issues.is_empty());
+        let values: Value = current
+            .schema()
+            .iter()
+            .map(|(k, f)| (k.clone(), f.default.clone()))
+            .collect();
         assert_eq!(
-            PopupTranslateConfig::path(),
-            paths::config_home().join("neuzot/translate_popup.json")
+            values,
+            serde_json::to_value(PopupTranslateConfig::default()).unwrap()
         );
+        write(&roots.host.join(RELATIVE_PATH), json!({"width":720}));
+        let cfg = PopupTranslateConfig::from_settings(&resolve(&roots, &old, None)).unwrap();
+        assert_eq!(cfg.width, 720);
+        assert!(!roots.user.exists());
     }
 
     #[test]
     fn edit_preserves_concurrent_and_unknown_fields() {
+        let (_tmp, roots, old) = fixture();
         let previous = PopupTranslateConfig::default();
         let mut edited = previous.clone();
         edited.cycle_popup_mode();
-        let mut latest = json!({"target":"ja", "font_size":26, "extension":{"v":1}});
-        let merged = edited.merge_changes(&previous, &mut latest).unwrap();
+        let path = roots.user.join(RELATIVE_PATH);
+        write(
+            &path,
+            json!({"target":"ja","font_size":26,"extension":{"v":1}}),
+        );
+        let merged = edited.save_in(&previous, &roots, &old).unwrap();
         assert_eq!(merged.target, "ja");
+        let raw: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(
-            latest,
-            json!({"target":"ja", "font_size":26, "extension":{"v":1}, "mode":"fast"})
+            raw,
+            json!({"target":"ja","font_size":26,"extension":{"v":1},"mode":"fast"})
         );
     }
 
     #[test]
     fn same_key_changed_by_an_older_editor_is_rejected() {
+        let (_tmp, roots, old) = fixture();
         let previous = PopupTranslateConfig::default();
         let mut edited = previous.clone();
         edited.cycle_popup_mode();
-        let mut old_drawer = previous.clone();
-        old_drawer.mode = "deep".into();
-        let mut latest = serde_json::to_value(old_drawer).unwrap();
-        let err = edited.merge_changes(&previous, &mut latest).unwrap_err();
+        write(&old, json!({"mode":"deep"}));
+        let err = edited.save_in(&previous, &roots, &old).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
-        assert_eq!(latest["mode"], "deep");
+        assert!(!roots.user.exists());
+    }
+
+    #[test]
+    fn first_edit_keeps_accepted_personal_keys_and_leaves_the_old_file_intact() {
+        let (_tmp, roots, old) = fixture();
+        let path = roots.user.join(RELATIVE_PATH);
+        let original = json!({"tone":"tech", "width":798, "font_size":24.5, "unknown":42});
+        write(&old, original.clone());
+        write(
+            &roots.host.join(RELATIVE_PATH),
+            json!({"width":900, "height":400}),
+        );
+        let before = resolve(&roots, &old, None);
+        assert_eq!(before.path_for("width"), old);
+        assert_eq!(before.get("height"), Some(&json!(400)));
+        assert!(!roots.user.exists());
+        // Another editor changes a different field before this save.
+        let mut latest = original;
+        latest["tone"] = json!("formal");
+        write(&old, latest.clone());
+        roots
+            .update_user(RELATIVE_PATH, &before, "width", None, |_, _| false)
+            .unwrap();
+        let now = resolve(&roots, &old, None);
+        assert!(now.legacy_path().is_none());
+        assert_eq!(now.path_for("tone"), path);
+        assert_eq!(now.path_for("width"), roots.host.join(RELATIVE_PATH));
+        assert_eq!(now.get("width"), Some(&json!(900)));
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved, json!({"tone":"formal", "font_size":24.5}));
+        let untouched: Value = serde_json::from_slice(&std::fs::read(&old).unwrap()).unwrap();
+        assert_eq!(untouched, latest);
+        write(&path, json!({}));
+        assert_eq!(
+            resolve(&roots, &old, None).get("tone"),
+            Some(&json!("default"))
+        );
+    }
+
+    #[test]
+    fn bad_legacy_data_cannot_be_silently_replaced_but_a_bad_key_can_be_fixed() {
+        let (_tmp, roots, old) = fixture();
+        std::fs::write(&old, b"{").unwrap();
+        let set = |previous: &Resolved| {
+            roots.update_user(
+                RELATIVE_PATH,
+                previous,
+                "tone",
+                Some(json!("tech")),
+                |_, _| false,
+            )
+        };
+        assert!(set(&resolve(&roots, &old, None)).is_err());
+        assert!(!roots.user.join(RELATIVE_PATH).exists());
+        write(&old, json!({"tone":"invalid","width":10,"height":500}));
+        let before = resolve(&roots, &old, None);
+        assert_eq!(before.issues.len(), 2);
+        set(&before).unwrap();
+        let now = resolve(&roots, &old, None);
+        assert_eq!(now.get("tone"), Some(&json!("tech")));
+        assert_eq!(now.get("height"), Some(&json!(500)));
+        assert_eq!(now.user_value("width"), None);
+    }
+
+    #[test]
+    fn stale_multi_key_change_is_atomic_and_legacy_never_reappears_on_reset() {
+        let (_tmp, roots, old) = fixture();
+        write(&old, json!({"mode":"deep"}));
+        let stale = resolve(&roots, &old, None);
+        write(&old, json!({"mode":"wiki"}));
+        assert!(
+            roots
+                .update_user_changes(
+                    RELATIVE_PATH,
+                    &stale,
+                    &[("target", Some(json!("ko"))), ("mode", None)],
+                    |_, _| false
+                )
+                .is_err()
+        );
+        let path = roots.user.join(RELATIVE_PATH);
+        assert!(!path.exists());
+        let latest = resolve(&roots, &old, None);
+        roots
+            .update_user(RELATIVE_PATH, &latest, "mode", None, |_, _| false)
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "{}");
+        assert_eq!(
+            resolve(&roots, &old, None).get("mode"),
+            Some(&json!("auto"))
+        );
     }
 
     #[test]

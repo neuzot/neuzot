@@ -1,21 +1,6 @@
 use super::SideEffect;
-use crate::state::{
-    DomainState,
-    pointer::{Action, Editor},
-};
+use crate::state::{DomainState, pointer::Action};
 use neuzot_proto::{CompSettings, PointerCapabilities, PointerSettings};
-use std::process::Command;
-
-pub(super) fn editor_command(editor: Editor) -> Command {
-    match editor {
-        Editor::MouseButtons => Command::new("/usr/bin/neuzot-mouse-settings"),
-        Editor::PingDial => {
-            let mut command = Command::new("/usr/bin/neuzot-pingdial");
-            command.arg("--settings");
-            command
-        }
-    }
-}
 
 pub(super) enum Input {
     Refresh,
@@ -63,16 +48,6 @@ pub(super) fn persist<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pointer_editors_use_only_the_installed_settings_entry_points() {
-        let mouse = editor_command(Editor::MouseButtons);
-        assert_eq!(mouse.get_program(), "/usr/bin/neuzot-mouse-settings");
-        assert_eq!(mouse.get_args().len(), 0);
-        let dial = editor_command(Editor::PingDial);
-        assert_eq!(dial.get_program(), "/usr/bin/neuzot-pingdial");
-        assert!(dial.get_args().eq(["--settings"]));
-    }
 
     #[test]
     fn rejected_write_leaves_drawer_and_fake_repository_at_old_settings() {

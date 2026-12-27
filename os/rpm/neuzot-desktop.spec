@@ -9,7 +9,7 @@
 
 Name:           neuzot-desktop
 Version:        0.1.0
-Release:        3.git%{shortcommit}%{?dist}
+Release:        4.git%{shortcommit}%{?dist}
 Summary:        Neuzot Wayland desktop session and shell
 License:        LicenseRef-Neuzot
 Source0:        neuzot-%{commit}.tar.gz
@@ -67,6 +67,8 @@ done
 for name in autostart session profile ctl; do
     install -Dm0755 "Session/bin/neuzot-$name" "%{buildroot}%{_bindir}/neuzot-$name"
 done
+install -Dm0644 Application/TranslatePopup/settings/popup.json \
+    "%{buildroot}%{_datadir}/neuzot/Application/TranslatePopup/popup.json"
 install -Dm0755 Display/bin/neuzot-screenshot "%{buildroot}%{_bindir}/neuzot-screenshot"
 
 install -Dm0644 Shell/Notify/integration/neuzot-clipboard-toast.service -t "%{buildroot}%{_userunitdir}"
@@ -110,6 +112,10 @@ done
 %{_bindir}/neuzot-keyhub
 %{_bindir}/neuzot-keyhub-prompt
 %{_bindir}/neuzot-mouse-popup
+%dir %{_datadir}/neuzot
+%dir %{_datadir}/neuzot/Application
+%dir %{_datadir}/neuzot/Application/TranslatePopup
+%{_datadir}/neuzot/Application/TranslatePopup/popup.json
 %{_bindir}/neuzot-extract
 %{_bindir}/neuzot-extractord
 %{_bindir}/neuzot-native-host

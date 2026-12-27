@@ -2769,6 +2769,7 @@ dependencies = [
  "neuzot-translation",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2847,6 +2848,7 @@ version = "0.1.0"
 dependencies = [
  "glyphon",
  "image",
+ "neuzot-config",
  "neuzot-input",
  "neuzot-popup-settings",
  "neuzot-shell-common",

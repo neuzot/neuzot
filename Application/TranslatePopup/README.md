@@ -2,12 +2,28 @@
 
 `neuzot-mouse-popup`은 선택 영역이나 포인터 아래 단어를 추출하고 번역 결과를 표시한다.
 요청 취소, 결과 복사, 사전 저장도 담당한다.
-`neuzot-mouse-settings`에서 팝업 사용 여부를 바꾸면 기존 설치와 호환되도록
-`~/.config/neuzot/mouse.json`의 `popup_enabled`에 저장한다. 기본값은 켜짐이다.
-언어, 번역 방식과 결과 글자 크기는 [팝업 설정](Settings/src/lib.rs)이 관리한다.
-Drawer → 번역 → 설정 → 커서 옆 팝업에서 결과 글자 크기를 바꾸면 다음 번역부터 반영된다.
-이전 크기로 복귀할 때도 같은 화면을 쓴다. 저장 위치는 호환성을 위해
-`$XDG_CONFIG_HOME/neuzot/translate_popup.json`(기본 `~/.config/neuzot/translate_popup.json`)의 `font_size`다.
+
+## 개인 설정
+
+Drawer → 번역 → 설정 → 커서 옆 팝업 → **전체 설정 열기** 또는 `neuzot-ctl settings popup`으로 연다.
+빠른 조절과 전체 편집기는 [같은 파일](Settings/src/lib.rs)을 읽고 쓴다. 다음 번역부터 반영된다.
+
+```sh
+neuzot-ctl settings popup --list
+neuzot-ctl settings popup --get font_size
+neuzot-ctl settings popup --set font_size 24.5
+neuzot-ctl settings popup --set mode '"fast"'
+neuzot-ctl settings popup --reset mode     # 이 키만 컴퓨터 설정 또는 기본값을 상속
+```
+
+- [설정 정의](settings/popup.json)에서 번역 방식·언어·말투, 대안 번역·용어집, 글자 크기·조작부·너비를 찾는다.
+  `height`는 호환용으로 보존한다. [팝업 높이](src/tr_popup.rs)는 내용에 맞춰 자동으로 결정된다.
+- 개인 파일은 `~/Config/Application/TranslatePopup/popup.json`이다. 이 파일이 없을 때만
+  `$XDG_CONFIG_HOME/neuzot/translate_popup.json`(기본 `~/.config/neuzot/translate_popup.json`)을 읽는다.
+  처음 저장할 때 유효한 항목만 새 파일로 옮기며 이전 파일은 유지한다.
+  모든 키를 상속해도 새 파일의 `{}`를 남겨야 이전 설정이 다시 적용되지 않는다.
+- 팝업 사용 여부는 마우스 버튼 편집기(`neuzot-ctl settings mouse`)에서 바꾼다.
+  기존 설치와 호환되도록 `~/.config/neuzot/mouse.json`의 `popup_enabled`에 저장한다. 기본값은 켜짐이다.
 
 ## 팝업 실행
 

@@ -73,6 +73,7 @@ check_installed() {
     }
 }
 check_installed neuzot-image-viewer
+grep -Fxq 'COPY Application/TranslatePopup/settings/popup.json /usr/share/neuzot/Application/TranslatePopup/popup.json' os/Containerfile
 grep -Fxq 'COPY --chmod=0755 Session/bin/ /usr/bin/' os/Containerfile
 grep -Fxq 'COPY --chmod=0755 Display/bin/neuzot-screenshot /usr/bin/' os/Containerfile
 grep -Fxq "COPY Application/ImageViewer/install/org.neuzot.ImageViewer.desktop /usr/share/applications/" os/Containerfile

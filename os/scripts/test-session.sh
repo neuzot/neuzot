@@ -40,22 +40,50 @@ done
 
 # Keep this test independent of the optional editors on the actual system.
 mkdir "$scratch/editors"
-sed 's|/usr/bin/neuzot-|"$HOME"/editors/neuzot-|g' neuzot-ctl >"$scratch/ctl"
-for name in neuzot-mouse-settings neuzot-pingdial; do
+sed 's|/usr/bin/neuzot-|$HOME/editors/neuzot-|g' neuzot-ctl >"$scratch/ctl"
+for name in neuzot-mouse-settings neuzot-pingdial neuzot-mouse-popup; do
     cat >"$scratch/editors/$name" <<'STUB'
 #!/usr/bin/bash
 printf '%s\0' "${0##*/}" "$@" >"$HOME/settings-argv"
 STUB
     chmod +x "$scratch/editors/$name"
 done
+check_settings_list() {
+    bash "$scratch/ctl" settings --list >"$scratch/settings-list"
+    cmp - "$scratch/settings-list" <<EOF
+{"id":"mouse","label":"Mouse buttons","available":$1}
+{"id":"pingdial","label":"PingDial menu","available":$2}
+{"id":"popup","label":"Translation popup","available":$3}
+EOF
+    test ! -e "$scratch/settings-argv"
+}
+check_settings_list true true true
 bash "$scratch/ctl" settings mouse --get open_px
 printf '%s\0' neuzot-mouse-settings --get open_px | cmp - "$scratch/settings-argv"
 bash "$scratch/ctl" settings pingdial --set browser.r '"two words"'
 printf '%s\0' neuzot-pingdial --settings --set browser.r '"two words"' | cmp - "$scratch/settings-argv"
+bash "$scratch/ctl" settings popup
+printf '%s\0' neuzot-mouse-popup --settings | cmp - "$scratch/settings-argv"
+bash "$scratch/ctl" settings popup --list
+printf '%s\0' neuzot-mouse-popup --settings --list | cmp - "$scratch/settings-argv"
+popup_args=(--set sample '"two words; $(echo literal) * $HOME"' '' $'한글\n"quotes"')
+bash "$scratch/ctl" settings popup "${popup_args[@]}"
+printf '%s\0' neuzot-mouse-popup --settings "${popup_args[@]}" | cmp - "$scratch/settings-argv"
+rm -- "$scratch/settings-argv"
 mv "$scratch/editors/neuzot-pingdial" "$scratch/"
-if bash "$scratch/ctl" settings pingdial 2>/dev/null; then exit 1; else [[ $? == 127 ]]; fi
+check_settings_list true false true
+cp "$scratch/editors/neuzot-mouse-popup" "$scratch/"
+chmod -x "$scratch/editors/neuzot-mouse-popup"
+mv "$scratch/editors/neuzot-mouse-settings" "$scratch/"
+mkdir "$scratch/editors/neuzot-mouse-settings"
+check_settings_list false false false
+for feature in mouse pingdial popup; do
+    if bash "$scratch/ctl" settings "$feature" 2>/dev/null; then exit 1; else [[ $? == 127 ]]; fi
+done
 if bash "$scratch/ctl" settings unknown 2>/dev/null; then exit 1; else [[ $? == 2 ]]; fi
-echo "PASS: settings dispatch preserves arguments and refuses PATH fallbacks"
+if bash "$scratch/ctl" settings --list extra 2>/dev/null; then exit 1; else [[ $? == 2 ]]; fi
+test ! -e "$scratch/settings-argv"
+echo "PASS: settings discovery, exact editor arguments and no PATH fallbacks"
 
 startup() {
     : >"$TRACE"

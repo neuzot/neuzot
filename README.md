@@ -20,17 +20,27 @@
 
 ## 설정과 설치본 구별하기
 
-- Drawer → 시스템 → 포인터에서 **마우스 버튼** 또는 **PingDial 메뉴**를 연다.
-  터미널과 에이전트도 [같은 편집기](Session/bin/neuzot-ctl)를 사용한다.
-  `neuzot-ctl settings mouse --get open_px`는 호출 거리, `neuzot-ctl settings pingdial --get drawer.r`은
-  Drawer에서 오른쪽으로 그었을 때의 명령을 보여 준다. `source`는 값을 가져온 파일이고
-  `user_path`는 개인값을 저장할 파일이다. [키 조회와 편집](Shared/Config/src/editor.rs)은 두 기능이 공유한다.
-- 설정 정의와 기본값은 각 기능의 `settings/`가 소유한다. 화면과 CLI는 같은 정의를 편집한다.
-  새 형식에서는 원본 경로에서 `settings/`만 빼고 [공용 설정 코드](Shared/Config/src/lib.rs)가
+[neuzot-ctl](Session/bin/neuzot-ctl)의 `settings --list`로 편집기와 설치 여부를 확인한다.
+Drawer와 터미널은 같은 [편집기](Shared/Config/src/editor.rs)를 연다.
+
+| Drawer | `neuzot-ctl settings` 다음 인자 | 정의와 기본값 | 개인 설정 |
+|---|---|---|---|
+| 시스템 → 포인터 → 마우스 버튼 | `mouse` | [mouse.json](Input/Bindings/settings/mouse.json) | `~/Config/Input/Bindings/mouse.json` |
+| 시스템 → 포인터 → PingDial 메뉴 | `pingdial` | [pingdial.json](Application/PingDial/settings/pingdial.json) | `~/Config/Application/PingDial/pingdial.json` |
+| 번역 → 설정 → 커서 옆 팝업 → 전체 설정 열기 | `popup` | [popup.json](Application/TranslatePopup/settings/popup.json) | `~/Config/Application/TranslatePopup/popup.json` |
+
+```sh
+neuzot-ctl settings --list
+neuzot-ctl settings mouse --get open_px       # 다이얼 호출 거리
+neuzot-ctl settings pingdial --get drawer.r   # Drawer에서 오른쪽으로 그었을 때의 명령
+neuzot-ctl settings popup --list              # 번역 팝업 설정 전체
+```
+
+- [공용 설정 코드](Shared/Config/src/lib.rs)는 원본 경로에서 `settings/`를 빼고
   `/usr/share/neuzot` → `/etc/neuzot` → `~/Config` 순으로 키별 값을 합친다.
-  예를 들어 `neuzot-mouse-settings --list`에서 본 개인값은 `~/Config/Input/Bindings/mouse.json`에 있다.
-  모든 값을 상속하면 파일이 없어도 된다.
-- 기존 컴포지터·단축키·번역 팝업은 [XDG 경로](Shared/Config/src/paths.rs)를 쓴다.
+  조회 결과에서 `source`는 적용된 값의 출처, `user_path`는 저장할 개인 파일이다.
+  [번역 팝업](Application/TranslatePopup/README.md#개인-설정)은 첫 저장 전까지 이전 설정도 읽는다.
+- 기존 컴포지터·단축키는 [XDG 경로](Shared/Config/src/paths.rs)를 쓴다.
   키보드 원본은 [키보드 모듈](Input/Keyboard/src/lib.rs)이 정하는 `~/.local/src/KBD/`에 있다.
   XDG 기본 설정 위치는 `~/.config/neuzot/`이다. 인증 정보와 개인 자료는 배포 원본에서 제외한다.
 - 설치 직전에는 `type -a 명령`, `rpm -qf 절대경로`, `systemctl --user show -p FragmentPath -p ExecStart 유닛`으로
