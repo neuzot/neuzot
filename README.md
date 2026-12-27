@@ -62,7 +62,24 @@ neuzot-ctl settings ui --get language
   배경화면 선택은 `~/Config/Appearance/Wallpaper/current_wallpaper`, 메모 보기 설정은
   `~/Config/Application/Memo/memo.json`에 저장한다. 기존 [프로필](Session/bin/neuzot-profile)은
   이전 파일명으로 보관하고 전환할 때 새 위치에 적용한다. 마우스의 기존 팝업 스위치는 예전 위치를 유지한다.
-  Drawer와 KeyHub가 공유하는 `config.json`, 인증 정보, 개인 자료는 별도로 관리한다.
+  [KeyHub](Security/KeyHub/README.md)의 제공자 선택은 XDG의 `config.json`과 `keyhub.json`에서 관리한다.
+  키링과 개인 금고, 인증 정보, 개인 자료는 설정 저장소와 프로필에서 제외한다.
+
+### 업데이트와 복귀
+
+- [로그인 실행기](Session/bin/neuzot-session)는 일반 로그인에서 활성 프로필의 환경만 읽는다.
+  `neuzot-profile use 이름`을 실행하면 다음 로그인 때 기존 설정을 보관하고 선택한 프로필을 적용한다.
+  [스냅샷 범위](os/user/README.md#local-profiles)에 없는 xremap 규칙과 Mouse·PingDial 개인 설정은 그대로 남는다.
+- 이전 RPM은 XDG 단축키를 다시 읽을 수 있다. 복귀 전에 `git -C ~/Config status --short -uall`로 변경을 확인하고
+  필요한 파일만 로컬에 커밋한다. 구버전에서 수정한 파일은 재설치 후 새 개인 파일과 비교해 필요한 항목을 옮긴다.
+  개인 파일을 그대로 두면 새 버전에서 다시 우선한다. `neuzot-ctl settings shortcuts --path`로 확인한다.
+- 복원 시험은 `scratch=$(mktemp -d)`로 만든 빈 디렉터리에서 한다.
+  `(umask 077 && git clone --no-local ~/Config "$scratch/Config")`를 실행하고
+  `HOME="$scratch" XDG_CONFIG_HOME="$scratch/.config" neuzot-ctl settings shortcuts --path`로 복원본이 선택되는지 확인한다.
+  배경화면 파일에는 이미지 경로만 들어 있다.
 - 설치 직전에는 `type -a 명령`, `rpm -qf 절대경로`, `systemctl --user show -p FragmentPath -p ExecStart 유닛`으로
   어느 사본이 선택되는지 확인한다. 홈의 같은 이름 유닛·데스크톱 항목·D-Bus 정의가 우선할 수 있다.
   `rpm -qi 패키지`에서 설치 원본 커밋을 확인한다. 계정별 선택 기능과 로그인 정책은 별개다.
+- 업데이트 후 실행 파일을 교체했다면 `pid=$(systemctl --user show -p MainPID --value neuzot-portal.service)`로 PID를 구한다.
+  `stat -Lc '%d:%i' "/proc/$pid/exe" /usr/bin/neuzot-portal`로 장치 번호와 inode를 비교한다.
+  다르면 실행 경로와 재시작 필요 여부를 확인한다. PID가 바뀌거나 접근할 수 없으면 미확인으로 남긴다.
