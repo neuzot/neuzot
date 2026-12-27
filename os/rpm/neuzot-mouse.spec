@@ -11,7 +11,7 @@
 Name:           neuzot-mouse
 Version:        0.1.0
 # Bump the numeric release for each shipped change. Git hashes do not sort by age.
-Release:        4.git%{shortcommit}%{?dist}
+Release:        5.git%{shortcommit}%{?dist}
 Summary:        Neuzot mouse input and button settings
 License:        LicenseRef-Neuzot
 Source0:        neuzot-%{commit}.tar.gz

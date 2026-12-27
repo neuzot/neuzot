@@ -44,8 +44,13 @@ impl Page for PingDial {
 }
 
 pub fn run(args: &[String]) -> editor::Result<()> {
-    if let Ok(display) = wayland_client::Connection::connect_to_env() {
-        let _ = actions::identify_session(display.as_fd());
-    }
-    editor::run(PingDial, args)
+    editor::run(
+        || {
+            if let Ok(display) = wayland_client::Connection::connect_to_env() {
+                let _ = actions::identify_session(display.as_fd());
+            }
+            PingDial
+        },
+        args,
+    )
 }

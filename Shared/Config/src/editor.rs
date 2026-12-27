@@ -1,5 +1,5 @@
 //! A small schema-driven editor. Features supply their command vocabulary and
-//! live status. CLI operations do not start a window or touch input devices.
+//! live status. A single-key lookup needs only the three settings files.
 use crate::{Field, Kind, Resolved, Roots};
 pub use eframe::egui;
 use serde_json::{Value, json};
@@ -34,6 +34,7 @@ struct Editor<P> {
     roots: Roots,
     current: Resolved,
     drafts: BTreeMap<String, Draft>,
+    filter: String,
     status: Vec<String>,
     notice: String,
 }
@@ -68,14 +69,7 @@ impl<P: Page> Editor<P> {
 
     fn list(&self) -> io::Result<()> {
         for (key, field) in self.current.schema() {
-            println!(
-                "{}",
-                json!({
-                    "key":key, "value":self.current.get(key), "source":self.current.path_for(key),
-                    "description":field.description, "min":field.min, "max":field.max,
-                    "unit":field.unit, "default":field.default, "choices":P::choices(key),
-                })
-            );
+            println!("{}", describe::<P>(&self.current, key, field));
         }
         for line in &self.status {
             eprintln!("{line}");
@@ -203,6 +197,25 @@ impl<P: Page> eframe::App for Editor<P> {
                 }
             });
             self.page.header(ui);
+            ui.collapsing("설정 파일 위치", |ui| {
+                for (label, root) in [
+                    ("기본값", &self.roots.os),
+                    ("컴퓨터", &self.roots.host),
+                    ("개인 설정 저장 위치", &self.roots.user),
+                ] {
+                    ui.weak(label);
+                    ui.monospace(root.join(P::PATH).display().to_string());
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .hint_text("설정 키 또는 설명 검색"),
+                );
+                if !self.filter.is_empty() && ui.button("지우기").clicked() {
+                    self.filter.clear();
+                }
+            });
             if !self.notice.is_empty() {
                 ui.label(&self.notice);
             }
@@ -211,22 +224,80 @@ impl<P: Page> eframe::App for Editor<P> {
                     ui.label(line);
                 }
                 let schema = self.current.schema().clone();
+                let query = self.filter.trim().to_lowercase();
+                let mut found = false;
                 for (key, field) in &schema {
+                    if !query.is_empty()
+                        && !key.to_lowercase().contains(&query)
+                        && !field.description.to_lowercase().contains(&query)
+                    {
+                        continue;
+                    }
+                    found = true;
                     ui.separator();
                     ui.push_id(key, |ui| self.row(ui, key, field));
+                }
+                if !found && !query.is_empty() {
+                    ui.label("일치하는 설정이 없습니다.");
                 }
             });
         });
     }
 }
 
-pub fn run<P: Page + 'static>(page: P, args: &[String]) -> Result<()> {
+fn describe<P: Page>(current: &Resolved, key: &str, field: &Field) -> Value {
+    let value = current.get(key).filter(|v| {
+        field.kind != Kind::Command || v.as_str().is_none_or(|id| P::valid_command(key, id))
+    });
+    json!({
+        "key": key, "type": field.kind, "value": value, "source": current.path_for(key),
+        "description": field.description, "min": field.min, "max": field.max,
+        "unit": field.unit, "default": field.default, "choices": P::choices(key),
+    })
+}
+
+fn lookup<P: Page>(roots: &Roots, key: &str) -> io::Result<Value> {
+    let current = roots.load(P::PATH, None);
+    for issue in &current.issues {
+        eprintln!("{issue}");
+    }
+    if current.schema().is_empty() {
+        return Err(io::Error::other("설정 정의를 읽지 못했습니다."));
+    }
+    let field = current.schema().get(key).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{key} · 알 수 없는 설정 키입니다."),
+        )
+    })?;
+    let mut info = describe::<P>(&current, key, field);
+    if info["value"].is_null() && current.get(key).is_some() {
+        eprintln!(
+            "{} [{key}] 지원하지 않는 명령입니다.",
+            current.path_for(key).display()
+        );
+    }
+    info["os_path"] = json!(roots.os.join(P::PATH));
+    info["host_path"] = json!(roots.host.join(P::PATH));
+    info["user_path"] = json!(roots.user.join(P::PATH));
+    info["overridden"] = json!(current.user_value(key).is_some());
+    Ok(info)
+}
+
+pub fn run<P: Page + 'static>(make_page: impl FnOnce() -> P, args: &[String]) -> Result<()> {
     let roots = Roots::installed()?;
+    if let [flag, key] = args
+        && flag == "--get"
+    {
+        println!("{}", lookup::<P>(&roots, key)?);
+        return Ok(());
+    }
     let mut editor = Editor {
-        page,
+        page: make_page(),
         roots,
         current: Resolved::default(),
         drafts: BTreeMap::new(),
+        filter: String::new(),
         status: vec![],
         notice: String::new(),
     };
@@ -248,7 +319,64 @@ pub fn run<P: Page + 'static>(page: P, args: &[String]) -> Result<()> {
         [flag, key, text] if flag == "--set" => {
             editor.save(key, Some(serde_json::from_str(text)?))?
         }
-        _ => return Err("usage: --list | --set KEY JSON | --reset KEY".into()),
+        _ => return Err("usage: --list | --get KEY | --set KEY JSON | --reset KEY".into()),
     }
     Ok(editor.list()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Commands;
+    impl Page for Commands {
+        const TITLE: &'static str = "Test";
+        const APP_ID: &'static str = "test";
+        const PATH: &'static str = "test.json";
+        fn valid_command(_: &str, id: &str) -> bool {
+            id == "next"
+        }
+        fn status(&mut self, _: &Resolved) -> Vec<String> {
+            panic!("reading a key should not probe the live desktop")
+        }
+    }
+
+    #[test]
+    fn lookup_distinguishes_inherited_disabled_and_blocked_commands() {
+        let base = std::env::temp_dir().join(format!("neuzot-lookup-{}", std::process::id()));
+        let roots = Roots {
+            os: base.join("os"),
+            host: base.join("host"),
+            user: base.join("user"),
+        };
+        std::fs::create_dir(&base).unwrap();
+        for dir in [&roots.os, &roots.host, &roots.user] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::fs::write(
+            roots.os.join(Commands::PATH),
+            r#"{"slot":{"type":"command","default":false}}"#,
+        )
+        .unwrap();
+        std::fs::write(roots.host.join(Commands::PATH), r#"{"slot":"next"}"#).unwrap();
+        let path = roots.user.join(Commands::PATH);
+        let read = || lookup::<Commands>(&roots, "slot").unwrap();
+        let inherited = read();
+        assert_eq!(inherited["value"], "next");
+        assert_eq!(inherited["source"], inherited["host_path"]);
+        assert_eq!(inherited["user_path"], json!(path));
+        assert_eq!(inherited["overridden"], false);
+        assert!(!path.exists());
+        std::fs::write(&path, r#"{"slot":false}"#).unwrap();
+        let disabled = read();
+        assert_eq!(disabled["overridden"], true);
+        assert_eq!(disabled["source"], disabled["user_path"]);
+        assert_eq!(disabled["value"], false);
+        std::fs::write(&path, r#"{"slot":"unrecognized"}"#).unwrap();
+        let blocked = read();
+        assert!(blocked["value"].is_null());
+        assert!(!blocked.to_string().contains("unrecognized"));
+        assert!(lookup::<Commands>(&roots, "missing").is_err());
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }

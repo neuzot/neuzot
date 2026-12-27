@@ -71,7 +71,7 @@ fn main() -> Result<()> {
     }
     let preview = args == ["--preview"];
     if !preview && !args.is_empty() {
-        return Err("usage: neuzot-pingdial [--preview | --settings [--list | --set KEY JSON | --reset KEY]]".into());
+        return Err("usage: neuzot-pingdial [--preview | --settings [--list | --get KEY | --set KEY JSON | --reset KEY]]".into());
     }
     let roots = Roots::installed()?;
     // A disabled login service must not require Wayland or trigger restarts.

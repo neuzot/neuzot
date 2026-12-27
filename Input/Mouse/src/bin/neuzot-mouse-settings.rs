@@ -148,7 +148,7 @@ impl Page for Mouse {
 
 fn main() -> editor::Result<()> {
     editor::run(
-        Mouse::default(),
+        Mouse::default,
         &std::env::args().skip(1).collect::<Vec<_>>(),
     )
 }
