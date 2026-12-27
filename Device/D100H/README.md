@@ -6,16 +6,12 @@
 재생 중인 MPRIS 앱을 우선하고 없으면 일시정지된 앱, 정지된 앱 순으로 선택한다.
 Ulanzi Studio의 조명과 햅틱 설정은 지원하지 않는다.
 
-이 사용자 환경에서 다음 명령으로 설치한다. 기존 Neuzot xremap 런처가 common/xremap-*.yml을 읽고
-사용자 서비스 PATH에 ~/.local/bin이 포함되어 있어야 한다.
+[xremap 실행기](../../Input/Keyboard/src/bin/neuzot-xremap.rs)가 읽는 규칙 폴더는
+`neuzot-ctl settings keyboard --get xremap` 결과의 `source`다.
 
-```bash
-cd Device/D100H
-bash test.sh
-install -m755 neuzot-d100h ~/.local/bin/
-install -m644 xremap-d100h.yml ~/.local/src/KBD/common/
-xremap --allow-launch true --validate-config ~/.local/src/KBD/common/xremap-*.yml ~/.local/src/KBD/apps/*.yml
-```
+- [xremap-d100h.yml](xremap-d100h.yml)을 그 폴더의 `common/xremap-d100h.yml`에 복사한다.
+- [neuzot-d100h](neuzot-d100h)를 `~/.local/bin/neuzot-d100h`에 실행 권한을 주어 설치한다.
+  사용자 서비스의 `PATH`에 `~/.local/bin`이 있어야 한다.
 
 다음 로그인이나 neuzot-xremap.service 재시작 시 새 파일이 포함된다.
 `neuzot-d100h status`로 입력 장치와 실행 인자를 확인한다.

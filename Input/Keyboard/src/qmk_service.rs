@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{LEGACY_DIR, MANIFEST, USER_DIR, kbd_config_dir, via_hid};
+use crate::manifest::{KbdSpec, LEGACY_DIR, MANIFEST, RowSpec, USER_DIR, load_manifest, usb_id};
+use crate::{kbd_config_dir, via_hid};
 use neuzot_config::paths;
 
 mod adapter;
@@ -72,64 +73,13 @@ pub struct KbdKeymapData {
     pub usb_id: Option<(u16, u16)>,
     pub source: KeymapSource,
     pub encoder: Option<usize>,
+    pub manifest_path: PathBuf,
     pub keymap_path: PathBuf,
     pub split_gap: f32,
     pub keyboards: Vec<KbdOption>,
     pub layers: Vec<KbdLayer>,
     pub geometry: Vec<PhysicalKey>,
     pub guides: Vec<KbdGuideItem>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-struct Manifest {
-    #[serde(default)]
-    keyboards: Vec<KbdSpec>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub(crate) struct KbdSpec {
-    #[serde(default)]
-    pub(crate) id: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    vendor: String,
-    #[serde(default)]
-    product: String,
-    #[serde(default)]
-    format: String,
-    #[serde(default)]
-    pub(crate) keymap: String,
-    #[serde(default)]
-    pub(crate) via_layout: String,
-    #[serde(default)]
-    pub(crate) layout_json: String,
-    #[serde(default)]
-    layout_name: String,
-    #[serde(default)]
-    split_gap: f32,
-    #[serde(default)]
-    flash: String,
-    #[serde(default)]
-    rows: Vec<RowSpec>,
-    #[serde(default)]
-    layer_names: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-struct RowSpec {
-    #[serde(default)]
-    keys: usize,
-    #[serde(default)]
-    split_after: Option<usize>,
-    #[serde(default = "one_slot")]
-    gap_slots: usize,
-    #[serde(default)]
-    indent: usize,
-}
-
-fn one_slot() -> usize {
-    1
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -141,32 +91,21 @@ fn active_state_path() -> PathBuf {
     paths::state_path("kbd-active.json")
 }
 
-pub(crate) fn load_manifest(path: &Path) -> Result<Vec<KbdSpec>, String> {
-    let raw = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    serde_json::from_str::<Manifest>(&raw)
-        .map(|m| m.keyboards)
-        // A serde error can contain a private command or mapping.
-        .map_err(|e| {
-            format!(
-                "{}: invalid manifest at {}:{}",
-                path.display(),
-                e.line(),
-                e.column()
-            )
-        })
-}
-
 fn load_persisted_active() -> Option<String> {
     let raw = fs::read_to_string(active_state_path()).ok()?;
     let active = serde_json::from_str::<ActiveKeyboard>(&raw).ok()?;
     (!active.active_id.trim().is_empty()).then_some(active.active_id)
 }
 
-pub fn save_active_keyboard(id: &str) {
-    let state = ActiveKeyboard {
-        active_id: id.to_string(),
-    };
-    paths::atomic_write_json(&active_state_path(), &state);
+/// A menu can outlive the manifest it was built from. Remember only a choice
+/// that still exists, never the automatic fallback or a stale menu entry.
+pub fn select_keyboard(id: &str) -> KbdKeymapData {
+    let map = load_keyboard_keymap(id);
+    if !id.trim().is_empty() && map.keyboards.iter().any(|k| k.active && k.id == id) {
+        let state = ActiveKeyboard { active_id: id.to_owned() };
+        paths::atomic_write_json(&active_state_path(), &state);
+    }
+    map
 }
 
 /// Loads the keymap that should be shown right now.
@@ -179,7 +118,7 @@ pub fn load_kbd_keymap() -> KbdKeymapData {
     load_keymap(None)
 }
 
-/// Loads a specific keyboard by manifest id (used by the selector pills).
+/// Loads a specific keyboard without changing the saved selection.
 pub fn load_keyboard_keymap(id: &str) -> KbdKeymapData {
     load_keymap(Some(id))
 }
@@ -193,7 +132,7 @@ fn load_keymap(requested: Option<&str>) -> KbdKeymapData {
         .map(str::to_owned)
         .unwrap_or_else(|| choose_active(&specs, &connected, load_persisted_active().as_deref()));
     build_keymap(&root, &specs, &active, &connected, |spec, layout| {
-        via_hid::load_via_layers(&spec.id, &spec.vendor, &spec.product, layout)
+        via_hid::load_via_layers(&spec.id, spec.usb_id()?, layout)
     })
 }
 
@@ -235,24 +174,14 @@ fn connected_keyboard_ids(specs: &[KbdSpec]) -> Vec<String> {
         if parts.len() < 3 {
             continue;
         }
-        let vendor = parse_hex_id(parts[1]);
-        let product_id = parse_hex_id(parts[2]);
-        let Some(vendor) = vendor else { continue };
-        let Some(product_id) = product_id else {
-            continue;
-        };
-        if let Some(spec) = specs.iter().find(|s| {
-            parse_hex_id(&s.vendor) == Some(vendor) && parse_hex_id(&s.product) == Some(product_id)
-        }) && !found.contains(&spec.id)
+        let Some(id) = usb_id(parts[1], parts[2]) else { continue };
+        if let Some(spec) = specs.iter().find(|s| s.usb_id() == Some(id))
+            && !found.contains(&spec.id)
         {
             found.push(spec.id.clone());
         }
     }
     found
-}
-
-fn parse_hex_id(raw: &str) -> Option<u16> {
-    u16::from_str_radix(raw.trim().trim_start_matches("0x"), 16).ok()
 }
 
 fn build_keymap(
@@ -262,31 +191,30 @@ fn build_keymap(
     connected: &[String],
     read_via: impl FnOnce(&KbdSpec, &QmkGeomLayout) -> Option<via_hid::ViaReadResult>,
 ) -> KbdKeymapData {
+    let manifest_path = root.join(MANIFEST);
     let Some(spec) = specs
         .iter()
         .find(|s| s.id == active_id)
         .or_else(|| specs.first())
     else {
         return KbdKeymapData {
-            keymap_path: root.join(MANIFEST),
+            keymap_path: manifest_path.clone(),
+            manifest_path,
             ..Default::default()
         };
     };
-    let keymap_path = root.join(&spec.keymap);
     let adapter = adapter::for_model(&spec.id);
-    let layout_file = if spec.via_layout.is_empty() { &spec.layout_json } else { &spec.via_layout };
-    let layout = (!layout_file.is_empty())
-        .then(|| fs::read_to_string(root.join(layout_file)).ok())
-        .flatten();
+    let layout_file = spec.via_layout.as_ref().or(spec.layout_json.as_ref());
+    let layout = layout_file.and_then(|path| fs::read_to_string(path).ok());
     let qmk = layout.as_deref().and_then(|raw| qmk_layout(raw, &spec.layout_name));
     let via = qmk
         .as_ref()
-        .filter(|_| !spec.via_layout.is_empty())
+        .filter(|_| spec.via_layout.is_some())
         .and_then(|layout| read_via(spec, layout));
     // The layer diagram and its guides must describe the same snapshot.
     let via_meta = via.as_ref().map(|v| (v.live, v.protocol_version));
     let raw = if via.is_none() {
-        fs::read_to_string(&keymap_path).ok()
+        spec.keymap.as_ref().and_then(|path| fs::read_to_string(path).ok())
     } else {
         None
     };
@@ -320,7 +248,7 @@ fn build_keymap(
     let guides = if let Some((live, ver)) = via_meta {
         build_via_guides(&layers, live, ver)
     } else {
-        build_guides(root, spec, &keymap_path, raw.as_deref(), &layers)
+        build_guides(root, spec, raw.as_deref(), &layers)
     };
     let geometry = adapter.geometry(qmk.as_ref(), layout.as_deref(), raw.as_deref());
     let source = match via_meta {
@@ -330,12 +258,13 @@ fn build_keymap(
         None => KeymapSource::Qmk,
     };
     KbdKeymapData {
-        usb_id: parse_hex_id(&spec.vendor).zip(parse_hex_id(&spec.product)),
+        usb_id: spec.usb_id(),
         encoder: adapter.encoder(),
         keymap_path: match source {
             KeymapSource::ViaLive | KeymapSource::ViaCache => via_hid::cache_path(&spec.id),
-            _ => keymap_path,
+            _ => spec.keymap.as_ref().or(layout_file).unwrap_or(&manifest_path).clone(),
         },
+        manifest_path,
         source,
         split_gap: spec.split_gap,
         keyboards: specs
@@ -946,13 +875,12 @@ fn build_via_guides(layers: &[KbdLayer], live: bool, protocol_version: u16) -> V
 fn build_guides(
     root: &Path,
     spec: &KbdSpec,
-    keymap_path: &Path,
     raw: Option<&str>,
     layers: &[KbdLayer],
 ) -> Vec<KbdGuideItem> {
     let mut guides = Vec::new();
 
-    if let Some(raw_src) = raw {
+    if let (Some(raw_src), Some(keymap_path)) = (raw, &spec.keymap) {
         if spec.format == "vial_text" {
             if let Some(item) = extract_layer_switch_guide(layers, raw_src, false) {
                 guides.push(item);

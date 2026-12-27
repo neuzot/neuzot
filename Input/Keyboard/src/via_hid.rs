@@ -1,3 +1,4 @@
+use super::manifest::usb_id;
 use super::qmk_service::{QmkGeomLayout, humanize_qmk_key};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -58,12 +59,9 @@ pub(super) fn cache_path(keyboard_id: &str) -> PathBuf {
 /// then cached EEPROM snapshot if the board is unplugged or busy.
 pub(super) fn load_via_layers(
     keyboard_id: &str,
-    vendor_hex: &str,
-    product_hex: &str,
+    (vendor, product): (u16, u16),
     layout: &QmkGeomLayout,
 ) -> Option<ViaReadResult> {
-    let vendor = parse_hex_u16(vendor_hex)?;
-    let product = parse_hex_u16(product_hex)?;
     let (matrix_rows, matrix_cols, coords) = load_matrix_coords(layout)?;
     let identity = CacheLayout {
         usb: (vendor, product),
@@ -97,10 +95,6 @@ pub(super) fn load_via_layers(
         protocol_version: cache.protocol_version,
         layers: cache.layers,
     })
-}
-
-fn parse_hex_u16(raw: &str) -> Option<u16> {
-    u16::from_str_radix(raw.trim().trim_start_matches("0x"), 16).ok()
 }
 
 type MatrixCoords = (usize, usize, Vec<(usize, usize)>);
@@ -148,9 +142,7 @@ fn find_via_hidraw(vendor: u16, product: u16) -> Option<PathBuf> {
         if parts.len() < 3 {
             continue;
         }
-        let v = u16::from_str_radix(parts[1].trim(), 16).ok();
-        let p = u16::from_str_radix(parts[2].trim(), 16).ok();
-        if v != Some(vendor) || p != Some(product) {
+        if usb_id(parts[1], parts[2]) != Some((vendor, product)) {
             continue;
         }
         let Ok(rd) = fs::read(dev_dir.join("report_descriptor")) else {

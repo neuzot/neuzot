@@ -1,5 +1,6 @@
 //! Read-only xremap rules and physical key names. Launch actions are never executed.
-use crate::{KbdKey, keyboard_root, via_hid};
+use crate::manifest::{keyboard_root, usb_id};
+use crate::{KbdKey, via_hid};
 use neuzot_config::paths;
 use serde_json::Value;
 use std::{
@@ -11,6 +12,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Remaps {
+    root: Option<PathBuf>,
     usb: Option<(u16, u16)>,
     files: Vec<(PathBuf, Option<SystemTime>)>,
     failed: usize,
@@ -23,6 +25,12 @@ pub struct Rule {
     pub trigger: String,
     pub scope: Vec<&'static str>,
     pub output: Output,
+}
+
+/// A trigger can name a virtual modifier produced by holding a physical key.
+pub struct TriggerKey<'a> {
+    pub symbol: &'a str,
+    pub held_key: Option<String>,
 }
 
 pub enum Output {
@@ -95,7 +103,7 @@ impl Output {
 }
 
 fn device_match(filter: &Value, usb: Option<(u16, u16)>) -> Option<bool> {
-    let (vendor, product) = usb?;
+    let device = usb?;
     let mut unknown = false;
     for entry in filter.as_array()? {
         let Some(ids) = entry.as_str()?.strip_prefix("ids:") else {
@@ -103,9 +111,7 @@ fn device_match(filter: &Value, usb: Option<(u16, u16)>) -> Option<bool> {
             continue;
         };
         let (v, p) = ids.split_once(':')?;
-        if u16::from_str_radix(v.trim_start_matches("0x"), 16).ok()? == vendor
-            && u16::from_str_radix(p.trim_start_matches("0x"), 16).ok()? == product
-        {
+        if usb_id(v, p)? == device {
             return Some(true);
         }
     }
@@ -172,6 +178,11 @@ fn source_files(root: &Path) -> io::Result<Vec<(PathBuf, Option<SystemTime>)>> {
 }
 
 impl Remaps {
+    /// The directory used for this snapshot, even when it contained no rules.
+    pub fn source_dir(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
     pub fn rules(&self) -> &[Rule] {
         &self.rules
     }
@@ -181,7 +192,7 @@ impl Remaps {
     }
 
     /// Physical keys that unconditionally produce a virtual modifier while held.
-    pub fn holds(&self) -> impl Iterator<Item = (String, String)> + '_ {
+    fn holds(&self) -> impl Iterator<Item = (String, String)> + '_ {
         self.rules.iter().filter_map(|rule| {
             if let Output::Dual { hold, .. } = &rule.output
                 && rule.trigger != *hold
@@ -195,10 +206,44 @@ impl Remaps {
         })
     }
 
+    /// Match the primary key and physical modifiers, including tap/hold aliases.
+    /// Single-letter modifiers such as C mean a letter in the final position.
+    pub fn for_key<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Iterator<Item = (&'a Rule, Vec<TriggerKey<'a>>)> {
+        let holds: Vec<_> = self.holds().collect();
+        self.rules.iter().filter_map(move |rule| {
+            let mut related = false;
+            let mut parts = vec![];
+            let mut symbols = rule.trigger.split('-').peekable();
+            while let Some(symbol) = symbols.next() {
+                let norm = key_name(symbol);
+                related |= if symbols.peek().is_some()
+                    && matches!(modifier(&norm), "Super" | "Alt" | "Ctrl" | "Shift")
+                {
+                    name.len() > 1
+                        && (norm == name
+                            || (matches!(norm.as_str(), "S" | "C" | "CTRL" | "SHIFT" | "SUPER" | "ALT")
+                                && modifier(&norm) == modifier(name)))
+                } else {
+                    norm == name
+                };
+                let held_key = holds.iter()
+                    .find(|(alias, _)| *alias == norm)
+                    .map(|(_, key)| key.clone());
+                related |= held_key.as_deref() == Some(name);
+                parts.push(TriggerKey { symbol, held_key });
+            }
+            related.then_some((rule, parts))
+        })
+    }
+
     /// Parse one in-memory source without scanning the configured directories.
     pub fn from_yaml(raw: &str, source: &Path, usb: Option<(u16, u16)>) -> Option<Self> {
         let (virtual_modifiers, rules) = parse_rules(raw, source, usb)?;
         Some(Self {
+            root: None,
             usb,
             files: vec![(source.into(), None)],
             rules,
@@ -212,6 +257,7 @@ impl Remaps {
     }
 
     fn refresh_from(&mut self, root: &Path, usb: Option<(u16, u16)>, force: bool) -> bool {
+        let force = force || self.source_dir() != Some(root);
         let files = match source_files(root) {
             Ok(files) => files,
             Err(_) => {
@@ -219,6 +265,7 @@ impl Remaps {
                     return false;
                 }
                 *self = Self {
+                    root: Some(root.to_owned()),
                     failed: 1,
                     ..Self::default()
                 };
@@ -232,6 +279,7 @@ impl Remaps {
         {
             return false;
         }
+        self.root = Some(root.to_owned());
         self.usb = usb;
         self.files = files;
         self.rules.clear();

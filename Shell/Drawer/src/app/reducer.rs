@@ -1702,9 +1702,8 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         ClickAction::SelectKeyboard(idx) => {
             state.kbd.kbd_menu_open = false;
             if let Some(keyboard) = state.kbd.keymap.keyboards.get(idx) {
-                let id = keyboard.id.clone();
-                state.kbd.replace_keyboard(neuzot_keyboard::load_keyboard_keymap(&id));
-                neuzot_keyboard::save_active_keyboard(&id);
+                let map = neuzot_keyboard::select_keyboard(&keyboard.id);
+                state.kbd.replace_keyboard(map);
                 effects.push(SideEffect::Redraw);
             }
         }

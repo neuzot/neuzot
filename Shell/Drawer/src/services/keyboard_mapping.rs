@@ -3,7 +3,7 @@
 use crate::config::UiLanguage;
 use neuzot_keyboard::{
     KbdKeymapData, KeymapSource,
-    xremap::{self, Output, Remaps, firmware_key, key_matches, key_name, modifier},
+    xremap::{Output, Remaps, firmware_key, key_matches, key_name, modifier},
 };
 use rice_input::shortcuts::{self, KeyBinding};
 use std::path::PathBuf;
@@ -69,35 +69,14 @@ impl Inspector {
             });
             return;
         };
-        let holds: Vec<_> = self.remaps.holds().collect();
-        // Match both the primary key and its physical hold key, e.g. F14 -> F23 + T.
-        for rule in self.remaps.rules() {
-            let mut related = false;
-            let mut parts = vec![];
-            let mut trigger_parts = rule.trigger.split('-').peekable();
-            while let Some(part) = trigger_parts.next() {
-                let norm = key_name(part);
-                related |= if trigger_parts.peek().is_some()
-                    && matches!(modifier(&norm), "Super" | "Alt" | "Ctrl" | "Shift")
-                {
-                    name.len() > 1
-                        && (norm == name
-                            || (matches!(norm.as_str(), "S" | "C" | "CTRL" | "SHIFT" | "SUPER" | "ALT")
-                                && modifier(&norm) == modifier(&name)))
-                } else {
-                    norm == name
-                };
-                if let Some((_, physical)) = holds.iter().find(|(alias, _)| *alias == norm) {
-                    related |= *physical == name;
-                    parts.push(format!("{physical}{}({part})", lang.pick(" 홀드", " hold")));
-                } else {
-                    parts.push(part.to_owned());
-                }
-            }
-            if !related {
-                continue;
-            }
-            let mut trigger = parts.join("+");
+        for (rule, parts) in self.remaps.for_key(&name) {
+            let mut trigger = parts.into_iter()
+                .map(|part| match part.held_key {
+                    Some(physical) => format!("{physical}{}({})", lang.pick(" 홀드", " hold"), part.symbol),
+                    None => part.symbol.to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join("+");
             if !rule.scope.is_empty() {
                 trigger = format!("[{}] {trigger}", rule.scope.join("/"));
             }
@@ -170,9 +149,9 @@ impl Inspector {
     pub fn source(&self, row: usize, map: &KbdKeymapData) -> Option<PathBuf> {
         let route = self.routes.get(self.page);
         match row {
-            0 if self.selected.is_none() => Some(neuzot_keyboard::manifest_path()),
+            0 if self.selected.is_none() => Some(map.manifest_path.clone()),
             0 => Some(map.keymap_path.clone()),
-            1 if route.is_none() => Some(xremap::config_dir()),
+            1 if route.is_none() => self.remaps.source_dir().map(PathBuf::from),
             1 => route?.source.clone(),
             2 if route.is_none_or(|r| r.from_bindings) => shortcuts::keybinds_path(),
             2 => route?.source.clone(),

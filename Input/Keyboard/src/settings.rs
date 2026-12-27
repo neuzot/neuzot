@@ -1,5 +1,6 @@
 //! Read-only discovery. Keep keymaps, flash commands, HID and caches out of CLI queries.
-use crate::{MANIFEST, USER_DIR, keyboard_root, manifest_path, qmk_service, xremap};
+use crate::manifest::{MANIFEST, USER_DIR, keyboard_root, load_manifest, manifest_path};
+use crate::xremap;
 use neuzot_config::paths;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -44,12 +45,11 @@ fn describe(home: &Path, key: Option<&str>) -> Result<Vec<Value>, String> {
         }));
     }
     if key.is_none_or(|k| k == "keyboards" || k.starts_with("keyboards.")) {
-        let boards = qmk_service::load_manifest(&manifest)?;
+        let boards = load_manifest(&manifest)?;
         if key.is_none() || key == Some("keyboards") {
             let ids: Vec<_> = boards.iter().map(|board| &board.id).collect();
             rows.push(from_manifest("keyboards", json!(ids)));
         }
-        let path = |file: &str| (!file.is_empty()).then(|| root.join(file));
         for board in boards {
             let name = format!("keyboards.{}", board.id);
             if key.is_none() || key == Some(name.as_str()) {
@@ -57,9 +57,9 @@ fn describe(home: &Path, key: Option<&str>) -> Result<Vec<Value>, String> {
                     &name,
                     json!({
                         "id": board.id,
-                        "keymap": path(&board.keymap),
-                        "layout_json": path(&board.layout_json),
-                        "via_layout": path(&board.via_layout),
+                        "keymap": board.keymap,
+                        "layout_json": board.layout_json,
+                        "via_layout": board.via_layout,
                     }),
                 ));
             }
