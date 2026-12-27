@@ -60,16 +60,25 @@ neuzot-ctl settings ui --get language
   이전 RPM으로 복귀할 때는 기존 사용자 유닛과 활성화 링크를 함께 복원한다.
 - 새 개인 파일이 없으면 [기존 설정](Shared/Config/src/paths.rs)(기본 `~/.config/neuzot/`)을 읽는다.
   배경화면 선택은 `~/Config/Appearance/Wallpaper/current_wallpaper`, 메모 보기 설정은
-  `~/Config/Application/Memo/memo.json`에 저장한다. 기존 [프로필](Session/bin/neuzot-profile)은
-  이전 파일명으로 보관하고 전환할 때 새 위치에 적용한다. 마우스의 기존 팝업 스위치는 예전 위치를 유지한다.
-  [KeyHub](Security/KeyHub/README.md)의 제공자 선택은 XDG의 `config.json`과 `keyhub.json`에서 관리한다.
-  키링과 개인 금고, 인증 정보, 개인 자료는 설정 저장소와 프로필에서 제외한다.
+  `~/Config/Application/Memo/memo.json`에 저장한다.
+
+### 누가 언제 설정을 바꾸는가
+
+아래의 `~/.config`, `~/.local/share`, `~/.local/state`는 XDG 기본 경로다.
+RPM 교체와 복귀는 패키지 소유 파일에 적용된다. 홈 파일은 남아도 읽는 경로와 기본값은 버전마다 달라질 수 있다.
+
+| 범위 | 수정 원본과 쓰는 주체 | 읽는 시점과 보존 범위 |
+|---|---|---|
+| OS 기본값·세션 | 개발자는 위 표의 기본값, [실행기](Session/bin/), [유닛](os/rootfs/usr/lib/systemd/user/)을 수정하고 RPM으로 설치한다. 관리자는 `/etc/neuzot`과 `/etc/greetd/config.toml`을 관리한다. | 설치하면 `/usr`의 패키지 파일이 교체된다. 실행 중인 프로세스는 이전 버전을 유지할 수 있다. 세션 구성은 다음 시작 때 읽고 호스트별 변경은 별도로 보존한다. |
+| 창·단축키 | Drawer와 `neuzot-ctl settings`가 위 표의 개인 파일에 저장한다. | [컴포지터](Compositor/src/state.rs)가 변경을 감지하거나 `reload` 요청을 받으면 읽는다. 둘 다 프로필 전환 대상이다. |
+| 테마 | Drawer의 사용자 색상은 `~/Config/Shell/Drawer/ui.json`, 모드·강조색은 [drawer.state](Shell/Drawer/src/services/drawer_persistence.rs)에 저장한다. | [Store](Session/Store/src/desktop.rs)가 외관 변경을 구독자에게 알린다. 프로필은 UI 설정만 교체한다. `~/.local/state/neuzot/drawer.state`와 `~/.config/neuzot/colors.css`는 유지한다. |
+| 마우스 | 포인터 편집기와 CLI가 위 표의 버튼·다이얼 파일을 따로 저장한다. | [Mouse](Input/Mouse/src/main.rs)는 시작 시와 1초마다 버튼 설정을 읽는다. 두 파일 모두 프로필 밖에 있다. 스냅샷의 `mouse.json`은 예전 팝업 스위치다. |
+| [프로필](Session/bin/neuzot-profile) | `neuzot-profile new`와 `save`가 `~/.config/neuzot/profiles/<이름>/`에 지정한 파일만 저장한다. | 일반 로그인은 활성 프로필 환경만 읽는다. `neuzot-profile use 이름`으로 예약하면 다음 로그인 때 전환 전 값을 저장하고 선택한 스냅샷을 개인 경로에 적용한다. xremap 규칙은 유지한다. |
+| [KeyHub](Security/KeyHub/README.md) | 제공자 선택은 Drawer·KeyHub가 `~/.config/neuzot/config.json`의 `ai.backend`와 같은 폴더의 `keyhub.json`의 `translation`에 저장한다. | 채팅·심층 번역을 시작할 때 선택을 읽는다. 선택과 인증 자료는 프로필에서 제외한다. 앱 키링과 개인 금고는 별도로 보존하며 설정 Git에 넣지 않는다. |
+| 에이전트 | 사용자 공통 지침은 `~/.AI/COMMON.md`에서만 수정한다. 프로필별 안내 파일은 로컬 `~/.AI/README.md`에 정리한다. | 일반 프로필은 새 세션에서 안내를 읽는다. Vanilla는 별도로 격리한다. `~/.AI`는 Neuzot RPM·프로필·`~/Config` 복원 범위 밖이다. |
 
 ### 업데이트와 복귀
 
-- [로그인 실행기](Session/bin/neuzot-session)는 일반 로그인에서 활성 프로필의 환경만 읽는다.
-  `neuzot-profile use 이름`을 실행하면 다음 로그인 때 기존 설정을 보관하고 선택한 프로필을 적용한다.
-  [스냅샷 범위](os/user/README.md#local-profiles)에 없는 xremap 규칙과 Mouse·PingDial 개인 설정은 그대로 남는다.
 - 이전 RPM은 XDG 단축키를 다시 읽을 수 있다. 복귀 전에 `git -C ~/Config status --short -uall`로 변경을 확인하고
   필요한 파일만 로컬에 커밋한다. 구버전에서 수정한 파일은 재설치 후 새 개인 파일과 비교해 필요한 항목을 옮긴다.
   개인 파일을 그대로 두면 새 버전에서 다시 우선한다. `neuzot-ctl settings shortcuts --path`로 확인한다.
@@ -77,9 +86,32 @@ neuzot-ctl settings ui --get language
   `(umask 077 && git clone --no-local ~/Config "$scratch/Config")`를 실행하고
   `HOME="$scratch" XDG_CONFIG_HOME="$scratch/.config" neuzot-ctl settings shortcuts --path`로 복원본이 선택되는지 확인한다.
   배경화면 파일에는 이미지 경로만 들어 있다.
-- 설치 직전에는 `type -a 명령`, `rpm -qf 절대경로`, `systemctl --user show -p FragmentPath -p ExecStart 유닛`으로
-  어느 사본이 선택되는지 확인한다. 홈의 같은 이름 유닛·데스크톱 항목·D-Bus 정의가 우선할 수 있다.
-  `rpm -qi 패키지`에서 설치 원본 커밋을 확인한다. 계정별 선택 기능과 로그인 정책은 별개다.
-- 업데이트 후 실행 파일을 교체했다면 `pid=$(systemctl --user show -p MainPID --value neuzot-portal.service)`로 PID를 구한다.
-  `stat -Lc '%d:%i' "/proc/$pid/exe" /usr/bin/neuzot-portal`로 장치 번호와 inode를 비교한다.
-  다르면 실행 경로와 재시작 필요 여부를 확인한다. PID가 바뀌거나 접근할 수 없으면 미확인으로 남긴다.
+
+### 소스·설치본·실행본이 다를 때
+
+Portal을 예로 든다. 조회 중에는 설정값, 환경 전체, 인증 정보, 명령 인자를 공유하지 않는다.
+
+1. `type -a neuzot-portal`과 `rpm -qf /usr/bin/neuzot-portal`로 경로와 소유 패키지를 찾는다.
+   `rpm -qi neuzot-desktop`의 `Source commit`을 확인한다. 패키지별로 기준 커밋이 다를 수 있다.
+2. 저장소에서 `git diff --name-status <커밋> HEAD -- Session/Portal Storage/FileSystem`으로 설치 후 커밋을,
+   `git status -sb -uall`로 작업 중인 변경과 추적되지 않은 파일을 구분한다.
+   `rpm -V neuzot-desktop`은 디스크와 패키지 기록을 비교한다. 차이가 나면 먼저 관리자가 의도한 수정인지 확인한다.
+3. `systemctl --user show neuzot-portal.service -p FragmentPath -p DropInPaths -p MainPID`로 실제 유닛과 PID를 확인한다.
+   실행 경로는 해당 유닛의 `ExecStart`와 D-Bus 등록에서 확인한다. 같은 이름의 홈 파일이 우선할 수 있다.
+4. 직접 실행되는 바이너리는 `stat -Lc '%d:%i' /proc/<PID>/exe /usr/bin/neuzot-portal`로 장치 번호와 inode를 비교한다.
+   다르면 구버전이 남았거나 다른 경로로 시작했는지 살핀다. 스크립트와 `exec` 실행기는 최종 실행 파일을 확인한다.
+   기준 커밋 누락, PID 변경, 접근 제한은 미확인으로 남긴다.
+
+### 파일 목록과 기록 복구
+
+[Drawer](Shell/Drawer/src/app/files.rs)와 [Portal](Session/Portal/src/picker.rs)은 [공통 파일 연산](Storage/FileSystem/src/lib.rs)으로 로컬 폴더를 직접 읽는다.
+열린 폴더의 생성·이동·삭제 알림으로 목록을 갱신한다. 감시를 쓸 수 없으면 F5로 다시 읽는다.
+Portal은 열기·저장 경로를 돌려주며 실제 저장은 요청한 앱이 한다. [Store](Session/Store/src/main.rs)는 클립보드와 데스크톱 상태를 제공한다.
+
+- 현재 기록은 `~/.local/state/neuzot/clipboard/`의 `state.json`과 `payloads/`가 한 세트다. 복구할 때는 쓰기가 멈춘 상태에서 두 항목을 함께 보존한다.
+- 이관한 홈의 `~/.local/state/neuzot/rollback/`에는 구형 Store의 `store.db`와 이전 Drawer의 `clipboard_history.json`을 둔다.
+  DB에는 스니펫과 경로·분류 기록이 있을 수 있다. 원본 파일은 별도로 보존한다. 두 기록 모두 현재 Store가 자동으로 가져오지 않는다.
+- 복구할 때는 별도 빈 경로에서 작업한다. 쓰기 중인 DB는 SQLite 백업 기능으로 사본을 만든다.
+  [이전 스키마](https://github.com/neuzot/neuzot/blob/ac9294e51fb4ce1c5010e06358608eb06b8f0297/apps/neuzot-store/src/db.rs)를 참고해 필요한 기록만 꺼낸다.
+  구형 앱으로 열 때의 상대 위치는 각각 `$XDG_STATE_HOME/neuzot/store.db`와 `$XDG_DATA_HOME/neuzot/clipboard_history.json`이다.
+  현재 기록과 대조하고 필요한 항목의 복구가 끝날 때까지 원본과 로그인 복구 사본을 보존한다.
