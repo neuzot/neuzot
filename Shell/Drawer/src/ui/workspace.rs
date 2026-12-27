@@ -133,7 +133,7 @@ fn preview(
 // Each workspace starts at column zero. Only add vacant workspaces to
 // fill the initial square, so nine windows on one workspace still fit.
 fn bands(slots: &[(usize, u64)], active: usize, moving: bool) -> Vec<(usize, usize)> {
-    let mut lines = [0usize; 9];
+    let mut lines = [0usize; neuzot_proto::command::WORKSPACE_COUNT];
     for &(workspace, _) in slots {
         if let Some(n) = workspace.checked_sub(1).and_then(|i| lines.get_mut(i)) {
             *n += 1;

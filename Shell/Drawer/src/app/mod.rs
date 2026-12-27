@@ -162,6 +162,7 @@ pub enum SideEffect {
     },
     SaveAppFrecency,
     SwitchWorkspace(usize),
+    CycleWorkspace,
     MoveWindow(u64, usize),
     FocusMapWindow(u64),
     OpenNotification(crate::state::control_state::NotificationKey),

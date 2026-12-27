@@ -1746,7 +1746,8 @@ impl PointerHandler for AppState {
                                         self.dispatch(AppCommand::Click(ClickAction::MapFocus(win.id)));
                                     }
                                 } else {
-                                    let workspace = (map.active_workspace as i32 + delta.signum()).clamp(1,9);
+                                    let workspace = (map.active_workspace as i32 + delta.signum())
+                                        .clamp(1, neuzot_proto::command::WORKSPACE_COUNT as i32);
                                     self.dispatch(AppCommand::Click(ClickAction::Workspace(workspace as usize)));
                                 }
                             }

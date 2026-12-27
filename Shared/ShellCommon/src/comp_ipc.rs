@@ -143,6 +143,10 @@ pub fn switch_workspace(workspace: usize) {
     let _ = send_comp_ipc(&format!("ws {workspace}"));
 }
 
+pub fn cycle_workspace() {
+    let _ = send_comp_ipc("ws next");
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CursorPlacement {
     pub margin_left: i32,

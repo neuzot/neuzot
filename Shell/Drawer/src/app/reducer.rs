@@ -14,6 +14,7 @@ use crate::state::{DomainState, SettingsEditor, TabId};
 use crate::theme;
 use crate::ui::ClickAction;
 use neuzot_popup_settings::PopupTranslateConfig;
+use neuzot_proto::command::WORKSPACE_COUNT;
 use crate::ui::markdown::{MdBlock, terminal_command};
 use std::path::{Path, PathBuf};
 
@@ -1015,14 +1016,11 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::Redraw);
         }
         ClickAction::MoveHere(id, workspace) => {
-            if moving == Some(id) && workspace != state.comp.active_workspace && (1..=9).contains(&workspace) {
+            if moving == Some(id) && workspace != state.comp.active_workspace && (1..=WORKSPACE_COUNT).contains(&workspace) {
                 effects.push(SideEffect::MoveWindow(id, workspace));
             }
         }
-        ClickAction::CycleWorkspace => {
-            let next_workspace = (state.comp.active_workspace % 9) + 1;
-            effects.push(SideEffect::SwitchWorkspace(next_workspace));
-        }
+        ClickAction::CycleWorkspace => effects.push(SideEffect::CycleWorkspace),
         ClickAction::CycleLayout => effects.push(SideEffect::CycleLayout),
         ClickAction::LaunchApp(orig_idx) => {
             if let Some((app_id, exec_argv, exec)) = state.apps.all_apps.get(orig_idx).map(|app| {
@@ -2637,7 +2635,7 @@ pub(super) mod tests {
         state.comp.layout = "center_tile".into();
         for (click, expected) in [
             (ClickAction::Workspace(3), SideEffect::SwitchWorkspace(3)),
-            (ClickAction::CycleWorkspace, SideEffect::SwitchWorkspace(1)),
+            (ClickAction::CycleWorkspace, SideEffect::CycleWorkspace),
             (ClickAction::CycleLayout, SideEffect::CycleLayout),
         ] {
             let effects = reduce(&mut state, AppCommand::Click(click));

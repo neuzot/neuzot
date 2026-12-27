@@ -734,6 +734,7 @@ impl AppState {
                     self.domain.drawer.dirty = true;
                 }
                 SideEffect::SwitchWorkspace(workspace) => comp_ipc::switch_workspace(workspace),
+                SideEffect::CycleWorkspace => comp_ipc::cycle_workspace(),
                 SideEffect::CycleLayout => comp_ipc::cycle_layout(),
                 SideEffect::RefreshKbdAndKeybinds => {
                     self.domain.kbd.replace_keyboard(load_kbd_keymap());
