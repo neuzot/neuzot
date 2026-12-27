@@ -39,7 +39,7 @@
 
 | 항목 | 관찰 |
 |---|---|
-| 분리 | Fedora 45에서 비관리자 `neuzot-test` 계정을 만들고 비밀번호 로그인을 잠갔다. 전용 홈에 호환 실행 파일 8개를 대조했다. RPM 2개의 서명과 파일 9개를 확인한 후 `ExtensionDirectories`로 시험 프로세스의 `/usr`에만 노출했다. 개인 설정 없이 기본값을 읽었다. |
+| 분리 | Fedora 45에서 비관리자 시험 계정을 만들고 비밀번호 로그인을 잠갔다. 전용 홈에 호환 실행 파일 8개를 대조했다. RPM 2개의 서명과 파일 9개를 확인한 후 `ExtensionDirectories`로 시험 프로세스의 `/usr`에만 노출했다. 개인 설정 없이 기본값을 읽었다. |
 | 세션 | 관리자 권한과 tty1 복귀 경로를 점검했다. `PAMName=login`을 사용한 tty8의 logind 세션 27에서 DRM 컴포지터를 실행했다. 실사용 Mouse를 먼저 정지했고 48초 자동 복귀 타이머를 준비했다. 정상 종료 후 tty1의 기존 세션 4로 복귀했다. |
 | 표시·입력 | `/dev/dri/card1`의 DP-3에서 5120×2160, 120Hz 출력과 Wayland SHM 시험 창을 확인했다. 새 Mouse의 가상 장치를 컴포지터가 31ms 만에 열었다. 이 수치는 장치 준비 시간이다. MCHOSE G7 Max와 GMK70 Mouse를 점유했다. 움직임과 좌·우·뒤로·앞으로 버튼의 누름과 해제가 각각 전달됐다. |
 | 권한 | 성공한 시험은 같은 로그인 세션에서 컴포지터·PingDial·Mouse를 실행했다. `input`·`uinput` 보조 그룹은 해당 시험 프로세스에 한정했다. SELinux Enforcing에서 파일 레이블을 확인했고 성공 구간의 관련 거부 기록은 검색되지 않았다. |
@@ -48,9 +48,9 @@
 
 **남은 검증**　연결된 물리 출력이 하나여서 다중 모니터는 보류한다. tty8은 관리자가 개설한 별도 세션이다. greetd의 비밀번호 로그인·자동 재로그인, 실제 사용자 유닛을 통한 분리 실행과 전체 세션 target, 실물 다이얼 제스처 및 개인 설정은 이번 시험에서 확인하지 않았다. 사용자 유닛의 장치 접근과 가상 출력 연결은 7.5에서 확인했다.
 
-실제 PC 로그는 `.superpowers/sdd/2026-12-26-pingdial-migration/host-stage4/`의 `prepare.log`, `defaults.log`, `physical-1.log`–`physical-4.log`, `return-check.log`, `final.log`에 있다.
+실제 PC에서 준비 단계와 기본값 확인, 물리 장치 시험 네 차례, 복귀 및 최종 확인 결과를 로컬에 기록했다.
 
-검증 로그는 로컬 `.superpowers/sdd/2026-12-26-pingdial-migration/`의 `finaltests.log`, `ocr.log`, `finalintegration.log`, `mixedWriters3.log`, `signRelease.log`, `dnfPaired.log`, `sessionArchive.log`, `groupRecovery.log`, `vm/`, `vm-switch/`, `vm-vault/vault-rollback.log`에 남겼다. `vm-switch/coexist-confirm.png`에 Drawer와 팝업 동시 표시가 보인다.
+빌드·통합 시험과 서명·설치·복구 검증 로그는 로컬에 보관했다. 가상머신에서 Drawer와 팝업이 함께 표시된 화면도 보존했다.
 
 ### 7.5 실사용 계정에서 확인한 사항
 
@@ -106,7 +106,7 @@ bash "${PINGDIAL_RECOVERY:?}/restore"
 | 용도 | 위치와 내용 |
 |---|---|
 | 현재 설치본 | `os/out/rpm/3.git5347ba88c683/`의 Mouse·PingDial RPM과 `SRPMS/`의 소스 RPM. 직전 릴리스는 `os/out/rpm/2.git24ee66c622c8/`에 같은 구조로 보관한다. 두 릴리스 모두 서명했다. |
-| 호환 실행 파일 | 릴리스 3의 `session-86cdb941d366.tar.zst`와 `.sig`. `86cdb94`와 `5347ba8` 사이에는 RPM 명세 변경만 있다. 8개 모두 `~/.local/bin/`의 기존 이름으로 유지한다. |
+| 호환 실행 파일 | 릴리스 3의 `session-86cdb941d366.tar.zst`와 `.sig`. `86cdb94`와 `5347ba8` 사이에는 RPM 명세 변경만 있다. 8개 모두 사용자 실행 파일 디렉터리에 기존 이름으로 유지한다. |
 | 최초 전환 원복 | 전환 직전의 홈 아카이브와 `.sig` 서명 파일. 기존 실행 파일 10개와 Mouse 사용자 유닛·활성화 링크·앱 항목이다. 이 계정 전용이며 개인 설정과 금고는 포함하지 않는다. 같은 디스크의 전환용 사본이다. |
 | 로컬 서명 | 공개키는 `os/out/rpm/RPM-GPG-KEY-neuzot-local.asc`. 지문은 `FB92EEC55429165FC0E91FDD9A914E384452384E`, 만료일은 2028-12-25다. 전용 GnuPG 홈은 저장소 밖에 있으며 개인키는 저장소와 배포 파일에 포함하지 않는다. |
 
@@ -170,14 +170,14 @@ bash "${PINGDIAL_RECOVERY:?}/restore"
 
 | 실사용 파일 | 설치 기록상 커밋 | 확인한 사실 |
 |---|---|---|
-| `~/.local/bin/neuzot-mouse`, `neuzot-mouse-settings`, `neuzot-mouse-popup` | `3150d0c70e42` | 세 파일이 `core.json`의 로컬 배포 해시와 일치. 실행 중인 Mouse도 해당 파일과 장치·inode가 일치 |
+| `neuzot-mouse`, `neuzot-mouse-settings`, `neuzot-mouse-popup` | `3150d0c70e42` | 세 파일이 `core.json`의 로컬 배포 해시와 일치. 실행 중인 Mouse도 해당 파일과 장치·inode가 일치 |
 | `neuzot-comp`, 홈 Mouse 유닛·데스크톱 항목 | `a9a61c988aff` | 기본 설치 기록과 해시 일치. 컴포지터 IPC 소스는 현재 HEAD와 차이가 있음 |
 | `neuzot-drawer` / `neuzot-keyhub` | `10b824753041` / `3150d0c70e42` | 로컬 배포 기록과 각각 일치 |
 
 `apps/neuzot-mouse/src`와 패키지 선언은 Mouse 배포 커밋과 차이가 없었다. 공용 의존성과 빌드 결과까지 동일하다는 뜻은 아니다. VM에서는 실제 설치 조합과 새 조합을 구분해 비교한다.
 
 - [x] `git --no-optional-locks status --short`와 대상 경로의 `git diff`로 기존 변경을 먼저 구분한다. 삭제 상태인 `apps/neuzot-mouse/org.neuzot.MouseSettings.desktop`은 복원하거나 함께 커밋하지 않는다. `os/scripts/install-user-session.py`, `test-user-session.sh`의 수정 및 미추적 `os/user/bin/wheel-emit`도 보존한다. 겹치는 작업은 필요할 때만 별도 worktree에서 분리한다.
-- [x] `systemctl --user show neuzot-mouse.service -p FragmentPath -p DropInPaths -p ExecStart -p MainPID`, `systemctl --user is-enabled neuzot-mouse.service`, `/proc/<PID>/exe`와 `~/.local/state/neuzot/nz-update/core.json`의 `local` 우선 기록을 대조한다. 설치 기록만으로 현재 프로세스를 판정하지 않는다.
+- [x] `systemctl --user show neuzot-mouse.service -p FragmentPath -p DropInPaths -p ExecStart -p MainPID`, `systemctl --user is-enabled neuzot-mouse.service`, `/proc/<PID>/exe`와 로컬 배포 기록 `core.json`의 `local` 항목을 대조한다. 설치 기록만으로 현재 프로세스를 판정하지 않는다.
 - [ ] 실제 사용 중인 우클릭, 측면 버튼, 브라우저·Drawer 메뉴, 번역 호출과 복귀 동작을 기준으로 고정한다. 일반 클릭·대상 조회·첫 프레임 제출 시간을 같은 조건에서 비교할 수 있는지 확인하고, 실사용본에 계측이 없으면 VM의 이관 전 빌드로 비교한다. 기존 서비스가 입력을 점유한 실사용 세션에 두 번째 Mouse를 실행하지 않는다.
 
 ## 원본 이관표
@@ -204,7 +204,7 @@ bash "${PINGDIAL_RECOVERY:?}/restore"
 | 실행·설치 | `os/user/systemd/neuzot-mouse.service`, `os/user/share/applications/org.neuzot.MouseSettings.desktop` | `Input/Mouse/install/`로 동명 원본을 이동한다. `Application/PingDial/install/`에 `neuzot-pingdial.service`와 `org.neuzot.PingDialSettings.desktop`을 둔다. |
 | 프로세스 간 통신 | 신규 | `crates/neuzot-proto/src/pingdial.rs`에 메시지, 연결 검사, 송수신 형식을 둔다. `Input/Mouse/src/input.rs`와 `right_press.rs`가 연결과 입력을 관리하고 `Application/PingDial/src/ipc.rs`가 표시·선택·확정을 처리한다. |
 
-**변경 한 건을 추적하는 예**　다이얼 호출 거리를 바꿀 때는 먼저 User 및 Host의 `open_px` 지정 여부를 확인한다. 개인값만 바꾸면 `~/Config/Input/Bindings/mouse.json`의 해당 키만 변경한다. OS 기본값은 `Input/Bindings/settings/mouse.json`, 열리는 조건 자체는 `Input/Bindings/src/gesture.rs`에서 수정한다. 소스 이력은 `git log --follow -- <원본>`으로 보고 분리 전 파일은 위 표로 거슬러 올라간다. OS 변경은 새 Mouse RPM을 설치해야 반영된다.
+**변경 한 건을 추적하는 예**　다이얼 호출 거리를 바꿀 때는 먼저 User 및 Host의 `open_px` 지정 여부를 확인한다. 개인값을 바꾸려면 개인 설정 디렉터리 아래 `Input/Bindings/mouse.json`에서 해당 키만 수정한다. OS 기본값은 `Input/Bindings/settings/mouse.json`, 열리는 조건 자체는 `Input/Bindings/src/gesture.rs`에서 수정한다. 소스 이력은 `git log --follow -- <원본>`으로 보고 분리 전 파일은 위 표로 거슬러 올라간다. OS 변경은 새 Mouse RPM을 설치해야 반영된다.
 
 ## 1. 동작을 먼저 고정하고 호출 조건을 분리한다
 
@@ -228,16 +228,16 @@ bash "${PINGDIAL_RECOVERY:?}/restore"
 | 측면 버튼 조합 | 같은 Bindings 원본 | SIDE 단독 `BTN_SIDE`, 좌·우클릭 붙여넣기·복사, 유지·휠 Super. EXTRA 단독 `BTN_EXTRA`, 좌·우클릭 Enter·Esc |
 | 중앙 무효 영역 | `Application/PingDial/settings/pingdial.json` | `dead_px=35` [5,150]. 거리 35부터 선택 가능 |
 | 기본 8방향 | 같은 PingDial 원본 | `u,ru,r,rd,d,ld,l,lu` 순서. Drawer와 브라우저 메뉴는 현행 유지 |
-| 번역 팝업 허용 | `Application/TranslatePopup/src/settings.rs`의 구형 호환 처리 | `~/.config/neuzot/mouse.json`의 `popup_enabled`만 사용한다. 키가 없으면 true |
+| 번역 팝업 허용 | `Application/TranslatePopup/src/settings.rs`의 구형 호환 처리 | 기존 XDG 설정 파일 `mouse.json`의 `popup_enabled`만 사용한다. 키가 없으면 true |
 | 번역 모드·언어·크기 | `Application/TranslatePopup/src/settings.rs` | `paths::config_path("translate_popup.json")` 유지. Drawer와 팝업이 같은 API를 호출한다. |
 
 - [x] `Shared/Config/src/lib.rs`의 `resolve(schema, host, user, previous)`는 공통 병합 결과와 출처·오류를 돌려준다. 패키지명은 `neuzot-config`다. 각 소유자가 명령 ID·키 조합 등 도메인별 검증과 쓰기를 담당한다. 별도 설정 데몬은 두지 않는다.
-- [x] 설치된 `/usr/share/neuzot/<상대경로>` → `/etc/neuzot/<상대경로>` → `~/Config/<상대경로>` 순으로 적용한다. 개발 검증은 임시 루트를 명시적으로 주입한다. 실제 프로그램은 저장소를 검색하지 않는다. 개인 설정과 인증 정보는 공용 Git 및 RPM에 포함하지 않는다. 배포 정의가 손상되어 안전한 값이 없으면 다이얼만 끄고 일반 입력과 오류 안내를 남긴다.
+- [x] 설치된 `/usr/share/neuzot/<상대경로>` → `/etc/neuzot/<상대경로>` → `<개인 설정 디렉터리>/<상대경로>` 순으로 적용한다. 개발 검증은 임시 루트를 명시적으로 주입한다. 실제 프로그램은 저장소를 검색하지 않는다. 개인 설정과 인증 정보는 공용 Git 및 RPM에 포함하지 않는다. 배포 정의가 손상되어 안전한 값이 없으면 다이얼만 끄고 일반 입력과 오류 안내를 남긴다.
 - [x] 누락은 상속, 명시값은 기본값과 같아도 고정, 초기화는 해당 키 제거다. 방향별 비활성화는 `false`로 구분한다. 잘못된 명령은 해당 방향만 차단한다. 잘못된 일반값은 실행 중 마지막 정상값, 시작 시 가장 가까운 유효한 상위 값으로 복귀한다. 전체 파일 파싱 실패는 누락과 구별하고 영향받는 명령을 추측 실행하지 않는다.
 - [x] `Input/Bindings/src/settings.rs`는 매핑 하나에서 실제 출력과 필요한 키 집합을 도출한다. 예를 들어 `side.right_click`을 `Ctrl+C`에서 `Ctrl+Insert`로 바꾸면 `Insert`도 등록 대상이 된다. `input.rs:218`의 조합용 키 중복 목록을 없애되 물리 버튼과 필수 출력은 유지한다. 매핑으로 임의의 셸 명령을 실행하지 않는다.
 - [x] 변경 가능한 설정은 즉시 반영하되 현재 누름·조합에는 시작 당시 값을 쓴다. 기존 장치에 없는 키가 필요하면 해당 매핑은 적용 대기로 표시한다. 저장값·적용값·사유를 구별하고 사용자가 재시작할 때까지 기존 정상 매핑을 유지한다. 장치를 자동 재생성하지 않는다. 입력 스레드에서 파일을 읽지 않는다.
 - [x] 명령 입력 오류 또는 제공자 소실 시 해당 방향의 실행만 막고 지정한 ID와 방향을 보존한다. 같은 제공자가 같은 ID를 다시 지원할 때만 재활성화한다. 기본 명령으로 자동 치환하지 않는다. 사용자가 초기화하면 상속한다. 경로·키·이유·적용 결과를 알리고 동일 오류를 반복 통지하지 않는다. 개인 인증 정보와 복구용 정상값을 로그나 별도 파일에 남기지 않는다.
-**2단계 결과**　`ee9f837f60fe`에서 전체 `cargo build`가 통과했다. 점을 포함한 평면 키를 쓴다. 예를 들어 개인 파일 `~/Config/Input/Bindings/mouse.json`에 `{"side.right_click":"Ctrl+Insert"}`만 지정하면 나머지 키는 상속한다. 설정과 제공자 경로는 약 1초마다 확인한다. 새 키가 필요한 매핑은 재시작 전까지 보류한다. 구형 편집기는 5단계 전까지 기존 파일 전용이다. 개인 설정은 이관하지 않았다.
+**2단계 결과**　`ee9f837f60fe`에서 전체 `cargo build`가 통과했다. 점을 포함한 평면 키를 쓴다. 예를 들어 개인 설정 디렉터리의 `Input/Bindings/mouse.json`에 `{"side.right_click":"Ctrl+Insert"}`만 지정하면 나머지 키는 상속한다. 설정과 제공자 경로는 약 1초마다 확인한다. 새 키가 필요한 매핑은 재시작 전까지 보류한다. 구형 편집기는 5단계 전까지 기존 파일 전용이다. 개인 설정은 이관하지 않았다.
 
 **검증 상태**　구현 시점에 미룬 검사를 7단계에서 실행했다. 확인한 범위는 아래에 표시한다.
 
@@ -314,7 +314,7 @@ bash "${PINGDIAL_RECOVERY:?}/restore"
 | 7 | 사용 불가. 임의의 다른 명령을 배정하지 않는다. |
 | 8, 9 | 선택 영역 번역·커서 단어 번역 |
 
-- [x] `popup_enabled`는 TranslatePopup 설정 API가 구형 `~/.config/neuzot/mouse.json`과 호환되게 처리한다. 기존 설정 화면의 스위치도 같은 API를 호출한다. 파일이 없을 때 처음 끄면 구버전이 읽을 수 있는 완전한 형식으로 생성한다. 기존 파일에서는 해당 키만 갱신한다. 기존 `src/popup/{main,ipc}.rs`는 설정 읽기에 실패하면 끄기가 무시될 수 있으므로 구형 형식으로 다시 읽어 확인한 뒤 성공을 표시한다.
+- [x] `popup_enabled`는 TranslatePopup 설정 API가 구형 XDG 설정 파일 `mouse.json`과 호환되게 처리한다. 기존 설정 화면의 스위치도 같은 API를 호출한다. 파일이 없을 때 처음 끄면 구버전이 읽을 수 있는 완전한 형식으로 생성한다. 기존 파일에서는 해당 키만 갱신한다. 기존 `src/popup/{main,ipc}.rs`는 설정 읽기에 실패하면 끄기가 무시될 수 있으므로 구형 형식으로 다시 읽어 확인한 뒤 성공을 표시한다.
 - [x] 새 Mouse와 PingDial은 이관한 설정이 없어도 구형 파일이나 프로필을 다시 읽지 않는다. `os/rootfs/usr/local/bin/neuzot-profile:24`의 복원은 구버전 경로로 한정한다. 기존 파일과 프로필은 보존하고 명시적으로 꺼진 `dial_enabled`도 이관한다.
 - [x] 임시 홈에서 새 방향 한 개 변경 → 재실행 → 초기화 → 프로필 전환을 시험한다. 명령 ID가 사라진 경우 다른 명령이 실행되지 않고 복원한 같은 ID만 다시 동작해야 한다. 구형 파일 없음·손상·팝업 끄기를 각각 시험한다. Drawer의 글자 크기와 팝업의 언어를 차례로 바꿔도 두 값이 모두 남아야 한다.
 
@@ -332,7 +332,7 @@ bash "${PINGDIAL_RECOVERY:?}/restore"
 - [x] `dial_enabled`는 우클릭으로 다이얼을 호출할 수 있는지, systemd 사용자 유닛은 로그인 시 앱을 시작할지를 결정한다. 설정 화면에서 다이얼 전체를 끄면 새 호출을 중단하고 입력 종료 후 해당 사용자의 PingDial 유닛만 정지·비활성화한다. 직접 설정을 편집해 호출을 금지해도 현재 동작을 안전하게 종료하고 다음 시작 시 상주하지 않는다. 사용자가 유닛만 끈 경우 설정 재로딩이나 패키지 갱신으로 다시 켜지지 않아야 한다. 두 상태가 다르면 실제 설정과 유닛 상태를 표시한다.
 - [ ] 활성 입력 도중 비활성화한 뒤 종료 시점과 다음 그래픽 로그인에서도 비활성 상태가 유지되는지 확인한다. VM에서는 꺼짐·수동 정지·재시작 제한과 재설치 후 상태를 확인했다.
 - [x] 기존 `os/scripts/install-user-session.py:51–75`는 디렉터리를 순회한다. 원본 이동만으로 홈 배포가 빠지면 설치기에 별도 제외 목록을 추가하지 않는다. 기존 홈용 유닛·앱 등록 파일의 원본이 사라진 뒤에도 나머지 세션 설치가 유지되는지 `bash os/scripts/test-user-session.sh`의 임시 홈에서 확인한다. `os/scripts/test-user-session.sh:63`의 홈 앱 항목 생성 기대를 RPM 관리 대상 미생성 검사로 교체한다. `os/Containerfile`에는 새 빌드 입력만 연결하고 기존 팝업 복사와 `os/scripts/verify-os.sh`의 확인은 유지한다.
-- [x] 2026-12-26 사용자 결정으로 `nz` 전체를 격리했다. `~/.local/bin/`에서 `nz`, `nz-update`, `neuzot-scm`을 빼고 로컬 격리 아카이브에 원래 경로와 권한을 보존했다. 빈 경로 복원 및 Bash·Fish·systemd 사용자 PATH에서 세 명령이 사라진 것을 확인했다. 기존 설치 기록과 복구본은 유지한다. `os/scripts/install-user-session.py`는 기존 상태 디렉터리가 있는 홈에서 계속 `--apply`를 차단한다. GitHub 작업 기록용 `nz-project-sync`는 독립적이다.
+- [x] 2026-12-26 사용자 결정으로 `nz` 전체를 격리했다. 사용자 실행 파일 디렉터리에서 `nz`, `nz-update`, `neuzot-scm`을 빼고 로컬 격리 아카이브에 원래 경로와 권한을 보존했다. 빈 경로 복원 및 Bash·Fish·systemd 사용자 PATH에서 세 명령이 사라진 것을 확인했다. 기존 설치 기록과 복구본은 유지한다. `os/scripts/install-user-session.py`는 기존 상태 디렉터리가 있는 홈에서 계속 `--apply`를 차단한다. GitHub 작업 기록용 `nz-project-sync`는 독립적이다.
 - [x] 기존 `apps/neuzot-mouse/README.md`의 팝업 설명을 새 소스와 함께 옮기고 `apps/neuzot-text-extractor/README.md`의 링크를 갱신한다. `os/user/README.md`의 설치·측면 버튼 설정 경로와 홈 앱 항목 안내를 고친다. 같은 설명을 여러 곳에 복사하지 않는다.
 - [x] 합의된 Git 커밋에서 `Cargo.lock`과 로컬 `smithay/`를 포함한 소스로 `cargo build --release --locked -p neuzot-mouse -p neuzot-pingdial --bins`를 수행하도록 spec을 구성한다. 커밋 전체 ID를 두 RPM의 설명에 기록해 `rpm -qi`로 찾아갈 수 있게 한다. `rpmbuild -ba os/rpm/neuzot-mouse.spec` 전에 동일 커밋의 소스 묶음과 잠긴 의존성을 준비한다. 패키지 자체의 실행에 빌드 경로나 특정 개발자의 홈이 필요하면 실패다.
 - [x] 임시 설치 경로의 파일 목록, `rpm -qpl`·`rpm -qpR`·`rpm -qp --scripts` 출력에서 두 패키지가 공유하는 디렉터리는 같은 속성의 `/usr/share/neuzot/`뿐이다. 일반 파일의 중복 소유, Mouse의 불필요한 PingDial 필수 의존, 홈 배포, 로그인 변경, 자동 재시작이 없어야 한다. 프로토콜이 호환되지 않는 두 버전의 동시 설치는 RPM의 버전 충돌 조건으로 차단하고, 한쪽만 설치하는 것은 허용한다.
@@ -352,7 +352,7 @@ bash "${PINGDIAL_RECOVERY:?}/restore"
 
 **VM의 한계**　`os/scripts/run-vm.sh --disk`의 디스크 지정 기능을 활용할 수 있다. 기존 `os/Containerfile`의 기본값은 Fedora 44 bootc다. 기존 디스크의 내용이나 부팅 가능성은 확인하지 않았다. 새 게스트는 펌웨어와 그래픽 옵션을 맞추고 좌·우 버튼 및 `REL_X/Y`를 제공하는 장치를 확인한다. 절대 좌표 전용 장치, 이름에 `virtual`이 포함된 장치는 현행 필터에서 제외될 수 있다. `/dev/uinput` 및 입력 장치 접근은 시험 계정에서 별도로 확인한다. 제한을 풀어 가상의 성공을 만들지 않는다.
 
-**정식 전환 순서**　7.5를 마치면 시험 유닛을 중지하고 기존 Mouse로 한 번 돌아간다. 7.6은 기존 그래픽 세션이 끝난 뒤 콘솔에서 진행한다. `~/.config/systemd/user/neuzot-mouse.service`, `neuzot-session.target.wants/neuzot-mouse.service`의 원래 링크, `~/.local/share/applications/org.neuzot.MouseSettings.desktop`만 검색 경로 밖의 임시 복구 위치에 상대 경로 그대로 보존한다. 기존 Mouse와 설정 앱은 보존한다. 호환 실행 파일 8개는 아래 절차로 한 번에 전환한다. `systemctl --user daemon-reload` 후 두 새 유닛의 원본이 확인되면 대상 사용자에 한해 `systemctl --user enable neuzot-mouse.service neuzot-pingdial.service`로 다음 로그인에 연결한다. 기존 비활성 설정이면 해당 유닛은 제외한다. 콘솔에서 사용자 서비스에 접근할 수 없거나 자동 로그인이 먼저 시작되면 진행하지 않는다. greetd를 변경하지 않는다.
+**정식 전환 순서**　7.5를 마치면 시험 유닛을 중지하고 기존 Mouse로 한 번 돌아간다. 7.6은 기존 그래픽 세션이 끝난 뒤 콘솔에서 진행한다. 사용자 유닛 `neuzot-mouse.service`, `neuzot-session.target.wants`의 해당 링크, 사용자 앱 항목 `org.neuzot.MouseSettings.desktop`만 검색 경로 밖의 임시 복구 위치에 상대 경로 그대로 보존한다. 기존 Mouse와 설정 앱은 보존한다. 호환 실행 파일 8개는 아래 절차로 한 번에 전환한다. `systemctl --user daemon-reload` 후 두 새 유닛의 원본이 확인되면 대상 사용자에 한해 `systemctl --user enable neuzot-mouse.service neuzot-pingdial.service`로 다음 로그인에 연결한다. 기존 비활성 설정이면 해당 유닛은 제외한다. 콘솔에서 사용자 서비스에 접근할 수 없거나 자동 로그인이 먼저 시작되면 진행하지 않는다. greetd를 변경하지 않는다.
 
 **호환 실행 파일 8개**　대상은 `neuzot-comp`, `neuzot-drawer`, `neuzot-mouse-popup`, `neuzot-extract`, `neuzot-extractord`, `neuzot-native-host`, `neuzot-keyhub`, `neuzot-keyhub-prompt`다. 7.4에서는 시험 계정의 홈에만 준비했다. 7.5에서 새 팝업을 시험할 때도 구형 Drawer와 섞지 않는다. 기존 세션과 개인 서비스·브라우저 호스트가 종료되고 재활성화되지 않는 상태에서만 진행한다. 두 아카이브의 서명을 확인한 뒤 각각 빈 디렉터리에 푼다. 원본을 검색 경로 밖에 보존하고 새 파일을 같은 이름의 일반 실행 파일로 설치한다. 권한 0755, SELinux 레이블, 8개 내용과 호출 경로를 확인하기 전에는 로그인하지 않는다. 파일 교체는 여러 번의 쓰기다. 중간 실패 시 모두 원복한다. 시험 종료 후 기존 구성으로 한 번 복귀한다. 정식 전환에도 같은 절차를 쓴다.
 
@@ -373,10 +373,10 @@ ls -Z /usr/bin/neuzot-mouse /usr/bin/neuzot-pingdial
 
 중복 입력·포커스 오발송·반복 지연·장치 미복구·잘못된 설치 경로·인증 실패·개인 설정 덮어쓰기가 보이면 중단한다. 특히 별도 계정도 시스템 파일과 입력 장치를 공유하므로, 설치 전 다른 계정의 로그인 경로를 바꾸지 않는지 먼저 확인한다.
 
-1. **준비**　기존 홈 Mouse·설정 앱, 유닛 원본과 링크 대상, 앱 항목과 `mouse.json`을 보존한다. 변경할 설정만 별도로 보존한다. 특히 `~/.config/neuzot/translate_popup.json`은 구형 Drawer가 전체를 다시 쓸 수 있다. 금고 형식이나 인증 경로를 바꾸지 않는다. 최초 전환은 이전 RPM이 없으므로 홈 설치본이 기준이다. 가상 콘솔 전환, 같은 사용자 로그인과 필요한 관리 권한을 확인한다.
+1. **준비**　기존 홈 Mouse·설정 앱, 유닛 원본과 링크 대상, 앱 항목과 `mouse.json`을 보존한다. 변경할 설정만 별도로 보존한다. 특히 XDG 설정 파일 `translate_popup.json`은 구형 Drawer가 전체를 다시 쓸 수 있다. 금고 형식이나 인증 경로를 바꾸지 않는다. 최초 전환은 이전 RPM이 없으므로 홈 설치본이 기준이다. 가상 콘솔 전환, 같은 사용자 로그인과 필요한 관리 권한을 확인한다.
 2. **입력 확보**　키보드로 콘솔에 진입한다. 해당 사용자의 새 Mouse와 PingDial을 정지하고 재기동되지 않는지 확인한다. 장치 점유가 풀리지 않았거나 사용자 서비스 관리에 접근할 수 없으면 두 번째 Mouse를 시작하지 않는다. 이 상황 자체를 전환 차단 사유로 남긴다.
 3. **임시 전환 복귀**　`systemctl --user stop neuzot-mouse-trial.service neuzot-pingdial-trial.service` 후 기존 홈 유닛·실행 경로를 확인한다. 그래픽 세션이 정상이고 출력 장치가 준비될 때만 기존 Mouse를 다시 시작한다. 새 자동 시작은 남기지 않는다.
-4. **최초 정식 전환 복귀**　새 유닛이 선택된 상태에서 이번에 활성화한 유닛만 해제한다. 두 유닛 모두 활성화한 경우 `systemctl --user disable --now neuzot-mouse.service neuzot-pingdial.service`를 사용한다. 그래픽 세션과 호환 프로세스를 모두 종료한 뒤 보존한 8개 원본과 Mouse 유닛·링크·앱 항목을 복원한다. 원본이 없으면 검증한 홈 복구본을 빈 경로에 먼저 풀어 13개 항목을 대조한다. 기존 권한과 SELinux 레이블도 확인한다. 원래 링크의 대상은 `~/.config/systemd/user/neuzot-mouse.service`다. `systemctl --user daemon-reload` 후 원래 `FragmentPath`와 `ExecStart=%h/.local/bin/neuzot-mouse`를 확인한다. 정상 그래픽 세션에서만 `systemctl --user start neuzot-mouse.service`를 수행한다. 그래픽 세션이 없으면 다음 로그인에 맡긴다. 로그인 자체가 실패하면 신규 유닛을 꺼 둔 채 콘솔에서 원인을 확인한다. 일반 클릭, 브라우저 다이얼, Drawer, 측면 버튼을 확인한다. 공유 RPM 삭제는 다른 계정의 사용 여부를 확인한 뒤 별도 판단한다.
+4. **최초 정식 전환 복귀**　새 유닛이 선택된 상태에서 이번에 활성화한 유닛만 해제한다. 두 유닛 모두 활성화한 경우 `systemctl --user disable --now neuzot-mouse.service neuzot-pingdial.service`를 사용한다. 그래픽 세션과 호환 프로세스를 모두 종료한 뒤 보존한 8개 원본과 Mouse 유닛·링크·앱 항목을 복원한다. 원본이 없으면 검증한 홈 복구본을 빈 경로에 먼저 풀어 13개 항목을 대조한다. 기존 권한과 SELinux 레이블도 확인한다. 원래 링크의 대상은 사용자 유닛 디렉터리의 `neuzot-mouse.service`다. `systemctl --user daemon-reload` 후 `FragmentPath`와 `ExecStart`가 각각 원래 사용자 유닛과 홈에 설치한 `neuzot-mouse`를 가리키는지 확인한다. 정상 그래픽 세션에서만 `systemctl --user start neuzot-mouse.service`를 수행한다. 그래픽 세션이 없으면 다음 로그인에 맡긴다. 로그인 자체가 실패하면 신규 유닛을 꺼 둔 채 콘솔에서 원인을 확인한다. 일반 클릭, 브라우저 다이얼, Drawer, 측면 버튼을 확인한다. 공유 RPM 삭제는 다른 계정의 사용 여부를 확인한 뒤 별도 판단한다.
 5. **이후 버전 복귀**　서비스를 멈춘 후 직전 정상 버전의 패키지들을 같은 DNF 트랜잭션으로 복구한다. 설치된 구성에 맞춰 두 패키지 또는 Mouse만 선택한다. DNF는 홈 실행 파일을 복원하지 않는다. 호환 구성도 바뀌었다면 해당 버전의 실행 파일 8개를 함께 복원한다. 실행 경로와 키보드 번역·다이얼 번역을 확인한다. 새 개인 설정은 역변환하거나 삭제하지 않는다.
 
 다음 정상 로그인, 키보드 복구 성공, 사용자 확인까지 기존 파일을 지우거나 링크로 바꾸지 않는다. 이후에도 다른 소비자가 있는 팝업·프로필·KeyHub는 보존한다. 잔여물 삭제는 별도 작업이다. 조건을 충족하지 못하면 기존 구성을 유지하고 최소 OS 기반 구축 후 같은 검사를 반복한다.
@@ -414,16 +414,16 @@ ls -Z /usr/bin/neuzot-mouse /usr/bin/neuzot-pingdial
 | Boot · OS | Fedora 45, UEFI, 기본 graphical.target. GRUB2 EFI·shim·dracut 설치. 실제 EFI 선택 항목 미확인 | 이미지 레시피는 os/Containerfile, 디스크와 부팅은 os/scripts 및 호스트 /etc/kernel, /etc/dracut.conf.d. 현재 부팅은 OSTree 방식이 아니다. |
 | Session | greetd의 자동·기본 명령과 Wayland 항목이 홈 neuzot-session을 실행한다. 사용자 타깃은 홈에서 로드된다. | Session/bin → Compositor → neuzot-autostart → 사용자 타깃. 이미지용 /etc/greetd 템플릿은 실제 자동 로그인 정책과 다르다. 홈 실행기에만 구형 keybinds.pending 적용 코드가 있다. |
 | Display · Window | NVIDIA DRM, Xwayland, 홈 neuzot-comp | Compositor/src, Display/bin. 기존 comp.json과 keybinds.json은 XDG 설정이며 프로필의 복원 대상이다. |
-| Input | Mouse와 PingDial은 RPM. 입력기·휠·xremap은 홈 유닛 | Input/Mouse·Bindings·Text. os/user/systemd의 fcitx5·wheel·xremap은 외부 Fcitx5, uinput, ~/.local/src/KBD에 각각 의존한다. |
+| Input | Mouse와 PingDial은 RPM. 입력기·휠·xremap은 홈 유닛 | Input/Mouse·Bindings·Text. os/user/systemd의 fcitx5·wheel·xremap은 외부 Fcitx5, uinput, 개인 키보드 설정에 각각 의존한다. |
 | Shell | Drawer·Memo·Notify·Tray는 홈 설치. 복사 알림은 wl-paste를 사용한다. | Shell/ 아래의 각 기능, 복사 알림은 Shell/Notify/integration 한 곳. 알림 필터 drop-in은 개인 정책이며 원본 미확인. |
 | Session 서비스 | Store와 Portal은 홈 서비스·D-Bus. 파일 선택, 앱 설정, 클립보드 상태 제공 | Session/Store·Portal과 os/rootfs/usr. 홈 Portal 설정은 외부 저장소로 연결된 링크다. 로그인 전 시스템 등록 파일과 함께 확인한다. |
 | Appearance | 홈 wallpaper 유닛과 명령, libexec 도우미 3개 | Appearance/Wallpaper. current_wallpaper는 개인 선택이며 자동 색상은 matugen, 위젯은 Compositor·ImageMagick·pastel을 사용한다. |
 | Application | 이미지 뷰어와 번역·추출기 모두 홈 설치. 브라우저 등록은 개인 경로 | Application/ImageViewer·TranslatePopup·TextExtractor. 팝업은 Drawer와 같은 설치 경로, 추출기는 소켓과 브라우저 호스트에 의존한다. |
-| Device | udev·libinput·uinput·BlueZ. 별도 장치용 neuzot-dial-desktop은 개인 옵션 | Device/D100H와 별도 ~/Projects/neuzot-dial. 장치용 앱과 PingDial은 서로 독립이다. |
+| Device | udev·libinput·uinput·BlueZ. 별도 장치용 neuzot-dial-desktop은 개인 옵션 | `Device/D100H`와 별도의 장치용 앱 저장소를 사용한다. 장치용 앱과 PingDial은 서로 독립이다. |
 | Security | SELinux Enforcing, firewalld, auditd, polkit. KeyHub·Polkit·Lock은 홈 설치 | Security/ 및 Shared/ShellCommon/src/keyhub. 비밀 제공자 전환은 별도 선택이다. 사용자 금고·자격은 이관 대상에서 제외한다. |
 | Audio · Network | PipeWire·WirePlumber, NetworkManager·systemd-resolved | Fedora 패키지와 /etc/wireplumber, /etc/NetworkManager, /etc/systemd. 개인 연결 정보는 공용 원본에서 제외한다. |
 | Storage · Power | Btrfs, UDisks2, zram, fstrim, tuned·UPower·thermald. 현재 neuzot-idle 비활성 | Storage/FileSystem은 앱의 파일 연산, 디스크·전원 정책은 /etc/udisks2, /etc/tuned, /etc/UPower. 잠금 정책은 별도로 보존한다. |
-| Maintenance · Development | RPM·DNF5, Git·Cargo. nz 배포 경로는 격리. nz-project-sync는 별도 기록 작업 | os/rpm, os/scripts. 공용 정의는 /usr/share/neuzot, 선택적인 기기 설정은 /etc/neuzot, 개인 설정은 ~/Config. XDG 데이터·상태·캐시는 별도다. |
+| Maintenance · Development | RPM·DNF5, Git·Cargo. nz 배포 경로는 격리. nz-project-sync는 별도 기록 작업 | os/rpm, os/scripts. 공용 정의는 /usr/share/neuzot, 선택적인 기기 설정은 /etc/neuzot, 개인 설정은 사용자 설정 디렉터리에 둔다. XDG 데이터·상태·캐시는 별도다. |
 
 **대조 기준**　개편 직전 홈 설치기가 비교하는 32개 중 31개가 일치했다. 비교 대상은 명령 스크립트, 유닛, 도우미, 데스크톱·D-Bus 항목이다. Rust 실행 파일과 사용자별 예외를 포함한 전체 설치 목록으로 간주하지 않는다. 활성 Neuzot 유닛 15개 중 2개가 시스템 RPM, 13개가 홈이다. 사용자의 기존 변경과 삭제는 별도로 유지한다.
 
@@ -468,7 +468,7 @@ ls -Z /usr/bin/neuzot-mouse /usr/bin/neuzot-pingdial
 | Wallpaper | `os/out/rpm/1.git606350c08320/` | 도우미와 사용자 유닛을 포함한다. |
 | Desktop | `os/out/rpm/3.git2bf0ff51899b/` | Drawer와 neuzot-ctl에서 같은 설정 화면을 연다. 구형 PingDial과의 충돌 및 복사 알림·자동 잠금 선택을 유지한다. |
 
-**원본과 개인값**　[번역 팝업 설정](../../../Application/TranslatePopup/Settings/src/lib.rs)을 별도 라이브러리로 분리했다. Drawer는 설정을 열 때 다시 읽는다. 기존 팝업·프로필의 XDG 파일은 유지한다. `~/Config`는 원격 없는 독립 Git 저장소다. 현재 상속할 값을 복제하지 않아 추적 파일은 `.gitignore` 하나다. 임시 홈에서 Mouse와 PingDial의 개인값을 변경하고 초기화한 뒤 별도 빈 경로에 Git으로 복원해 두 CLI가 해당 값을 읽는 것을 확인했다.
+**원본과 개인값**　[번역 팝업 설정](../../../Application/TranslatePopup/Settings/src/lib.rs)을 별도 라이브러리로 분리했다. Drawer는 설정을 열 때 다시 읽는다. 기존 팝업·프로필의 XDG 파일은 유지한다. 개인 설정 디렉터리는 원격 없는 독립 Git 저장소다. 현재 상속할 값을 복제하지 않아 추적 파일은 `.gitignore` 하나다. 임시 홈에서 Mouse와 PingDial의 개인값을 변경하고 초기화한 뒤 별도 빈 경로에 Git으로 복원해 두 CLI가 해당 값을 읽는 것을 확인했다.
 
 **다음 실사용 전환**　위 순서에서 패키지 거래와 복구는 다음 기준을 적용한다.
 
@@ -492,10 +492,10 @@ ls -Z /usr/bin/neuzot-mouse /usr/bin/neuzot-pingdial
 
 2026-12-27 11시 30분 KST 기준으로 사용자가 위 후보 5개를 설치하고 일반 Fedora 45 커널의 텍스트 모드에서 홈 이관을 적용했다. greetd의 두 명령과 Wayland 항목은 `/usr/bin/neuzot-session`을 가리킨다. 다음 로그인에서 실제 컴포지터·Drawer·Portal·KeyHub 등 11개 프로세스가 `/usr/bin` 설치본과 같은 장치 번호와 inode를 사용했다. RPM 5개 검증과 패키지 경로 58곳 및 greetd 설정의 SELinux 레이블 대조를 통과했다.
 
-- `~/neuzot-switch status`로 공용 유닛 11개와 개인 유닛 4개(Dial Desktop, fcitx5, wheel, xremap)가 모두 활성임을 확인했다. tty2에 먼저 로그인한 상태에서는 logind의 대표 세션과 Wayland 세션이 달라 Polkit 등록이 실패했다. tty2의 사용자 셸에서 `exit`한 뒤 그래픽 세션에 자동으로 등록됐다. 인증 규칙은 유지했다.
+- 로컬 전환 도구의 `status` 명령으로 공용 유닛 11개와 개인 유닛 4개(Dial Desktop, fcitx5, wheel, xremap)가 모두 활성임을 확인했다. tty2에 먼저 로그인한 상태에서는 logind의 대표 세션과 Wayland 세션이 달라 Polkit 등록이 실패했다. tty2의 사용자 셸에서 `exit`한 뒤 그래픽 세션에 자동으로 등록됐다. 인증 규칙은 유지했다.
 - Mouse가 장치 3개를 열었고 Mouse와 PingDial의 소켓 연결을 양쪽 프로세스에서 확인했다. 사용자가 Drawer에서 다이얼 취소와 다음 탭 이동, 마우스 버튼과 PingDial 설정 창을 직접 확인했다. KeyHub의 인증된 상태 조회가 성공했고 Secret Service는 oo7을 유지했다.
 - Desktop 3 전환 직전의 홈 복구본에 중복 파일 40개, 추출기 링크 1개, 개인 설정·호출 파일 6개가 있다. 현재 파일 6개는 기존 5개와 T3 잔액 표시 서비스의 KeyHub 호출 경로를 포함해 총 11곳만 변경됐다. 기존 홈 파일이 가리는 패키지 경로는 0개다.
 
-**복구가 필요할 때만** 일반 커널의 GRUB 편집 화면에서 `linux` 줄 끝에 공백과 `3`을 추가해 이번 부팅만 텍스트 모드로 시작한다. 이 PC의 기존 `0-rescue` 커널은 `vfat`을 인식하지 못해 `/boot/efi` 마운트에 실패했다. tty2에 해당 계정으로 로그인한 뒤 `~/neuzot-switch restore`를 실행한다. 복구 범위를 읽고 `RESTORE`로 확인하면 관리자 권한으로 추가 패키지 3개를 제거하고 Mouse·PingDial을 릴리스 3으로 되돌린다. 관리자가 보관한 시스템 파일 3개와 보존한 홈 원본을 복원한다. `RESTORED`가 나온 경우에만 `sudo systemctl start graphical.target`으로 시작한다.
+**복구가 필요할 때만** 일반 커널의 GRUB 편집 화면에서 `linux` 줄 끝에 공백과 `3`을 추가해 이번 부팅만 텍스트 모드로 시작한다. 이 PC의 기존 `0-rescue` 커널은 `vfat`을 인식하지 못해 `/boot/efi` 마운트에 실패했다. tty2에 이관한 계정으로 로그인한 뒤 당시 사용한 로컬 복구 도구의 `restore` 명령을 실행한다. 복구 범위를 읽고 `RESTORE`로 확인하면 관리자 권한으로 추가 패키지 3개를 제거하고 Mouse·PingDial을 릴리스 3으로 되돌린다. 관리자가 보관한 시스템 파일 3개와 보존한 홈 원본을 복원한다. `RESTORED`가 나온 경우에만 `sudo systemctl start graphical.target`으로 시작한다.
 
 복사본에서 홈 복원을 검증했다. 실제 PC에서 전체 복구와 이관 후 일반 부팅의 자동 로그인은 아직 시험하지 않았다. 복구용 RPM 두 개, 스크립트와 보존본은 유지한다.
