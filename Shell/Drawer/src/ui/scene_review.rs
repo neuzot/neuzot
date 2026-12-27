@@ -1701,7 +1701,10 @@ fn file_preview_keeps_list_focus_and_exposes_only_the_current_document() {
 
 #[test]
 fn pointer_controls_fit_and_only_expose_supported_actions() {
-    use crate::{config::UiLanguage, state::{kbd_state::SystemSubTab, pointer::Action}};
+    use crate::app::{AppCommand, SideEffect, reducer::reduce};
+    use crate::config::UiLanguage;
+    use crate::state::{kbd_state::SystemSubTab, pointer::{Action, Editor}};
+    use neuzot_ui::accessibility::{Frame, Rect, Role};
     let mut domain = test_domain();
     domain.drawer.width = 360;
     domain.drawer.height = 720;
@@ -1716,6 +1719,23 @@ fn pointer_controls_fit_and_only_expose_supported_actions() {
     assert_eq!(actions(&scene), [Action::Refresh]);
     for lang in [UiLanguage::Ko, UiLanguage::En] {
         domain.theme.ui_config.language = lang;
+        domain.kbd.pointer_caps = Default::default();
+        for refreshing in [true, false] {
+            domain.kbd.pointer_refreshing = refreshing;
+            let scene = build_drawer_scene(&mut domain, "", &mut StubTextMeasurer);
+            let mut frame = Frame::window("Pointer", Rect::ZERO);
+            crate::accessibility::build(&domain, &scene, &mut frame);
+            for editor in [Editor::MouseButtons, Editor::PingDial] {
+                let action = ClickAction::OpenPointerEditor(editor);
+                let node = frame.node(frame.id(&format!("{action:?}")).unwrap());
+                assert_eq!(node.role(), Role::Button);
+                assert_eq!(node.label(), Some(editor.label(lang)));
+                assert_eq!(
+                    reduce(&mut domain, AppCommand::Click(action)),
+                    [SideEffect::OpenPointerEditor(editor)],
+                );
+            }
+        }
         domain.kbd.pointer_caps = neuzot_proto::PointerCapabilities {
             native: true, mouse_speed: true, touchpad_tap: true, ..Default::default()
         };
@@ -1728,8 +1748,14 @@ fn pointer_controls_fit_and_only_expose_supported_actions() {
         assert!(!actions.contains(&Action::TouchpadSpeed(true)));
         assert!(!actions.contains(&Action::Natural));
         assert!(scene.texts.iter().any(|item| item.text == lang.pick("탭하여 클릭", "Tap to click")));
-        assert!(scene.hitboxes.iter().filter(|hit| matches!(hit.action, ClickAction::SettingsPointer(_)))
-            .all(|hit| hit.x >= 0. && hit.x + hit.w <= 360.1 && hit.y + hit.h <= 720.1));
+        let hit = |action| scene.hitboxes.iter().find(|hit| hit.action == action).unwrap();
+        let mouse = hit(ClickAction::OpenPointerEditor(Editor::MouseButtons));
+        let dial = hit(ClickAction::OpenPointerEditor(Editor::PingDial));
+        let refresh = hit(ClickAction::SettingsPointer(Action::Refresh));
+        assert!(mouse.x + mouse.w <= dial.x && dial.y + dial.h <= refresh.y);
+        assert!(scene.hitboxes.iter().filter(|hit| {
+            matches!(hit.action, ClickAction::SettingsPointer(_) | ClickAction::OpenPointerEditor(_))
+        }).all(|hit| hit.x >= 0. && hit.x + hit.w <= 360.1 && hit.y + hit.h <= 720.1));
     }
 }
 

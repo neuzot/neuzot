@@ -111,6 +111,7 @@ pub enum SideEffect {
     SaveUiConfig,
     SaveCompSettings,
     RefreshPointerCapabilities,
+    OpenPointerEditor(crate::state::pointer::Editor),
     SavePointerPreferences(neuzot_proto::PointerSettings),
     SaveAppConfig,
     SaveChatConfig,

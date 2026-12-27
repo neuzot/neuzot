@@ -29,6 +29,9 @@ Usage: neuzot-ctl <command> [args...]
 
 Commands:
   status                       Show Neuzot 0S services and compositor state
+  settings mouse|pingdial      Open button bindings or the radial menu editor
+    [--list | --get KEY | --set KEY JSON | --reset KEY]
+                               Inspect or edit settings without opening a window
   session [status|enable|disable]
                                Show recovery progress or change the next login
   job enable                   Allow user services to survive the last logout (linger)
@@ -46,6 +49,25 @@ Commands:
   lock                         Lock screen immediately via neuzot-lock
   restart [service|all]        Restart neuzot-<service>.service (or all core services)
 EOF
+}
+
+cmd_settings() {
+    # Editors are independent system packages. Never consult PATH for a
+    # retired home copy, and let the feature validate keys and JSON itself.
+    local -a editor
+    local help='Usage: neuzot-ctl settings mouse|pingdial [--list | --get KEY | --set KEY JSON | --reset KEY]'
+    case "${1:-}" in
+        mouse) editor=(/usr/bin/neuzot-mouse-settings) ;;
+        pingdial) editor=(/usr/bin/neuzot-pingdial --settings) ;;
+        ''|-h|--help) echo "$help"; return 0 ;;
+        *) echo "$help" >&2; return 2 ;;
+    esac
+    shift
+    if [[ ! -f ${editor[0]} || ! -x ${editor[0]} ]]; then
+        printf 'Settings editor unavailable: %s\n' "${editor[0]}" >&2
+        return 127
+    fi
+    exec "${editor[@]}" "$@"
 }
 
 cmd_session() {
@@ -444,6 +466,7 @@ main() {
     shift || true
     case "$cmd" in
         status)  cmd_status ;;
+        settings) cmd_settings "$@" ;;
         session) cmd_session "$@" ;;
         job)     cmd_job "$@" ;;
         _job-exec) cmd_job_exec "$@" ;;

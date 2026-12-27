@@ -1527,6 +1527,13 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             effects.push(SideEffect::ResetImeInput);
             effects.push(SideEffect::Redraw);
         }
+        ClickAction::OpenPointerEditor(editor) => {
+            if state.drawer.active_tab == TabId::System
+                && state.kbd.system_tab == SystemSubTab::Pointer
+            {
+                effects.push(SideEffect::OpenPointerEditor(editor));
+            }
+        }
         ClickAction::SettingsPointer(action) => {
             if state.kbd.system_tab == SystemSubTab::Pointer {
                 super::pointer::reduce(state, super::pointer::Input::Control(action), effects);

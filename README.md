@@ -16,6 +16,11 @@
 
 ## 설정과 설치본 구별하기
 
+- Drawer → 시스템 → 포인터에서 **마우스 버튼** 또는 **PingDial 메뉴**를 연다.
+  터미널과 에이전트도 [같은 편집기](Session/bin/neuzot-ctl)를 사용한다.
+  `neuzot-ctl settings mouse --get open_px`는 호출 거리, `neuzot-ctl settings pingdial --get drawer.r`은
+  Drawer에서 오른쪽으로 그었을 때의 명령을 보여 준다. `source`는 값을 가져온 파일이고
+  `user_path`는 개인값을 저장할 파일이다. [키 조회와 편집](Shared/Config/src/editor.rs)은 두 기능이 공유한다.
 - 설정 정의와 기본값은 각 기능의 `settings/`가 소유한다. 화면과 CLI는 같은 정의를 편집한다.
   새 형식에서는 원본 경로에서 `settings/`만 빼고 [공용 설정 코드](Shared/Config/src/lib.rs)가
   `/usr/share/neuzot` → `/etc/neuzot` → `~/Config` 순으로 키별 값을 합친다.

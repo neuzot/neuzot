@@ -8,7 +8,13 @@
 | 오른쪽 명령 | `browser.r`, `drawer.r` | [대상](src/target.rs), [앱 분류](src/context.rs), [명령](src/actions.rs). Firefox와 Chromium은 브라우저 배치를 공유한다. Firefox만 바꾸는 설정은 아직 없다. |
 | 번역 결과 크기 | Drawer → 번역 → 설정 → 커서 옆 팝업 | [TranslatePopup](../TranslatePopup/README.md). 드로어가 편집하고 팝업이 저장한다. |
 
-`neuzot-mouse-settings --list`로 호출과 버튼을, `neuzot-pingdial --settings --list`로 표시와 명령을 확인한다.
+Drawer → 시스템 → 포인터에서 **마우스 버튼**과 **PingDial 메뉴**를 연다.
+`neuzot-ctl settings mouse`와 `neuzot-ctl settings pingdial`도 같은 화면을 연다.
+키 하나를 찾을 때는 `--get side.right_click` 또는 `--get browser.r`을 해당 명령 뒤에 붙인다.
+화면을 열지 않고 파일에서 해석한 값과 출처, 개인 설정 경로를 확인한다.
+장치 등록과 실행 중인 제공자 상태는 `--list`의 진단도 확인한다.
+
+Desktop 없이도 `neuzot-mouse-settings --list`로 호출과 버튼을, `neuzot-pingdial --settings --list`로 표시와 명령을 확인한다.
 각 명령의 `--list` 대신 `--set KEY JSON`으로 개인값을 고정하거나 `--reset KEY`로 한 키만 상속으로 돌린다.
 이전 개인값이 있었다면 그 값을 다시 설정한다. 저장 위치는 각각 `~/Config/Input/Bindings/mouse.json`,
 `~/Config/Application/PingDial/pingdial.json`이며 상속만 쓰면 파일이 없어도 된다.

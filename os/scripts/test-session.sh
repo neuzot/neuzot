@@ -38,6 +38,25 @@ STUB
     chmod +x "$scratch/$name"
 done
 
+# Keep this test independent of the optional editors on the actual system.
+mkdir "$scratch/editors"
+sed 's|/usr/bin/neuzot-|"$HOME"/editors/neuzot-|g' neuzot-ctl >"$scratch/ctl"
+for name in neuzot-mouse-settings neuzot-pingdial; do
+    cat >"$scratch/editors/$name" <<'STUB'
+#!/usr/bin/bash
+printf '%s\0' "${0##*/}" "$@" >"$HOME/settings-argv"
+STUB
+    chmod +x "$scratch/editors/$name"
+done
+bash "$scratch/ctl" settings mouse --get open_px
+printf '%s\0' neuzot-mouse-settings --get open_px | cmp - "$scratch/settings-argv"
+bash "$scratch/ctl" settings pingdial --set browser.r '"two words"'
+printf '%s\0' neuzot-pingdial --settings --set browser.r '"two words"' | cmp - "$scratch/settings-argv"
+mv "$scratch/editors/neuzot-pingdial" "$scratch/"
+if bash "$scratch/ctl" settings pingdial 2>/dev/null; then exit 1; else [[ $? == 127 ]]; fi
+if bash "$scratch/ctl" settings unknown 2>/dev/null; then exit 1; else [[ $? == 2 ]]; fi
+echo "PASS: settings dispatch preserves arguments and refuses PATH fallbacks"
+
 startup() {
     : >"$TRACE"
     local output

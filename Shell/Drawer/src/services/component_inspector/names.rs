@@ -208,6 +208,14 @@ pub(super) fn action_name(lang: UiLanguage, action: ClickAction) -> Option<Name>
                 files::Preference::Preview => "SettingsFiles::Preview",
             },
         ),
+        OpenPointerEditor(editor) => Name::new(
+            lang.pick("시스템 › 포인터", "System › Pointer"),
+            editor.label(lang),
+            match editor {
+                pointer::Editor::MouseButtons => "OpenPointerEditor::MouseButtons",
+                pointer::Editor::PingDial => "OpenPointerEditor::PingDial",
+            },
+        ),
         SettingsPointer(action) => Name::new(
             lang.pick("시스템 › 포인터", "System › Pointer"),
             system_tab::pointer_action_label(action, lang),

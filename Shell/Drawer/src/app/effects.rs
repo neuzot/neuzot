@@ -411,6 +411,24 @@ impl AppState {
                     self.domain.theme.ui_config_mtime =
                         crate::config::save_ui_config(&self.domain.theme.ui_config);
                 }
+                SideEffect::OpenPointerEditor(editor) => {
+                    let mut command = super::pointer::editor_command(editor);
+                    match launch_detached(&mut command) {
+                        Ok(()) => self.set_drawer_focus(false),
+                        Err(error) => {
+                            eprintln!("Could not launch {command:?}: {error}");
+                            let lang = self.domain.theme.ui_config.language;
+                            self.dispatch(AppCommand::Toast(format!(
+                                "{} · {}",
+                                editor.label(lang),
+                                lang.pick(
+                                    "설정을 열 수 없습니다. 설치를 확인하세요.",
+                                    "Could not open settings. Check installation.",
+                                ),
+                            )));
+                        }
+                    }
+                }
                 SideEffect::RefreshPointerCapabilities => {
                     let tx = self.runtime.pointer_status_tx.clone();
                     std::thread::spawn(move || {

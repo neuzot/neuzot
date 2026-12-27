@@ -1,6 +1,9 @@
 use crate::{
     renderer::{TextAlign, TextItem},
-    state::{DomainState, pointer::Action},
+    state::{
+        DomainState,
+        pointer::{Action, Editor},
+    },
     ui::{ClickAction, UiFrame},
 };
 use neuzot_proto::PointerSpeed;
@@ -27,16 +30,18 @@ pub(super) fn draw(
     metrics: ShellMetrics,
     [x, y, width, height]: [f32; 4],
 ) {
+    use ClickAction::SettingsPointer;
     let lang = domain.theme.ui_config.language;
     let theme = frame.theme;
     let caps = domain.kbd.pointer_caps;
     let settings = domain.theme.comp_settings.pointer;
     let right = x + width;
-    let row = (metrics.button + 2.0 * metrics.gap).min(height / 6.0);
+    let row = (metrics.button + 2.0 * metrics.gap).min(height / 7.0);
     let button_h = metrics
         .button
         .min(row - metrics.tight)
-        .max(18.0 * frame.scale);
+        .max(18.0 * frame.scale)
+        .min(row);
     let label = |frame: &mut UiFrame<'_>, value: &str, cy: f32, w: f32, primary: bool| {
         let units = value
             .chars()
@@ -81,9 +86,22 @@ pub(super) fn draw(
             false,
             false,
             true,
-            ClickAction::SettingsPointer(act),
+            act,
         );
     };
+    // Launchers are independent of the compositor's device probe.
+    let editor_w = (width - metrics.gap) * 0.5;
+    for (editor, left) in [(Editor::MouseButtons, x), (Editor::PingDial, right - editor_w)] {
+        button(
+            frame,
+            editor.label(lang),
+            left,
+            editor_w,
+            y + row * 0.5,
+            ClickAction::OpenPointerEditor(editor),
+        );
+    }
+    let y = y + row;
     let refresh_w = (metrics.caption * 8.4).min(width * 0.47);
     let header_y = y + row * 0.5;
     label(
@@ -109,7 +127,7 @@ pub(super) fn draw(
         right - refresh_w,
         refresh_w,
         header_y,
-        Action::Refresh,
+        SettingsPointer(Action::Refresh),
     );
 
     if !caps.native {
@@ -154,7 +172,7 @@ pub(super) fn draw(
         let value_w = (metrics.caption * 4.9).min(width * 0.22);
         let left = right - 2.0 * button_w - value_w - 2.0 * metrics.tight;
         label(frame, name, cy, left - x - metrics.gap, true);
-        button(frame, "−", left, button_w, cy, minus);
+        button(frame, "−", left, button_w, cy, SettingsPointer(minus));
         let text = value.map_or_else(
             || lang.pick("기본", "Default").to_string(),
             |speed| format!("{:+}", i8::from(speed)),
@@ -173,7 +191,7 @@ pub(super) fn draw(
             align: TextAlign::Center,
             clip_y: None,
         });
-        button(frame, "+", right - button_w, button_w, cy, plus);
+        button(frame, "+", right - button_w, button_w, cy, SettingsPointer(plus));
     };
 
     speed(
@@ -222,7 +240,7 @@ pub(super) fn draw(
                 Some(true) => lang.pick("켜짐", "On"),
                 Some(false) => lang.pick("꺼짐", "Off"),
             };
-            button(frame, value, right - w, w, cy, act);
+            button(frame, value, right - w, w, cy, SettingsPointer(act));
         } else {
             let fs = metrics.caption.min(w / 6.2);
             frame.texts.push(TextItem {
@@ -255,7 +273,7 @@ pub(super) fn draw(
             right - width * 0.45,
             width * 0.45,
             foot_y,
-            Action::Reset,
+            SettingsPointer(Action::Reset),
         );
     }
 }

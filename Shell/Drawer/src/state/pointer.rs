@@ -1,6 +1,21 @@
 use neuzot_proto::{PointerCapabilities, PointerSettings, PointerSpeed};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Editor {
+    MouseButtons,
+    PingDial,
+}
+
+impl Editor {
+    pub fn label(self, lang: crate::config::UiLanguage) -> &'static str {
+        match self {
+            Self::MouseButtons => lang.pick("마우스 버튼", "Mouse buttons"),
+            Self::PingDial => lang.pick("PingDial 메뉴", "PingDial menu"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     MouseSpeed(bool),
     TouchpadSpeed(bool),
