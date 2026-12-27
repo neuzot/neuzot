@@ -47,6 +47,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY smithay ./smithay
 COPY Application ./Application
 COPY Compositor ./Compositor
+COPY Device ./Device
 COPY Input ./Input
 COPY Security ./Security
 COPY Session ./Session

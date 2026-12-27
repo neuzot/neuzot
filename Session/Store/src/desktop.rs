@@ -141,7 +141,7 @@ impl Desktop {
         Self {
             appearance: appearance(),
             devices: Observer::new(Duration::from_secs(2), |_| {
-                Some(neuzot_shell_common::devices::observe())
+                Some(neuzot_device_controls::observe())
             }),
         }
     }

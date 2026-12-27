@@ -1,6 +1,6 @@
 use crate::cheatsheet::KeybindSection;
 use crate::renderer::{TextAlign, TextItem};
-use crate::services::qmk_service::{KbdKeymapData, PhysicalKey};
+use neuzot_keyboard::{KbdKeymapData, PhysicalKey};
 use crate::state::scrollbar::{ScrollBar, ScrollTarget};
 use crate::theme::Theme;
 use crate::ui::popover::PopoverAnchor;

@@ -1,5 +1,5 @@
 pub(crate) mod memo_transfer;
-use neuzot_shell_common::keyboard::evdev_to_ascii;
+use rice_input::keyboard::evdev_to_ascii;
 use smithay_client_toolkit::{
     data_device_manager::{DataDeviceManagerState, data_device::DataDevice},
     compositor::{CompositorHandler, CompositorState},

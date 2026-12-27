@@ -60,10 +60,8 @@ use super::{
     layout::{Area, Areas},
     workspace::{aligned_label, button},
 };
-use crate::{
-    config::UiLanguage,
-    services::sidebar_status::{Repository, Status, Tracking},
-};
+use crate::{config::UiLanguage, services::sidebar_status::Status};
+use neuzot_file_system::git::{Repository, Tracking};
 
 fn age(minutes: u64, lang: UiLanguage) -> String {
     match minutes {

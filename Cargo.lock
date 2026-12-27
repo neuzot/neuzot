@@ -2541,6 +2541,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-device-controls"
+version = "0.1.0"
+dependencies = [
+ "neuzot-proto",
+ "serde_json",
+]
+
+[[package]]
 name = "neuzot-drawer"
 version = "0.1.0"
 dependencies = [
@@ -2550,9 +2558,11 @@ dependencies = [
  "glyphon",
  "libc",
  "mermaid-rs-renderer",
+ "neuzot-device-controls",
  "neuzot-file-system",
  "neuzot-formats",
  "neuzot-input",
+ "neuzot-keyboard",
  "neuzot-popup-settings",
  "neuzot-proto",
  "neuzot-shell-common",
@@ -2576,7 +2586,6 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wgpu",
- "yaml_serde",
  "zbus",
 ]
 
@@ -2635,6 +2644,17 @@ dependencies = [
  "neuzot-proto",
  "serde_json",
  "xkbcommon",
+]
+
+[[package]]
+name = "neuzot-keyboard"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -2795,6 +2815,7 @@ dependencies = [
 name = "neuzot-store"
 version = "0.1.0"
 dependencies = [
+ "neuzot-device-controls",
  "neuzot-proto",
  "neuzot-shell-common",
  "serde",

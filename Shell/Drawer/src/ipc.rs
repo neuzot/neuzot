@@ -51,7 +51,7 @@ pub enum IpcCommand {
     ThemeDefault,
     ThemeDark,
     ThemeLight,
-    AdjustLevel(crate::osd::LevelAction),
+    AdjustLevel(neuzot_device_controls::levels::LevelAction),
     Toast(String),
     WallpaperFolderPicked {
         dir: String,
@@ -102,13 +102,13 @@ pub enum ParsedIpcLine {
     ThemeDefault,
     ThemeDark,
     ThemeLight,
-    AdjustLevel(crate::osd::LevelAction),
+    AdjustLevel(neuzot_device_controls::levels::LevelAction),
     Toast(String),
     Quit,
 }
 
 pub fn parse_ipc_line(raw: &str) -> Option<ParsedIpcLine> {
-    use crate::osd::LevelAction;
+    use neuzot_device_controls::levels::LevelAction;
     use ParsedIpcLine::AdjustLevel;
     let trimmed = raw.trim();
     let cmd = trimmed.to_ascii_lowercase();
@@ -774,7 +774,7 @@ mod tests {
         assert_eq!(parse_ipc_line("translate popup"), Some(ParsedIpcLine::TranslatePopup));
         assert_eq!(parse_ipc_line("translate popup-close"), Some(ParsedIpcLine::TranslatePopupClose));
         assert_eq!(parse_ipc_line("theme dark"), Some(ParsedIpcLine::ThemeDark));
-        use crate::osd::LevelAction;
+        use neuzot_device_controls::levels::LevelAction;
         for (line, action) in [
             ("volume up", LevelAction::VolumeUp),
             ("vol down", LevelAction::VolumeDown),

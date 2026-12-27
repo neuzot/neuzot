@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::sidebar_status::repositories;
 use std::{
     fs,
     os::unix::fs::{DirBuilderExt, symlink},
@@ -12,7 +11,7 @@ impl Sandbox {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
-            "drawer-git-{}-{}",
+            "neuzot-file-system-git-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -87,61 +86,6 @@ fn text(diff: Diff) -> String {
 }
 
 #[test]
-fn git_finds_home_and_direct_worktrees_and_refreshes_without_new_commits() {
-    let home = Sandbox::new();
-    home.git(&["init", "-q", "--bare", "git"]);
-    home.git(&["init", "-q", "--separate-git-dir=meta", "Projects/b"]);
-    home.git(&["init", "-q", "Projects/a"]);
-    home.git(&["init", "-q", "Projects/other/nested"]);
-    home.git(&["-C", "Projects/a", "commit", "--allow-empty", "-qm", "base"]);
-    home.git(&[
-        "-C",
-        "Projects/a",
-        "worktree",
-        "add",
-        "-q",
-        "-b",
-        "linked",
-        "../linked",
-    ]);
-    let repos = repositories(&home.0);
-    assert_eq!(
-        repos.iter().map(|r| r.name.as_deref()).collect::<Vec<_>>(),
-        [None, Some("a"), Some("b"), Some("linked")]
-    );
-    assert!(repos.iter().all(|r| r.changes == Some(0)));
-    assert_eq!(repos[0].git_dir, "git");
-    assert_eq!(repos[3].branch.as_deref(), Some("linked"));
-    home.write("new", "untracked at home");
-    home.write("Projects/b/new", "new");
-    home.write("Projects/linked/new", "other");
-    let repos = repositories(&home.0);
-    assert_eq!(repos[0].changes, Some(0));
-    for repo in &repos[2..] {
-        assert_eq!(repo.changes, Some(1));
-        assert_eq!(repo.files[0].path, Path::new("new"));
-        assert_eq!(repo.files[0].xy, *b"??");
-    }
-    assert_ne!(repos[2].root, repos[3].root);
-}
-
-#[test]
-fn git_prefers_xdg_bare_home_repo_over_legacy_home_git() {
-    let home = Sandbox::new();
-    home.git(&["init", "-q", "--bare", ".local/share/git"]);
-    let repos = repositories(&home.0);
-    assert_eq!(repos.len(), 1);
-    assert_eq!(repos[0].name, None);
-    assert_eq!(repos[0].git_dir, ".local/share/git");
-    assert_eq!(repos[0].changes, Some(0));
-
-    home.git(&["init", "-q", "--bare", "git"]);
-    let repos = repositories(&home.0);
-    assert_eq!(repos.len(), 1);
-    assert_eq!(repos[0].git_dir, ".local/share/git");
-}
-
-#[test]
 fn git_counts_paths_once_and_uses_the_current_upstream() {
     let data = b"# branch.oid 123abcd\0# branch.head topic\0# branch.upstream team/release\0# branch.ab +12 -3\0\
                  1 MM N... 100644 100644 100644 a b  tracked\0\
@@ -169,6 +113,32 @@ fn git_counts_paths_once_and_uses_the_current_upstream() {
         repo.files[3].path.as_os_str().as_bytes(),
         b"folder/new\nfile\xff"
     );
+}
+
+#[test]
+fn git_rejects_incomplete_records_and_paths_outside_the_worktree() {
+    for data in [
+        b"? unfinished".as_slice(),
+        b"? ../outside\0",
+        b"? /absolute\0",
+        b"2 R. N... 100644 100644 100644 a b R100 new\0",
+        b"2 R. N... 100644 100644 100644 a b R100 new\0../old\0",
+    ] {
+        assert!(parse_git(data).is_none());
+    }
+}
+
+#[test]
+fn git_links_earlier_commits_before_a_rename_without_trimming_paths() {
+    let mut files = [Change {
+        path: " new".into(),
+        old_path: Some("old\n".into()),
+        kind: b'R',
+        commits: Vec::new(),
+    }];
+    let log = b"abcd123\0\nR100\0old\n\0 new\0\0def4567\0\nM\0old\n\0";
+    link_commits(&mut files, log).unwrap();
+    assert_eq!(files[0].commits, ["abcd123", "def4567"]);
 }
 
 #[test]

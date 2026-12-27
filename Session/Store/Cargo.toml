@@ -5,6 +5,7 @@ edition = "2024"
 description = "Neuzot desktop state and clipboard services over D-Bus"
 
 [dependencies]
+neuzot-device-controls = { path = "../../Device/Controls" }
 neuzot-proto = { path = "../../Shared/Protocol" }
 neuzot-shell-common = { path = "../../Shared/ShellCommon" }
 serde = { version = "1", features = ["derive"] }

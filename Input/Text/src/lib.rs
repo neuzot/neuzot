@@ -1,6 +1,7 @@
 //! Reusable text input buffer with UTF-8 safe cursor movement, selection,
 //! undo/redo history, and Wayland IME preedit display helpers.
 
+pub mod keyboard;
 #[cfg(feature = "shortcuts")]
 pub mod shortcuts;
 

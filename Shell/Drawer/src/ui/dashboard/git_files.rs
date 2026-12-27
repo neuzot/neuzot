@@ -1,10 +1,10 @@
 use super::panel::{block, icon_button, ink, tint};
 use super::*;
 use crate::renderer::{TextItem, TextSpan};
-use crate::services::sidebar_status::git::Diff;
 use crate::state::git_files::{Action, FileRow, Filter, GitView, Preview, scope_label};
 use crate::ui::{ClickAction::Git, TextMeasurer, files_tab::fit_item};
 use glyphon::Color;
+use neuzot_file_system::git::Diff;
 use neuzot_ui::shell::ShellMetrics;
 use std::collections::VecDeque;
 use std::path::Path;
@@ -1040,8 +1040,8 @@ fn wrapped(text: &str, room: f32) -> impl Iterator<Item = &str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::sidebar_status::git::LocalFile;
     use crate::theme::{Theme, ThemeMode};
+    use neuzot_file_system::git::LocalFile;
 
     #[test]
     fn legend_matches_diff_lines_and_stays_above_scrolled_text() {

@@ -2,14 +2,12 @@
 use super::translate_state::routing;
 use crate::{
     config::UiLanguage,
-    services::{
-        ai_backend::{
-            context::Reference,
-            policy::{ModelProfile, Selection},
-        },
-        sidebar_status::Repository,
+    services::ai_backend::{
+        context::Reference,
+        policy::{ModelProfile, Selection},
     },
 };
+use neuzot_file_system::git::Repository;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {

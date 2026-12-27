@@ -5,7 +5,7 @@ mod keyboard;
 mod pointer;
 use crate::config::{UiColorField, UiLanguage, UiNumField};
 use crate::renderer::{TextAlign, TextItem};
-use crate::services::qmk_service::KbdOption;
+use neuzot_keyboard::KbdOption;
 use crate::state::DomainState;
 use crate::state::kbd_state::SystemSubTab;
 use crate::theme;

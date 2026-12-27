@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::paths;
+use neuzot_config::paths;
 
 const O_NONBLOCK: i32 = 0o4000;
 const VIA_REPORT_SIZE: usize = 32;

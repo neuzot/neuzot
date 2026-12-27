@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::paths;
+use crate::{kbd_config_dir, via_hid};
+use neuzot_config::paths;
 
 mod adapter;
 
@@ -137,15 +138,15 @@ struct ActiveKeyboard {
 }
 
 pub fn manifest_path() -> PathBuf {
-    paths::kbd_config_dir().join("keyboards.json")
+    kbd_config_dir().join("keyboards.json")
 }
 
 fn active_state_path() -> PathBuf {
     paths::state_path("kbd-active.json")
 }
 
-fn load_manifest() -> Vec<KbdSpec> {
-    let Ok(raw) = fs::read_to_string(manifest_path()) else {
+fn load_manifest(path: &Path) -> Vec<KbdSpec> {
+    let Ok(raw) = fs::read_to_string(path) else {
         return Vec::new();
     };
     serde_json::from_str::<Manifest>(&raw)
@@ -182,13 +183,15 @@ pub fn load_keyboard_keymap(id: &str) -> KbdKeymapData {
 }
 
 fn load_keymap(requested: Option<&str>) -> KbdKeymapData {
-    let specs = load_manifest();
+    let specs = load_manifest(&manifest_path());
     let connected = connected_keyboard_ids(&specs);
     let active = requested
         .filter(|id| specs.iter().any(|s| s.id == *id))
         .map(str::to_owned)
         .unwrap_or_else(|| choose_active(&specs, &connected, load_persisted_active().as_deref()));
-    build_keymap(&specs, &active, &connected)
+    build_keymap(&specs, &active, &connected, |spec, layout| {
+        via_hid::load_via_layers(&spec.id, &spec.vendor, &spec.product, layout)
+    })
 }
 
 fn choose_active(specs: &[KbdSpec], connected: &[String], persisted: Option<&str>) -> String {
@@ -249,7 +252,12 @@ fn parse_hex_id(raw: &str) -> Option<u16> {
     u16::from_str_radix(raw.trim().trim_start_matches("0x"), 16).ok()
 }
 
-fn build_keymap(specs: &[KbdSpec], active_id: &str, connected: &[String]) -> KbdKeymapData {
+fn build_keymap(
+    specs: &[KbdSpec],
+    active_id: &str,
+    connected: &[String],
+    read_via: impl FnOnce(&KbdSpec, &QmkGeomLayout) -> Option<via_hid::ViaReadResult>,
+) -> KbdKeymapData {
     let Some(spec) = specs
         .iter()
         .find(|s| s.id == active_id)
@@ -260,16 +268,17 @@ fn build_keymap(specs: &[KbdSpec], active_id: &str, connected: &[String]) -> Kbd
             ..Default::default()
         };
     };
-    let keymap_path = paths::kbd_config_dir().join(&spec.keymap);
+    let keymap_path = kbd_config_dir().join(&spec.keymap);
     let adapter = adapter::for_model(&spec.id);
     let layout_file = if spec.via_layout.is_empty() { &spec.layout_json } else { &spec.via_layout };
     let layout = (!layout_file.is_empty())
-        .then(|| fs::read_to_string(paths::kbd_config_dir().join(layout_file)).ok())
+        .then(|| fs::read_to_string(kbd_config_dir().join(layout_file)).ok())
         .flatten();
     let qmk = layout.as_deref().and_then(|raw| qmk_layout(raw, &spec.layout_name));
-    let via = qmk.as_ref().filter(|_| !spec.via_layout.is_empty()).and_then(|l| {
-        super::via_hid::load_via_layers(&spec.id, &spec.vendor, &spec.product, l)
-    });
+    let via = qmk
+        .as_ref()
+        .filter(|_| !spec.via_layout.is_empty())
+        .and_then(|layout| read_via(spec, layout));
     // The layer diagram and its guides must describe the same snapshot.
     let via_meta = via.as_ref().map(|v| (v.live, v.protocol_version));
     let raw = if via.is_none() {
@@ -320,7 +329,7 @@ fn build_keymap(specs: &[KbdSpec], active_id: &str, connected: &[String]) -> Kbd
         usb_id: parse_hex_id(&spec.vendor).zip(parse_hex_id(&spec.product)),
         encoder: adapter.encoder(),
         keymap_path: match source {
-            KeymapSource::ViaLive | KeymapSource::ViaCache => super::via_hid::cache_path(&spec.id),
+            KeymapSource::ViaLive | KeymapSource::ViaCache => via_hid::cache_path(&spec.id),
             _ => keymap_path,
         },
         source,
@@ -973,7 +982,7 @@ fn build_guides(
 fn collect_qmk_sources(keymap_path: &std::path::Path, raw: &str) -> String {
     let mut combined = String::from(raw);
     let mut visited = Vec::new();
-    let kbd_root = paths::kbd_config_dir();
+    let kbd_root = kbd_config_dir();
     let parent = keymap_path.parent();
 
     for line in raw.lines() {
@@ -1527,19 +1536,98 @@ case CMB_COMM_DOT:
 
     #[test]
     fn missing_manifest_has_no_fabricated_keyboard() {
-        let data = build_keymap(&[], "corne", &[]);
+        let data = build_keymap(&[], "corne", &[], |_, _| unreachable!());
         assert!(data.keyboards.is_empty());
         assert!(data.layers.is_empty() && data.guides.is_empty() && data.geometry.is_empty());
         assert_eq!(data.keymap_path, manifest_path());
     }
 
     #[test]
+    fn keyboard_sources_stay_in_home_and_snapshots_in_state() {
+        assert_eq!(
+            manifest_path(),
+            paths::home_dir().join(".local/src/KBD/keyboards.json")
+        );
+        assert_eq!(active_state_path(), paths::state_path("kbd-active.json"));
+        assert_eq!(
+            via_hid::cache_path("gmk70"),
+            paths::state_path("via-cache-gmk70.json")
+        );
+    }
+
+    #[test]
+    fn configured_keyboards_load_layers_rows_and_guides_without_hardware() {
+        let dir = tempfile::tempdir().unwrap();
+        let qmk = dir.path().join("keymap.c");
+        let vial = dir.path().join("vial.md");
+        let via = dir.path().join("via.json");
+        let manifest = dir.path().join("keyboards.json");
+        fs::write(&qmk, "[0] = LAYOUT(KC_A, MO(1)), [1] = LAYOUT(KC_F1, KC_F2)").unwrap();
+        fs::write(
+            &vial,
+            "## Layer 0 — Base\n| R0 | KC_B | KC_C |\n## Layer 1 — Fn\n| R0 | KC_F3 | KC_F4 |",
+        )
+        .unwrap();
+        fs::write(
+            &via,
+            r#"{"layouts":{"LAYOUT":{"layout":[{"matrix":[0,0]},{"matrix":[0,1]}]}}}"#,
+        )
+        .unwrap();
+        paths::atomic_write_json(
+            &manifest,
+            &serde_json::json!({
+                "keyboards": [
+                    {"id": "corne", "keymap": qmk},
+                    {"id": "m0110", "format": "vial_text", "keymap": vial},
+                    {"id": "gmk70", "via_layout": via}
+                ]
+            }),
+        );
+        let specs = load_manifest(&manifest);
+        let connected = ["m0110".to_string(), "gmk70".to_string()];
+        assert_eq!(choose_active(&specs, &connected, Some("corne")), "m0110");
+        assert_eq!(choose_active(&specs, &connected, Some("gmk70")), "gmk70");
+        assert_eq!(choose_active(&specs, &[], Some("m0110")), "m0110");
+        assert_eq!(choose_active(&specs, &[], None), "corne");
+
+        for (id, source, first_key) in [
+            ("corne", KeymapSource::Qmk, "A"),
+            ("m0110", KeymapSource::Vial, "B"),
+            ("gmk70", KeymapSource::ViaCache, "BT1"),
+            ("gmk70", KeymapSource::ViaLive, "BT1"),
+        ] {
+            let data = build_keymap(&specs, id, &connected, |spec, layout| {
+                assert_eq!(spec.id, "gmk70");
+                assert_eq!(layout.layout.len(), 2);
+                Some(via_hid::ViaReadResult {
+                    live: source == KeymapSource::ViaLive,
+                    protocol_version: 12,
+                    layers: vec![vec![0x7e00, 0x5221], vec![4, 5]],
+                })
+            });
+            assert_eq!(data.source, source);
+            assert!(data.keyboards.iter().any(|k| k.active && k.id == id));
+            assert_eq!(data.layers.len(), 2);
+            assert_eq!(data.layers[0].index, 0);
+            assert_eq!(data.layers[0].keys[0].label, first_key);
+            assert_eq!(data.layers[0].rows[0].slots, [0, 1]);
+            assert!(!data.guides.is_empty(), "{id} has no dynamic guides");
+            if matches!(source, KeymapSource::ViaCache | KeymapSource::ViaLive) {
+                assert_eq!(data.keymap_path, via_hid::cache_path(id));
+                assert!(data.guides.iter().any(|g| g.trigger == "VIA EEPROM"));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a configured GMK70 with HID access or a cached VIA snapshot"]
     fn load_gmk70_via_live_or_cached_if_configured() {
         let data = load_keyboard_keymap("gmk70");
         assert!(data.guides.iter().any(|g| g.trigger == "VIA EEPROM"));
     }
 
     #[test]
+    #[ignore = "reads the user's keyboard configuration and may open HID devices"]
     fn load_live_kbd_keymap_has_base_layer() {
         let data = load_kbd_keymap();
         assert!(
@@ -1553,6 +1641,7 @@ case CMB_COMM_DOT:
     }
 
     #[test]
+    #[ignore = "requires three configured keyboards and may open HID devices"]
     fn load_all_configured_keyboards_parses_corne_m0110_and_gmk70() {
         for id in ["corne", "m0110", "gmk70"] {
             let data = load_keyboard_keymap(id);

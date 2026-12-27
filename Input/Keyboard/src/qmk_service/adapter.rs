@@ -1,6 +1,6 @@
 //! Model-specific presentation. Never infer a key's input from the painted legend.
 use super::{KbdLayer, PhysicalKey, QmkGeomLayout};
-use crate::services::via_hid::decode_via_keycode;
+use crate::via_hid::decode_via_keycode;
 
 pub(super) fn for_model(id: &str) -> &'static dyn KeyboardAdapter {
     match id {
@@ -171,7 +171,7 @@ fn vial_geometry(json: &str, map: &str) -> Option<Vec<PhysicalKey>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::qmk_service::{KbdKey, qmk_layout};
+    use crate::qmk_service::{KbdKey, qmk_layout};
 
     #[test]
     fn board_quirks_never_leak_to_another_layout() {

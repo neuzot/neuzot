@@ -1,15 +1,12 @@
 //! Read-only, local projections of configured routes. No key capture, command
 //! execution, or attempt to predict application focus or firmware macros.
-use super::qmk_service::{self, KbdKey, KbdKeymapData, KeymapSource};
-use crate::{config::UiLanguage, paths};
-use rice_input::shortcuts::{self, KeyBinding};
-use serde_json::Value;
-use std::{
-    fs,
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-    time::SystemTime,
+use crate::config::UiLanguage;
+use neuzot_keyboard::{
+    KbdKeymapData, KeymapSource, kbd_config_dir,
+    xremap::{Output, Remaps, firmware_key, key_matches, key_name, modifier},
 };
+use rice_input::shortcuts::{self, KeyBinding};
+use std::path::PathBuf;
 
 #[derive(Default)]
 pub struct Inspector {
@@ -27,299 +24,12 @@ pub struct Route {
     pub from_bindings: bool,
 }
 
-#[derive(Default)]
-struct Remaps {
-    files: Vec<(PathBuf, Option<SystemTime>)>,
-    failed: usize,
-    rules: Vec<Rule>,
-    virtual_modifiers: Vec<String>,
-}
-
-struct Rule {
-    source: PathBuf,
-    trigger: String,
-    scope: String,
-    output: Output,
-}
-
-enum Output {
-    Keys(String),
-    Dual {
-        tap: String,
-        hold: String,
-    },
-    Launch {
-        program: String,
-        missing: bool,
-        drawer: Option<String>,
-    },
-    Block,
-    SetMode(String),
-    Other,
-}
-
-impl Output {
-    fn parse(value: &Value) -> Self {
-        if let Some(key) = value.as_str() {
-            return Self::Keys(key.into());
-        }
-        if let Some(mode) = value["set_mode"].as_str() {
-            return Self::SetMode(mode.into());
-        }
-        if let (Some(tap), Some(hold)) = (value["alone"].as_str(), value["held"].as_str()) {
-            return Self::Dual {
-                tap: tap.into(),
-                hold: hold.into(),
-            };
-        }
-        if let Some(args) = value["launch"].as_array()
-            && let Some(path) = args.first().and_then(Value::as_str).map(Path::new)
-        {
-            let program = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            let missing = path.is_absolute()
-                && !path
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-            // Keep arbitrary arguments, environment values and shell commands out of the UI.
-            let drawer = if program == "neuzot-drawer" && args.len() == 4 && args[1] == "ipc" {
-                match (args[2].as_str(), args[3].as_str()) {
-                    (Some("smart-focus"), Some(dir @ ("left" | "right"))) => {
-                        Some(format!("smart-focus {dir}"))
-                    }
-                    (Some("translate"), Some("cursor")) => Some("translate cursor".into()),
-                    (Some("tab"), Some("keyboard")) => Some("tab keyboard".into()),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            return Self::Launch {
-                program,
-                missing,
-                drawer,
-            };
-        }
-        if value.as_array().is_some_and(Vec::is_empty) {
-            Self::Block
-        } else {
-            Self::Other
-        }
-    }
-}
-
-fn device_match(filter: &Value, usb: Option<(u16, u16)>) -> Option<bool> {
-    let (vendor, product) = usb?;
-    let mut unknown = false;
-    for entry in filter.as_array()? {
-        let Some(ids) = entry.as_str()?.strip_prefix("ids:") else {
-            unknown = true;
-            continue;
-        };
-        let (v, p) = ids.split_once(':')?;
-        if u16::from_str_radix(v.trim_start_matches("0x"), 16).ok()? == vendor
-            && u16::from_str_radix(p.trim_start_matches("0x"), 16).ok()? == product
-        {
-            return Some(true);
-        }
-    }
-    (!unknown).then_some(false)
-}
-
-impl Remaps {
-    fn refresh(&mut self, usb: Option<(u16, u16)>, force: bool) -> bool {
-        let root = paths::kbd_config_dir();
-        let mut files = Vec::new();
-        // Same file set as run-xremap.sh. Parse only on change or explicit refresh.
-        for (dir, prefix) in [("common", "xremap-"), ("apps", "")] {
-            let mut group = vec![];
-            for entry in fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
-                let path = entry.path();
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with('.') || !name.starts_with(prefix) || !name.ends_with(".yml") {
-                    continue;
-                }
-                let stamp = entry
-                    .metadata()
-                    .ok()
-                    .filter(|m| m.is_file())
-                    .and_then(|m| m.modified().ok());
-                group.push((path, stamp));
-            }
-            group.sort();
-            files.extend(group);
-        }
-        if !force && self.files == files {
-            return false;
-        }
-        self.files = files;
-        self.rules.clear();
-        self.virtual_modifiers.clear();
-        self.failed = 0;
-        for (path, stamp) in &self.files {
-            let parsed = stamp
-                .and_then(|_| fs::read_to_string(path).ok())
-                .and_then(|raw| parse_rules(&raw, path, usb));
-            match parsed {
-                Some((modifiers, rules)) => {
-                    self.virtual_modifiers.extend(modifiers);
-                    self.rules.extend(rules);
-                }
-                None => self.failed += 1,
-            }
-        }
-        true
-    }
-}
-
-fn parse_rules(raw: &str, source: &Path, usb: Option<(u16, u16)>) -> Option<(Vec<String>, Vec<Rule>)> {
-    let doc: Value = yaml_serde::from_str(raw).ok()?;
-    let mut rules = vec![];
-    for kind in ["modmap", "keymap"] {
-        let Some(groups) = doc.as_object()?.get(kind) else {
-            continue;
-        };
-        for group in groups.as_array()? {
-            let mut scope = Vec::new();
-            if !group["device"].is_null() {
-                let filter = &group["device"];
-                if device_match(&filter["only"], usb) == Some(false)
-                    || device_match(&filter["not"], usb) == Some(true)
-                {
-                    continue;
-                }
-                scope.push("device");
-            }
-            if !group["application"].is_null() {
-                scope.push("app");
-            }
-            if !group["window"].is_null() {
-                scope.push("window");
-            }
-            if !group["mode"].is_null() {
-                scope.push("mode");
-            }
-            let scope = if scope.is_empty() {
-                String::new()
-            } else {
-                format!("[{}] ", scope.join("/"))
-            };
-            for (trigger, value) in group["remap"].as_object()? {
-                rules.push(Rule {
-                    source: source.into(),
-                    trigger: trigger.clone(),
-                    scope: scope.clone(),
-                    output: Output::parse(value),
-                });
-            }
-        }
-    }
-    let modifiers = doc["virtual_modifiers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(key_name)
-        .collect();
-    Some((modifiers, rules))
-}
-
-// Preserve sides until comparing a chord to the compositor's side-neutral modifiers.
-fn key_name(raw: &str) -> String {
-    let upper = raw.to_ascii_uppercase();
-    let key = upper.strip_prefix("KEY_").unwrap_or(&upper);
-    match key {
-        "ESCAPE" => "ESC",
-        "RETURN" | "ENT" => "ENTER",
-        "SPACE" | "SPC" => "SPACE",
-        "BSPC" | "BSP" => "BACKSPACE",
-        "PSCR" | "PRINT_SCREEN" | "PRTSC" => "PRINT",
-        "LEFT" | "←" => "LEFT",
-        "RGHT" | "→" => "RIGHT",
-        "↑" => "UP",
-        "↓" => "DOWN",
-        "LBRC" | "[" | "BRACKETLEFT" => "LEFTBRACE",
-        "RBRC" | "]" | "BRACKETRIGHT" => "RIGHTBRACE",
-        "BSLS" | "\\" => "BACKSLASH",
-        "MINS" | "-" => "MINUS",
-        "EQL" | "=" => "EQUAL",
-        "COMM" | "," => "COMMA",
-        "PERIOD" | "." => "DOT",
-        "SLSH" | "/" => "SLASH",
-        "SCLN" | ";" => "SEMICOLON",
-        "QUOT" | "QUOTE" | "'" | "APOSTROPHE" => "APOSTROPHE",
-        "GRV" | "`" => "GRAVE",
-        "PAUS" => "PAUSE",
-        "SCRL" | "SCROLL_LOCK" => "SCROLLLOCK",
-        "CAPS" | "CAPS_LOCK" => "CAPSLOCK",
-        "LGUI" | "LEFTMETA" => "SUPER_L",
-        "RGUI" | "RIGHTMETA" => "SUPER_R",
-        "LCTL" | "CTL" | "CTRL_L" => "LEFTCTRL",
-        "RCTL" | "CTRL_R" => "RIGHTCTRL",
-        "LALT" | "LEFTALT" => "ALT_L",
-        "RALT" | "RIGHTALT" => "ALT_R",
-        "LSFT" | "SFT" | "LEFTSHIFT" => "SHIFT_L",
-        "RSFT" | "RIGHTSHIFT" => "SHIFT_R",
-        "LNG1" | "한영" => "HANGEUL",
-        "PGUP" | "PGU" => "PAGEUP",
-        "PGDN" | "PGD" => "PAGEDOWN",
-        "HOM" => "HOME",
-        "DEL" => "DELETE",
-        "INS" => "INSERT",
-        "VOL+" | "VOLU" | "XF86AUDIORAISEVOLUME" => "VOLUMEUP",
-        "VOL-" | "VOLD" | "XF86AUDIOLOWERVOLUME" => "VOLUMEDOWN",
-        "XF86AUDIOMUTE" => "MUTE",
-        _ => key,
-    }
-    .to_string()
-}
-
-fn firmware_key(key: &KbdKey) -> Option<String> {
-    if let Some(raw) = key.code.strip_prefix("KC_") {
-        if matches!(raw, "NO" | "TRNS") {
-            return None;
-        }
-        return Some(key_name(raw));
-    }
-    let kc = u16::from_str_radix(key.code.strip_prefix("0x")?, 16).ok()?;
-    let raw = super::via_hid::basic_qmk_key(kc)?;
-    Some(key_name(raw.strip_prefix("KC_")?))
-}
-
-fn modifier(raw: &str) -> &str {
-    match raw {
-        "C" | "CTRL" | "LEFTCTRL" | "RIGHTCTRL" => "Ctrl",
-        "S" | "SHIFT" | "SHIFT_L" | "SHIFT_R" => "Shift",
-        "ALT" | "ALT_L" | "ALT_R" => "Alt",
-        "SUPER" | "SUPER_L" | "SUPER_R" => "Super",
-        _ => raw,
-    }
-}
-
-fn key_matches(name: &str, b: &KeyBinding) -> bool {
-    let symbol = key_name(&b.key_name);
-    // Common Linux XKB launch symbols are candidates, not a live XKB probe.
-    symbol == name
-        || matches!(
-            (name, symbol.as_str()),
-            ("F14", "XF86LAUNCH5")
-                | ("F15", "XF86LAUNCH6")
-                | ("F16", "XF86LAUNCH7")
-                | ("F17", "XF86LAUNCH8")
-                | ("F18", "XF86LAUNCH9")
-        )
-}
-
 fn binding_for<'a>(combo: &str, bindings: &'a [KeyBinding]) -> Option<&'a KeyBinding> {
     let mut parts = combo.rsplit('-');
     let key = key_name(parts.next()?);
     let mods: Vec<_> = parts.map(key_name).collect();
     bindings.iter().find(|b| {
-        key_matches(&key, b)
+        key_matches(&key, &b.key_name)
             && mods.len() == b.mods.len()
             && b.mods
                 .iter()
@@ -359,24 +69,9 @@ impl Inspector {
             });
             return;
         };
-        let holds = self
-            .remaps
-            .rules
-            .iter()
-            .filter_map(|r| {
-                if let Output::Dual { hold, .. } = &r.output
-                    && r.trigger != *hold
-                    && r.scope.is_empty()
-                    && self.remaps.virtual_modifiers.contains(&key_name(hold))
-                {
-                    Some((key_name(hold), key_name(&r.trigger)))
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>();
+        let holds: Vec<_> = self.remaps.holds().collect();
         // Match both the primary key and its physical hold key, e.g. F14 -> F23 + T.
-        for rule in &self.remaps.rules {
+        for rule in self.remaps.rules() {
             let mut related = false;
             let mut parts = vec![];
             let mut trigger_parts = rule.trigger.split('-').peekable();
@@ -402,7 +97,10 @@ impl Inspector {
             if !related {
                 continue;
             }
-            let trigger = format!("{}{}", rule.scope, parts.join("+"));
+            let mut trigger = parts.join("+");
+            if !rule.scope.is_empty() {
+                trigger = format!("[{}] {trigger}", rule.scope.join("/"));
+            }
             let mut route = Route {
                 source: Some(rule.source.clone()),
                 input: trigger.clone(),
@@ -449,7 +147,7 @@ impl Inspector {
         }
         // List direct bindings separately, even when an app-specific rule could intercept them.
         for b in bindings {
-            let matches_key = key_matches(&name, b);
+            let matches_key = key_matches(&name, &b.key_name);
             let matches_mod = name.len() > 1 && b.mods.iter().any(|m| modifier(&name) == m.label());
             if matches_key || matches_mod {
                 self.routes.push(Route {
@@ -472,9 +170,9 @@ impl Inspector {
     pub fn source(&self, row: usize, map: &KbdKeymapData) -> Option<PathBuf> {
         let route = self.routes.get(self.page);
         match row {
-            0 if self.selected.is_none() => Some(qmk_service::manifest_path()),
+            0 if self.selected.is_none() => Some(neuzot_keyboard::manifest_path()),
             0 => Some(map.keymap_path.clone()),
-            1 if route.is_none() => Some(paths::kbd_config_dir()),
+            1 if route.is_none() => Some(kbd_config_dir()),
             1 => route?.source.clone(),
             2 if route.is_none_or(|r| r.from_bindings) => shortcuts::keybinds_path(),
             2 => route?.source.clone(),
@@ -508,7 +206,7 @@ impl Inspector {
             (
                 format!(
                     "xremap · {} {}",
-                    self.remaps.rules.len(),
+                    self.remaps.rules().len(),
                     lang.pick("개 규칙", "rules")
                 ),
                 format!(
@@ -518,10 +216,10 @@ impl Inspector {
                 ),
             )
         };
-        if self.remaps.failed > 0 {
+        if self.remaps.failed() > 0 {
             input = format!(
                 "⚠ {} {} · {input}",
-                self.remaps.failed,
+                self.remaps.failed(),
                 lang.pick("개 읽기 실패", "unread files")
             );
         }
@@ -571,11 +269,13 @@ keymap:
   - mode: test
     remap: {F14: F14}
 "#;
-        let mut inspector = Inspector::default();
-        (inspector.remaps.virtual_modifiers, inspector.remaps.rules) =
-            parse_rules(yaml, Path::new("common/xremap-test.yml"), None).unwrap();
+        let inspector = Inspector {
+            remaps: Remaps::from_yaml(yaml, std::path::Path::new("common/xremap-test.yml"), None)
+                .unwrap(),
+            ..Default::default()
+        };
         let map = KbdKeymapData {
-            layers: qmk_service::parse_qmk_keymap(
+            layers: neuzot_keyboard::parse_qmk_keymap(
                 "[0] = LAYOUT(KC_F14, KC_T, KC_J, KC_ENT, KC_C, TH_LALT, KC_TRNS, KC_F17)",
             ),
             ..Default::default()
@@ -649,49 +349,8 @@ keymap:
             assert_eq!(inspector.routes.len(), 1);
             assert!(inspector.routes[0].action.contains(text));
         }
-        assert_eq!(
-            firmware_key(&KbdKey {
-                code: "0x0069".into(),
-                label: "different".into()
-            })
-            .as_deref(),
-            Some("F14")
-        );
-        assert!(
-            firmware_key(&KbdKey {
-                code: "0x7E01".into(),
-                label: "T".into()
-            })
-            .is_none()
-        );
-        for (code, name) in [
-            ("0x00E2", "ALT_L"),
-            ("0x00E6", "ALT_R"),
-            ("0x0033", "SEMICOLON"),
-            ("KC_SCLN", "SEMICOLON"),
-        ] {
-            assert_eq!(
-                firmware_key(&KbdKey {
-                    code: code.into(),
-                    label: "Alt".into()
-                })
-                .as_deref(),
-                Some(name)
-            );
-        }
         assert!(binding_for("Super_L-Shift-t", &bindings).is_none());
         inspector.rebuild(&map, 1, &bindings, En);
         assert!(inspector.routes.is_empty() && inspector.selected.is_none());
-    }
-
-    #[test]
-    fn usb_filter_excludes_other_models_and_malformed_documents_are_reported() {
-        let raw = r#"keymap:
-  - device: {only: ["ids:0x1234:0x10"]}
-    remap: {Super_L-Up: Super_L-Shift-Up}"#;
-        let path = Path::new("common/xremap-test.yml");
-        assert!(parse_rules(raw, path, Some((1, 2))).unwrap().1.is_empty());
-        assert_eq!(parse_rules(raw, path, Some((0x1234, 16))).unwrap().1.len(), 1);
-        assert!(parse_rules("keymap: [", path, None).is_none());
     }
 }

@@ -2,7 +2,6 @@ use crate::app::{AppCommand, MemoCommand, SideEffect, SystemThemeOp};
 use crate::services::ai_backend::AiEffort;
 #[cfg(test)]
 use crate::services::ai_backend::ChatMessage;
-use crate::services::qmk_service;
 use crate::state::drawer::SurfaceMode;
 use crate::state::ai_state::PendingTerminalCopy;
 use crate::state::apps_state::AppsViewMode;
@@ -1694,8 +1693,8 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
             state.kbd.kbd_menu_open = false;
             if let Some(keyboard) = state.kbd.keymap.keyboards.get(idx) {
                 let id = keyboard.id.clone();
-                state.kbd.replace_keyboard(qmk_service::load_keyboard_keymap(&id));
-                qmk_service::save_active_keyboard(&id);
+                state.kbd.replace_keyboard(neuzot_keyboard::load_keyboard_keymap(&id));
+                neuzot_keyboard::save_active_keyboard(&id);
                 effects.push(SideEffect::Redraw);
             }
         }
@@ -1706,12 +1705,12 @@ fn reduce_click(state: &mut DomainState, action: ClickAction, effects: &mut Vec<
         ClickAction::OpenWindows => effects.push(SideEffect::OpenWindows),
         ClickAction::ControlBrightnessUp => {
             if state.control.devices.brightness.is_some() {
-                effects.push(SideEffect::AdjustLevel(crate::osd::LevelAction::BrightnessUp));
+                effects.push(SideEffect::AdjustLevel(neuzot_device_controls::levels::LevelAction::BrightnessUp));
             }
         }
         ClickAction::ControlBrightnessDown => {
             if state.control.devices.brightness.is_some() {
-                effects.push(SideEffect::AdjustLevel(crate::osd::LevelAction::BrightnessDown));
+                effects.push(SideEffect::AdjustLevel(neuzot_device_controls::levels::LevelAction::BrightnessDown));
             }
         }
         act @ (ClickAction::ControlRefresh
@@ -1940,7 +1939,7 @@ pub(super) mod tests {
         assert!(!is_wallpaper_path(&PathBuf::from("/tmp/notes.txt")));
     }
 
-    use crate::services::qmk_service::{KbdKeymapData, KbdLayer};
+    use neuzot_keyboard::{KbdKeymapData, KbdLayer};
     use crate::state::{
         ai_state::AiState,
         apps_state::AppsState,
@@ -2227,7 +2226,7 @@ pub(super) mod tests {
                     layers: vec![KbdLayer {
                         index: 0,
                         name: "Base".into(),
-                        keys: vec![qmk_service::KbdKey::qmk("KC_A"); 4],
+                        keys: vec![neuzot_keyboard::KbdKey::qmk("KC_A"); 4],
                         rows: Vec::new(),
                     }],
                     ..KbdKeymapData::default()
@@ -2241,7 +2240,7 @@ pub(super) mod tests {
         let mut st = mock_domain();
         st.drawer.active_tab = TabId::System;
         st.kbd.system_tab = SystemSubTab::Keyboard;
-        st.kbd.keymap.layers = qmk_service::parse_qmk_keymap("[0] = LAYOUT(KC_A, KC_B), [1] = LAYOUT(KC_T)");
+        st.kbd.keymap.layers = neuzot_keyboard::parse_qmk_keymap("[0] = LAYOUT(KC_A, KC_B), [1] = LAYOUT(KC_T)");
         st.kbd.keymap.keymap_path = "/fixture/keys.c".into();
         let click = |st: &mut DomainState, action| reduce(st, AppCommand::Click(action));
         assert_eq!(click(&mut st, ClickAction::InspectKbdKey(0)), vec![SideEffect::Redraw]);
@@ -2309,7 +2308,7 @@ pub(super) mod tests {
 
     #[test]
     fn git_search_and_preview_leave_the_original_editor_and_session_intact() {
-        use crate::services::sidebar_status::{Repository, git::LocalFile};
+        use neuzot_file_system::git::{Diff, LocalFile, Repository};
         let mut state = mock_domain();
         state.drawer.surface_mode = SurfaceMode::Drawer;
         state.drawer.active_tab = TabId::Translate;
@@ -2336,7 +2335,7 @@ pub(super) mod tests {
         let patch = "+한글\tv\r\n";
         {
             let preview = state.control.git.as_mut().unwrap().preview.as_mut().unwrap();
-            preview.diff = Some(crate::services::sidebar_status::git::Diff::Text(patch.into()));
+            preview.diff = Some(Diff::Text(patch.into()));
             let mut text = preview.text.borrow_mut();
             text.layout("한글.txt\n\n", patch, [0., 0., 160., 50.], 12.);
             text.select_patch();

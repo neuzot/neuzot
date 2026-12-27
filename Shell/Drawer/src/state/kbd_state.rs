@@ -1,5 +1,5 @@
 use crate::cheatsheet::KeybindSection;
-use crate::services::qmk_service::KbdKeymapData;
+use neuzot_keyboard::KbdKeymapData;
 use crate::services::term_pty::TermSnapshot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

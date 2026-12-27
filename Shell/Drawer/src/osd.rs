@@ -1,54 +1,28 @@
 //! The drawer controls devices and sends display-only updates to neuzot-notify.
+use neuzot_device_controls::levels::{LevelInfo, LevelKind};
 use std::io;
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 
 const MAX_PACKET: usize = 512;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OsdKind {
-    Sink,
-    Source,
-    Brightness,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct VolumeInfo {
-    pub kind: OsdKind,
-    pub level: f32,
-    pub muted: bool,
-    pub unavailable: bool,
-}
-
-fn level_packet(info: VolumeInfo) -> String {
+fn level_packet(info: LevelInfo) -> String {
     let percent = (info.level * 100.0).round() as u8;
     match (info.kind, info.unavailable, info.muted) {
-        (OsdKind::Source, true, _) => "mic-unknown".into(),
-        (OsdKind::Sink, true, _) => "volume-unknown".into(),
-        (OsdKind::Brightness, true, _) => "brightness-unknown".into(),
-        (OsdKind::Brightness, _, _) => format!("brightness {percent}"),
-        (OsdKind::Source, _, true) => "mic-muted".into(),
-        (OsdKind::Source, _, false) => "mic-live".into(),
-        (OsdKind::Sink, _, true) => format!("muted {percent}"),
-        (OsdKind::Sink, _, false) => format!("volume {percent}"),
+        (LevelKind::Source, true, _) => "mic-unknown".into(),
+        (LevelKind::Sink, true, _) => "volume-unknown".into(),
+        (LevelKind::Brightness, true, _) => "brightness-unknown".into(),
+        (LevelKind::Brightness, _, _) => format!("brightness {percent}"),
+        (LevelKind::Source, _, true) => "mic-muted".into(),
+        (LevelKind::Source, _, false) => "mic-live".into(),
+        (LevelKind::Sink, _, true) => format!("muted {percent}"),
+        (LevelKind::Sink, _, false) => format!("volume {percent}"),
     }
 }
 
-pub fn report(info: VolumeInfo) {
+pub fn report(info: LevelInfo) {
     // A missing or full socket must never block or replay a device mutation.
     let _ = send(&level_packet(info));
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LevelAction {
-    VolumeUp,
-    VolumeDown,
-    Mute,
-    MicMute,
-    VolumeShow,
-    BrightnessUp,
-    BrightnessDown,
-    BrightnessShow,
 }
 
 fn send_to(dir: &Path, packet: &str) -> io::Result<()> {
@@ -94,7 +68,7 @@ mod tests {
 
     #[test]
     fn reports_confirmed_levels_and_unknown_states_separately() {
-        use OsdKind::*;
+        use LevelKind::*;
         for (kind, muted, unavailable, expected) in [
             (Sink, false, false, "volume 42"),
             (Sink, true, false, "muted 42"),
@@ -106,7 +80,7 @@ mod tests {
             (Brightness, false, true, "brightness-unknown"),
         ] {
             assert_eq!(
-                level_packet(VolumeInfo {
+                level_packet(LevelInfo {
                     kind,
                     level: 0.42,
                     muted,

@@ -3,6 +3,7 @@
 
 #[cfg(feature = "editor")]
 pub mod editor;
+pub mod paths;
 mod store;
 pub use store::update_json;
 

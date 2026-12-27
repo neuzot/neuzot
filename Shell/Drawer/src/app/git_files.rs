@@ -2,11 +2,11 @@ use crate::{
     AppState,
     app::{AppCommand, ClipboardRequestKind},
     renderer::TextSpan,
-    services::sidebar_status::git::Diff,
     state::git_files::{Action, Filter},
     ui::ClickAction,
 };
-use neuzot_shell_common::keyboard::evdev_to_ascii;
+use neuzot_file_system::git::Diff;
+use rice_input::keyboard::evdev_to_ascii;
 
 impl AppState {
     pub(crate) fn point_git_text(&mut self, x: f32, y: f32, press: bool) -> bool {

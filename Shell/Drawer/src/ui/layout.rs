@@ -457,7 +457,7 @@ pub(crate) mod tests {
     use crate::config::UiConfig;
     use crate::comp_ipc::CompState;
     use crate::renderer::TextSpan;
-    use crate::services::qmk_service::KbdKeymapData;
+    use neuzot_keyboard::KbdKeymapData;
     use crate::state::{
         ai_state::AiState, apps_state::AppsState, drawer::DrawerWindowState, kbd_state::KbdState,
         theme_state::ThemeState, translate_state::TranslateState,
@@ -595,8 +595,8 @@ pub(crate) mod tests {
     fn git_inspection_hides_repository_names_and_preserves_dashboard_clicks() {
         use crate::config::UiLanguage::{En, Ko};
         use crate::services::component_inspector::{ComponentInspector, Press};
-        use crate::services::sidebar_status::{Repository, Tracking};
         use crate::state::control_state::DashboardPage;
+        use neuzot_file_system::git::{Repository, Tracking};
         let mut d = test_domain();
         d.drawer.active_tab = TabId::Ai;
         d.drawer.drawer_focused = true;
@@ -656,8 +656,8 @@ pub(crate) mod tests {
     fn git_file_hits_have_static_names_at_both_scales() {
         use crate::config::UiLanguage::{En, Ko};
         use crate::services::component_inspector::{ComponentInspector, Press};
-        use crate::services::sidebar_status::{Repository, git::LocalFile};
         use crate::state::git_files::{Action, GitView};
+        use neuzot_file_system::git::{LocalFile, Repository};
         let mut d = test_domain();
         d.drawer.active_tab = TabId::Ai;
         d.drawer.drawer_focused = true;
@@ -994,7 +994,7 @@ pub(crate) mod tests {
         let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
         assert!(!scene.hitboxes.iter().any(|hit| hit.action == ClickAction::ToggleKbdMenu));
         assert!(scene.hitboxes.iter().any(|hit| hit.action == ClickAction::RefreshKbdKeymap));
-        d.kbd.keymap.keyboards.push(crate::services::qmk_service::KbdOption {
+        d.kbd.keymap.keyboards.push(neuzot_keyboard::KbdOption {
             id: "test".into(), name: "Test board".into(), active: true, connected: false,
         });
         let scene = build_drawer_scene(&mut d, "", &mut StubTextMeasurer);
@@ -1004,12 +1004,12 @@ pub(crate) mod tests {
     #[test]
     fn keyboard_diagram_has_clipped_key_targets_and_three_localized_route_rows() {
         use crate::config::UiLanguage::{En, Ko};
-        use crate::services::qmk_service::{self, PhysicalKey};
+        use neuzot_keyboard::PhysicalKey;
         let mut d = test_domain();
         d.drawer.active_tab = TabId::System;
         d.kbd.system_tab = crate::state::kbd_state::SystemSubTab::Keyboard;
         d.drawer.height = 920;
-        d.kbd.keymap.layers = qmk_service::parse_qmk_keymap("[0] = LAYOUT(KC_T, KC_J)");
+        d.kbd.keymap.layers = neuzot_keyboard::parse_qmk_keymap("[0] = LAYOUT(KC_T, KC_J)");
         d.kbd.keymap.geometry = vec![
             PhysicalKey { x: 0., y: 0., w: 1., h: 1. },
             PhysicalKey { x: 13., y: 0., w: 1., h: 1. },

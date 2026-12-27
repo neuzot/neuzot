@@ -1,14 +1,11 @@
 //! Local, read-only samples collected by the sidebar worker, never by the renderer.
-pub mod git;
-
 use super::ai_backend::AgentPaths;
-use git::repository;
+use neuzot_file_system::git::{Repository, has_repository, repository};
 use serde_json::Value;
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -25,44 +22,9 @@ pub struct Codex {
     pub context: Option<(u64, u64)>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Repository {
-    pub name: Option<String>,
-    pub root: PathBuf,
-    pub git_dir: &'static str,
-    pub branch: Option<String>,
-    pub upstream: Option<String>,
-    pub head: Option<String>,
-    pub files: Arc<[git::LocalFile]>,
-    pub changes: Option<usize>,
-    pub tracking: Tracking,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tracking {
-    Tracked {
-        ahead: u64,
-        behind: u64,
-    },
-    Unset,
-    #[default]
-    Unknown,
-}
-
 #[derive(Default)]
 pub struct Monitor {
     session: Option<(PathBuf, SystemTime, Codex)>,
-}
-
-fn has_repository(root: &Path) -> bool {
-    let marker = root.join(".git");
-    let mut prefix = [0; 8];
-    marker.join("HEAD").is_file()
-        || (marker.is_file()
-            && File::open(marker)
-                .and_then(|mut file| file.read_exact(&mut prefix))
-                .is_ok()
-            && &prefix == b"gitdir: ")
 }
 
 fn repositories(home: &Path) -> Vec<Repository> {
@@ -231,6 +193,9 @@ impl Monitor {
         status
     }
 }
+
+#[cfg(test)]
+mod repositories_tests;
 
 #[cfg(test)]
 mod tests {

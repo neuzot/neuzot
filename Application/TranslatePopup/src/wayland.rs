@@ -56,7 +56,7 @@ pub(crate) struct WaylandHandles {
     pub(crate) ime_pending_commit: Option<String>,
 }
 
-use neuzot_shell_common::keyboard::evdev_to_ascii;
+use rice_input::keyboard::evdev_to_ascii;
 
 impl AppState {
     fn toggle_popup_details(&mut self) {

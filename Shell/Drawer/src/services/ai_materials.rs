@@ -1,16 +1,11 @@
 //! Local, request-scoped collection. No capture, clipboard, terminal buffer,
 //! chat archive, directory traversal or provider calls.
 use crate::{
-    config::UiLanguage,
-    services::{
-        ai_backend::{AiEvent, context::Reference},
-        sidebar_status::{
-            Repository,
-            git::{self, Diff, Scope},
-        },
-    },
     cheatsheet::GuideHotkey,
+    config::UiLanguage,
+    services::ai_backend::{AiEvent, context::Reference},
 };
+use neuzot_file_system::git::{self, Diff, Repository, Scope};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Job {
@@ -26,7 +21,7 @@ pub fn collect(job: Job, gen_id: u64, lang: UiLanguage) -> AiEvent {
     match job {
         Job::Shortcuts { query, mut rows } => {
             // The System tab can show a disconnected keyboard. Re-check now.
-            let map = crate::services::qmk_service::load_kbd_keymap();
+            let map = neuzot_keyboard::load_kbd_keymap();
             let keyboard = map.keyboards.iter().find(|k| k.connected && k.active);
             let drawer = crate::cheatsheet::drawer_shortcuts(lang);
             rows.extend(drawer.items.into_iter().map(|b| GuideHotkey {

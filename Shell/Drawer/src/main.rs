@@ -41,6 +41,7 @@ use crate::app::ClipboardRequestKind;
 use crate::apps::{load_app_frecency, load_desktop_apps};
 use crate::ipc::IpcCommand;
 use crate::comp_ipc::CompState;
+use neuzot_keyboard::load_kbd_keymap;
 use neuzot_shell_common::desktop;
 use crate::runtime::ShellRuntime;
 use crate::services::{
@@ -48,7 +49,6 @@ use crate::services::{
     control_backend::{ControlClientHandle, ControlEvent},
     drawer_persistence::load_persisted_drawer_state,
     process::kill_pid,
-    qmk_service::load_kbd_keymap,
     translate_store::{load_glossary, load_translate_history, save_translate_history},
 };
 pub(crate) use crate::state::drawer::{OutputTextBox, SurfaceMode};

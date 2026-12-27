@@ -488,7 +488,8 @@ fn accessible_tabs_and_private_auth_input() {
 
 #[test]
 fn sidebar_context_keeps_targets_stable_and_limits_notification_details() {
-    use crate::services::control_backend::{MediaSnapshot, NotificationItem};
+    use crate::services::control_backend::NotificationItem;
+    use neuzot_device_controls::media::MediaSnapshot;
     use ClickAction::*;
     use crate::state::control_state::SidebarPage as Page;
     let mut d = test_domain();
@@ -573,7 +574,8 @@ fn sidebar_context_keeps_targets_stable_and_limits_notification_details() {
 #[test]
 fn compact_alerts_keep_the_header_and_show_only_three_summaries() {
     use crate::config::UiLanguage;
-    use crate::services::control_backend::{MediaSnapshot, NotificationItem};
+    use crate::services::control_backend::NotificationItem;
+    use neuzot_device_controls::media::MediaSnapshot;
     let tab = ClickAction::SidebarPage(crate::state::control_state::SidebarPage::Alerts);
     let mut d = test_domain();
     d.drawer.enter_compact();
@@ -731,7 +733,7 @@ fn notification_history_exposes_distinct_actions_for_every_page() {
         for index in 0..20 {
             d.drawer.width = [320, 360, 440, 600, 900, 1400][index % 6];
             d.drawer.height = if index < 12 { 560 } else { 800 };
-            d.control.snapshot.media = (index < 6).then(|| crate::services::control_backend::MediaSnapshot {
+            d.control.snapshot.media = (index < 6).then(|| neuzot_device_controls::media::MediaSnapshot {
                 title: "Track".into(), artist: "Artist".into(), player: "Music".into(), status: "Playing".into(),
             });
             d.control.selected = index;

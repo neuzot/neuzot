@@ -5,6 +5,7 @@ use crate::services::control_backend::{ControlEvent, ControlRequest};
 use crate::state::control_state::ControlSection;
 use crate::state::drawer::SurfaceMode;
 use crate::ui::ClickAction;
+use neuzot_device_controls::media::MediaAction;
 
 impl AppState {
     pub(crate) fn refresh_control(&mut self) {
@@ -185,17 +186,17 @@ impl AppState {
             ClickAction::ControlMediaPrev => {
                 self.runtime
                     .control_client
-                    .send(ControlRequest::MediaCommand("previous".into()));
+                    .send(ControlRequest::MediaCommand(MediaAction::Previous));
             }
             ClickAction::ControlMediaPlayPause => {
                 self.runtime
                     .control_client
-                    .send(ControlRequest::MediaCommand("play-pause".into()));
+                    .send(ControlRequest::MediaCommand(MediaAction::PlayPause));
             }
             ClickAction::ControlMediaNext => {
                 self.runtime
                     .control_client
-                    .send(ControlRequest::MediaCommand("next".into()));
+                    .send(ControlRequest::MediaCommand(MediaAction::Next));
             }
             _ => {}
         }

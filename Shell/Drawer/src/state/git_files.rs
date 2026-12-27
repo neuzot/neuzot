@@ -1,12 +1,7 @@
 mod selection;
 
-use crate::{
-    config::UiLanguage,
-    services::sidebar_status::{
-        Repository, Tracking,
-        git::{Change, Diff, LocalFile, Scope},
-    },
-};
+use crate::config::UiLanguage;
+use neuzot_file_system::git::{Change, Diff, LocalFile, Repository, Scope, Tracking};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap, HashSet},

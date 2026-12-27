@@ -1,12 +1,38 @@
-use super::{Repository, Tracking};
+//! Read-only status and bounded diff previews for local Git worktrees.
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
+    fs::File,
     io::Read,
     os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
 };
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Repository {
+    pub name: Option<String>,
+    pub root: PathBuf,
+    pub git_dir: &'static str,
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub head: Option<String>,
+    pub files: Arc<[LocalFile]>,
+    pub changes: Option<usize>,
+    pub tracking: Tracking,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tracking {
+    Tracked {
+        ahead: u64,
+        behind: u64,
+    },
+    Unset,
+    #[default]
+    Unknown,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalFile {
@@ -88,7 +114,20 @@ fn output(cmd: &mut Command, limit: usize) -> Result<Vec<u8>, Diff> {
     }
 }
 
-pub(crate) fn repository(root: &Path, git_dir: &'static str, name: Option<String>) -> Repository {
+/// Recognize both ordinary worktrees and those with a .git pointer file.
+pub fn has_repository(root: &Path) -> bool {
+    let marker = root.join(".git");
+    let mut prefix = [0; 8];
+    marker.join("HEAD").is_file()
+        || (marker.is_file()
+            && File::open(marker)
+                .and_then(|mut file| file.read_exact(&mut prefix))
+                .is_ok()
+            && &prefix == b"gitdir: ")
+}
+
+/// Read local status. An unnamed home repository omits untracked files.
+pub fn repository(root: &Path, git_dir: &'static str, name: Option<String>) -> Repository {
     let sample = output(
         command(root, git_dir).args([
             "status",
