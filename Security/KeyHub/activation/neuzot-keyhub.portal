@@ -1,3 +1,0 @@
-[portal]
-DBusName=org.freedesktop.impl.portal.desktop.neuzot_keyhub
-Interfaces=org.freedesktop.impl.portal.Secret;

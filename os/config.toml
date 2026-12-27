@@ -1,9 +1,0 @@
-# bootc-image-builder blueprint for Neuzot 0S VM / bare-metal images.
-# Usage: ./os/scripts/build-disk.sh --type qcow2
-
-[[customizations.user]]
-name = "neuzot"
-groups = ["wheel"]
-# Initial password for local QEMU VM testing (change or replace with SSH key for bare-metal):
-password = "neuzot"
-# key = "ssh-ed25519 AAAA..."

@@ -1,6 +1,7 @@
 target/
 os/out/
 .git/
+**/.git
 *.qcow2
 *.raw
 *.iso

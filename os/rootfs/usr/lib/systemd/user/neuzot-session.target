@@ -1,7 +1,0 @@
-[Unit]
-Description=Neuzot Desktop Session Target
-DefaultDependencies=no
-BindsTo=graphical-session.target
-Wants=graphical-session-pre.target
-After=graphical-session-pre.target
-Wants=neuzot-wallpaper.service neuzot-drawer.service neuzot-store.service neuzot-portal.service neuzot-polkit.service neuzot-notify.service neuzot-tray.service
