@@ -1,4 +1,6 @@
+use std::ffi::{OsStr, OsString};
 use std::future::Future;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -13,6 +15,21 @@ pub enum PickerMode {
 }
 
 impl PickerMode {
+    pub fn accepts(self, paths: &[PathBuf]) -> bool {
+        !paths.is_empty()
+            && paths.iter().all(|path| match self {
+                Self::Open => path.is_file(),
+                Self::Directory => path.is_dir(),
+                Self::Save => {
+                    path.file_name().is_some()
+                        && path.parent().is_some_and(Path::is_dir)
+                        && (path.is_file()
+                            || path.symlink_metadata()
+                                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
+                }
+            })
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Open => "open",
@@ -37,7 +54,7 @@ pub struct PickerRequest {
     pub title: String,
     pub start_dir: PathBuf,
     pub multiple: bool,
-    pub default_name: Option<String>,
+    pub default_name: Option<OsString>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +91,7 @@ fn append_picker_cli_args(cmd: &mut Command, subcommand: &str, req: &PickerReque
         .arg(req.mode.as_str())
         .arg("--start-dir")
         .arg(&req.start_dir)
+        .arg("--null")
         .arg("--out")
         .arg(out_file);
 
@@ -104,7 +122,7 @@ async fn wait_and_read_outcome(
         }
     };
 
-    let raw = std::fs::read_to_string(out_file).ok();
+    let raw = std::fs::read(out_file).ok();
     let _ = std::fs::remove_file(out_file);
 
     if !status.success() {
@@ -113,9 +131,9 @@ async fn wait_and_read_outcome(
 
     let paths: Vec<PathBuf> = raw
         .unwrap_or_default()
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
+        .split(|&byte| byte == 0)
+        .filter(|bytes| !bytes.is_empty())
+        .map(OsStr::from_bytes)
         .map(PathBuf::from)
         .collect();
 

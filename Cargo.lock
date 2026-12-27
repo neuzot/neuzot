@@ -2793,7 +2793,9 @@ version = "0.1.0"
 dependencies = [
  "crossterm",
  "glyphon",
+ "neuzot-file-system",
  "neuzot-ui",
+ "rustix 1.1.6",
  "serde_json",
  "smithay-client-toolkit 0.21.1",
  "tokio",

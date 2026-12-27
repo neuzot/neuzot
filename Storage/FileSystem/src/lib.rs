@@ -1,6 +1,9 @@
 //! Filesystem operations for native file browsers. Call from an I/O worker.
 //! Keep native paths through every operation. Display names are never reparsed.
 pub mod git;
+mod watch;
+
+pub use watch::DirectoryWatch;
 
 use rustix::fs::{Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with};
 use std::fs::{self, File, Metadata};

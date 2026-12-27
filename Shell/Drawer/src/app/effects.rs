@@ -600,6 +600,12 @@ impl AppState {
                     self.request_clipboard(false, ClipboardRequestKind::InjectAiAuth);
                 }
                 SideEffect::FileRequest(request) => {
+                    if let crate::services::files::Work::Read(path) = &request.work {
+                        // Watch before the worker scans so changes during a read aren't lost.
+                        let watches = &mut self.runtime.file_watches;
+                        watches.resize_with(1, Default::default);
+                        watches[0].arm(path);
+                    }
                     if let Err(err) = self.runtime.files_tx.send(*request) {
                         let effects = self.domain.finish_files(crate::services::files::Reply {
                             serial: err.0.serial,

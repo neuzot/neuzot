@@ -6,7 +6,7 @@ use crate::state::files::{Action, Busy, FilesState, Notice, Page, Preference};
 use crate::state::scrollbar::ScrollTarget;
 use crate::state::{DomainState, TabId, drawer::SurfaceMode};
 use crate::ui::ClickAction;
-use neuzot_file_system::{Change, Directory, Entry, Kind};
+use neuzot_file_system::{Change, Directory, Entry, Error, Kind};
 use rice_input::InputBuffer;
 use std::path::PathBuf;
 
@@ -31,6 +31,12 @@ impl FilesState {
         self.last_click = None;
         self.preview.invalidate();
         self.start(Work::Read(self.page.location.clone()), effects);
+    }
+
+    fn refresh(&mut self, effects: &mut Vec<SideEffect>) {
+        let child = self.child_focus.take().or_else(|| self.child_path());
+        self.read(effects);
+        self.child_focus = child;
     }
 
     fn navigate(&mut self, to: PathBuf, effects: &mut Vec<SideEffect>) {
@@ -154,11 +160,7 @@ impl DomainState {
                     f.navigate(parent.to_owned(), effects);
                 }
             }
-            Refresh | Retry => {
-                let child = f.child_focus.take().or_else(|| f.child_path());
-                f.read(effects);
-                f.child_focus = child;
-            }
+            Refresh | Retry => f.refresh(effects),
             ToggleHidden | TogglePreview => {
                 let pref = if action == ToggleHidden {
                     Preference::Hidden
@@ -359,6 +361,17 @@ impl DomainState {
                     f.page.load_error = Some(error);
                     f.notice = None;
                 } else {
+                    if matches!(
+                        error,
+                        Notice::Local(Error::Changed | Error::Io(
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                        ))
+                    ) {
+                        if f.editing.is_some() {
+                            f.finish_edit();
+                        }
+                        f.read(&mut effects);
+                    }
                     f.notice = Some(error);
                 }
             }
@@ -368,6 +381,38 @@ impl DomainState {
 }
 
 impl AppState {
+    pub(crate) fn sync_file_changes(&mut self) {
+        let watches = &mut self.runtime.file_watches;
+        let drawer = &self.domain.drawer;
+        if !self.domain.files_active()
+            || drawer.surface_mode != SurfaceMode::Drawer
+            || drawer.compact
+        {
+            watches.clear();
+            return;
+        }
+        let files = &mut self.domain.files;
+        // Leave events queued while an editor or a file operation owns the selection.
+        if !files.allowed(Action::Refresh) || !self.runtime.wl.ime_preedit.is_empty() {
+            return;
+        }
+        if files.page.directory.is_none() {
+            watches.clear();
+            return;
+        }
+        let panes = files.preview.columns.panes();
+        watches.resize_with(1 + panes.len(), Default::default);
+        watches[0].sync(&files.page.location);
+        for (watch, pane) in watches[1..].iter_mut().zip(panes) {
+            watch.sync(pane.directory.path());
+        }
+        if watches.iter().any(|watch| watch.take_changed()) {
+            let mut effects = vec![SideEffect::Redraw];
+            files.refresh(&mut effects);
+            self.execute_effects(effects);
+        }
+    }
+
     pub(crate) fn sync_file_preview(&mut self) {
         let visible = self.domain.files_active()
             && self.domain.drawer.surface_mode == SurfaceMode::Drawer

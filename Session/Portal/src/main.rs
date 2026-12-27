@@ -15,9 +15,9 @@ const BUS_NAME: &str = "org.freedesktop.impl.portal.desktop.neuzot";
 const OBJECT_PATH: &str = "/org/freedesktop/portal/desktop";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
 
-    if let Some(sub @ ("picker" | "gui-picker")) = args.first().map(String::as_str) {
+    if let Some(sub @ ("picker" | "gui-picker")) = args.first().and_then(|arg| arg.to_str()) {
         match picker::parse_picker_args(&args[1..]) {
             Ok(cli) => {
                 let res = if sub == "gui-picker" {

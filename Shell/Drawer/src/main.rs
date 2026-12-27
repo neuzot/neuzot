@@ -710,6 +710,7 @@ fn run_daemon() {
             hub_tx,
             pointer_status_tx,
             files_tx,
+            file_watches: Vec::new(),
             preview_tx,
             memo_analysis_tx,
             memo_image_tx,
@@ -1156,6 +1157,7 @@ fn run_daemon() {
             state.runtime.pending_drawer_close = false;
             state.close_drawer();
         }
+        state.sync_file_changes();
         state.sync_file_preview();
         if state.domain.drawer.surface_mode != SurfaceMode::None {
             state.hot_reload_configs();

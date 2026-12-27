@@ -55,6 +55,7 @@ impl FileChooserPortal {
             .unwrap_or(false);
 
         let start_dir_str = req.start_dir.display().to_string();
+        let mode = req.mode;
         let result = self.backend.pick(req, cancel).await;
 
         if registered {
@@ -65,8 +66,10 @@ impl FileChooserPortal {
         }
 
         match result {
-            Ok(PickerOutcome::Selected(paths)) => selected_response(&paths),
-            Ok(PickerOutcome::Cancelled) => (RESPONSE_CANCELLED, HashMap::new()),
+            Ok(PickerOutcome::Selected(paths)) if mode.accepts(&paths) => selected_response(&paths),
+            Ok(PickerOutcome::Cancelled | PickerOutcome::Selected(_)) => {
+                (RESPONSE_CANCELLED, HashMap::new())
+            }
             Err(err) => {
                 log_edgecase(
                     "picker_error",
@@ -221,6 +224,7 @@ impl FileChooserPortal {
         let file = opt_bytes(&options, "current_file", app_id, "SaveFile");
         let start_dir = resolve_start_dir(folder.as_deref(), file.as_deref());
         let default_name = opt_string(&options, "current_name", app_id, "SaveFile")
+            .map(Into::into)
             .or_else(|| filename_from_bytes(file.as_deref()));
 
         let req = PickerRequest {

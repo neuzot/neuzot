@@ -1,13 +1,17 @@
 use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::execute;
 use crossterm::style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor};
 use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
+use neuzot_file_system::{Directory, DirectoryWatch, Kind};
 
 use crate::backend::PickerMode;
 
@@ -16,15 +20,16 @@ pub struct PickerCliArgs {
     pub mode: PickerMode,
     pub start_dir: PathBuf,
     pub out_file: PathBuf,
+    pub null_terminated: bool,
     pub multiple: bool,
     pub title: String,
-    pub default_name: String,
+    pub default_name: OsString,
 }
 
 impl PickerCliArgs {
     pub(crate) fn initial_dir(&self) -> PathBuf {
         if self.start_dir.is_dir() {
-            self.start_dir.clone()
+            std::path::absolute(&self.start_dir).unwrap_or_else(|_| self.start_dir.clone())
         } else {
             crate::uri::resolve_start_dir(None, None)
         }
@@ -38,11 +43,7 @@ pub(crate) struct Entry {
     pub(crate) is_dir: bool,
 }
 
-pub(crate) fn list_entries(
-    cwd: &std::path::Path,
-    mode: PickerMode,
-    show_hidden: bool,
-) -> Vec<Entry> {
+fn list_entries(cwd: &std::path::Path, mode: PickerMode, show_hidden: bool) -> Vec<Entry> {
     let mut entries = Vec::new();
     if let Some(parent) = cwd.parent() {
         entries.push(Entry {
@@ -52,35 +53,26 @@ pub(crate) fn list_entries(
         });
     }
 
-    let mut dirs = Vec::new();
-    let mut files = Vec::new();
-    if let Ok(rd) = fs::read_dir(cwd) {
-        for item in rd.flatten() {
-            let name = item.file_name().to_string_lossy().into_owned();
-            if !show_hidden && name.starts_with('.') {
-                continue;
+    if let Ok((_, rows)) = Directory::read(cwd) {
+        entries.extend(rows.into_iter().filter_map(|row| {
+            let is_dir = row.kind() == Kind::Folder;
+            if !row.matches("", show_hidden)
+                || row.kind() == Kind::Other
+                || (mode == PickerMode::Directory && !is_dir)
+            {
+                return None;
             }
-            let path = item.path();
-            let is_dir = path.is_dir();
-            if mode == PickerMode::Directory && !is_dir {
-                continue;
-            }
-            let entry = Entry { name, path, is_dir };
-            if is_dir {
-                dirs.push(entry);
-            } else {
-                files.push(entry);
-            }
-        }
+            Some(Entry {
+                name: row.name().into_owned(),
+                path: row.path().to_owned(),
+                is_dir,
+            })
+        }));
     }
-    dirs.sort_by_key(|a| a.name.to_lowercase());
-    files.sort_by_key(|a| a.name.to_lowercase());
-    entries.extend(dirs);
-    entries.extend(files);
     entries
 }
 
-pub(crate) fn filter_entries(entries: &[Entry], query: &str) -> Vec<usize> {
+fn filter_entries(entries: &[Entry], query: &str) -> Vec<usize> {
     let q = query.trim().to_lowercase();
     entries
         .iter()
@@ -90,66 +82,231 @@ pub(crate) fn filter_entries(entries: &[Entry], query: &str) -> Vec<usize> {
         .collect()
 }
 
-struct PickerState {
-    args: PickerCliArgs,
-    cwd: PathBuf,
-    entries: Vec<Entry>,
-    filtered: Vec<usize>,
-    cursor: usize,
-    scroll: usize,
-    query: String,
-    save_name: String,
-    editing_save_name: bool,
-    show_hidden: bool,
-    marked: BTreeSet<PathBuf>,
+pub(crate) struct PickerState {
+    pub args: PickerCliArgs,
+    pub cwd: PathBuf,
+    pub entries: Vec<Entry>,
+    pub filtered_entries: Vec<usize>,
+    pub selected: Option<usize>,
+    pub scroll: usize,
+    pub query: String,
+    pub save_name: OsString,
+    pub save_existing: bool,
+    pub editing_save_name: bool,
+    pub show_hidden: bool,
+    pub marked: BTreeSet<PathBuf>,
+    pub result: Option<Option<Vec<PathBuf>>>,
+    pub watch: DirectoryWatch,
+    pub stale: bool,
 }
 
 impl PickerState {
-    fn new(args: PickerCliArgs) -> Self {
+    pub fn new(args: PickerCliArgs) -> Self {
         let cwd = args.initial_dir();
         let save_name = args.default_name.clone();
         let editing_save_name = args.mode == PickerMode::Save;
 
         let mut st = Self {
             args,
+            save_existing: editing_save_name && cwd.join(&save_name).is_file(),
             cwd,
             entries: Vec::new(),
-            filtered: Vec::new(),
-            cursor: 0,
+            filtered_entries: Vec::new(),
+            selected: None,
             scroll: 0,
             query: String::new(),
             save_name,
             editing_save_name,
             show_hidden: false,
             marked: BTreeSet::new(),
+            result: None,
+            watch: DirectoryWatch::default(),
+            stale: false,
         };
         st.reload_entries();
         st
     }
 
-    fn reload_entries(&mut self) {
+    pub fn reload_entries(&mut self) {
+        self.watch.arm(&self.cwd);
         self.entries = list_entries(&self.cwd, self.args.mode, self.show_hidden);
-        self.refilter();
+        self.apply_file_filter();
     }
 
-    fn refilter(&mut self) {
-        self.filtered = filter_entries(&self.entries, &self.query);
-        self.cursor = 0;
+    pub fn apply_file_filter(&mut self) {
+        self.filtered_entries = filter_entries(&self.entries, &self.query);
+        self.selected = (!self.filtered_entries.is_empty()).then_some(0);
         self.scroll = 0;
     }
 
     fn selected_entry(&self) -> Option<&Entry> {
-        self.filtered
-            .get(self.cursor)
+        self.filtered_entries
+            .get(self.selected?)
             .and_then(|&i| self.entries.get(i))
+    }
+
+    // Reordering must never turn Enter into a command on a different file.
+    pub fn refresh(&mut self) {
+        let old = self.selected_entry().cloned();
+        let had_selection = old.is_some();
+        let marked = self.marked.len();
+        let scroll = self.scroll;
+        self.reload_entries();
+        self.selected = old.and_then(|old| {
+            self.filtered_entries.iter().position(|&i| {
+                let row = &self.entries[i];
+                row.path == old.path && row.is_dir == old.is_dir
+            })
+        });
+        self.scroll = scroll.min(self.filtered_entries.len().saturating_sub(1));
+        self.marked.retain(|p| p.is_file());
+        self.stale |= (had_selection && self.selected.is_none()) || marked != self.marked.len();
+    }
+
+    pub fn refresh_if_changed(&mut self) -> bool {
+        if !self.watch.take_changed() {
+            return false;
+        }
+        self.refresh();
+        true
+    }
+
+    pub fn up(&mut self) {
+        if let Some(parent) = self.cwd.parent() {
+            self.enter_dir(parent.to_path_buf());
+        }
     }
 
     fn enter_dir(&mut self, dir: PathBuf) {
         if dir.is_dir() {
             self.cwd = dir;
+            self.save_existing =
+                self.args.mode == PickerMode::Save && self.cwd.join(&self.save_name).is_file();
             self.query.clear();
             self.reload_entries();
+        } else {
+            self.refresh();
+            self.stale = true;
         }
+    }
+
+    pub fn move_selection(&mut self, delta: isize, wrap: bool) {
+        let count = self.filtered_entries.len() as isize;
+        self.selected = if count == 0 {
+            None
+        } else if let Some(current) = self.selected {
+            let next = current as isize + delta;
+            let index = if wrap {
+                next.rem_euclid(count)
+            } else {
+                next.clamp(0, count - 1)
+            };
+            Some(index as usize)
+        } else {
+            Some(self.scroll)
+        };
+    }
+
+    pub fn reveal_selection(&mut self, visible: usize) {
+        self.scroll = self
+            .scroll
+            .min(self.filtered_entries.len().saturating_sub(visible));
+        if let Some(selected) = self.selected {
+            self.scroll = self
+                .scroll
+                .min(selected)
+                .max((selected + 1).saturating_sub(visible));
+        }
+    }
+
+    pub fn toggle_mark_selected(&mut self) {
+        if self.args.multiple
+            && let Some(entry) = self.selected_entry().filter(|e| !e.is_dir)
+        {
+            let path = entry.path.clone();
+            if !self.marked.remove(&path) {
+                self.marked.insert(path);
+            }
+        }
+    }
+
+    pub fn backspace_save_name(&mut self) {
+        let mut bytes = std::mem::take(&mut self.save_name).into_vec();
+        if bytes.is_empty() {
+            return;
+        }
+        // A native filename can have a non-UTF-8 prefix. Only edit the last character.
+        let end = bytes.len();
+        let start = (end.saturating_sub(4)..end)
+            .rev()
+            .find(|&i| std::str::from_utf8(&bytes[i..]).is_ok())
+            .unwrap_or(end - 1);
+        bytes.truncate(start);
+        self.save_name = OsString::from_vec(bytes);
+        self.save_existing = false;
+    }
+
+    pub fn confirm_save(&mut self) {
+        if !self.save_name.is_empty() {
+            self.result = Some(Some(vec![self.cwd.join(&self.save_name)]));
+        }
+    }
+
+    pub fn confirm_primary(&mut self) {
+        match self.args.mode {
+            PickerMode::Directory => self.result = Some(Some(vec![self.cwd.clone()])),
+            PickerMode::Save => self.confirm_save(),
+            PickerMode::Open if !self.marked.is_empty() => {
+                self.result = Some(Some(self.marked.iter().cloned().collect()));
+            }
+            PickerMode::Open => self.activate_selected(),
+        }
+    }
+
+    pub fn activate_selected(&mut self) {
+        if self.args.mode == PickerMode::Save && self.editing_save_name {
+            self.confirm_save();
+            return;
+        }
+        let Some(entry) = self.selected_entry().cloned() else {
+            return;
+        };
+        if entry.is_dir {
+            self.enter_dir(entry.path);
+        } else if self.args.mode == PickerMode::Save {
+            self.save_name = entry.path.file_name().unwrap_or_default().to_owned();
+            self.save_existing = true;
+            self.editing_save_name = true;
+        } else if self.marked.is_empty() {
+            self.result = Some(Some(vec![entry.path]));
+        } else {
+            self.result = Some(Some(self.marked.iter().cloned().collect()));
+        }
+    }
+
+    // A newly typed save target can be absent. A selected overwrite target cannot.
+    pub fn reject_stale_result(&mut self) -> bool {
+        if let Some(Some(paths)) = &self.result
+            && (!self.args.mode.accepts(paths)
+                || (self.save_existing && !paths.iter().all(|p| p.is_file())))
+        {
+            self.result = None;
+            self.refresh();
+            self.stale = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn write_selection(&self, paths: &[PathBuf]) -> io::Result<()> {
+        // The portal requests NULs for native paths. Keep line output for direct callers.
+        let separator = if self.args.null_terminated { 0 } else { b'\n' };
+        let mut body = Vec::new();
+        for p in paths {
+            body.extend_from_slice(p.as_os_str().as_bytes());
+            body.push(separator);
+        }
+        fs::write(&self.args.out_file, body)
     }
 }
 
@@ -186,12 +343,7 @@ pub fn run_picker(args: PickerCliArgs) -> io::Result<bool> {
 
     match outcome? {
         Some(paths) => {
-            let mut body = String::new();
-            for p in &paths {
-                body.push_str(&p.to_string_lossy());
-                body.push('\n');
-            }
-            fs::write(&state.args.out_file, body)?;
+            state.write_selection(&paths)?;
             Ok(true)
         }
         None => Ok(false),
@@ -199,152 +351,70 @@ pub fn run_picker(args: PickerCliArgs) -> io::Result<bool> {
 }
 
 fn run_loop(stdout: &mut io::Stdout, st: &mut PickerState) -> io::Result<Option<Vec<PathBuf>>> {
+    render(stdout, st)?;
     loop {
-        render(stdout, st)?;
-        if let Event::Key(key) = event::read()?
-            && let Some(done) = handle_key(st, key)
+        let input = event::poll(Duration::from_millis(250))?;
+        if input && let Event::Key(key) = event::read()? {
+            handle_key(st, key);
+        }
+        if !st.reject_stale_result()
+            && let Some(done) = st.result.take()
         {
             return Ok(done);
+        }
+        if st.refresh_if_changed() || input {
+            render(stdout, st)?;
         }
     }
 }
 
-fn handle_key(st: &mut PickerState, key: KeyEvent) -> Option<Option<Vec<PathBuf>>> {
+fn handle_key(st: &mut PickerState, key: KeyEvent) {
+    st.stale = false;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-
     match key.code {
-        KeyCode::Esc => return Some(None),
-        KeyCode::Char('c') if ctrl => return Some(None),
+        KeyCode::Esc => st.result = Some(None),
+        KeyCode::Char('c') if ctrl => st.result = Some(None),
         KeyCode::Char('.') if ctrl => {
             st.show_hidden = !st.show_hidden;
             st.reload_entries();
-            return None;
         }
         KeyCode::Tab if st.args.mode == PickerMode::Save => {
             st.editing_save_name = !st.editing_save_name;
-            return None;
         }
-        KeyCode::Char('s') if ctrl => {
-            return match st.args.mode {
-                PickerMode::Directory => Some(Some(vec![st.cwd.clone()])),
-                PickerMode::Save => {
-                    let name = st.save_name.trim();
-                    if name.is_empty() {
-                        None
-                    } else {
-                        Some(Some(vec![st.cwd.join(name)]))
-                    }
-                }
-                PickerMode::Open => {
-                    if !st.marked.is_empty() {
-                        Some(Some(st.marked.iter().cloned().collect()))
-                    } else if let Some(e) = st.selected_entry()
-                        && !e.is_dir
-                    {
-                        Some(Some(vec![e.path.clone()]))
-                    } else {
-                        None
-                    }
-                }
-            };
-        }
-        _ => {}
-    }
-
-    if st.editing_save_name {
-        match key.code {
-            KeyCode::Enter => {
-                let name = st.save_name.trim();
-                if !name.is_empty() {
-                    return Some(Some(vec![st.cwd.join(name)]));
-                }
-            }
-            KeyCode::Backspace => {
-                st.save_name.pop();
-            }
-            KeyCode::Up | KeyCode::Down => {
-                st.editing_save_name = false;
-            }
+        KeyCode::F(5) => st.refresh(),
+        KeyCode::Char('s') if ctrl => st.confirm_primary(),
+        KeyCode::Enter => st.activate_selected(),
+        _ if st.editing_save_name => match key.code {
+            KeyCode::Backspace => st.backspace_save_name(),
+            KeyCode::Up | KeyCode::Down => st.editing_save_name = false,
             KeyCode::Char(c) if !ctrl => {
-                st.save_name.push(c);
+                st.save_name.push(c.to_string());
+                st.save_existing = false;
             }
             _ => {}
-        }
-        return None;
-    }
-
-    match key.code {
-        KeyCode::Up => st.cursor = st.cursor.saturating_sub(1),
-        KeyCode::Char('k') if ctrl => st.cursor = st.cursor.saturating_sub(1),
-        KeyCode::Down => {
-            if st.cursor + 1 < st.filtered.len() {
-                st.cursor += 1;
-            }
-        }
-        KeyCode::Char('j') if ctrl => {
-            if st.cursor + 1 < st.filtered.len() {
-                st.cursor += 1;
-            }
-        }
-        KeyCode::Left => {
-            if let Some(parent) = st.cwd.parent() {
-                st.enter_dir(parent.to_path_buf());
-            }
-        }
-        KeyCode::Char('h') if ctrl => {
-            if let Some(parent) = st.cwd.parent() {
-                st.enter_dir(parent.to_path_buf());
-            }
-        }
+        },
+        KeyCode::Up => st.move_selection(-1, false),
+        KeyCode::Char('k') if ctrl => st.move_selection(-1, false),
+        KeyCode::Down => st.move_selection(1, false),
+        KeyCode::Char('j') if ctrl => st.move_selection(1, false),
         KeyCode::Char(' ') | KeyCode::Tab if st.args.multiple => {
-            if let Some(entry) = st.selected_entry().cloned()
-                && !entry.is_dir
-            {
-                if !st.marked.remove(&entry.path) {
-                    st.marked.insert(entry.path);
-                }
-                if st.cursor + 1 < st.filtered.len() {
-                    st.cursor += 1;
-                }
+            if st.selected_entry().is_some_and(|e| !e.is_dir) {
+                st.toggle_mark_selected();
+                st.move_selection(1, false);
             }
         }
-        KeyCode::Enter => {
-            if let Some(entry) = st.selected_entry().cloned() {
-                if entry.is_dir {
-                    st.enter_dir(entry.path);
-                } else {
-                    match st.args.mode {
-                        PickerMode::Open => {
-                            if !st.marked.is_empty() {
-                                return Some(Some(st.marked.iter().cloned().collect()));
-                            }
-                            return Some(Some(vec![entry.path]));
-                        }
-                        PickerMode::Save => {
-                            st.save_name = entry.name;
-                            st.editing_save_name = true;
-                        }
-                        PickerMode::Directory => {}
-                    }
-                }
-            } else if st.args.mode == PickerMode::Directory {
-                return Some(Some(vec![st.cwd.clone()]));
-            }
+        KeyCode::Backspace if !st.query.is_empty() => {
+            st.query.pop();
+            st.apply_file_filter();
         }
-        KeyCode::Backspace => {
-            if st.query.pop().is_some() {
-                st.refilter();
-            } else if let Some(parent) = st.cwd.parent() {
-                st.enter_dir(parent.to_path_buf());
-            }
-        }
+        KeyCode::Backspace | KeyCode::Left => st.up(),
+        KeyCode::Char('h') if ctrl => st.up(),
         KeyCode::Char(c) if !ctrl => {
             st.query.push(c);
-            st.refilter();
+            st.apply_file_filter();
         }
         _ => {}
     }
-    None
 }
 
 fn render(stdout: &mut io::Stdout, st: &mut PickerState) -> io::Result<()> {
@@ -359,11 +429,7 @@ fn render(stdout: &mut io::Stdout, st: &mut PickerState) -> io::Result<()> {
     };
     let list_height = rows.saturating_sub(header_lines + footer_lines).max(1);
 
-    if st.cursor < st.scroll {
-        st.scroll = st.cursor;
-    } else if st.cursor >= st.scroll + list_height {
-        st.scroll = st.cursor + 1 - list_height;
-    }
+    st.reveal_selection(list_height);
 
     let ice = Color::Rgb {
         r: 120,
@@ -420,11 +486,11 @@ fn render(stdout: &mut io::Stdout, st: &mut PickerState) -> io::Result<()> {
         let idx = st.scroll + row;
         let y = (header_lines + row) as u16;
         execute!(stdout, MoveTo(0, y))?;
-        let Some(&entry_idx) = st.filtered.get(idx) else {
+        let Some(&entry_idx) = st.filtered_entries.get(idx) else {
             continue;
         };
         let entry = &st.entries[entry_idx];
-        let is_cur = idx == st.cursor && !st.editing_save_name;
+        let is_cur = Some(idx) == st.selected && !st.editing_save_name;
         let mark_str = if st.marked.contains(&entry.path) {
             "*"
         } else {
@@ -469,7 +535,7 @@ fn render(stdout: &mut io::Stdout, st: &mut PickerState) -> io::Result<()> {
                 &format!(
                     "  {} {focus_hint}: {}_",
                     lang.pick("다른 이름으로 저장", "Save as"),
-                    st.save_name
+                    st.save_name.to_string_lossy()
                 ),
                 cols
             )),
@@ -500,7 +566,17 @@ fn render(stdout: &mut io::Stdout, st: &mut PickerState) -> io::Result<()> {
         stdout,
         MoveTo(0, help_y),
         SetForegroundColor(muted),
-        Print(truncate(help, cols)),
+        Print(truncate(
+            if st.stale {
+                lang.pick(
+                    "  경로가 바뀌었습니다. 다시 선택하세요.",
+                    "  Path changed. Select again.",
+                )
+            } else {
+                help
+            },
+            cols
+        )),
         ResetColor
     )?;
     stdout.flush()
@@ -513,41 +589,55 @@ fn truncate(s: &str, max_cols: usize) -> String {
     s.chars().take(max_cols).collect()
 }
 
-pub fn parse_picker_args(args: &[String]) -> Result<PickerCliArgs, String> {
+pub fn parse_picker_args(args: &[impl AsRef<OsStr>]) -> Result<PickerCliArgs, String> {
     let mut mode = PickerMode::Open;
     let mut start_dir = PathBuf::from(".");
     let mut out_file: Option<PathBuf> = None;
+    let mut null_terminated = false;
     let mut multiple = false;
     let mut title = String::new();
-    let mut default_name = String::new();
+    let mut default_name = OsString::new();
 
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
+        match args[i].as_ref().to_string_lossy().as_ref() {
             "--mode" => {
                 i += 1;
-                let v = args.get(i).ok_or("--mode requires a value")?;
+                let v = args
+                    .get(i)
+                    .and_then(|arg| arg.as_ref().to_str())
+                    .ok_or("--mode requires a value")?;
                 mode = PickerMode::parse(v).ok_or_else(|| format!("invalid mode: {v}"))?;
             }
             "--start-dir" => {
                 i += 1;
-                start_dir = PathBuf::from(args.get(i).ok_or("--start-dir requires a value")?);
+                start_dir =
+                    PathBuf::from(args.get(i).ok_or("--start-dir requires a value")?.as_ref());
             }
             "--out" => {
                 i += 1;
-                out_file = Some(PathBuf::from(args.get(i).ok_or("--out requires a value")?));
+                out_file = Some(PathBuf::from(
+                    args.get(i).ok_or("--out requires a value")?.as_ref(),
+                ));
             }
+            "--null" => null_terminated = true,
             "--multiple" => multiple = true,
             "--title" => {
                 i += 1;
-                title = args.get(i).ok_or("--title requires a value")?.clone();
+                title = args
+                    .get(i)
+                    .ok_or("--title requires a value")?
+                    .as_ref()
+                    .to_string_lossy()
+                    .into_owned();
             }
             "--default-name" => {
                 i += 1;
                 default_name = args
                     .get(i)
                     .ok_or("--default-name requires a value")?
-                    .clone();
+                    .as_ref()
+                    .to_owned();
             }
             other => return Err(format!("unknown picker arg: {other}")),
         }
@@ -559,6 +649,7 @@ pub fn parse_picker_args(args: &[String]) -> Result<PickerCliArgs, String> {
         mode,
         start_dir,
         out_file,
+        null_terminated,
         multiple,
         title,
         default_name,

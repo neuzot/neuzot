@@ -36,6 +36,7 @@ pub(crate) struct ShellRuntime {
     pub(crate) level_id: u64,
     pub(crate) pointer_status_tx: channel::Sender<neuzot_proto::PointerCapabilities>,
     pub(crate) files_tx: mpsc::Sender<crate::services::files::Request>,
+    pub(crate) file_watches: Vec<neuzot_file_system::DirectoryWatch>,
     pub(crate) preview_tx: mpsc::Sender<crate::services::file_preview::Request>,
     pub(crate) memo_import_tx: channel::Sender<crate::wayland::memo_transfer::Import>,
     pub(crate) memo_analysis_tx: mpsc::Sender<crate::state::memo::analysis::Job>,

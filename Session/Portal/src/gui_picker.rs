@@ -3,10 +3,7 @@
 //! Powered by the shared `neuzot-ui` (`glass-renderer`) `wgpu` + `glyphon` +
 //! `liquid_glass.wgsl` engine. Both pickers browse the requested local directory.
 
-use std::collections::BTreeSet;
 use std::ffi::c_void;
-use std::fs;
-use std::path::PathBuf;
 
 use glyphon::Color as TextColor;
 use neuzot_ui::UiLanguage;
@@ -39,7 +36,7 @@ use wayland_client::{
 };
 
 use crate::backend::PickerMode;
-use crate::picker::{Entry, PickerCliArgs, filter_entries, list_entries};
+use crate::picker::{PickerCliArgs, PickerState as GuiPickerState};
 
 const PICKER_WIDTH: u32 = 780;
 const PICKER_HEIGHT: u32 = 520;
@@ -77,124 +74,6 @@ struct HitBox {
 impl HitBox {
     fn contains(&self, px: f32, py: f32) -> bool {
         px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
-    }
-}
-
-pub struct GuiPickerState {
-    args: PickerCliArgs,
-    cwd: PathBuf,
-    entries: Vec<Entry>,
-    filtered_entries: Vec<usize>,
-    selected: usize,
-    scroll: usize,
-    query: String,
-    save_name: String,
-    editing_save_name: bool,
-    show_hidden: bool,
-    marked: BTreeSet<PathBuf>,
-    result: Option<Option<Vec<PathBuf>>>, // None = running, Some(None) = cancelled, Some(Some(paths)) = confirmed
-}
-
-impl GuiPickerState {
-    fn new(args: PickerCliArgs) -> Self {
-        let cwd = args.initial_dir();
-        let save_name = args.default_name.clone();
-        let editing_save_name = args.mode == PickerMode::Save;
-
-        let mut st = Self {
-            args,
-            cwd,
-            entries: Vec::new(),
-            filtered_entries: Vec::new(),
-            selected: 0,
-            scroll: 0,
-            query: String::new(),
-            save_name,
-            editing_save_name,
-            show_hidden: false,
-            marked: BTreeSet::new(),
-            result: None,
-        };
-        st.reload_entries();
-        st
-    }
-
-    fn reload_entries(&mut self) {
-        self.entries = list_entries(&self.cwd, self.args.mode, self.show_hidden);
-        self.apply_file_filter();
-    }
-
-    fn apply_file_filter(&mut self) {
-        self.filtered_entries = filter_entries(&self.entries, &self.query);
-        self.selected = 0;
-        self.scroll = 0;
-    }
-
-    fn move_selection(&mut self, delta: isize) {
-        let count = self.filtered_entries.len();
-        if count == 0 {
-            self.selected = 0;
-            return;
-        }
-        self.selected = (self.selected as isize + delta).rem_euclid(count as isize) as usize;
-    }
-
-    fn toggle_mark_selected(&mut self) {
-        if !self.args.multiple {
-            return;
-        }
-        let path_opt = self
-            .filtered_entries
-            .get(self.selected)
-            .and_then(|&i| self.entries.get(i))
-            .filter(|e| !e.is_dir)
-            .map(|e| e.path.clone());
-        if let Some(p) = path_opt
-            && !self.marked.remove(&p)
-        {
-            self.marked.insert(p);
-        }
-    }
-
-    fn confirm_save(&mut self) {
-        let name = self.save_name.trim();
-        if !name.is_empty() {
-            self.result = Some(Some(vec![self.cwd.join(name)]));
-        }
-    }
-
-    fn confirm_current_dir(&mut self) {
-        self.result = Some(Some(vec![self.cwd.clone()]));
-    }
-
-    fn activate_selected(&mut self) {
-        if self.args.mode == PickerMode::Save && self.editing_save_name {
-            self.confirm_save();
-            return;
-        }
-        let Some(entry) = self
-            .filtered_entries
-            .get(self.selected)
-            .and_then(|&i| self.entries.get(i))
-            .cloned()
-        else {
-            if self.args.mode == PickerMode::Directory {
-                self.confirm_current_dir();
-            }
-            return;
-        };
-        if entry.is_dir {
-            self.cwd = entry.path;
-            self.query.clear();
-            self.reload_entries();
-        } else if self.args.mode == PickerMode::Save {
-            self.save_name = entry.name;
-            self.editing_save_name = true;
-        } else if self.marked.is_empty() {
-            self.result = Some(Some(vec![entry.path]));
-        } else {
-            self.result = Some(Some(self.marked.iter().cloned().collect()));
-        }
     }
 }
 
@@ -496,10 +375,11 @@ fn build_picker_scene(
             },
             accent,
         );
-        let disp = if st.save_name.is_empty() {
+        let name = st.save_name.to_string_lossy();
+        let disp = if name.is_empty() {
             lang.pick("파일 이름 입력…", "Enter file name...")
         } else {
-            &st.save_name
+            &name
         };
         push_text(
             &mut texts,
@@ -524,13 +404,7 @@ fn build_picker_scene(
         );
         if st.editing_save_name {
             let cx = measurer
-                .measure_cursor_offset(
-                    &st.save_name,
-                    st.save_name.len(),
-                    box_w - 20.0 * s,
-                    box_h,
-                    13.5 * s,
-                )
+                .measure_cursor_offset(&name, name.len(), box_w - 20.0 * s, box_h, 13.5 * s)
                 .0;
             push_rect(
                 &mut capsules,
@@ -609,14 +483,7 @@ fn build_picker_scene(
     let row_h = 39.0 * s;
     let visible_rows = ((body_bottom - body_top) / row_h).floor().max(1.0) as usize;
     let total = st.filtered_entries.len();
-    if st.selected >= total && total > 0 {
-        st.selected = total - 1;
-    }
-    if st.selected < st.scroll {
-        st.scroll = st.selected;
-    } else if st.selected >= st.scroll + visible_rows {
-        st.scroll = st.selected + 1 - visible_rows;
-    }
+    st.reveal_selection(visible_rows);
 
     if total == 0 {
         push_text(
@@ -645,8 +512,8 @@ fn build_picker_scene(
             }
             let rx = 8.0 * s;
             let rw = w - 16.0 * s;
-            let is_sel =
-                idx == st.selected && !(st.args.mode == PickerMode::Save && st.editing_save_name);
+            let is_sel = Some(idx) == st.selected
+                && !(st.args.mode == PickerMode::Save && st.editing_save_name);
             let is_hov = hovered_action == Some(GuiClickAction::ActivateRow(idx));
 
             if is_sel {
@@ -781,7 +648,13 @@ fn build_picker_scene(
 
     let footer_cy = footer_y + footer_h * 0.5;
     let footer_fs = 11.5 * s;
-    let left_status = if st.marked.is_empty() {
+    let left_status = if st.stale {
+        lang.pick(
+            "경로가 바뀌었습니다. 다시 선택하세요.",
+            "Path changed. Select again.",
+        )
+        .to_owned()
+    } else if st.marked.is_empty() {
         format!("{}{}", total, lang.pick("개", " items"))
     } else {
         format!("{}{}", st.marked.len(), lang.pick("개 선택", " selected"))
@@ -940,14 +813,16 @@ impl WaylandGuiApp {
             self.hovered_action,
             &mut renderer,
         );
-        self.hitboxes = scene.hitboxes;
         match renderer.render(
             &ObsidianGlassTheme,
             &scene.capsules,
             &scene.icons,
             &scene.texts,
         ) {
-            Ok(true) => self.dirty = false,
+            Ok(true) => {
+                self.hitboxes = scene.hitboxes;
+                self.dirty = false;
+            }
             Ok(false) => {}
             Err(e) => {
                 eprintln!("[neuzot-portal] gui render error: {e}");
@@ -958,21 +833,20 @@ impl WaylandGuiApp {
     }
 
     fn handle_click_action(&mut self, act: GuiClickAction) {
+        self.picker.stale = false;
+        self.hitboxes.clear();
         match act {
             GuiClickAction::ActivateRow(idx) => {
-                self.picker.selected = idx;
+                if idx >= self.picker.filtered_entries.len() {
+                    return;
+                }
+                self.picker.selected = Some(idx);
                 self.picker.editing_save_name = false;
                 self.picker.activate_selected();
                 self.dirty = true;
             }
             GuiClickAction::ConfirmPrimary => {
-                if self.picker.args.mode == PickerMode::Save {
-                    self.picker.confirm_save();
-                } else if self.picker.args.mode == PickerMode::Directory {
-                    self.picker.confirm_current_dir();
-                } else {
-                    self.picker.activate_selected();
-                }
+                self.picker.confirm_primary();
                 self.dirty = true;
             }
             GuiClickAction::Cancel => {
@@ -1177,8 +1051,10 @@ impl KeyboardHandler for WaylandGuiApp {
         event: KeyEvent,
     ) {
         let ctrl = self.modifiers.ctrl;
+        self.picker.stale = false;
 
         match event.keysym {
+            Keysym::F5 => self.picker.refresh(),
             Keysym::Escape => {
                 if !self.picker.query.is_empty() {
                     self.picker.query.clear();
@@ -1192,24 +1068,23 @@ impl KeyboardHandler for WaylandGuiApp {
             }
             Keysym::Up => {
                 self.picker.editing_save_name = false;
-                self.picker.move_selection(-1);
+                self.picker.move_selection(-1, true);
             }
             Keysym::Down => {
                 self.picker.editing_save_name = false;
-                self.picker.move_selection(1);
+                self.picker.move_selection(1, true);
             }
             Keysym::Tab | Keysym::ISO_Left_Tab if self.picker.args.mode == PickerMode::Save => {
                 self.picker.editing_save_name = !self.picker.editing_save_name;
             }
             Keysym::BackSpace => {
                 if self.picker.args.mode == PickerMode::Save && self.picker.editing_save_name {
-                    self.picker.save_name.pop();
+                    self.picker.backspace_save_name();
                 } else if !self.picker.query.is_empty() {
                     self.picker.query.pop();
                     self.picker.apply_file_filter();
-                } else if let Some(parent) = self.picker.cwd.parent().map(PathBuf::from) {
-                    self.picker.cwd = parent;
-                    self.picker.reload_entries();
+                } else {
+                    self.picker.up();
                 }
             }
             Keysym::space if self.picker.args.multiple && !self.picker.editing_save_name => {
@@ -1221,19 +1096,13 @@ impl KeyboardHandler for WaylandGuiApp {
             }
             Keysym::n | Keysym::N if ctrl => {
                 self.picker.editing_save_name = false;
-                self.picker.move_selection(1);
+                self.picker.move_selection(1, true);
             }
             Keysym::p | Keysym::P if ctrl => {
                 self.picker.editing_save_name = false;
-                self.picker.move_selection(-1);
+                self.picker.move_selection(-1, true);
             }
-            Keysym::s | Keysym::S if ctrl => {
-                if self.picker.args.mode == PickerMode::Save {
-                    self.picker.confirm_save();
-                } else if self.picker.args.mode == PickerMode::Directory {
-                    self.picker.confirm_current_dir();
-                }
-            }
+            Keysym::s | Keysym::S if ctrl => self.picker.confirm_primary(),
             _ => {
                 if !ctrl
                     && let Some(ref txt) = event.utf8
@@ -1241,7 +1110,8 @@ impl KeyboardHandler for WaylandGuiApp {
                     && txt.chars().all(|c| !c.is_control())
                 {
                     if self.picker.args.mode == PickerMode::Save && self.picker.editing_save_name {
-                        self.picker.save_name.push_str(txt);
+                        self.picker.save_name.push(txt);
+                        self.picker.save_existing = false;
                     } else {
                         self.picker.query.push_str(txt);
                         self.picker.apply_file_filter();
@@ -1249,6 +1119,7 @@ impl KeyboardHandler for WaylandGuiApp {
                 }
             }
         }
+        self.hitboxes.clear();
         self.dirty = true;
     }
 
@@ -1334,7 +1205,7 @@ impl PointerHandler for WaylandGuiApp {
                         0
                     };
                     if delta != 0 {
-                        self.picker.move_selection(delta);
+                        self.picker.move_selection(delta, true);
                         self.dirty = true;
                     }
                 }
@@ -1357,7 +1228,8 @@ impl ProvidesRegistryState for WaylandGuiApp {
 /// Runs the native Liquid Glass Wayland GUI picker and writes selected paths to `args.out_file`.
 /// Returns `Ok(true)` if selected, `Ok(false)` if cancelled.
 pub fn run_gui_picker(args: PickerCliArgs) -> Result<bool, String> {
-    let out_file = args.out_file.clone();
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use wayland_client::backend::WaylandError;
     let conn =
         Connection::connect_to_env().map_err(|e| format!("Wayland connection failed: {e}"))?;
     let (globals, mut event_queue) =
@@ -1404,26 +1276,46 @@ pub fn run_gui_picker(args: PickerCliArgs) -> Result<bool, String> {
         picker: GuiPickerState::new(args),
     };
 
-    while app.picker.result.is_none() {
-        if app.dirty && app.renderer.as_ref().is_some_and(|r| r.needs_frame_retry()) {
-            event_queue.flush().map_err(|e| e.to_string())?;
-            if event_queue
-                .dispatch_pending(&mut app)
-                .map_err(|e| e.to_string())?
-                > 0
-                || !neuzot_ui::glass::GlassRenderer::input_ready_before_retry(&app.conn)?
-            {
-                if app.picker.result.is_none() {
-                    app.redraw();
-                }
-                continue;
-            }
-        }
+    loop {
         event_queue
-            .blocking_dispatch(&mut app)
+            .dispatch_pending(&mut app)
             .map_err(|e| format!("Wayland dispatch failed: {e}"))?;
-        if app.picker.result.is_none() && app.dirty {
-            app.redraw();
+        if app.picker.reject_stale_result() || app.picker.refresh_if_changed() {
+            app.hitboxes.clear();
+            app.hovered_action = None;
+            app.dirty = true;
+        }
+        if app.picker.result.is_some() {
+            break;
+        }
+        app.redraw();
+
+        // Wake on either Wayland input or a change to the visible directory.
+        event_queue.flush().map_err(|e| e.to_string())?;
+        let Some(read) = event_queue.prepare_read() else {
+            continue;
+        };
+        let watch = app.picker.watch.as_fd();
+        let mut fds = vec![PollFd::new(&app.conn, PollFlags::IN)];
+        if let Some(fd) = &watch {
+            fds.push(PollFd::new(fd, PollFlags::IN));
+        }
+        let retry = app.dirty && app.renderer.as_ref().is_some_and(|r| r.needs_frame_retry());
+        let timeout = retry.then_some(Timespec {
+            tv_sec: 0,
+            tv_nsec: 32_000_000,
+        });
+        match poll(&mut fds, timeout.as_ref()) {
+            Ok(_) => {}
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+        if !fds[0].revents().is_empty() {
+            match read.read() {
+                Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e.to_string()),
+                Ok(_) => {}
+            }
         }
     }
 
@@ -1434,12 +1326,8 @@ pub fn run_gui_picker(args: PickerCliArgs) -> Result<bool, String> {
 
     match app.picker.result.take().flatten() {
         Some(paths) if !paths.is_empty() => {
-            let content = paths
-                .iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("\n");
-            fs::write(&out_file, format!("{content}\n"))
+            app.picker
+                .write_selection(&paths)
                 .map_err(|e| format!("failed to write out file: {e}"))?;
             Ok(true)
         }
@@ -1450,15 +1338,19 @@ pub fn run_gui_picker(args: PickerCliArgs) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::picker::Entry;
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
 
     fn mock_args(mode: PickerMode) -> PickerCliArgs {
         PickerCliArgs {
             mode,
             start_dir: PathBuf::from("/tmp"),
             out_file: PathBuf::from("/tmp/out.txt"),
+            null_terminated: false,
             multiple: false,
             title: String::new(),
-            default_name: "notes.md".to_string(),
+            default_name: "notes.md".into(),
         }
     }
 
@@ -1472,14 +1364,17 @@ mod tests {
                 is_dir: false,
             }],
             filtered_entries: vec![0],
-            selected: 0,
+            selected: Some(0),
             scroll: 0,
             query: String::new(),
             save_name: "notes.md".into(),
+            save_existing: false,
             editing_save_name: mode == PickerMode::Save,
             show_hidden: false,
             marked: BTreeSet::new(),
             result: None,
+            watch: Default::default(),
+            stale: false,
         }
     }
 
@@ -1533,7 +1428,7 @@ mod tests {
     #[test]
     fn save_mode_resolves_target_path_in_cwd() {
         let mut st = mock_state(PickerMode::Save);
-        st.save_name = "design.md".to_string();
+        st.save_name = "design.md".into();
         st.confirm_save();
         assert_eq!(st.result, Some(Some(vec![PathBuf::from("/tmp/design.md")])));
     }

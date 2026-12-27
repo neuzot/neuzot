@@ -60,11 +60,9 @@ pub fn resolve_start_dir(folder_bytes: Option<&[u8]>, file_bytes: Option<&[u8]>)
 }
 
 /// Extract filename hint from `current_file` if `current_name` is absent.
-pub fn filename_from_bytes(file_bytes: Option<&[u8]>) -> Option<String> {
+pub fn filename_from_bytes(file_bytes: Option<&[u8]>) -> Option<std::ffi::OsString> {
     let path = file_bytes.and_then(parse_c_bytes_path)?;
-    path.file_name()
-        .map(OsStr::to_string_lossy)
-        .map(|s| s.into_owned())
+    path.file_name().map(OsStr::to_os_string)
 }
 
 #[cfg(test)]
