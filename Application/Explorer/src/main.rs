@@ -1,4 +1,5 @@
 mod channels;
+mod exchange;
 mod app_view;
 mod folder_view;
 mod surface;
@@ -46,7 +47,7 @@ fn decode<T: serde::de::DeserializeOwned>(body: &str) -> fdo::Result<T> {
     serde_json::from_str(body).map_err(|_| fdo::Error::InvalidArgs("Invalid command".into()))
 }
 
-fn encode(reply: Reply) -> fdo::Result<String> {
+fn encode(reply: impl serde::Serialize) -> fdo::Result<String> {
     let json = serde_json::to_string(&reply).map_err(|e| fdo::Error::Failed(e.to_string()))?;
     if json.len() > MAX_FRAME {
         return Err(fdo::Error::Failed("View too large".into()));
@@ -66,15 +67,15 @@ impl Explorer {
     async fn with_view(
         &self, key: Key,
         operation: impl FnOnce(&mut Surface, &Mutex<Catalog>) -> fdo::Result<Reply> + Send + 'static,
-    ) -> fdo::Result<String> {
+    ) -> fdo::Result<Reply> {
         let Some(view) = self.registry()?.views.get(&key).cloned() else {
-            return encode(Reply::Expired);
+            return Ok(Reply::Expired);
         };
         // A slow directory cannot monopolize the registry or other surfaces.
         let catalog = self.catalog.clone();
         tokio::task::spawn_blocking(move || {
             let mut view = view.lock().map_err(unavailable)?;
-            encode(operation(&mut view, &catalog)?)
+            operation(&mut view, &catalog)
         }).await.map_err(unavailable)?
     }
 }
@@ -104,14 +105,14 @@ impl Explorer {
 
     async fn event(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
         let request: Event = decode(body)?;
-        self.with_view((sender(&header)?, request.view),
-            move |surface, catalog| surface.event(catalog, request)).await
+        encode(self.with_view((sender(&header)?, request.view),
+            move |surface, catalog| surface.event(catalog, request)).await?)
     }
 
     async fn snapshot(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
         let cursor: Cursor = decode(body)?;
-        self.with_view((sender(&header)?, cursor.view),
-            move |surface, catalog| surface.refresh(catalog, cursor)).await
+        encode(self.with_view((sender(&header)?, cursor.view),
+            move |surface, catalog| surface.refresh(catalog, cursor)).await?)
     }
 
     fn close(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
@@ -135,6 +136,7 @@ async fn main() -> zbus::Result<()> {
     };
     let connection = zbus::connection::Builder::session()?
         .serve_at(PATH, service.clone())?
+        .serve_at(PATH, exchange::Transport::new(service.clone()))?
         .serve_at(neuzot_proto::explorer::FILES_PATH, channels::Channels(service.clone()))?
         .name(BUS)?.build().await?;
     let updates = service.catalog.clone();
