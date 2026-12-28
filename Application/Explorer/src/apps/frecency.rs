@@ -9,6 +9,36 @@ use super::model::{AppEntry, FrecencyEntry};
 
 const FRECENCY_SCHEMA_V2: u32 = 2;
 
+fn history_path() -> std::path::PathBuf {
+    paths::data_path("app_frecency.json")
+}
+
+/// Back up the owner's document verbatim, including legacy_source and any
+/// extensions. A rendered ranking is only a cache, never a recovery source.
+pub fn export_history(destination: &std::path::Path) -> std::io::Result<()> {
+    neuzot_config::recovery::export(&history_path(), destination)
+}
+
+/// Recovery preserves names from pre-ID builds for the normal owner migration.
+/// Refuse to overwrite attempts recorded since the snapshot was taken.
+pub fn restore_history(source: &std::path::Path) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    neuzot_config::recovery::restore_json(source, &history_path(), |bytes| {
+        let raw: serde_json::Value = serde_json::from_slice(bytes)?;
+        if raw.get("schema_version").is_some() {
+            let file: FrecencyFileV2 = serde_json::from_value(raw)?;
+            if file.schema_version != FRECENCY_SCHEMA_V2 {
+                return Err(ErrorKind::Unsupported.into());
+            }
+        } else if !raw.get("entries").is_some_and(|entries| {
+            serde_json::from_value::<HashMap<String, FrecencyEntry>>(entries.clone()).is_ok()
+        }) {
+            serde_json::from_value::<HashMap<String, FrecencyEntry>>(raw)?;
+        }
+        Ok(())
+    })
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct FrecencyFileV2 {
     schema_version: u32,
@@ -16,7 +46,7 @@ struct FrecencyFileV2 {
 }
 
 pub fn load_app_frecency(apps: &[AppEntry]) -> HashMap<String, FrecencyEntry> {
-    let path = paths::data_path("app_frecency.json");
+    let path = history_path();
     let Ok(raw) = fs::read_to_string(&path) else {
         return HashMap::new();
     };
@@ -57,7 +87,7 @@ fn migrate_legacy_name_map(
 }
 
 pub fn save_app_frecency(map: &HashMap<String, FrecencyEntry>) {
-    let path = paths::data_path("app_frecency.json");
+    let path = history_path();
     let file = FrecencyFileV2 {
         schema_version: FRECENCY_SCHEMA_V2,
         entries: map.clone(),
@@ -120,7 +150,7 @@ pub fn record_attempt(
 ) -> std::io::Result<HashMap<String, FrecencyEntry>> {
     use std::io::{Error, ErrorKind};
     let mut result = HashMap::new();
-    neuzot_config::update_json(paths::data_path("app_frecency.json"), |value| {
+    neuzot_config::update_json(history_path(), |value| {
         let mut entries = if let Some(schema) = value.get("schema_version") {
             if schema.as_u64() != Some(u64::from(FRECENCY_SCHEMA_V2)) {
                 return Err(Error::new(ErrorKind::InvalidData, "unsupported history version"));
