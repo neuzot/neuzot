@@ -2679,6 +2679,7 @@ dependencies = [
  "neuzot-config",
  "neuzot-ime",
  "neuzot-proto",
+ "serde",
  "serde_json",
  "shell-words",
  "tempfile",
