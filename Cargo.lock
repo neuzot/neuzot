@@ -2958,7 +2958,9 @@ dependencies = [
  "accesskit",
  "accesskit_unix",
  "bytemuck",
+ "egui",
  "glyphon",
+ "neuzot-proto",
  "png 0.17.16",
  "pollster",
  "raw-window-handle",
@@ -2977,6 +2979,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "neuzot-proto",
+ "neuzot-ui",
  "serde",
  "serde_json",
  "zbus",
