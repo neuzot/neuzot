@@ -2578,6 +2578,7 @@ dependencies = [
  "base64",
  "bytemuck",
  "chrono",
+ "futures-util",
  "glyphon",
  "libc",
  "mermaid-rs-renderer",
@@ -2607,6 +2608,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "smithay-client-toolkit 0.21.1",
+ "tokio",
  "unicode-segmentation",
  "vt100",
  "wayland-client",
@@ -2923,7 +2925,7 @@ dependencies = [
 name = "neuzot-tray"
 version = "0.1.0"
 dependencies = [
- "serde",
+ "neuzot-proto",
  "serde_json",
  "tokio",
  "zbus",
