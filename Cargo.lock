@@ -2517,6 +2517,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-ai-chat"
+version = "0.1.0"
+dependencies = [
+ "neuzot-file-system",
+ "neuzot-shell-common",
+ "serde",
+ "serde_json",
+ "smithay-client-toolkit 0.21.1",
+]
+
+[[package]]
 name = "neuzot-bindings"
 version = "0.1.0"
 dependencies = [
@@ -2581,6 +2592,7 @@ dependencies = [
  "glyphon",
  "libc",
  "mermaid-rs-renderer",
+ "neuzot-ai-chat",
  "neuzot-comp-settings",
  "neuzot-device-controls",
  "neuzot-file-system",
