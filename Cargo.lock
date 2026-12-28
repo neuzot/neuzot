@@ -2798,13 +2798,16 @@ name = "neuzot-polkit"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "futures-lite",
  "glyphon",
  "libc",
  "neuzot-ui",
  "smithay-client-toolkit 0.21.1",
+ "tempfile",
  "tokio",
  "wayland-client",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]
