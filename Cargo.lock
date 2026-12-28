@@ -2591,12 +2591,12 @@ dependencies = [
  "neuzot-popup-settings",
  "neuzot-proto",
  "neuzot-shell-common",
+ "neuzot-terminal-protocol",
  "neuzot-translation",
  "neuzot-ui",
  "notify",
  "png 0.17.16",
  "pollster",
- "portable-pty",
  "prost",
  "pulldown-cmark",
  "raw-window-handle",
@@ -2608,7 +2608,6 @@ dependencies = [
  "sha2",
  "smithay-client-toolkit 0.21.1",
  "unicode-segmentation",
- "vt100",
  "wayland-client",
  "wayland-protocols",
  "wgpu",
@@ -2873,6 +2872,25 @@ dependencies = [
  "serde_json",
  "tokio",
  "zbus",
+]
+
+[[package]]
+name = "neuzot-terminal"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "neuzot-terminal-protocol",
+ "portable-pty",
+ "tokio",
+ "vt100",
+]
+
+[[package]]
+name = "neuzot-terminal-protocol"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nanoserde",
 ]
 
 [[package]]

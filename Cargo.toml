@@ -4,6 +4,8 @@ members = [
     "Application/ImageViewer",
     "Application/Memo",
     "Application/PingDial",
+    "Application/Terminal",
+    "Application/Terminal/Protocol",
     "Application/TextExtractor",
     "Application/TranslatePopup",
     "Application/TranslatePopup/Settings",
