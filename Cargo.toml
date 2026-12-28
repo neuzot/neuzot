@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "Application/ImageViewer",
+    "Application/Memo",
     "Application/PingDial",
     "Application/TextExtractor",
     "Application/TranslatePopup",
@@ -13,6 +14,7 @@ members = [
     "Input/Keyboard",
     "Input/Mouse",
     "Input/Text",
+    "Input/Text/IME",
     "Security/KeyHub",
     "Security/Lock",
     "Security/Polkit",
@@ -36,5 +38,49 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
-[patch.crates-io]
+# Individual projects use Git dependencies. In this workspace the submodule
+# commits selected by the parent replace those sources, also for RPM builds.
+[patch."https://github.com/neuzot/neuzot-bindings.git"]
+neuzot-bindings = { path = "Input/Bindings" }
+
+[patch."https://github.com/neuzot/neuzot-comp.git"]
+neuzot-comp-settings = { path = "Compositor/Settings" }
+
+[patch."https://github.com/neuzot/neuzot-config.git"]
+neuzot-config = { path = "Shared/Config" }
+
+[patch."https://github.com/neuzot/neuzot-device-controls.git"]
+neuzot-device-controls = { path = "Device/Controls" }
+
+[patch."https://github.com/neuzot/neuzot-file-system.git"]
+neuzot-file-system = { path = "Storage/FileSystem" }
+
+[patch."https://github.com/neuzot/neuzot-formats.git"]
+neuzot-formats = { path = "Shared/Formats" }
+
+[patch."https://github.com/neuzot/neuzot-input.git"]
+neuzot-input = { path = "Input/Text" }
+
+[patch."https://github.com/neuzot/neuzot-keyboard.git"]
+neuzot-keyboard = { path = "Input/Keyboard" }
+
+[patch."https://github.com/neuzot/neuzot-memo.git"]
+neuzot-memo = { path = "Application/Memo" }
+
+[patch."https://github.com/neuzot/neuzot-proto.git"]
+neuzot-proto = { path = "Shared/Protocol" }
+
+[patch."https://github.com/neuzot/neuzot-shell-common.git"]
+neuzot-shell-common = { path = "Shared/ShellCommon" }
+
+[patch."https://github.com/neuzot/neuzot-smithay.git"]
 smithay = { path = "smithay" }
+
+[patch."https://github.com/neuzot/neuzot-translate-popup.git"]
+neuzot-popup-settings = { path = "Application/TranslatePopup/Settings" }
+
+[patch."https://github.com/neuzot/neuzot-translation.git"]
+neuzot-translation = { path = "Shared/Translation" }
+
+[patch."https://github.com/neuzot/neuzot-ui.git"]
+neuzot-ui = { path = "Shared/UI" }

@@ -1,8 +1,7 @@
 /target
 
-# Local rendering output and Cargo registry marker
+# Local rendering output
 /canvas.png
-/smithay/.cargo-ok
 
 # Local environment files. Keep sanitized examples trackable.
 *.env
@@ -12,7 +11,6 @@
 
 # Neuzot profiles and settings copied from a user's home directory.
 /profiles/
-/os/user/profiles/
 **/neuzot/profiles/
 **/.config/neuzot/
 **/.config/rice-shell/

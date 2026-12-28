@@ -1656,6 +1656,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "color_quant",
+ "weezl",
+]
+
+[[package]]
 name = "gl_generator"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1919,6 +1929,8 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif 0.14.2",
  "image-webp",
  "moxcms",
  "num-traits",
@@ -2575,6 +2587,7 @@ dependencies = [
  "neuzot-formats",
  "neuzot-input",
  "neuzot-keyboard",
+ "neuzot-memo",
  "neuzot-popup-settings",
  "neuzot-proto",
  "neuzot-shell-common",
@@ -2651,10 +2664,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-ime"
+version = "0.1.0"
+dependencies = [
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-misc",
+]
+
+[[package]]
 name = "neuzot-input"
 version = "0.1.0"
 dependencies = [
  "neuzot-config",
+ "neuzot-ime",
  "neuzot-proto",
  "serde_json",
  "shell-words",
@@ -2707,6 +2730,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-memo"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "neuzot-mouse"
 version = "0.1.0"
 dependencies = [
@@ -2714,7 +2746,6 @@ dependencies = [
  "libc",
  "neuzot-bindings",
  "neuzot-config",
- "neuzot-popup-settings",
  "neuzot-proto",
  "serde_json",
  "signal-hook",
@@ -2745,7 +2776,6 @@ dependencies = [
  "cosmic-text",
  "neuzot-bindings",
  "neuzot-config",
- "neuzot-popup-settings",
  "neuzot-proto",
  "neuzot-shell-common",
  "neuzot-ui",
@@ -2754,6 +2784,7 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "rustix 1.1.6",
+ "serde",
  "serde_json",
  "signal-hook",
  "smithay-client-toolkit 0.21.1",
@@ -2781,7 +2812,6 @@ name = "neuzot-popup-settings"
 version = "0.1.0"
 dependencies = [
  "neuzot-config",
- "neuzot-translation",
  "serde",
  "serde_json",
  "tempfile",
@@ -2793,7 +2823,9 @@ version = "0.1.0"
 dependencies = [
  "crossterm",
  "glyphon",
+ "neuzot-file-system",
  "neuzot-ui",
+ "rustix 1.1.6",
  "serde_json",
  "smithay-client-toolkit 0.21.1",
  "tokio",
@@ -4010,7 +4042,7 @@ version = "0.45.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a8928798c0a55e03c9ca6c4c6846f76377427d2c1e1f7e6de3c06ae57942df43"
 dependencies = [
- "gif",
+ "gif 0.13.3",
  "image-webp",
  "log",
  "pico-args",

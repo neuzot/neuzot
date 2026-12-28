@@ -1,0 +1,128 @@
+[submodule "neuzot-wallpaper"]
+	path = Appearance/Wallpaper
+	url = https://github.com/neuzot/neuzot-wallpaper.git
+	branch = main
+[submodule "neuzot-image-viewer"]
+	path = Application/ImageViewer
+	url = https://github.com/neuzot/neuzot-image-viewer.git
+	branch = main
+[submodule "neuzot-memo"]
+	path = Application/Memo
+	url = https://github.com/neuzot/neuzot-memo.git
+	branch = main
+[submodule "neuzot-pingdial"]
+	path = Application/PingDial
+	url = https://github.com/neuzot/neuzot-pingdial.git
+	branch = main
+[submodule "neuzot-text-extractor"]
+	path = Application/TextExtractor
+	url = https://github.com/neuzot/neuzot-text-extractor.git
+	branch = main
+[submodule "neuzot-translate-popup"]
+	path = Application/TranslatePopup
+	url = https://github.com/neuzot/neuzot-translate-popup.git
+	branch = main
+[submodule "neuzot-comp"]
+	path = Compositor
+	url = https://github.com/neuzot/neuzot-comp.git
+	branch = main
+[submodule "neuzot-device-controls"]
+	path = Device/Controls
+	url = https://github.com/neuzot/neuzot-device-controls.git
+	branch = main
+[submodule "neuzot-d100h"]
+	path = Device/D100H
+	url = https://github.com/neuzot/neuzot-d100h.git
+	branch = main
+[submodule "neuzot-screenshot"]
+	path = Display
+	url = https://github.com/neuzot/neuzot-screenshot.git
+	branch = main
+[submodule "neuzot-bindings"]
+	path = Input/Bindings
+	url = https://github.com/neuzot/neuzot-bindings.git
+	branch = main
+[submodule "neuzot-keyboard"]
+	path = Input/Keyboard
+	url = https://github.com/neuzot/neuzot-keyboard.git
+	branch = main
+[submodule "neuzot-mouse"]
+	path = Input/Mouse
+	url = https://github.com/neuzot/neuzot-mouse.git
+	branch = main
+[submodule "neuzot-input"]
+	path = Input/Text
+	url = https://github.com/neuzot/neuzot-input.git
+	branch = main
+[submodule "neuzot-keyhub"]
+	path = Security/KeyHub
+	url = https://github.com/neuzot/neuzot-keyhub.git
+	branch = main
+[submodule "neuzot-lock"]
+	path = Security/Lock
+	url = https://github.com/neuzot/neuzot-lock.git
+	branch = main
+[submodule "neuzot-polkit"]
+	path = Security/Polkit
+	url = https://github.com/neuzot/neuzot-polkit.git
+	branch = main
+[submodule "neuzot-portal"]
+	path = Session/Portal
+	url = https://github.com/neuzot/neuzot-portal.git
+	branch = main
+[submodule "neuzot-store"]
+	path = Session/Store
+	url = https://github.com/neuzot/neuzot-store.git
+	branch = main
+[submodule "neuzot-session"]
+	path = Session/bin
+	url = https://github.com/neuzot/neuzot-session.git
+	branch = main
+[submodule "neuzot-config"]
+	path = Shared/Config
+	url = https://github.com/neuzot/neuzot-config.git
+	branch = main
+[submodule "neuzot-formats"]
+	path = Shared/Formats
+	url = https://github.com/neuzot/neuzot-formats.git
+	branch = main
+[submodule "neuzot-proto"]
+	path = Shared/Protocol
+	url = https://github.com/neuzot/neuzot-proto.git
+	branch = main
+[submodule "neuzot-shell-common"]
+	path = Shared/ShellCommon
+	url = https://github.com/neuzot/neuzot-shell-common.git
+	branch = main
+[submodule "neuzot-translation"]
+	path = Shared/Translation
+	url = https://github.com/neuzot/neuzot-translation.git
+	branch = main
+[submodule "neuzot-ui"]
+	path = Shared/UI
+	url = https://github.com/neuzot/neuzot-ui.git
+	branch = main
+[submodule "neuzot-drawer"]
+	path = Shell/Drawer
+	url = https://github.com/neuzot/neuzot-drawer.git
+	branch = main
+[submodule "neuzot-notify"]
+	path = Shell/Notify
+	url = https://github.com/neuzot/neuzot-notify.git
+	branch = main
+[submodule "neuzot-tray"]
+	path = Shell/Tray
+	url = https://github.com/neuzot/neuzot-tray.git
+	branch = main
+[submodule "neuzot-file-system"]
+	path = Storage/FileSystem
+	url = https://github.com/neuzot/neuzot-file-system.git
+	branch = main
+[submodule "neuzot-os"]
+	path = os
+	url = https://github.com/neuzot/neuzot-os.git
+	branch = main
+[submodule "neuzot-smithay"]
+	path = smithay
+	url = https://github.com/neuzot/neuzot-smithay.git
+	branch = main
