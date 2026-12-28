@@ -2881,6 +2881,7 @@ version = "0.1.0"
 dependencies = [
  "image",
  "libc",
+ "neuzot-proto",
  "rusto-core",
  "rusto-rs",
  "serde",
