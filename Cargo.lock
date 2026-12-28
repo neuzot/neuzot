@@ -2914,9 +2914,23 @@ dependencies = [
 name = "neuzot-translation"
 version = "0.1.0"
 dependencies = [
- "neuzot-config",
  "serde",
  "serde_json",
+ "zbus",
+]
+
+[[package]]
+name = "neuzot-translation-service"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "neuzot-config",
+ "neuzot-shell-common",
+ "neuzot-translation",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zbus",
 ]
 
 [[package]]

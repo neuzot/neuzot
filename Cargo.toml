@@ -5,6 +5,7 @@ members = [
     "Application/Memo",
     "Application/PingDial",
     "Application/TextExtractor",
+    "Application/Translation",
     "Application/TranslatePopup",
     "Application/TranslatePopup/Settings",
     "Compositor",
@@ -84,3 +85,17 @@ neuzot-translation = { path = "Shared/Translation" }
 
 [patch."https://github.com/neuzot/neuzot-ui.git"]
 neuzot-ui = { path = "Shared/UI" }
+
+# Public entry points for resolving a feature to its owner within this pinned workspace.
+[workspace.metadata.neuzot.translation]
+package = "neuzot-translation-service"
+aliases = ["translate", "glossary", "mydic"]
+entry = "Application/Translation/src/main.rs"
+contracts = [
+    "Shared/Translation/src/ipc.rs",
+    "Shared/Translation/src/library.rs",
+    "Shared/Translation/src/mydic.rs",
+    "Shared/ShellCommon/src/translate_state/remote.rs",
+]
+rpm = "neuzot-translation-service"
+consumers = ["neuzot-translate-popup", "neuzot-drawer"]
