@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "Application/Explorer",
     "Application/ImageViewer",
     "Application/Memo",
     "Application/PingDial",
@@ -27,6 +28,7 @@ members = [
     "Shared/Translation",
     "Shared/UI",
     "Shell/Drawer",
+    "Shell/Drawer/ViewHost",
     "Shell/Notify",
     "Shell/Tray",
     "Storage/FileSystem",
@@ -84,3 +86,29 @@ neuzot-translation = { path = "Shared/Translation" }
 
 [patch."https://github.com/neuzot/neuzot-ui.git"]
 neuzot-ui = { path = "Shared/UI" }
+
+# Public entry points for resolving a feature to its owner within this pinned workspace.
+[workspace.metadata.neuzot.explorer]
+package = "neuzot-explorer"
+aliases = ["launcher", "files", "file-preview", "file-attachment"]
+entry = "Application/Explorer/src/main.rs"
+contracts = [
+    "Shared/Protocol/src/view.rs",
+    "Shared/Protocol/src/explorer.rs",
+    "Application/Explorer/src/files/operations.rs",
+    "Application/Explorer/src/pane/controls.rs",
+    "Application/Explorer/src/preview.rs",
+]
+rpm = "neuzot-explorer"
+
+[workspace.metadata.neuzot.ui-host]
+package = "neuzot-view-host"
+entry = "Shell/Drawer/ViewHost/src/lib.rs"
+contracts = ["Shared/Protocol/src/view.rs"]
+rpm = "neuzot-view-host"
+
+[workspace.metadata.neuzot.drawer]
+package = "neuzot-drawer"
+entry = "Shell/Drawer/src/main.rs"
+contracts = ["Shell/Drawer/ViewHost/src/lib.rs", "Shared/UI/src/lib.rs"]
+rpm = "neuzot-drawer"

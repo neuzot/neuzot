@@ -2583,6 +2583,7 @@ dependencies = [
  "mermaid-rs-renderer",
  "neuzot-comp-settings",
  "neuzot-device-controls",
+ "neuzot-explorer",
  "neuzot-file-system",
  "neuzot-formats",
  "neuzot-input",
@@ -2593,6 +2594,7 @@ dependencies = [
  "neuzot-shell-common",
  "neuzot-translation",
  "neuzot-ui",
+ "neuzot-view-host",
  "notify",
  "png 0.17.16",
  "pollster",
@@ -2616,10 +2618,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-explorer"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "neuzot-config",
+ "neuzot-file-system",
+ "neuzot-formats",
+ "neuzot-input",
+ "neuzot-proto",
+ "neuzot-ui",
+ "notify",
+ "png 0.17.16",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
 name = "neuzot-file-system"
 version = "0.1.0"
 dependencies = [
  "rustix 1.1.6",
+ "serde",
  "tempfile",
 ]
 
@@ -2947,6 +2969,17 @@ dependencies = [
  "taffy",
  "tiny-skia",
  "wgpu",
+]
+
+[[package]]
+name = "neuzot-view-host"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "neuzot-proto",
+ "serde",
+ "serde_json",
+ "zbus",
 ]
 
 [[package]]
