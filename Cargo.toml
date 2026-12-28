@@ -84,3 +84,9 @@ neuzot-translation = { path = "Shared/Translation" }
 
 [patch."https://github.com/neuzot/neuzot-ui.git"]
 neuzot-ui = { path = "Shared/UI" }
+
+[workspace.metadata.neuzot.memo]
+package = "neuzot-memo"
+entry = "Application/Memo/src/lib.rs"
+contracts = ["Application/Memo/src/ipc.rs", "Application/Memo/src/document.rs", "Application/Memo/src/structured.rs", "Application/Memo/src/storage.rs", "Application/Memo/src/assets.rs"]
+rpm = "neuzot-memo"
