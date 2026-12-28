@@ -87,28 +87,106 @@ neuzot-translation = { path = "Shared/Translation" }
 [patch."https://github.com/neuzot/neuzot-ui.git"]
 neuzot-ui = { path = "Shared/UI" }
 
-# Public entry points for resolving a feature to its owner within this pinned workspace.
+# python3 tools/feature.py show app-search  (also tree, impact, build, time)
+# Each entry selects one package target. Cargo manifests own dependency edges.
+# Consumers in adapters use exported Rust APIs or IPC. Implementation files
+# belong to their package and must never be imported via #[path] or include!.
+# An IPC call back to a host does not add a Cargo edge to that host.
+#
+# A clean checkout uses git submodule update --init --recursive --checkout
+# at the selected parent commit, never --remote. The parent pins each gitlink,
+# each child pins its children, and the root Cargo.lock governs --locked builds.
+# Use the same workspace target directory, toolchain, target triple, profile,
+# features and rustflags for reuse. Cargo tracks source and dependency changes.
+# For example, app_view.rs only feeds the Explorer binary. Changes in apps/
+# can also reach Drawer through the library, even if its public API is stable.
+# A view.rs change affects neuzot-proto consumers. See impact for the reverse tree.
 [workspace.metadata.neuzot.explorer]
 package = "neuzot-explorer"
-aliases = ["launcher", "files", "file-preview", "file-attachment"]
+bin = "neuzot-explorer"
+aliases = ["app-search", "apps", "launcher", "앱 검색", "앱검색", "files", "file-preview", "file-attachment"]
 entry = "Application/Explorer/src/main.rs"
+related = ["ui-host", "window", "drawer"]
+implementation = [
+    "Application/Explorer/src/app_view.rs",
+    "Application/Explorer/src/surface.rs",
+    "Application/Explorer/src/apps/catalog.rs",
+    "Application/Explorer/src/apps/ranking.rs",
+    "Application/Explorer/src/apps/frecency.rs",
+]
 contracts = [
     "Shared/Protocol/src/view.rs",
     "Shared/Protocol/src/explorer.rs",
+    "Application/Explorer/integration/org.neuzot.Explorer.json",
+    "Application/Explorer/src/lib.rs",
+    "Application/Explorer/src/apps/mod.rs",
     "Application/Explorer/src/files/operations.rs",
     "Application/Explorer/src/pane/controls.rs",
     "Application/Explorer/src/preview.rs",
 ]
+adapters = [
+    "Shell/Drawer/src/view_host.rs",
+    "Shell/Drawer/src/apps.rs",
+    "Shell/Drawer/src/services/files.rs",
+    "Shell/Drawer/src/services/file_preview.rs",
+]
 rpm = "neuzot-explorer"
+
+[workspace.metadata.neuzot.translation]
+package = "neuzot-translation"
+aliases = ["translate", "번역"]
+entry = "Shared/Translation/src/lib.rs"
+related = ["translate-popup"]
+implementation = [
+    "Shared/Translation/src/options.rs",
+    "Shared/Translation/src/policy.rs",
+    "Shared/Translation/src/request.rs",
+]
+contracts = ["Shared/Translation/src/lib.rs", "Shared/Translation/src/store.rs"]
+adapters = [
+    "Shared/ShellCommon/src/services/translate_provider.rs",
+    "Shared/ShellCommon/src/translate_state.rs",
+    "Application/TranslatePopup/src/main.rs",
+    "Shell/Drawer/src/app/requests.rs",
+    "Shell/Drawer/src/ui/translate_tab.rs",
+]
+
+[workspace.metadata.neuzot.translate-popup]
+package = "neuzot-translate-popup"
+bin = "neuzot-mouse-popup"
+aliases = ["translation-popup", "번역 팝업"]
+entry = "Application/TranslatePopup/src/main.rs"
+implementation = ["Application/TranslatePopup/src/lookup.rs", "Application/TranslatePopup/src/ipc.rs"]
+contracts = ["Shared/Translation/src/lib.rs", "Application/TranslatePopup/Settings/src/lib.rs"]
+ipc = ["neuzot-mouse-popup selection", "neuzot-mouse-popup cursor"]
+
+[workspace.metadata.neuzot.memo]
+package = "neuzot-memo"
+bin = "neuzot-memo"
+aliases = ["메모"]
+entry = "Application/Memo/src/main.rs"
+contracts = ["Application/Memo/src/lib.rs"]
+ipc = ["neuzot-drawer ipc tab memo"]
+# This pin still has the document editor and its state in Drawer.
+adapters = ["Shell/Drawer/src/state/memo.rs", "Shell/Drawer/src/ui/memo_tab.rs"]
 
 [workspace.metadata.neuzot.ui-host]
 package = "neuzot-view-host"
 entry = "Shell/Drawer/ViewHost/src/lib.rs"
-contracts = ["Shared/Protocol/src/view.rs"]
+related = ["window", "drawer"]
+contracts = ["Shared/Protocol/src/view.rs", "Shell/Drawer/ViewHost/src/lib.rs"]
 rpm = "neuzot-view-host"
+
+[workspace.metadata.neuzot.window]
+package = "neuzot-view-host"
+bin = "neuzot-view"
+features = ["window"]
+entry = "Shell/Drawer/ViewHost/src/window.rs"
+contracts = ["Shared/Protocol/src/view.rs", "Shell/Drawer/ViewHost/src/lib.rs"]
 
 [workspace.metadata.neuzot.drawer]
 package = "neuzot-drawer"
+bin = "neuzot-drawer"
 entry = "Shell/Drawer/src/main.rs"
-contracts = ["Shell/Drawer/ViewHost/src/lib.rs", "Shared/UI/src/lib.rs"]
+contracts = ["Shell/Drawer/ViewHost/src/lib.rs", "Shared/UI/src/lib.rs", "Shared/Protocol/src/drawer.rs"]
 rpm = "neuzot-drawer"
