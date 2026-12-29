@@ -6,6 +6,7 @@ members = [
     "Application/ImageViewer",
     "Application/Memo",
     "Application/PingDial",
+    "Application/PingDial/Protocol",
     "Application/Terminal",
     "Application/Terminal/Protocol",
     "Application/TextExtractor",
@@ -75,6 +76,9 @@ neuzot-keyboard = { path = "Input/Keyboard" }
 
 [patch."https://github.com/neuzot/neuzot-memo.git"]
 neuzot-memo = { path = "Application/Memo" }
+
+[patch."https://github.com/neuzot/neuzot-pingdial.git"]
+neuzot-pingdial-protocol = { path = "Application/PingDial/Protocol" }
 
 [patch."https://github.com/neuzot/neuzot-proto.git"]
 neuzot-proto = { path = "Shared/Protocol" }

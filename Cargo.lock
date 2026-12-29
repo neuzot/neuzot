@@ -2815,7 +2815,7 @@ dependencies = [
  "libc",
  "neuzot-bindings",
  "neuzot-config",
- "neuzot-proto",
+ "neuzot-pingdial-protocol",
  "serde_json",
  "signal-hook",
  "wayland-client",
@@ -2846,6 +2846,7 @@ dependencies = [
  "cosmic-text",
  "neuzot-bindings",
  "neuzot-config",
+ "neuzot-pingdial-protocol",
  "neuzot-proto",
  "neuzot-shell-common",
  "neuzot-ui",
@@ -2861,6 +2862,15 @@ dependencies = [
  "tiny-skia",
  "wayland-client",
  "wgpu",
+]
+
+[[package]]
+name = "neuzot-pingdial-protocol"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
