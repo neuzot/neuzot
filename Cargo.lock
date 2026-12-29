@@ -3084,6 +3084,7 @@ dependencies = [
  "egui",
  "glyphon",
  "neuzot-config",
+ "neuzot-form-model",
  "neuzot-proto",
  "png 0.17.16",
  "pollster",
