@@ -55,6 +55,25 @@ fn handle(mut stream: UnixStream, sessions: &session::Sessions) -> io::Result<()
     let reply = match ipc::receive(&mut stream)? {
         Request::Translate => return sessions.translate(&mut stream),
         Request::Catalog(backend) => return ipc::send(&mut stream, &sessions.catalog(&backend)),
+        Request::Preference(kind) => {
+            let result = match kind {
+                ipc::Preference::Translation => {
+                    let edit: neuzot_shell_common::translate_state::preferences::Edit =
+                        ipc::receive_for(&mut stream, ipc::CONTROL_TIMEOUT, ipc::MAX_PREFERENCE)?;
+                    edit.commit(|backend| sessions.catalog(backend))
+                }
+                ipc::Preference::Popup => {
+                    let edit: neuzot_popup_settings::Edit =
+                        ipc::receive_for(&mut stream, ipc::CONTROL_TIMEOUT, ipc::MAX_PREFERENCE)?;
+                    edit.commit()
+                }
+            };
+            match result {
+                Ok(()) => Ok(Reply::Saved),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Reply::Conflict),
+                Err(e) => Err(e),
+            }
+        }
         Request::Library(edit) => store::handle(edit).map(Reply::Library),
         Request::MyDic(action) => mydic::handle(action).map(Reply::MyDic),
     };

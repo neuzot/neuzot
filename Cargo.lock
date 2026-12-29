@@ -2867,6 +2867,7 @@ name = "neuzot-popup-settings"
 version = "0.1.0"
 dependencies = [
  "neuzot-config",
+ "neuzot-translation",
  "serde",
  "serde_json",
  "tempfile",
@@ -3003,6 +3004,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "neuzot-config",
+ "neuzot-popup-settings",
  "neuzot-proto",
  "neuzot-shell-common",
  "neuzot-translation",

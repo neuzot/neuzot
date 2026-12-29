@@ -149,6 +149,7 @@ implementation = [
     "Application/Translation/src/history.rs",
     "Application/Translation/src/history/page.rs",
     "Application/Translation/src/run.rs",
+    "Application/Translation/src/session.rs",
     "Application/Translation/src/store.rs",
     "Application/Translation/src/provider.rs",
     "Shared/Translation/src/options.rs",
@@ -163,6 +164,9 @@ contracts = [
     "Shared/Translation/src/mydic.rs",
     "Shared/ShellCommon/src/translate_state.rs",
     "Shared/ShellCommon/src/translate_state/remote.rs",
+    "Shared/ShellCommon/src/translate_state/preferences.rs",
+    "Shared/ShellCommon/src/translate_state/routing.rs",
+    "Application/TranslatePopup/Settings/src/edit.rs",
 ]
 adapters = [
     "Application/TranslatePopup/src/main.rs",

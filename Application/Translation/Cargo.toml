@@ -7,6 +7,7 @@ description = "On-demand translation, glossary, history and MyDic service"
 [dependencies]
 libc = "0.2"
 neuzot-config = { git = "https://github.com/neuzot/neuzot-config.git" }
+neuzot-popup-settings = { git = "https://github.com/neuzot/neuzot-translate-popup.git", features = ["translation-service"] }
 neuzot-proto = { git = "https://github.com/neuzot/neuzot-proto.git", features = ["view"] }
 neuzot-shell-common = { git = "https://github.com/neuzot/neuzot-shell-common.git", features = ["translation-service"] }
 neuzot-translation = { git = "https://github.com/neuzot/neuzot-translation.git" }
