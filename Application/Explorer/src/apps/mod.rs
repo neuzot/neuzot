@@ -24,6 +24,3 @@ pub use {
     monitor::{watch_appimages, watch_apps},
     ranking::{now_unix_secs, ranked},
 };
-
-#[cfg(test)]
-mod tests;

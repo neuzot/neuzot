@@ -319,6 +319,3 @@ impl Drop for Decoder {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

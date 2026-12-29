@@ -2598,8 +2598,6 @@ dependencies = [
  "smithay",
  "tracing",
  "tracing-subscriber",
- "wayland-client",
- "wayland-protocols",
  "zbus",
 ]
 
@@ -2610,7 +2608,6 @@ dependencies = [
  "neuzot-config",
  "neuzot-proto",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -2746,7 +2743,6 @@ version = "0.1.0"
 dependencies = [
  "rustix 1.1.6",
  "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -2790,7 +2786,6 @@ dependencies = [
  "image",
  "neuzot-ui",
  "rustix 1.1.6",
- "tempfile",
 ]
 
 [[package]]
@@ -2831,7 +2826,6 @@ dependencies = [
  "neuzot-keyboard-protocol",
  "serde",
  "serde_json",
- "tempfile",
  "yaml_serde",
 ]
 
@@ -2848,7 +2842,6 @@ name = "neuzot-keyhub"
 version = "0.1.0"
 dependencies = [
  "base64",
- "calloop 0.14.5",
  "eframe",
  "futures-util",
  "neuzot-shell-common",
@@ -2967,7 +2960,6 @@ dependencies = [
  "neuzot-config",
  "serde",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -3067,7 +3059,6 @@ dependencies = [
  "rusto-rs",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
 ]
 

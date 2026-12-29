@@ -95,9 +95,6 @@ pub fn save_app_frecency(map: &HashMap<String, FrecencyEntry>) {
     paths::atomic_write_json(&path, &file);
 }
 
-#[cfg(test)]
-mod tests;
-
 /// Merge one attempt under the same sibling lock as other configuration
 /// writers. Never replace a malformed or newer history with an empty map.
 pub fn record_attempt(

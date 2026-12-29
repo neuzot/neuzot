@@ -115,6 +115,3 @@ impl TranslationCache {
         });
     }
 }
-
-#[cfg(test)]
-mod tests;

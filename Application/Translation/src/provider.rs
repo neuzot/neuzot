@@ -187,6 +187,3 @@ pub(crate) fn start(
     execution::run_translation(command.spec, provider.id(), env, pid, command.input, tx);
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

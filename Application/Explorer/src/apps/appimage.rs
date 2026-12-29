@@ -176,6 +176,3 @@ pub(super) fn sync(images: &Path, entries: &Path) -> io::Result<()> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

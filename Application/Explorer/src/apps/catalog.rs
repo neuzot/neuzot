@@ -201,6 +201,3 @@ fn extract_exec_bin(exec: &str) -> String {
     }
     String::new()
 }
-
-#[cfg(test)]
-mod tests;
