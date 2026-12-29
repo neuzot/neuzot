@@ -29,6 +29,7 @@ members = [
     "Input/Mouse",
     "Input/Text",
     "Input/Text/IME",
+    "Integration/Boundaries",
     "Security/KeyHub",
     "Security/Lock",
     "Security/Polkit",

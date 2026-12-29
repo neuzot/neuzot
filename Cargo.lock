@@ -2554,6 +2554,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-boundaries"
+version = "0.1.0"
+dependencies = [
+ "neuzot-appearance-settings",
+ "neuzot-config",
+ "neuzot-explorer-core",
+ "neuzot-explorer-settings",
+ "neuzot-file-system",
+ "neuzot-form-model",
+ "neuzot-memo-core",
+ "neuzot-popup-settings",
+ "neuzot-proto",
+ "neuzot-shell-common",
+ "neuzot-translation",
+ "neuzot-translation-forms",
+ "neuzot-ui",
+ "serde_json",
+ "tempfile",
+ "zbus",
+]
+
+[[package]]
 name = "neuzot-bus"
 version = "0.1.0"
 dependencies = [
