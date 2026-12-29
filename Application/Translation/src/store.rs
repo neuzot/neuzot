@@ -86,7 +86,7 @@ pub(crate) fn handle(edit: Edit, before_write: impl FnOnce() -> io::Result<()>) 
 fn term_error(error: TermError) -> io::Error {
     match error {
         TermError::Empty => io::ErrorKind::InvalidInput.into(),
-        TermError::Conflict => io::ErrorKind::WouldBlock.into(),
+        TermError::Conflict => neuzot_config::SaveFailure::Stale.at("glossary", ""),
     }
 }
 
@@ -132,7 +132,7 @@ pub(crate) fn write_lock(path: &Path) -> io::Result<File> {
             Ok(()) => return Ok(lock),
             Err(TryLockError::Error(error)) => return Err(error),
             Err(TryLockError::WouldBlock) if start.elapsed() >= Duration::from_secs(2) => {
-                return Err(io::ErrorKind::TimedOut.into());
+                return Err(neuzot_config::SaveFailure::LockBusy.into());
             }
             Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
         }

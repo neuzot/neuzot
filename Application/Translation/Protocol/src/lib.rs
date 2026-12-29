@@ -49,6 +49,7 @@ pub enum Reply {
     Library(#[serde(with = "wire::Updated")] library::Updated),
     MyDic(#[serde(with = "wire::NoteReply")] mydic::Reply),
     Saved,
+    Busy,
     Conflict,
     Failed,
 }

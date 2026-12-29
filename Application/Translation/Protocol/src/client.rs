@@ -35,9 +35,14 @@ fn save(kind: Preference, edit: &impl Serialize) -> io::Result<()> {
     let result = receive_for(&mut channel.stream, PREPARE_TIMEOUT, 256)
         .map_err(|_| io::Error::other("Translation setting not confirmed"))?;
     channel.check()?;
+    save_result(result)
+}
+
+fn save_result(result: Reply) -> io::Result<()> {
     match result {
         Reply::Saved => Ok(()),
-        Reply::Conflict => Err(io::ErrorKind::WouldBlock.into()),
+        Reply::Busy => Err(neuzot_config::SaveFailure::LockBusy.into()),
+        Reply::Conflict => Err(neuzot_config::SaveFailure::Stale.into()),
         _ => Err(io::Error::other("Translation setting not confirmed")),
     }
 }
@@ -271,3 +276,6 @@ fn transfer<S: DeserializeOwned, P: DeserializeOwned, R: DeserializeOwned>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

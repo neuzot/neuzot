@@ -159,10 +159,19 @@ impl Sessions {
         let remembered = if approval.remember {
             match proposed.save_preferences_if(&draft.setup, || crate::verify(bus)) {
                 Ok(saved) => Some(Box::new(saved)),
-                Err(_) => return fail(stream, lang.pick(
-                    "번역 설정이나 동의를 저장하지 못했습니다. 설정을 확인하세요.",
-                    "Could not save translation preferences or consent. Check your settings.",
-                )),
+                Err(error) => {
+                    let reason = crate::log_failure("preference/translation", &error);
+                    return fail(stream, if let Some(message) = lang.save_busy(reason) {
+                        message
+                    } else if reason.conflict() {
+                        lang.pick("번역 설정이나 동의가 변경되었습니다.", "Translation preferences or consent changed.")
+                    } else {
+                        lang.pick(
+                            "번역 설정이나 동의를 저장하지 못했습니다. 설정을 확인하세요.",
+                            "Could not save translation preferences or consent. Check your settings.",
+                        )
+                    });
+                }
             }
         } else {
             None

@@ -2733,6 +2733,7 @@ version = "0.1.0"
 name = "neuzot-explorer-settings"
 version = "0.1.0"
 dependencies = [
+ "neuzot-config",
  "serde",
  "serde_json",
 ]
@@ -3111,6 +3112,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "neuzot-bus",
+ "neuzot-config",
  "neuzot-translation",
  "serde",
  "serde_json",

@@ -51,7 +51,7 @@ struct Write {
 
 struct Unconfirmed {
     proposed: Json,
-    conflict: bool,
+    failure: neuzot_config::SaveFailure,
 }
 
 #[derive(Default)]
@@ -103,9 +103,13 @@ impl Popup {
             self.saved = true;
             self.drafts.remove(key);
         } else {
-            let conflict = (result.is_ok() && latest.is_some())
-                || matches!(&result, Err(e) if e.kind() == io::ErrorKind::WouldBlock);
-            self.drafts.insert(key, Unconfirmed { proposed, conflict });
+            use neuzot_config::SaveFailure;
+            let failure = match result {
+                Ok(()) if latest.is_some() => SaveFailure::Stale,
+                Ok(()) => SaveFailure::Unconfirmed,
+                Err(error) => SaveFailure::classify(&error),
+            };
+            self.drafts.insert(key, Unconfirmed { proposed, failure });
         }
         true
     }
@@ -119,7 +123,9 @@ impl Popup {
             let control = |id: u32, key: &str, label: String, kind: Kind<'static>| {
                 let mut node = Node::new(id, label, kind).enabled(enabled);
                 if let Some(draft) = self.drafts.get(key) {
-                    let reason = if draft.conflict {
+                    let reason = if let Some(message) = lang.save_busy(draft.failure) {
+                        message
+                    } else if draft.failure.conflict() {
                         lang.pick("다른 변경과 충돌", "Conflicting edit")
                     } else {
                         lang.pick("저장 미확인", "Save unconfirmed")

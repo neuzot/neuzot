@@ -1,5 +1,5 @@
 use neuzot_appearance_settings::read_ui_config;
-use neuzot_config::{Roots, merge_changes, resolve, try_update_json, update_json};
+use neuzot_config::{Roots, SaveFailure, merge_changes, resolve, try_update_json, update_json};
 use neuzot_explorer_settings::{AppsChange, AppsViewModeConfig as View};
 use neuzot_popup_settings::{Edit as PopupEdit, PopupTranslateConfig};
 use neuzot_shell_common::config::{self, AppConfig};
@@ -73,6 +73,7 @@ fn explorer_rejects_stale_and_malformed_views_without_overwriting_them() -> io::
         }).unwrap_err();
         if mode == "grid" {
             assert_eq!(error.kind(), ErrorKind::WouldBlock);
+            assert_eq!(SaveFailure::classify(&error), SaveFailure::Stale);
         } else {
             assert!(serde_json::from_str::<AppConfig>(&raw).is_err());
         }
@@ -94,7 +95,9 @@ fn locked_edit_rejects_competing_writer_and_replaces_the_document() -> io::Resul
     let old = fs::File::open(&path)?;
     update_json(path.clone(), |document| {
         let blocked = try_update_json(path.clone(), |_| panic!("competing edit ran"));
-        assert_eq!(blocked.unwrap_err().kind(), ErrorKind::WouldBlock);
+        let error = blocked.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::WouldBlock);
+        assert_eq!(SaveFailure::classify(&error), SaveFailure::LockBusy);
         document["version"] = json!(2);
         Ok(())
     })?;
@@ -172,4 +175,90 @@ fn glossary_conflicts_only_on_the_observed_term() {
     assert_eq!(remove_term(&mut terms, "bank", "은행"), Err(TermError::Conflict));
     assert_eq!(put_term(&mut terms, "bank", "강둑", &expected), Ok(false));
     assert_eq!(terms, latest);
+}
+
+#[test]
+fn layered_save_distinguishes_stale_schema_and_value_from_lock_contention() -> io::Result<()> {
+    // As in locked_edit above, isolate immediate reacquisition from concurrent forks.
+    if !crate::in_temp_home(
+        "settings::layered_save_distinguishes_stale_schema_and_value_from_lock_contention", false,
+    ) {
+        return Ok(());
+    }
+    let dir = tempdir()?;
+    let roots = Roots {
+        os: dir.path().join("os"),
+        host: dir.path().join("host"),
+        user: dir.path().join("user"),
+    };
+    fs::create_dir(&roots.os)?;
+    fs::create_dir(&roots.user)?;
+    let name = "settings.json";
+    let path = roots.user.join(name);
+    let definition = roots.os.join(name);
+    let mut schema = json!({"size":{"type":"integer","default":3,"min":1,"max":5}});
+    fs::write(&definition, schema.to_string())?;
+    fs::write(&path, r#"{"size":3}"#)?;
+    let observed = roots.load(name, None);
+    let save = || roots.try_update_user_changes(name, &observed, &[("size", Some(json!(4)))], |_, _| false);
+    update_json(path.clone(), |raw| {
+        assert_eq!(SaveFailure::classify(&save().unwrap_err()), SaveFailure::LockBusy);
+        raw["size"] = json!(2);
+        Ok(())
+    })?;
+    assert_eq!(SaveFailure::classify(&save().unwrap_err()), SaveFailure::Stale);
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(&path)?)?, json!({"size":2}));
+    fs::write(&path, r#"{"size":3}"#)?;
+    schema["size"]["max"] = json!(6);
+    fs::write(definition, schema.to_string())?;
+    assert_eq!(SaveFailure::classify(&save().unwrap_err()), SaveFailure::Stale);
+    assert_eq!(fs::read_to_string(path)?, r#"{"size":3}"#);
+    Ok(())
+}
+
+#[test]
+fn pending_popup_write_rejects_duplicates_and_preserves_busy_reply() -> io::Result<()> {
+    use neuzot_popup_settings::{Control, Writer};
+    let mut writer = Writer::<()>::default();
+    let cfg = PopupTranslateConfig::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    writer.submit(Control::Enabled, &cfg, (), |_| Err(SaveFailure::LockBusy.into()),
+        move |failure| tx.send(failure).unwrap())?;
+    let error = writer.submit(Control::Enabled, &cfg, (), |_| panic!("duplicate write"),
+        |_| panic!("duplicate notification")).unwrap_err();
+    assert_eq!(SaveFailure::classify(&error), SaveFailure::Pending);
+    assert_eq!(rx.recv().unwrap(), Some(SaveFailure::LockBusy));
+    assert_eq!(SaveFailure::classify(&ErrorKind::WouldBlock.into()), SaveFailure::Unconfirmed);
+    Ok(())
+}
+
+#[test]
+fn merge_conflict_preserves_location_and_stage_without_values() -> io::Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("prefs.json");
+    let before = json!({"mode":"old-value"});
+    let edited = json!({"mode":"new-value"});
+    let current = json!({"mode":"concurrent-value"});
+    fs::write(&path, current.to_string())?;
+    let error = update_json(path.clone(), |raw| merge_changes(raw, &before, &edited, &current))
+        .unwrap_err();
+    assert_eq!(SaveFailure::classify(&error), SaveFailure::Stale);
+    assert_eq!(SaveFailure::stage(&error), "merge");
+    assert!(error.to_string().contains(&format!("{} [mode]", path.display())));
+    assert!(!error.to_string().contains("-value"));
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(path)?)?, current);
+    Ok(())
+}
+
+#[test]
+fn mode_conflict_precedes_owner_check_and_preserves_owner_failure() {
+    use neuzot_translation::{ModeError, TranslateConfig, TranslateMode};
+    let mut cfg = TranslateConfig::default();
+    let original = cfg.mode();
+    let next = if original == TranslateMode::Fast { TranslateMode::Deep } else { TranslateMode::Fast };
+    let stale = cfg.set_mode_if::<()>(next, original, || panic!("unexpected owner check"));
+    assert!(matches!(stale, Err(ModeError::Conflict)));
+    let denied = cfg.set_mode_if(original, next, || Err(ErrorKind::PermissionDenied));
+    assert!(matches!(denied, Err(ModeError::BeforeWrite(ErrorKind::PermissionDenied))));
+    assert_eq!(cfg.mode(), original);
 }

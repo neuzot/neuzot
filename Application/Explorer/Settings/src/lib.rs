@@ -63,7 +63,7 @@ impl AppsChange {
                 ("view_mode", serde_json::to_value(next)?)
             }
             View(..) => {
-                return Err(io::Error::new(io::ErrorKind::WouldBlock, "view changed elsewhere"));
+                return Err(neuzot_config::SaveFailure::Stale.into());
             }
             Search(v) => ("show_search", Value::Bool(v)),
             Hidden(v) => ("show_hidden", Value::Bool(v)),

@@ -97,38 +97,40 @@ fn verify(bus: &Connection) -> io::Result<()> {
     neuzot_bus::verify_blocking(bus, ipc::NAME).map_err(io::Error::other)
 }
 
+fn log_failure(request: &'static str, error: &io::Error) -> neuzot_config::SaveFailure {
+    use neuzot_config::SaveFailure;
+    let reason = SaveFailure::classify(error);
+    eprintln!("Translation1 request={request} failure={reason:?} kind={:?} stage={}",
+        error.kind(), SaveFailure::stage(error));
+    reason
+}
+
 fn handle(mut stream: UnixStream, sessions: &session::Sessions, bus: &Connection) -> io::Result<()> {
     let request = ipc::receive(&mut stream)?;
     verify(bus)?;
-    let reply = match request {
+    let (operation, reply) = match request {
         Request::Translate => return sessions.translate(&mut stream, bus),
         Request::Catalog(backend) => return ipc::send(&mut stream, &sessions.catalog(&backend)),
-        Request::Preference(kind) => {
-            let result = match kind {
-                ipc::Preference::Translation => {
-                    let edit: preferences::Edit = preference(&mut stream)?;
-                    verify(bus)?;
-                    preferences::commit_if(edit, |backend| sessions.catalog(backend), || verify(bus))
-                }
-                ipc::Preference::Popup => {
-                    let edit: neuzot_popup_settings::Edit = preference(&mut stream)?;
-                    verify(bus)?;
-                    edit.commit()
-                }
-            };
-            match result {
-                Ok(()) => Ok(Reply::Saved),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Reply::Conflict),
-                Err(e) => Err(e),
-            }
+        Request::Preference(ipc::Preference::Translation) => {
+            let edit: preferences::Edit = preference(&mut stream)?;
+            verify(bus)?;
+            let result = preferences::commit_if(edit, |backend| sessions.catalog(backend), || verify(bus));
+            ("preference/translation", result.map(|()| Reply::Saved))
         }
-        Request::Library(edit) => match store::handle(edit, || verify(bus)) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Reply::Conflict),
-            result => result.map(Reply::Library),
-        },
-        Request::MyDic(action) => mydic::handle(action, || verify(bus)).map(Reply::MyDic),
+        Request::Preference(ipc::Preference::Popup) => {
+            let edit: neuzot_popup_settings::Edit = preference(&mut stream)?;
+            verify(bus)?;
+            ("preference/popup", edit.commit().map(|()| Reply::Saved))
+        }
+        Request::Library(edit) => ("library", store::handle(edit, || verify(bus)).map(Reply::Library)),
+        Request::MyDic(action) => ("mydic", mydic::handle(action, || verify(bus)).map(Reply::MyDic)),
     };
-    ipc::send(&mut stream, &reply.unwrap_or(Reply::Failed))
+    ipc::send(&mut stream, &reply.unwrap_or_else(|error| {
+        let reason = log_failure(operation, &error);
+        if reason.busy() { Reply::Busy }
+        else if reason.conflict() { Reply::Conflict }
+        else { Reply::Failed }
+    }))
 }
 
 #[tokio::main(worker_threads = 2)]
