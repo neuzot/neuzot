@@ -1,6 +1,5 @@
 [workspace]
 resolver = "2"
-exclude = ["Application/PingDial", "Application/PingDial/Protocol"]
 members = [
     "Appearance/Settings",
     "Application/Explorer",

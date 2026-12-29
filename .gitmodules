@@ -10,10 +10,6 @@
 	path = Application/Memo
 	url = https://github.com/neuzot/neuzot-memo.git
 	branch = main
-[submodule "neuzot-pingdial"]
-	path = Application/PingDial
-	url = https://github.com/neuzot/neuzot-pingdial.git
-	branch = main
 [submodule "neuzot-text-extractor"]
 	path = Application/TextExtractor
 	url = https://github.com/neuzot/neuzot-text-extractor.git
