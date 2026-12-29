@@ -2559,6 +2559,7 @@ name = "neuzot-comp"
 version = "0.1.0"
 dependencies = [
  "image",
+ "neuzot-bus",
  "neuzot-comp-settings",
  "neuzot-input",
  "neuzot-proto",
@@ -2818,6 +2819,7 @@ name = "neuzot-notify"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "neuzot-bus",
  "neuzot-shell-common",
  "neuzot-ui",
  "rustix 1.1.6",
@@ -2888,6 +2890,7 @@ dependencies = [
  "crossterm",
  "futures-lite",
  "glyphon",
+ "neuzot-bus",
  "neuzot-file-system",
  "neuzot-shell-common",
  "neuzot-ui",
@@ -2915,6 +2918,7 @@ version = "0.1.0"
 dependencies = [
  "glyphon",
  "libc",
+ "neuzot-bus",
  "neuzot-config",
  "neuzot-input",
  "neuzot-proto",
@@ -2933,6 +2937,7 @@ dependencies = [
 name = "neuzot-store"
 version = "0.1.0"
 dependencies = [
+ "neuzot-bus",
  "neuzot-device-controls",
  "neuzot-proto",
  "neuzot-shell-common",
