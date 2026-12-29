@@ -144,6 +144,18 @@ impl Popup {
         } else {
             rows.push(Node::new(8, lang.pick("설정", "Settings"), Kind::Label(
                 lang.pick("설정 값을 확인할 수 없습니다.", "Settings unavailable.").into())));
+            // Do not let a failed reread hide the proposed values. They are
+            // display-only until the owner can provide a fresh baseline.
+            for (key, draft) in &self.drafts {
+                let (id, label) = match *key {
+                    "width" => (11, lang.pick("너비", "Width")),
+                    "large_chrome" => (12, lang.pick("큰 조작부", "Large controls")),
+                    "font_size" => (13, lang.pick("글자 크기", "Text size")),
+                    _ => continue,
+                };
+                rows.push(Node::new(id, label, Kind::Label(format!("{} {}",
+                    lang.pick("보류 값", "Draft"), draft.proposed))));
+            }
         }
         if let Some(write) = &self.pending {
             rows.push(Node::new(9, format!("{} {}", lang.pick("저장 중", "Saving"), write.proposed),
