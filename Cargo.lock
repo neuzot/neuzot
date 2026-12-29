@@ -3033,6 +3033,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-translation-forms"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "neuzot-form-model",
+ "neuzot-popup-settings",
+ "neuzot-shell-common",
+ "neuzot-translation",
+ "neuzot-translation-protocol",
+ "serde_json",
+]
+
+[[package]]
 name = "neuzot-translation-protocol"
 version = "0.1.0"
 dependencies = [

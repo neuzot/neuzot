@@ -1,0 +1,18 @@
+[package]
+name = "neuzot-translation-forms"
+version = "0.1.0"
+edition = "2024"
+description = "Optional host bindings for translation and popup display preferences"
+
+[features]
+default = []
+trusted-review = []
+
+[dependencies]
+neuzot-config = { git = "https://github.com/neuzot/neuzot-config.git" }
+neuzot-form-model = { path = "../../../Shared/FormModel" }
+neuzot-popup-settings = { git = "https://github.com/neuzot/neuzot-translate-popup.git" }
+neuzot-shell-common = { git = "https://github.com/neuzot/neuzot-shell-common.git", default-features = false, features = ["translation"] }
+neuzot-translation = { git = "https://github.com/neuzot/neuzot-translation.git" }
+neuzot-translation-protocol = { path = "../Protocol" }
+serde_json = "1"
