@@ -2686,6 +2686,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-form-model"
+version = "0.1.0"
+
+[[package]]
 name = "neuzot-formats"
 version = "0.1.0"
 dependencies = [

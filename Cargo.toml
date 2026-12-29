@@ -29,6 +29,7 @@ members = [
     "Session/Store",
     "Shared/Bus",
     "Shared/Config",
+    "Shared/FormModel",
     "Shared/Formats",
     "Shared/Protocol",
     "Shared/ShellCommon",
