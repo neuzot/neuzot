@@ -4,7 +4,7 @@ mod page;
 
 use crate::store;
 use neuzot_proto::view::{Event, Frame, Input, Manifest, DRAWER, WINDOW};
-use neuzot_shell_common::translate_state::ipc;
+use neuzot_translation_protocol as ipc;
 use neuzot_view_provider::{Change, Provider, Surface};
 use page::Detail;
 use std::sync::{Arc, Mutex, Weak};

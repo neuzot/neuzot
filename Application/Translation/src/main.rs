@@ -8,7 +8,8 @@ mod run;
 mod session;
 mod store;
 
-use neuzot_shell_common::translate_state::ipc::{self, Reply, Request};
+use neuzot_shell_common::translate_state::preferences;
+use neuzot_translation_protocol::{self as ipc, Reply, Request};
 use std::{
     io,
     net::Shutdown,
@@ -86,7 +87,7 @@ fn preference<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> io::Re
     let edit = ipc::receive_for(stream, ipc::CONTROL_TIMEOUT, ipc::MAX_PREFERENCE)?;
     // Exactly one edit per live request. Discard queued extra messages or
     // an already abandoned request before starting the commit.
-    if !neuzot_shell_common::translate_state::remote::peer_waiting(stream) {
+    if !ipc::stream::peer_waiting(stream) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(edit)
@@ -105,10 +106,9 @@ fn handle(mut stream: UnixStream, sessions: &session::Sessions, bus: &Connection
         Request::Preference(kind) => {
             let result = match kind {
                 ipc::Preference::Translation => {
-                    let edit: neuzot_shell_common::translate_state::preferences::Edit =
-                        preference(&mut stream)?;
+                    let edit: preferences::Edit = preference(&mut stream)?;
                     verify(bus)?;
-                    edit.commit_if(|backend| sessions.catalog(backend), || verify(bus))
+                    preferences::commit_if(edit, |backend| sessions.catalog(backend), || verify(bus))
                 }
                 ipc::Preference::Popup => {
                     let edit: neuzot_popup_settings::Edit = preference(&mut stream)?;

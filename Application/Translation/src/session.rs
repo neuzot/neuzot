@@ -7,12 +7,9 @@ use neuzot_shell_common::{
         ai_backend::{self, AvailableModel, execution::Report, policy::ChoiceError},
         process::ProviderEnv,
     },
-    translate_state::{
-        ipc,
-        remote::{Approve, Draft, Frame, peer_waiting},
-        routing::{self, Change, Plan, Problem, Setup},
-    },
+    translate_state::{Draft, Frame, routing::{self, Change, Plan, Problem, Setup}},
 };
+use neuzot_translation_protocol::{self as ipc, stream::{Approve, peer_waiting}};
 use neuzot_translation::{
     TargetLang, TranslateMode, TranslatePolicy, TranslateRequest, TranslateTone,
 };

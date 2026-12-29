@@ -2940,6 +2940,7 @@ dependencies = [
  "neuzot-input",
  "neuzot-proto",
  "neuzot-translation",
+ "neuzot-translation-protocol",
  "neuzot-ui",
  "serde",
  "serde_json",
@@ -3028,6 +3029,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-translation-protocol"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "neuzot-bus",
+ "neuzot-translation",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
 name = "neuzot-translation-service"
 version = "0.1.0"
 dependencies = [
@@ -3038,6 +3052,7 @@ dependencies = [
  "neuzot-proto",
  "neuzot-shell-common",
  "neuzot-translation",
+ "neuzot-translation-protocol",
  "neuzot-view-provider",
  "serde",
  "serde_json",
