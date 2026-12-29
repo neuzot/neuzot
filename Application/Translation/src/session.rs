@@ -73,7 +73,9 @@ impl Sessions {
         {
             return Err(lang.pick("잘못된 번역 요청입니다.", "Invalid translation request.").into());
         }
-        if draft.source.len() > 2 * 1024 * 1024 || draft.wiki_context.len() > 64 * 1024 {
+        if draft.source.len() > neuzot_translation::document::MAX_SOURCE
+            || draft.wiki_context.len() > 64 * 1024
+        {
             return Err(Problem::TooLong.message(lang).into());
         }
         let glossary = || if draft.use_glossary {

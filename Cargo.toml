@@ -153,6 +153,7 @@ implementation = [
     "Application/Translation/src/store.rs",
     "Application/Translation/src/provider.rs",
     "Shared/Translation/src/options.rs",
+    "Shared/Translation/src/document.rs",
     "Shared/Translation/src/policy.rs",
     "Shared/Translation/src/request.rs",
 ]
@@ -164,6 +165,7 @@ contracts = [
     "Shared/Translation/src/mydic.rs",
     "Shared/ShellCommon/src/translate_state.rs",
     "Shared/ShellCommon/src/translate_state/remote.rs",
+    "Shared/ShellCommon/src/translate_state/workflow.rs",
     "Shared/ShellCommon/src/translate_state/preferences.rs",
     "Shared/ShellCommon/src/translate_state/routing.rs",
     "Application/TranslatePopup/Settings/src/edit.rs",

@@ -74,7 +74,10 @@ fn handle(mut stream: UnixStream, sessions: &session::Sessions) -> io::Result<()
                 Err(e) => Err(e),
             }
         }
-        Request::Library(edit) => store::handle(edit).map(Reply::Library),
+        Request::Library(edit) => match store::handle(edit) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Reply::Conflict),
+            result => result.map(Reply::Library),
+        },
         Request::MyDic(action) => mydic::handle(action).map(Reply::MyDic),
     };
     ipc::send(&mut stream, &reply.unwrap_or(Reply::Failed))

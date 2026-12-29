@@ -6,15 +6,13 @@ use neuzot_shell_common::{
     services::{ai_backend::{AiEvent, execution::Report}, process::cancel_translation},
     translate_state::{remote::{Frame, peer_waiting}, routing::Plan},
 };
-use neuzot_translation::ipc;
+use neuzot_translation::{document::MAX_RESULT, ipc};
 use std::{
     io,
     os::unix::net::UnixStream,
     sync::{Arc, Mutex, atomic::AtomicU32, mpsc},
     time::{Duration, Instant},
 };
-
-const MAX_RESULT: usize = 2 * 1024 * 1024;
 
 #[derive(Default)]
 struct Running(Arc<AtomicU32>);

@@ -74,9 +74,11 @@ pub(crate) fn handle(edit: Edit) -> io::Result<Updated> {
         Edit::Put { source, translation, expected } => {
             let (source, translation) = term(&source, &translation)?;
             update(GLOSSARY, parse_glossary, |items| {
-                if let Some(observed) = expected
-                    && translations_for(items, source) != observed
-                {
+                let current = translations_for(items, source);
+                // A legacy insert without a snapshot can add a new term,
+                // but cannot replace a newer definition it never observed.
+                if expected.as_ref().map_or(!current.is_empty(), |seen| *seen != current) {
+                    if current.len() == 1 && current[0].trim() == translation { return Ok(false); }
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
                 items.retain(|(from, _)| from.trim() != source);
@@ -90,6 +92,9 @@ pub(crate) fn handle(edit: Edit) -> io::Result<Updated> {
                 // A stale delete must not remove someone else's replacement.
                 let count = items.len();
                 items.retain(|(from, to)| from.trim() != source || to.trim() != translation);
+                if items.len() == count && items.iter().any(|(from, _)| from.trim() == source) {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
                 Ok(items.len() != count)
             }).map(Updated::Glossary)
         }
