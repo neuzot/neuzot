@@ -1,0 +1,79 @@
+//! Session-bus activation, sender credentials and FD handoff. A decoder and
+//! a confirmed edit must be able to make progress independently.
+use super::{Explorer, Registry, unavailable};
+use neuzot_explorer::{files::{operations, watch}, preview};
+use neuzot_proto::explorer::FILES_VERSION;
+use std::{
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use zbus::{Connection, fdo, message::Header, zvariant::OwnedFd as BusFd};
+
+pub struct Channels(pub Explorer);
+
+struct Lease(Arc<Mutex<Registry>>);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Ok(mut registry) = self.0.lock() {
+            registry.channels -= 1;
+            registry.last_use = Instant::now();
+        }
+    }
+}
+
+impl Channels {
+    async fn authorize(&self, version: u32, bus: &Connection, header: &Header<'_>) -> fdo::Result<Lease> {
+        if version != FILES_VERSION {
+            return Err(fdo::Error::NotSupported("Incompatible Explorer client".into()));
+        }
+        let sender = header.sender().ok_or_else(|| fdo::Error::AccessDenied("Missing sender".into()))?;
+        let dbus = fdo::DBusProxy::new(bus).await.map_err(unavailable)?;
+        let uid = dbus.get_connection_unix_user(sender.clone().into()).await?;
+        // SAFETY: geteuid has no preconditions or output parameters.
+        if uid != unsafe { libc::geteuid() } {
+            return Err(fdo::Error::AccessDenied("Different user".into()));
+        }
+        let mut registry = self.0.registry()?;
+        if registry.channels >= 16 {
+            return Err(fdo::Error::LimitsExceeded("Explorer busy".into()));
+        }
+        registry.channels += 1;
+        Ok(Lease(self.0.registry.clone()))
+    }
+}
+
+fn start(lease: Lease, run: impl FnOnce(UnixStream) + Send + 'static) -> fdo::Result<BusFd> {
+    let (server, client) = UnixStream::pair().map_err(unavailable)?;
+    server.set_write_timeout(Some(Duration::from_secs(10))).map_err(unavailable)?;
+    std::thread::Builder::new().name("explorer-ipc".into()).spawn(move || {
+        let _lease = lease;
+        run(server);
+    }).map_err(unavailable)?;
+    Ok(BusFd::from(OwnedFd::from(client)))
+}
+
+#[zbus::interface(name = "org.neuzot.Explorer.Files2")]
+impl Channels {
+    async fn open_files(&self, version: u32, #[zbus(connection)] bus: &Connection,
+        #[zbus(header)] header: Header<'_>) -> fdo::Result<BusFd> {
+        let lease = self.authorize(version, bus, &header).await?;
+        start(lease, operations::serve)
+    }
+
+    async fn open_preview(&self, version: u32, #[zbus(connection)] bus: &Connection,
+        #[zbus(header)] header: Header<'_>) -> fdo::Result<BusFd> {
+        let lease = self.authorize(version, bus, &header).await?;
+        start(lease, |stream| { let _ = preview::serve(stream); })
+    }
+
+    async fn open_watch(&self, version: u32, path: Vec<u8>, #[zbus(connection)] bus: &Connection,
+        #[zbus(header)] header: Header<'_>) -> fdo::Result<BusFd> {
+        let lease = self.authorize(version, bus, &header).await?;
+        tokio::task::spawn_blocking(move || {
+            let _lease = lease;
+            watch::subscribe(path).map(BusFd::from).map_err(unavailable)
+        }).await.map_err(unavailable)?
+    }
+}

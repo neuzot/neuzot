@@ -2517,6 +2517,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-ai-chat"
+version = "0.1.0"
+dependencies = [
+ "neuzot-file-system",
+ "neuzot-shell-common",
+ "serde",
+ "serde_json",
+ "smithay-client-toolkit 0.21.1",
+]
+
+[[package]]
 name = "neuzot-bindings"
 version = "0.1.0"
 dependencies = [
@@ -2578,11 +2589,14 @@ dependencies = [
  "base64",
  "bytemuck",
  "chrono",
+ "futures-util",
  "glyphon",
  "libc",
  "mermaid-rs-renderer",
+ "neuzot-ai-chat",
  "neuzot-comp-settings",
  "neuzot-device-controls",
+ "neuzot-explorer",
  "neuzot-file-system",
  "neuzot-formats",
  "neuzot-input",
@@ -2591,12 +2605,13 @@ dependencies = [
  "neuzot-popup-settings",
  "neuzot-proto",
  "neuzot-shell-common",
+ "neuzot-terminal-protocol",
  "neuzot-translation",
  "neuzot-ui",
+ "neuzot-view-host",
  "notify",
  "png 0.17.16",
  "pollster",
- "portable-pty",
  "prost",
  "pulldown-cmark",
  "raw-window-handle",
@@ -2607,11 +2622,30 @@ dependencies = [
  "serde_json",
  "sha2",
  "smithay-client-toolkit 0.21.1",
+ "tokio",
  "unicode-segmentation",
- "vt100",
  "wayland-client",
  "wayland-protocols",
  "wgpu",
+ "zbus",
+]
+
+[[package]]
+name = "neuzot-explorer"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "neuzot-config",
+ "neuzot-file-system",
+ "neuzot-formats",
+ "neuzot-input",
+ "neuzot-proto",
+ "neuzot-ui",
+ "notify",
+ "png 0.17.16",
+ "serde",
+ "serde_json",
+ "tokio",
  "zbus",
 ]
 
@@ -2620,6 +2654,7 @@ name = "neuzot-file-system"
 version = "0.1.0"
 dependencies = [
  "rustix 1.1.6",
+ "serde",
  "tempfile",
 ]
 
@@ -2679,6 +2714,7 @@ dependencies = [
  "neuzot-config",
  "neuzot-ime",
  "neuzot-proto",
+ "serde",
  "serde_json",
  "shell-words",
  "tempfile",
@@ -2724,18 +2760,24 @@ name = "neuzot-lock"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "rustix 1.1.6",
  "smithay-client-toolkit 0.21.1",
  "wayland-client",
  "wayland-protocols",
+ "zeroize",
 ]
 
 [[package]]
 name = "neuzot-memo"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "neuzot-config",
+ "neuzot-formats",
+ "pulldown-cmark",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -2798,13 +2840,16 @@ name = "neuzot-polkit"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "futures-lite",
  "glyphon",
  "libc",
  "neuzot-ui",
  "smithay-client-toolkit 0.21.1",
+ "tempfile",
  "tokio",
  "wayland-client",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]
@@ -2822,12 +2867,15 @@ name = "neuzot-portal"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "futures-lite",
  "glyphon",
  "neuzot-file-system",
+ "neuzot-shell-common",
  "neuzot-ui",
  "rustix 1.1.6",
  "serde_json",
  "smithay-client-toolkit 0.21.1",
+ "tempfile",
  "tokio",
  "wayland-client",
  "zbus",
@@ -2876,11 +2924,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-terminal"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "neuzot-terminal-protocol",
+ "portable-pty",
+ "tokio",
+ "vt100",
+]
+
+[[package]]
+name = "neuzot-terminal-protocol"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nanoserde",
+]
+
+[[package]]
 name = "neuzot-text-extractor"
 version = "0.1.0"
 dependencies = [
  "image",
  "libc",
+ "neuzot-proto",
  "rusto-core",
  "rusto-rs",
  "serde",
@@ -2914,16 +2982,30 @@ dependencies = [
 name = "neuzot-translation"
 version = "0.1.0"
 dependencies = [
- "neuzot-config",
  "serde",
  "serde_json",
+ "zbus",
+]
+
+[[package]]
+name = "neuzot-translation-service"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "neuzot-config",
+ "neuzot-shell-common",
+ "neuzot-translation",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zbus",
 ]
 
 [[package]]
 name = "neuzot-tray"
 version = "0.1.0"
 dependencies = [
- "serde",
+ "neuzot-proto",
  "serde_json",
  "tokio",
  "zbus",
@@ -2936,7 +3018,9 @@ dependencies = [
  "accesskit",
  "accesskit_unix",
  "bytemuck",
+ "egui",
  "glyphon",
+ "neuzot-proto",
  "png 0.17.16",
  "pollster",
  "raw-window-handle",
@@ -2947,6 +3031,18 @@ dependencies = [
  "taffy",
  "tiny-skia",
  "wgpu",
+]
+
+[[package]]
+name = "neuzot-view-host"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "neuzot-proto",
+ "neuzot-ui",
+ "serde",
+ "serde_json",
+ "zbus",
 ]
 
 [[package]]

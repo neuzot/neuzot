@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.neuzot.Explorer
+Exec=/usr/bin/neuzot-explorer

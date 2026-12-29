@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.neuzot.Translation
+Exec=/usr/bin/neuzot-translation-service
