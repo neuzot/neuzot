@@ -30,9 +30,9 @@ members = [
     "Shared/ShellCommon",
     "Shared/Translation",
     "Shared/UI",
+    "Shared/ViewHost",
     "Shared/ViewProvider",
     "Shell/Drawer",
-    "Shell/Drawer/ViewHost",
     "Shell/Drawer/ai-chat",
     "Shell/Notify",
     "Shell/Tray",
@@ -220,17 +220,19 @@ related = ["explorer", "ui-host"]
 
 [workspace.metadata.neuzot.ui-host]
 package = "neuzot-view-host"
-entry = "Shell/Drawer/ViewHost/src/lib.rs"
+entry = "Shared/ViewHost/src/lib.rs"
 related = ["window", "drawer"]
-contracts = ["Shared/Protocol/src/view.rs", "Shell/Drawer/ViewHost/src/lib.rs"]
+contracts = ["Shared/Protocol/src/view.rs", "Shared/Protocol/src/transport.rs", "Shared/UI/src/view.rs"]
+implementation = ["Shared/Protocol/src/discovery.rs", "Shared/ViewHost/src/session.rs", "Shared/ViewHost/src/bus.rs"]
+adapters = ["Shell/Drawer/src/view_host.rs", "Shell/Drawer/src/ui/hosted.rs", "Shared/UI/src/view/egui.rs"]
 rpm = "neuzot-view-host"
 
 [workspace.metadata.neuzot.window]
 package = "neuzot-view-host"
 bin = "neuzot-view"
 features = ["window"]
-entry = "Shell/Drawer/ViewHost/src/window.rs"
-contracts = ["Shared/Protocol/src/view.rs", "Shell/Drawer/ViewHost/src/lib.rs"]
+entry = "Shared/ViewHost/src/window.rs"
+contracts = ["Shared/Protocol/src/view.rs", "Shared/ViewHost/src/lib.rs"]
 
 [workspace.metadata.neuzot.drawer]
 package = "neuzot-drawer"
