@@ -24,6 +24,7 @@ members = [
     "Security/Polkit",
     "Session/Portal",
     "Session/Store",
+    "Shared/Bus",
     "Shared/Config",
     "Shared/Formats",
     "Shared/Protocol",

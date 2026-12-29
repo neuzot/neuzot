@@ -2546,6 +2546,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-bus"
+version = "0.1.0"
+dependencies = [
+ "futures-lite",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
 name = "neuzot-comp"
 version = "0.1.0"
 dependencies = [
