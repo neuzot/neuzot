@@ -2898,7 +2898,6 @@ dependencies = [
  "neuzot-bindings",
  "neuzot-config",
  "neuzot-config-editor",
- "neuzot-pingdial-protocol",
  "serde_json",
  "signal-hook",
  "wayland-client",
@@ -2920,41 +2919,6 @@ dependencies = [
  "wayland-client",
  "wayland-protocols-wlr",
  "zbus",
-]
-
-[[package]]
-name = "neuzot-pingdial"
-version = "0.1.0"
-dependencies = [
- "cosmic-text",
- "neuzot-bindings",
- "neuzot-config",
- "neuzot-config-editor",
- "neuzot-pingdial-protocol",
- "neuzot-proto",
- "neuzot-shell-common",
- "neuzot-ui",
- "png 0.17.16",
- "pollster",
- "raw-window-handle",
- "resvg",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "signal-hook",
- "smithay-client-toolkit 0.21.1",
- "tiny-skia",
- "wayland-client",
- "wgpu",
-]
-
-[[package]]
-name = "neuzot-pingdial-protocol"
-version = "0.1.0"
-dependencies = [
- "rustix 1.1.6",
- "serde",
- "serde_json",
 ]
 
 [[package]]

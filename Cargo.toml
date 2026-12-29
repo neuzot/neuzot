@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["Application/PingDial", "Application/PingDial/Protocol"]
 members = [
     "Appearance/Settings",
     "Application/Explorer",
@@ -10,8 +11,6 @@ members = [
     "Application/Memo",
     "Application/Memo/Protocol",
     "Application/Memo/Service",
-    "Application/PingDial",
-    "Application/PingDial/Protocol",
     "Application/Terminal",
     "Application/Terminal/Protocol",
     "Application/TextExtractor",
@@ -91,9 +90,6 @@ neuzot-keyboard-protocol = { path = "Input/Keyboard/Protocol" }
 [patch."https://github.com/neuzot/neuzot-memo.git"]
 neuzot-memo-core = { path = "Application/Memo" }
 neuzot-memo-protocol = { path = "Application/Memo/Protocol" }
-
-[patch."https://github.com/neuzot/neuzot-pingdial.git"]
-neuzot-pingdial-protocol = { path = "Application/PingDial/Protocol" }
 
 [patch."https://github.com/neuzot/neuzot-proto.git"]
 neuzot-proto = { path = "Shared/Protocol" }
