@@ -2637,9 +2637,9 @@ dependencies = [
  "neuzot-file-system",
  "neuzot-formats",
  "neuzot-input",
- "neuzot-keyboard",
+ "neuzot-keyboard-core",
  "neuzot-keyboard-protocol",
- "neuzot-memo",
+ "neuzot-memo-core",
  "neuzot-memo-protocol",
  "neuzot-popup-settings",
  "neuzot-proto",
@@ -2648,7 +2648,7 @@ dependencies = [
  "neuzot-translation",
  "neuzot-translation-forms",
  "neuzot-ui",
- "neuzot-view-host",
+ "neuzot-view-host-core",
  "notify",
  "png 0.17.16",
  "pollster",
@@ -2798,6 +2798,13 @@ dependencies = [
 name = "neuzot-keyboard"
 version = "0.1.0"
 dependencies = [
+ "neuzot-keyboard-core",
+]
+
+[[package]]
+name = "neuzot-keyboard-core"
+version = "0.1.0"
+dependencies = [
  "neuzot-config",
  "neuzot-keyboard-protocol",
  "serde",
@@ -2851,6 +2858,13 @@ dependencies = [
 
 [[package]]
 name = "neuzot-memo"
+version = "0.1.0"
+dependencies = [
+ "neuzot-memo-core",
+]
+
+[[package]]
+name = "neuzot-memo-core"
 version = "0.1.0"
 dependencies = [
  "libc",
@@ -3185,9 +3199,18 @@ name = "neuzot-view-host"
 version = "0.1.0"
 dependencies = [
  "eframe",
- "neuzot-bus",
  "neuzot-proto",
  "neuzot-translation-forms",
+ "neuzot-ui",
+ "neuzot-view-host-core",
+]
+
+[[package]]
+name = "neuzot-view-host-core"
+version = "0.1.0"
+dependencies = [
+ "neuzot-bus",
+ "neuzot-proto",
  "neuzot-ui",
  "serde",
  "serde_json",

@@ -9,6 +9,7 @@ members = [
     "Application/ImageViewer",
     "Application/Memo",
     "Application/Memo/Protocol",
+    "Application/Memo/Service",
     "Application/PingDial",
     "Application/PingDial/Protocol",
     "Application/Terminal",
@@ -25,6 +26,7 @@ members = [
     "Input/Bindings",
     "Input/Keyboard",
     "Input/Keyboard/Protocol",
+    "Input/Keyboard/Service",
     "Input/Mouse",
     "Input/Text",
     "Input/Text/IME",
@@ -43,6 +45,7 @@ members = [
     "Shared/Translation",
     "Shared/UI",
     "Shared/ViewHost",
+    "Shared/ViewHost/Core",
     "Shared/ViewProvider",
     "Shell/Drawer",
     "Shell/Drawer/ai-chat",
@@ -82,11 +85,11 @@ neuzot-formats = { path = "Shared/Formats" }
 neuzot-input = { path = "Input/Text" }
 
 [patch."https://github.com/neuzot/neuzot-keyboard.git"]
-neuzot-keyboard = { path = "Input/Keyboard" }
+neuzot-keyboard-core = { path = "Input/Keyboard" }
 neuzot-keyboard-protocol = { path = "Input/Keyboard/Protocol" }
 
 [patch."https://github.com/neuzot/neuzot-memo.git"]
-neuzot-memo = { path = "Application/Memo" }
+neuzot-memo-core = { path = "Application/Memo" }
 neuzot-memo-protocol = { path = "Application/Memo/Protocol" }
 
 [patch."https://github.com/neuzot/neuzot-pingdial.git"]
@@ -235,13 +238,21 @@ implementation = ["Application/TranslatePopup/src/lookup.rs", "Application/Trans
 contracts = ["Shared/Translation/src/lib.rs", "Application/TranslatePopup/Settings/src/lib.rs"]
 ipc = ["neuzot-mouse-popup selection", "neuzot-mouse-popup cursor"]
 
+[workspace.metadata.neuzot.keyboard]
+package = "neuzot-keyboard"
+bin = "neuzot-xremap"
+entry = "Input/Keyboard/Service/src/main.rs"
+contracts = ["Input/Keyboard/Protocol/src/panel.rs", "Input/Keyboard/Protocol/src/keymap.rs"]
+implementation = ["Input/Keyboard/src/lib.rs", "Input/Keyboard/src/panel.rs", "Input/Keyboard/src/xremap.rs"]
+adapters = ["Input/Keyboard/Protocol/src/client.rs", "Shell/Drawer/src/services/keyboard_mapping.rs"]
+
 [workspace.metadata.neuzot.memo]
 package = "neuzot-memo"
 bin = "neuzot-memo"
 aliases = ["메모"]
-entry = "Application/Memo/src/main.rs"
+entry = "Application/Memo/Service/src/main.rs"
 contracts = ["Application/Memo/Protocol/src/lib.rs", "Application/Memo/Protocol/src/wire.rs", "Application/Memo/Protocol/src/ipc.rs", "Application/Memo/Protocol/src/view.rs", "Application/Memo/Protocol/src/projection.rs"]
-implementation = ["Application/Memo/src/document.rs", "Application/Memo/Protocol/src/structured.rs", "Application/Memo/src/ipc.rs", "Application/Memo/src/storage.rs", "Application/Memo/src/assets.rs"]
+implementation = ["Application/Memo/src/lib.rs", "Application/Memo/src/document.rs", "Application/Memo/Protocol/src/structured.rs", "Application/Memo/src/ipc.rs", "Application/Memo/src/storage.rs", "Application/Memo/src/assets.rs"]
 rpm = "neuzot-memo"
 ipc = ["neuzot-drawer ipc tab memo"]
 adapters = ["Shell/Drawer/src/state/memo.rs", "Shell/Drawer/src/ui/memo_tab.rs"]
@@ -254,11 +265,11 @@ implementation = ["Shared/ViewProvider/src/session.rs", "Shared/ViewProvider/src
 related = ["explorer", "translation", "ui-host"]
 
 [workspace.metadata.neuzot.ui-host]
-package = "neuzot-view-host"
-entry = "Shared/ViewHost/src/lib.rs"
+package = "neuzot-view-host-core"
+entry = "Shared/ViewHost/Core/src/lib.rs"
 related = ["window", "drawer"]
 contracts = ["Shared/Protocol/src/view.rs", "Shared/Protocol/src/transport.rs", "Shared/UI/src/view.rs"]
-implementation = ["Shared/Protocol/src/discovery.rs", "Shared/ViewHost/src/session.rs", "Shared/ViewHost/src/bus.rs"]
+implementation = ["Shared/Protocol/src/discovery.rs", "Shared/ViewHost/Core/src/session.rs", "Shared/ViewHost/Core/src/bus.rs"]
 adapters = ["Shell/Drawer/src/view_host.rs", "Shell/Drawer/src/ui/hosted.rs", "Shared/UI/src/view/egui.rs"]
 rpm = "neuzot-view-host"
 
@@ -273,7 +284,7 @@ contracts = ["Shared/Protocol/src/view.rs", "Shared/ViewHost/src/lib.rs"]
 package = "neuzot-drawer"
 bin = "neuzot-drawer"
 entry = "Shell/Drawer/src/main.rs"
-contracts = ["Shared/ViewHost/src/lib.rs", "Shared/UI/src/lib.rs", "Shared/Protocol/src/drawer.rs"]
+contracts = ["Shared/ViewHost/Core/src/lib.rs", "Shared/UI/src/lib.rs", "Shared/Protocol/src/drawer.rs"]
 implementation = ["Shared/ShellCommon/src/calendar.rs", "Shared/ShellCommon/src/shortcuts.rs"]
 adapters = ["Shell/Drawer/src/ui/sidebar_context.rs", "Shell/Drawer/src/ui/system_tab/keyboard.rs"]
 rpm = "neuzot-drawer"

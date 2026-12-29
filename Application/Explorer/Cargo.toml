@@ -19,7 +19,7 @@ png = { version = "0.17", optional = true }
 libc = "0.2"
 neuzot-config = { git = "https://github.com/neuzot/neuzot-config.git" }
 neuzot-file-system = { git = "https://github.com/neuzot/neuzot-file-system.git" }
-neuzot-proto = { git = "https://github.com/neuzot/neuzot-proto.git", features = ["view"] }
+neuzot-proto = { git = "https://github.com/neuzot/neuzot-proto.git", features = ["framing"] }
 notify = { optional = true, version = "8.2", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
