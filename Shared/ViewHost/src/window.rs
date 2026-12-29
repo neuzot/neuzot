@@ -79,7 +79,9 @@ impl Window {
         let selected = if let Some(name) = &self.requested {
             resolve(&self.providers, name)
         } else {
-            (self.providers.len() == 1).then_some(0)
+            // Do not reveal a private page just because it is the only
+            // installed provider. Explicit names and picker choices still work.
+            (self.providers.len() == 1 && !self.providers[0].private).then_some(0)
         };
         if let Some((old, new)) = self.selected.zip(selected)
             && previous[old].same_view(&self.providers[new])
