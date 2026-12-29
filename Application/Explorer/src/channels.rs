@@ -1,6 +1,5 @@
 //! Session-bus activation, sender credentials and FD handoff. A decoder and
 //! a confirmed edit must be able to make progress independently.
-use super::{Explorer, Registry, unavailable};
 use neuzot_explorer::{files::{operations, watch}, preview};
 use neuzot_proto::explorer::FILES_VERSION;
 use std::{
@@ -10,7 +9,17 @@ use std::{
 };
 use zbus::{Connection, fdo, message::Header, zvariant::OwnedFd as BusFd};
 
-pub struct Channels(pub Explorer);
+struct Registry {
+    channels: usize,
+    last_use: Instant,
+}
+
+fn unavailable<T>(_: T) -> fdo::Error {
+    fdo::Error::Failed("Explorer channel unavailable".into())
+}
+
+#[derive(Clone)]
+pub struct Channels(Arc<Mutex<Registry>>);
 
 struct Lease(Arc<Mutex<Registry>>);
 
@@ -24,6 +33,15 @@ impl Drop for Lease {
 }
 
 impl Channels {
+    pub fn new() -> Self {
+        Self(Arc::new(Mutex::new(Registry { channels: 0, last_use: Instant::now() })))
+    }
+
+    pub fn idle_for(&self, duration: Duration) -> fdo::Result<bool> {
+        let registry = self.0.lock().map_err(unavailable)?;
+        Ok(registry.channels == 0 && registry.last_use.elapsed() >= duration)
+    }
+
     async fn authorize(&self, version: u32, bus: &Connection, header: &Header<'_>) -> fdo::Result<Lease> {
         if version != FILES_VERSION {
             return Err(fdo::Error::NotSupported("Incompatible Explorer client".into()));
@@ -35,12 +53,12 @@ impl Channels {
         if uid != unsafe { libc::geteuid() } {
             return Err(fdo::Error::AccessDenied("Different user".into()));
         }
-        let mut registry = self.0.registry()?;
+        let mut registry = self.0.lock().map_err(unavailable)?;
         if registry.channels >= 16 {
             return Err(fdo::Error::LimitsExceeded("Explorer busy".into()));
         }
         registry.channels += 1;
-        Ok(Lease(self.0.registry.clone()))
+        Ok(Lease(self.0.clone()))
     }
 }
 

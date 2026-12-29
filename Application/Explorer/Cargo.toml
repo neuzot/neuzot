@@ -6,7 +6,7 @@ description = "Application launcher and file explorer for Drawer and standalone 
 
 [features]
 default = ["service"]
-service = ["dep:png", "dep:neuzot-formats"]
+service = ["dep:png", "dep:neuzot-formats", "dep:neuzot-view-provider"]
 
 [[bin]]
 name = "neuzot-explorer"
@@ -14,6 +14,7 @@ path = "src/main.rs"
 required-features = ["service"]
 
 [dependencies]
+neuzot-view-provider = { path = "../../Shared/ViewProvider", optional = true }
 neuzot-formats = { git = "https://github.com/neuzot/neuzot-formats.git", optional = true }
 neuzot-ui = { git = "https://github.com/neuzot/neuzot-ui.git", features = ["raster"] }
 rice-input = { package = "neuzot-input", git = "https://github.com/neuzot/neuzot-input.git" }

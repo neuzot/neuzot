@@ -1,5 +1,5 @@
 use neuzot_explorer::apps::{AppEntry, FrecencyEntry, now_unix_secs, ranked};
-use neuzot_proto::view::{Action, Frame, PAGE, Reply, Row};
+use neuzot_proto::view::{Action, Frame, PAGE, Row, theme_icon};
 use std::collections::HashMap;
 
 pub struct Catalog {
@@ -27,14 +27,11 @@ impl Catalog {
         let total = results.len();
         let start = offset.min(total.saturating_sub(1) / PAGE * PAGE);
         let rows = results.into_iter().skip(start).take(PAGE).map(|(_, app)| {
-            let icon = app.icon.as_str();
             Row {
                 id: app.id.clone(),
                 label: text(&app.name, 100),
                 detail: text(&app.comment, 150),
-                // A path from a service must not be opened by the UI host.
-                icon: if icon.len() > 255 || icon.contains(['/', '\\']) || matches!(icon, "." | "..")
-                    || icon.chars().any(char::is_control) { String::new() } else { icon.into() },
+                icon: theme_icon(&app.icon).unwrap_or_default().to_owned(),
             }
         }).collect::<Vec<_>>();
         let mut buttons = Vec::new();
@@ -53,17 +50,5 @@ impl Catalog {
             field: action("filter", "앱 검색"),
             list: action("open", "앱 실행"),
         }, start)
-    }
-}
-
-pub fn changes(frame: &Frame, base: u64) -> Reply {
-    let patch = Reply::Rows {
-        view: frame.view, rev: frame.rev, base, query: frame.query.clone(),
-        summary: frame.summary.clone(), buttons: frame.buttons.clone(), rows: frame.rows.clone(),
-    };
-    if serde_json::to_vec(&patch).is_ok_and(|s| s.len() <= 32 * 1024) {
-        patch
-    } else {
-        Reply::Snapshot { frame: frame.clone() }
     }
 }

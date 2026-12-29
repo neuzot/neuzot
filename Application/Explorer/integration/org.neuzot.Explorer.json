@@ -6,7 +6,8 @@
   "title": "앱·파일",
   "slots": [
     "drawer",
-    "window"
+    "window",
+    "popup"
   ],
   "priority": 100
 }

@@ -30,6 +30,7 @@ members = [
     "Shared/ShellCommon",
     "Shared/Translation",
     "Shared/UI",
+    "Shared/ViewProvider",
     "Shell/Drawer",
     "Shell/Drawer/ViewHost",
     "Shell/Drawer/ai-chat",
@@ -110,10 +111,12 @@ package = "neuzot-explorer"
 bin = "neuzot-explorer"
 aliases = ["app-search", "apps", "launcher", "앱 검색", "앱검색", "files", "file-preview", "file-attachment"]
 entry = "Application/Explorer/src/main.rs"
-related = ["ui-host", "window", "drawer"]
+related = ["view-provider", "ui-host", "window", "drawer"]
 implementation = [
     "Application/Explorer/src/app_view.rs",
+    "Application/Explorer/src/folder_view.rs",
     "Application/Explorer/src/surface.rs",
+    "Application/Explorer/src/channels.rs",
     "Application/Explorer/src/apps/catalog.rs",
     "Application/Explorer/src/apps/ranking.rs",
     "Application/Explorer/src/apps/frecency.rs",
@@ -207,6 +210,13 @@ implementation = ["Application/Memo/src/document.rs", "Application/Memo/src/stru
 rpm = "neuzot-memo"
 ipc = ["neuzot-drawer ipc tab memo"]
 adapters = ["Shell/Drawer/src/state/memo.rs", "Shell/Drawer/src/ui/memo_tab.rs"]
+
+[workspace.metadata.neuzot.view-provider]
+package = "neuzot-view-provider"
+entry = "Shared/ViewProvider/src/lib.rs"
+contracts = ["Shared/Protocol/src/view.rs", "Shared/Protocol/src/transport.rs"]
+implementation = ["Shared/ViewProvider/src/session.rs", "Shared/ViewProvider/src/exchange.rs"]
+related = ["explorer", "ui-host"]
 
 [workspace.metadata.neuzot.ui-host]
 package = "neuzot-view-host"

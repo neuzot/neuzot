@@ -1,22 +1,20 @@
-//! One state machine per host view. The app query/page and native file
-//! location/filter survive a switch, without being shared between windows.
-use crate::{app_view::{self, Catalog}, folder_view::{FolderView, Outcome}};
-use neuzot_explorer::apps::{self, now_unix_secs, record_attempt};
-use neuzot_proto::view::{Cursor, Event, Frame, Input, Open, PAGE, Reply};
-use std::sync::Mutex;
+//! One application model per host. Query, paging and navigation survive a
+//! section switch. The service shares only the desktop catalog and history.
+use crate::{app_view::Catalog, folder_view::{FolderView, Outcome}};
+use neuzot_explorer::{Section, apps::{self, now_unix_secs, record_attempt}};
+use neuzot_proto::view::{Event, Frame, Input, Open, PAGE, WINDOW};
+use neuzot_view_provider::Change;
+use std::sync::{Arc, Mutex};
 use zbus::fdo;
 
-use neuzot_explorer::Section;
-
 pub struct Surface {
+    catalog: Arc<Mutex<Catalog>>,
     window: bool,
     section: Section,
     app_generation: u64,
     app_offset: usize,
     app_query: String,
     folder: Option<FolderView>,
-    frame: Frame,
-    last: Option<(Event, Reply)>,
 }
 
 fn unavailable<T>(_: T) -> fdo::Error {
@@ -24,90 +22,60 @@ fn unavailable<T>(_: T) -> fdo::Error {
 }
 
 impl Surface {
-    pub fn new(catalog: &Catalog, id: u64, open: Open) -> Self {
-        let window = open.slot == "window";
-        let (frame, app_offset) = catalog.screen(id, 1, open.query.clone(), 0, window);
+    pub fn new(catalog: Arc<Mutex<Catalog>>, open: Open) -> Self {
         Self {
-            window, section: Section::Apps, app_generation: catalog.generation,
-            app_query: open.query, app_offset, frame, folder: None, last: None,
+            catalog, window: open.slot == WINDOW, section: Section::Apps,
+            app_generation: 0, app_query: open.query, app_offset: 0, folder: None,
         }
     }
+}
 
-    fn snapshot(&self) -> Reply {
-        Reply::Snapshot { frame: self.frame.clone() }
-    }
-
-    pub fn initial(&self) -> Reply { self.snapshot() }
-
-    fn show_apps(&mut self, catalog: &Catalog) {
-        self.section = Section::Apps;
-        self.app_generation = catalog.generation;
-        (self.frame, self.app_offset) = catalog.screen(
-            self.frame.view, self.frame.rev + 1, self.app_query.clone(), self.app_offset, self.window,
-        );
-    }
-
-    fn show_files(&mut self) {
-        self.section = Section::Files;
-        let folder = self.folder.get_or_insert_with(FolderView::home);
-        self.frame = folder.screen(self.frame.view, self.frame.rev + 1);
-    }
-
-    pub fn refresh(&mut self, catalog: &Mutex<Catalog>, cursor: Cursor) -> fdo::Result<Reply> {
+impl neuzot_view_provider::Surface for Surface {
+    fn render(&mut self, view: u64, rev: u64) -> fdo::Result<Frame> {
         match self.section {
             Section::Apps => {
-                let catalog = catalog.lock().map_err(unavailable)?;
-                if self.app_generation != catalog.generation { self.show_apps(&catalog); }
+                let catalog = self.catalog.lock().map_err(unavailable)?;
+                self.app_generation = catalog.generation;
+                let (frame, offset) = catalog.screen(
+                    view, rev, self.app_query.clone(), self.app_offset, self.window,
+                );
+                self.app_offset = offset;
+                Ok(frame)
             }
-            Section::Files => {
-                let changed = self.folder.as_mut().is_some_and(|folder| {
-                    if cursor.known == 0 { folder.refresh() } else { folder.refresh_if_changed() }
-                });
-                if changed { self.show_files(); }
-            }
-        }
-        if cursor.known == self.frame.rev {
-            Ok(Reply::Unchanged { view: cursor.view, rev: cursor.known })
-        } else {
-            Ok(self.snapshot())
+            Section::Files => Ok(self.folder.get_or_insert_with(FolderView::home).screen(view, rev)),
         }
     }
 
-    pub fn event(&mut self, catalog: &Mutex<Catalog>, req: Event) -> fdo::Result<Reply> {
-        if let Some((last, reply)) = &self.last {
-            if last == &req { return Ok(reply.clone()); }
-            if req.seq <= last.seq { return Ok(Reply::Conflict); }
+    fn refresh(&mut self, force: bool) -> fdo::Result<bool> {
+        match self.section {
+            Section::Apps => Ok(self.app_generation != self.catalog.lock().map_err(unavailable)?.generation),
+            Section::Files => Ok(self.folder.as_mut().is_some_and(|folder| {
+                if force { folder.refresh() } else { folder.refresh_if_changed() }
+            })),
         }
-        if !req.allowed(&self.frame) { return Ok(Reply::Stale); }
+    }
 
-        let result = match self.section {
+    fn event(&mut self, req: &Event) -> fdo::Result<Change> {
+        match self.section {
             Section::Files => {
-                let Some(folder) = self.folder.as_mut() else { return Ok(Reply::Stale) };
-                match folder.event(&req) {
-                    Outcome::Apps => {
-                        let apps = catalog.lock().map_err(unavailable)?;
-                        self.show_apps(&apps);
-                        self.snapshot()
-                    }
-                    Outcome::Changed => {
-                        self.show_files();
-                        self.snapshot()
-                    }
-                    Outcome::Opened(ok) => completion(&req, ok, true),
+                let Some(folder) = self.folder.as_mut() else { return Ok(Change::Stale) };
+                match folder.event(req) {
+                    Outcome::Apps => self.section = Section::Apps,
+                    Outcome::Changed => {}
+                    Outcome::Opened(spawned) => return Ok(Change::Launched { spawned, saved: true }),
                 }
             }
             Section::Apps if self.window && req.action == "files" && req.input == Input::Press => {
                 if let Some(folder) = &mut self.folder { folder.refresh(); }
-                self.show_files();
-                self.snapshot()
+                self.section = Section::Files;
             }
             Section::Apps => {
-                let mut catalog = catalog.lock().map_err(unavailable)?;
-                if self.app_generation != catalog.generation { return Ok(Reply::Stale); }
+                let mut catalog = self.catalog.lock().map_err(unavailable)?;
+                if self.app_generation != catalog.generation { return Ok(Change::Stale); }
                 match &req.input {
                     Input::Item(id) => {
                         let Some(app) = catalog.apps.iter().find(|app| app.id == *id).cloned() else {
-                            return Ok(Reply::Stale);
+                            return Ok(Change::Stale);
                         };
                         // Frequency counts attempts, including launch failures.
                         let history = record_attempt(&catalog.apps, id, now_unix_secs());
@@ -115,32 +83,18 @@ impl Surface {
                         if let Ok(history) = history { catalog.history = history; }
                         catalog.generation += 1;
                         drop(catalog);
-                        completion(&req, apps::start(&app).is_ok(), saved)
+                        return Ok(Change::Launched { spawned: apps::start(&app).is_ok(), saved });
                     }
-                    input => {
-                        match input {
-                            Input::Text(s) => {
-                                self.app_query.clone_from(s);
-                                self.app_offset = 0;
-                            }
-                            Input::Press if req.action == "next" => self.app_offset += PAGE,
-                            Input::Press if req.action == "prev" =>
-                                self.app_offset = self.app_offset.saturating_sub(PAGE),
-                            _ => return Ok(Reply::Conflict),
-                        }
-                        self.show_apps(&catalog);
-                        app_view::changes(&self.frame, req.base)
+                    Input::Text(s) => {
+                        self.app_query.clone_from(s);
+                        self.app_offset = 0;
                     }
+                    Input::Press if req.action == "next" => self.app_offset += PAGE,
+                    Input::Press if req.action == "prev" => self.app_offset = self.app_offset.saturating_sub(PAGE),
+                    _ => return Ok(Change::Conflict),
                 }
             }
-        };
-        self.last = Some((req, result.clone()));
-        Ok(result)
+        }
+        Ok(Change::Render)
     }
-}
-
-fn completion(req: &Event, spawned: bool, saved: bool) -> Reply {
-    let (view, seq) = (req.view, req.seq);
-    if spawned { Reply::Spawned { view, seq, saved } }
-    else { Reply::Failed { view, seq, saved } }
 }

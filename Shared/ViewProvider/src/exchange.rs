@@ -1,6 +1,6 @@
 //! Transport1 and View1 share the same sender-bound leases and Surface state
 //! machine. Only a receipt can cross a connection boundary, never a lease.
-use super::{Explorer, decode, encode, sender, unavailable};
+use super::{Provider, decode, encode, sender, unavailable};
 use neuzot_proto::transport::{Outcome, Receipt, Request, RequestId, Response};
 use std::{collections::VecDeque, sync::Mutex, time::Duration};
 use tokio::sync::watch;
@@ -10,12 +10,12 @@ const HISTORY: usize = 128;
 const WAIT: Duration = Duration::from_secs(2);
 
 pub struct Transport {
-    service: Explorer,
+    service: Provider,
     outcomes: Mutex<VecDeque<(Receipt, watch::Receiver<Outcome>)>>,
 }
 
 impl Transport {
-    pub fn new(service: Explorer) -> Self {
+    pub fn new(service: Provider) -> Self {
         Self { service, outcomes: Mutex::new(VecDeque::new()) }
     }
 
@@ -33,8 +33,8 @@ impl Transport {
 
 #[zbus::interface(name = "org.neuzot.Transport1")]
 impl Transport {
-    fn open(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
-        self.service.open(body, header)
+    async fn open(&self, body: &str, #[zbus(connection)] bus: &zbus::Connection, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
+        self.service.open(body, bus, header).await
     }
 
     async fn exchange(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
@@ -45,8 +45,8 @@ impl Transport {
         let id = RequestId::from(&event);
         let caller = sender(&header)?;
         let tx = receipt.map(|key| self.track(key)).transpose()?;
-        let result = self.service.with_view((caller, id.view), move |surface, catalog| {
-            let reply = surface.event(catalog, event)?;
+        let result = self.service.with_view((caller, id.view), move |surface| {
+            let reply = surface.event(event)?;
             // Publish in the worker before serializing or attempting delivery.
             // Losing the caller during a launch does not discard its outcome.
             if let Some(tx) = tx {

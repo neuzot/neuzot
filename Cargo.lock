@@ -2641,6 +2641,7 @@ dependencies = [
  "neuzot-input",
  "neuzot-proto",
  "neuzot-ui",
+ "neuzot-view-provider",
  "notify",
  "png 0.17.16",
  "serde",
@@ -3042,6 +3043,18 @@ dependencies = [
  "neuzot-ui",
  "serde",
  "serde_json",
+ "zbus",
+]
+
+[[package]]
+name = "neuzot-view-provider"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "neuzot-proto",
+ "serde",
+ "serde_json",
+ "tokio",
  "zbus",
 ]
 
