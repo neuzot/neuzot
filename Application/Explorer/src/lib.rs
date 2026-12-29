@@ -15,7 +15,7 @@ pub enum Section {
     Files,
 }
 
-pub use neuzot_proto::explorer::{BUS, VIEW};
+pub use neuzot_explorer_protocol::{BUS, VIEW};
 
 fn start(mut command: std::process::Command) -> std::io::Result<()> {
     use std::process::Stdio;

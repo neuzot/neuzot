@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "Application/Explorer",
+    "Application/Explorer/Protocol",
     "Application/ImageViewer",
     "Application/Memo",
     "Application/PingDial",
@@ -124,7 +125,7 @@ implementation = [
 ]
 contracts = [
     "Shared/Protocol/src/view.rs",
-    "Shared/Protocol/src/explorer.rs",
+    "Application/Explorer/Protocol/src/lib.rs",
     "Application/Explorer/integration/org.neuzot.Explorer.json",
     "Application/Explorer/src/lib.rs",
     "Application/Explorer/src/apps/mod.rs",

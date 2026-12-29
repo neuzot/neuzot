@@ -2616,6 +2616,7 @@ dependencies = [
  "neuzot-comp-settings",
  "neuzot-device-controls",
  "neuzot-explorer",
+ "neuzot-explorer-protocol",
  "neuzot-file-system",
  "neuzot-formats",
  "neuzot-input",
@@ -2656,6 +2657,7 @@ dependencies = [
  "libc",
  "neuzot-bus",
  "neuzot-config",
+ "neuzot-explorer-protocol",
  "neuzot-file-system",
  "neuzot-formats",
  "neuzot-input",
@@ -2669,6 +2671,10 @@ dependencies = [
  "tokio",
  "zbus",
 ]
+
+[[package]]
+name = "neuzot-explorer-protocol"
+version = "0.1.0"
 
 [[package]]
 name = "neuzot-file-system"

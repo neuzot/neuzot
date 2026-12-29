@@ -4,10 +4,8 @@ mod folder_view;
 mod surface;
 
 use app_view::Catalog;
-use neuzot_explorer::{
-    BUS, VIEW,
-    apps::{load_app_frecency, load_desktop_apps, watch_appimages, watch_apps},
-};
+use neuzot_explorer::apps::{load_app_frecency, load_desktop_apps, watch_appimages, watch_apps};
+use neuzot_explorer_protocol::{BUS, FILES_PATH, VIEW};
 use neuzot_proto::view::{Manifest, PATH};
 use neuzot_view_provider::{Provider, Transport};
 use std::{sync::{Arc, Mutex}, time::Duration};
@@ -28,7 +26,7 @@ async fn main() -> zbus::Result<()> {
     let builder = zbus::connection::Builder::session()?
         .serve_at(PATH, views.clone())?
         .serve_at(PATH, Transport::new(views.clone()))?
-        .serve_at(neuzot_proto::explorer::FILES_PATH, channels.clone())?;
+        .serve_at(FILES_PATH, channels.clone())?;
     let Some(mut service) = neuzot_bus::claim(builder, BUS).await? else { return Ok(()) };
     let connection = service.connection().clone();
     watch_appimages();

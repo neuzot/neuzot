@@ -15,6 +15,7 @@ required-features = ["service"]
 
 [dependencies]
 neuzot-bus = { path = "../../Shared/Bus" }
+neuzot-explorer-protocol = { path = "Protocol" }
 neuzot-view-provider = { path = "../../Shared/ViewProvider", optional = true }
 neuzot-formats = { git = "https://github.com/neuzot/neuzot-formats.git", optional = true }
 neuzot-ui = { git = "https://github.com/neuzot/neuzot-ui.git", features = ["raster"] }

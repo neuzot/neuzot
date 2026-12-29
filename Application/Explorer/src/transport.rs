@@ -1,6 +1,7 @@
 //! One FD per operation or stream. Never reconnect to replay a command.
 //! Only workers use these blocking calls. The UI thread only posts input.
-use neuzot_proto::{explorer as wire, transport::CHANNEL_TIMEOUT};
+use neuzot_explorer_protocol as wire;
+use neuzot_proto::transport::CHANNEL_TIMEOUT;
 pub use neuzot_proto::transport::{recv, send};
 use neuzot_bus::Peer;
 use serde::Serialize;

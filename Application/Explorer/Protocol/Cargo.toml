@@ -1,0 +1,5 @@
+[package]
+name = "neuzot-explorer-protocol"
+version = "0.1.0"
+edition = "2024"
+description = "Explorer view identity and Files2 activation contract"

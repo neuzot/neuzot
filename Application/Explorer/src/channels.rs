@@ -1,7 +1,7 @@
 //! Session-bus activation, sender credentials and FD handoff. A decoder and
 //! a confirmed edit must be able to make progress independently.
 use neuzot_explorer::{files::{operations, watch}, preview};
-use neuzot_proto::explorer::FILES_VERSION;
+use neuzot_explorer_protocol::FILES_VERSION;
 use std::{
     os::{fd::OwnedFd, unix::net::UnixStream},
     sync::{Arc, Mutex},
