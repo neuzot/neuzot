@@ -3118,6 +3118,7 @@ dependencies = [
  "eframe",
  "neuzot-bus",
  "neuzot-proto",
+ "neuzot-translation-forms",
  "neuzot-ui",
  "serde",
  "serde_json",

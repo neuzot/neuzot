@@ -1,5 +1,5 @@
 //! Standalone renderer for the same registered View1 providers as Drawer.
-use eframe::egui::{self, Event, ImeEvent, Key, Ui};
+use eframe::egui::{self, Key, Ui};
 use neuzot_proto::view::{Manifest, MAX_QUERY, POPUP, WINDOW};
 use neuzot_ui::view::egui as widgets;
 use neuzot_view_host::{Change, Host, Screen, Session, Update, resolve};
@@ -10,6 +10,12 @@ use std::{
 };
 
 const DEBOUNCE: Duration = Duration::from_millis(120);
+
+#[cfg(feature = "forms")]
+mod window {
+    mod slots;
+    pub use slots::*;
+}
 
 fn connect(context: &egui::Context, slot: &'static str) -> (Host, Receiver<Update>) {
     let (sender, receiver) = mpsc::channel();
@@ -36,7 +42,9 @@ struct Window {
     query: String,
     cursor: usize,
     focus: bool,
-    composing: bool,
+    editor: widgets::Editor,
+    #[cfg(feature = "forms")]
+    slots: window::Slots,
     read_at: Option<Instant>,
     notice: Option<&'static str>,
     renderer: widgets::Renderer,
@@ -50,7 +58,9 @@ impl Window {
         Self {
             slot, catalog, listings, providers: vec![], requested, selected: None,
             connection: None, screen: Screen::default(), query: String::new(),
-            cursor: 0, focus: true, composing: false, read_at: None,
+            cursor: 0, focus: true, editor: widgets::Editor::default(), read_at: None,
+            #[cfg(feature = "forms")]
+            slots: window::Slots::default(),
             notice: None, renderer: widgets::Renderer::new(context), presentation: String::new(),
         }
     }
@@ -67,7 +77,6 @@ impl Window {
         });
         self.renderer.reveal_selection();
         self.query.clear();
-        self.composing = false;
         self.focus = true;
         self.cursor = 0;
         self.notice = None;
@@ -76,6 +85,8 @@ impl Window {
 
     fn providers(&mut self, providers: Vec<Manifest>) {
         let previous = std::mem::replace(&mut self.providers, providers);
+        #[cfg(feature = "forms")]
+        if self.slots.current().is_some() { return; }
         let selected = if let Some(name) = &self.requested {
             resolve(&self.providers, name)
         } else {
@@ -162,7 +173,7 @@ impl Window {
 
     fn refresh(&mut self, context: &egui::Context) {
         let Some(index) = self.selected else { return };
-        if self.pending() || self.composing || self.query.len() > MAX_QUERY { return; }
+        if self.pending() || self.editor.composing() || self.query.len() > MAX_QUERY { return; }
         if let Some(at) = self.read_at {
             let delay = at.saturating_duration_since(Instant::now());
             if !delay.is_zero() {
@@ -187,36 +198,48 @@ impl Window {
     }
 
     fn picker(&mut self, ui: &mut Ui) {
-        let mut selected = self.selected;
-        let mut rescan = false;
-        let title = self.selected.map(|i| self.providers[i].title.as_str()).unwrap_or("제공자 선택");
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("provider")
-                .width((ui.available_width() - 125.).max(100.))
-                .selected_text(title)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    for (i, provider) in self.providers.iter().enumerate() {
-                        ui.selectable_value(&mut selected, Some(i), provider.title.as_str())
-                            .on_hover_text(provider.bus.as_str());
+        let tabs = self.providers.iter().map(|p| widgets::Tab { key: &p.bus, name: &p.title });
+        let active = self.selected;
+        #[cfg(feature = "forms")]
+        let (tabs, active) = (
+            tabs.chain(window::TABS),
+            active.or_else(|| self.slots.current().map(|i| i + self.providers.len())),
+        );
+        let tabs: Vec<_> = tabs.collect();
+        match self.renderer.tabs(ui, &tabs, active) {
+            Some(widgets::Pick::Select(i)) if Some(i) != active => {
+                self.editor.blur(ui.ctx());
+                #[cfg(feature = "forms")]
+                {
+                    self.slots.close();
+                    if i >= self.providers.len() {
+                        self.requested = None;
+                        self.select(None);
+                        self.slots.open(i - self.providers.len());
+                        return;
                     }
-                });
-            rescan = ui.button("제공자 다시 찾기").clicked();
-        });
-        if selected != self.selected {
-            self.requested = selected.map(|i| self.providers[i].bus.clone());
-            self.select(selected);
-        } else if rescan {
-            if !self.catalog.discover() {
-                (self.catalog, self.listings) = connect(ui.ctx(), self.slot);
-                self.catalog.discover();
+                }
+                self.requested = Some(self.providers[i].bus.clone());
+                self.select(Some(i));
             }
+            Some(widgets::Pick::Rescan) => {
+                if !self.catalog.discover() {
+                    (self.catalog, self.listings) = connect(ui.ctx(), self.slot);
+                    self.catalog.discover();
+                }
+            }
+            _ => {}
         }
     }
 
     fn content(&mut self, ui: &mut Ui) {
         if self.slot != POPUP {
-            ui.add_enabled_ui(!self.catalog.pending() && !self.composing, |ui| self.picker(ui));
+            ui.add_enabled_ui(!self.catalog.pending() && !self.editor.guarded(), |ui| self.picker(ui));
+            #[cfg(feature = "forms")]
+            if self.slots.current().is_some() {
+                self.slots.show(ui, &mut self.renderer, &mut self.editor);
+                return;
+            }
         }
         let Some(_) = self.selected else {
             if self.slot == POPUP && ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -233,16 +256,7 @@ impl Window {
             return;
         };
         let ctx = ui.ctx().clone();
-        let mut ime = self.composing;
-        ctx.input(|input| {
-            for event in &input.events {
-                if let Event::Ime(event) = event {
-                    ime = true;
-                    self.composing = matches!(event, ImeEvent::Preedit { text, .. } if !text.is_empty());
-                }
-            }
-            if !input.focused { self.composing = false; }
-        });
+        let ime = self.editor.guarded();
         // Reserve the bottom panel before calculating the virtual row range.
         // Both layouts process edits before allowing activation of a result.
         let pending = self.pending();
@@ -252,10 +266,11 @@ impl Window {
             editable, "검색", |ui| ui.add_enabled(!pending, egui::Button::new("새로 고침"))
                 .on_hover_text("F5").clicked(),
         );
-        if self.focus || ctx.input(|i| i.modifiers.command && i.key_pressed(Key::L)) {
+        if self.focus || self.editor.refocus() {
             field.request_focus();
             self.focus = false;
         }
+        self.editor.field(ui, &field, self.screen.generation, field.id.value());
         if !ime && !self.activating() && (field.has_focus() || self.slot == POPUP)
             && ctx.input(|i| i.key_pressed(Key::Escape))
         {
@@ -290,7 +305,7 @@ impl Window {
             return;
         }
         let Some(view) = self.screen.current(&self.query).filter(|_| {
-            self.read_at.is_none() && !self.activating() && !self.composing
+            self.read_at.is_none() && !self.activating() && !self.editor.composing()
         }) else {
             if self.pending() {
                 ui.spinner();
@@ -311,17 +326,25 @@ impl Window {
 }
 
 impl eframe::App for Window {
+    fn raw_input_hook(&mut self, context: &egui::Context, raw: &mut egui::RawInput) {
+        self.editor.filter(context, raw);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let context = ui.ctx().clone();
+        self.renderer.begin();
         context.request_repaint_after(self.catalog.scan_if_due());
         // An in-flight read or rediscovery must not replace the field before
         // its final IME commit. The inbox stays bounded by one pending job.
-        let composing = self.composing;
-        if !composing {
+        if !self.editor.guarded() {
             self.receive(&context);
         }
         egui::CentralPanel::default().show(ui, |ui| self.content(ui));
-        if composing && !self.composing { context.request_repaint(); }
+        // A committed edit in this batch can invalidate a Ready that has
+        // just arrived. Always dispatch the edit before draining the stream.
+        #[cfg(feature = "forms")]
+        self.slots.poll(&context);
+        if self.editor.guarded() && !self.editor.composing() { context.request_repaint(); }
         let current = self.screen.view().map(|view| (self.presentation.as_str(), view));
         self.renderer.present(ui, "Neuzot", current, &self.query, self.cursor);
         self.refresh(&context);

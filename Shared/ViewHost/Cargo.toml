@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+neuzot-translation-forms = { path = "../../Application/Translation/Forms", optional = true }
 neuzot-bus = { path = "../Bus" }
 neuzot-proto = { git = "https://github.com/neuzot/neuzot-proto.git", features = ["view"] }
 neuzot-ui = { git = "https://github.com/neuzot/neuzot-ui.git", features = ["view"] }
@@ -13,6 +14,8 @@ zbus = { version = "5", default-features = false, features = ["tokio", "blocking
 eframe = { version = "0.37", optional = true, default-features = false, features = ["glow", "wayland", "default_fonts", "system_fonts"] }
 
 [features]
+forms = ["window", "dep:neuzot-translation-forms"]
+trusted-review = ["forms", "neuzot-translation-forms/trusted-review"]
 window = ["dep:eframe", "neuzot-ui/view-egui"]
 
 [[bin]]
