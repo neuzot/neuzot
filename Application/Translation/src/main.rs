@@ -1,6 +1,7 @@
-//! D-Bus activates one owner per desktop session. Only the stream descriptor
-//! travels over the bus. Text, review and cancellation stay on that stream.
+//! One owner per desktop session. Translation1 keeps drafts and approvals on
+//! private streams. The read-only history view has separate leases and FDs.
 mod cache;
+mod history;
 mod mydic;
 mod provider;
 mod run;
@@ -67,15 +68,25 @@ async fn main() -> zbus::Result<()> {
         slots: Arc::new(Semaphore::new(12)),
         sessions: sessions.clone(),
     };
-    let bus = zbus::connection::Builder::session()?
+    // A broken optional view registration must not take down Translation1.
+    let views = history::provider().ok();
+    let mut builder = zbus::connection::Builder::session()?
         .method_timeout(ipc::CONTROL_TIMEOUT)
-        .serve_at(ipc::PATH, service)?
-        .name(ipc::NAME)?
-        .build().await?;
+        .serve_at(ipc::PATH, service)?;
+    if let Some(provider) = &views {
+        builder = builder.serve_at(neuzot_proto::view::PATH, provider.clone())?;
+    } else {
+        eprintln!("Translation history view disabled: invalid registration");
+    }
+    let bus = builder.name(ipc::NAME)?.build().await?;
     loop {
         tokio::select! {
             _ = bus.closed() => break,
-            _ = tokio::time::sleep(Duration::from_secs(60)) => sessions.expire(),
+            _ = tokio::time::sleep(Duration::from_secs(60)) => {
+                sessions.expire();
+                // A transient lookup failure must not interrupt translation.
+                if let Some(provider) = &views { let _ = provider.reap(&bus).await; }
+            }
         }
     }
     Ok(())

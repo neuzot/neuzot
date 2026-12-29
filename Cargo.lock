@@ -3003,8 +3003,10 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "neuzot-config",
+ "neuzot-proto",
  "neuzot-shell-common",
  "neuzot-translation",
+ "neuzot-view-provider",
  "serde",
  "serde_json",
  "tokio",

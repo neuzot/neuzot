@@ -2,13 +2,13 @@
 use neuzot_config::paths::{data_path, write_json_under_lock};
 use neuzot_translation::{
     ipc::MAX_FRAME,
-    library::{Edit, Glossary, Updated, translations_for},
+    library::{Edit, Glossary, History, Updated, translations_for},
     store::{parse_glossary, parse_translate_history, record},
 };
 use std::{
     fs::{self, File, TryLockError},
     io::{self, Read},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
     time::{Duration, Instant},
 };
@@ -18,6 +18,26 @@ const GLOSSARY: &str = "glossary.json";
 // A successful edit must leave a file we can read and return over IPC.
 // Pretty JSON is at least as large as the compact data in the reply.
 const LIBRARY_LIMIT: usize = MAX_FRAME - 256;
+
+pub(super) fn history() -> io::Result<History> {
+    read(&data_path(HISTORY), parse_translate_history)
+}
+
+// Normal saves replace the inode. Also notice restores and in-place edits
+// without reopening and decoding a potentially large file on every poll.
+#[derive(PartialEq, Eq)]
+pub(super) struct HistoryStamp(u64, u64, i64, i64, u64);
+
+pub(super) fn history_stamp() -> io::Result<Option<HistoryStamp>> {
+    match fs::symlink_metadata(data_path(HISTORY)) {
+        Ok(m) if m.is_file() => Ok(Some(HistoryStamp(
+            m.dev(), m.ino(), m.ctime(), m.ctime_nsec(), m.len(),
+        ))),
+        Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
 
 pub(crate) fn glossary() -> io::Result<Glossary> {
     read(&data_path(GLOSSARY), parse_glossary)
@@ -41,7 +61,7 @@ pub fn restore_glossary(source: &Path) -> io::Result<()> {
 
 pub(crate) fn handle(edit: Edit) -> io::Result<Updated> {
     match edit {
-        Edit::History => read(&data_path(HISTORY), parse_translate_history).map(Updated::History),
+        Edit::History => history().map(Updated::History),
         Edit::Glossary => glossary().map(Updated::Glossary),
         Edit::Record { source, result, language } => {
             update(HISTORY, parse_translate_history, |items| {

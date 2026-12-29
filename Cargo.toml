@@ -142,10 +142,12 @@ rpm = "neuzot-explorer"
 [workspace.metadata.neuzot.translation]
 package = "neuzot-translation-service"
 bin = "neuzot-translation-service"
-aliases = ["translate", "번역", "glossary", "mydic"]
+aliases = ["translate", "번역", "glossary", "mydic", "translation-history", "번역 기록"]
 entry = "Application/Translation/src/main.rs"
-related = ["translate-popup", "drawer"]
+related = ["translate-popup", "drawer", "view-provider", "ui-host"]
 implementation = [
+    "Application/Translation/src/history.rs",
+    "Application/Translation/src/history/page.rs",
     "Application/Translation/src/run.rs",
     "Application/Translation/src/store.rs",
     "Application/Translation/src/provider.rs",
@@ -154,6 +156,8 @@ implementation = [
     "Shared/Translation/src/request.rs",
 ]
 contracts = [
+    "Application/Translation/integration/org.neuzot.Translation.json",
+    "Shared/Protocol/src/view.rs",
     "Shared/Translation/src/ipc.rs",
     "Shared/Translation/src/library.rs",
     "Shared/Translation/src/mydic.rs",
@@ -166,7 +170,7 @@ adapters = [
     "Shell/Drawer/src/ui/translate_tab.rs",
 ]
 rpm = "neuzot-translation-service"
-consumers = ["neuzot-translate-popup", "neuzot-drawer"]
+consumers = ["neuzot-translate-popup", "neuzot-drawer", "neuzot-view-host"]
 
 [workspace.metadata.neuzot.terminal]
 package = "neuzot-terminal"
@@ -215,8 +219,8 @@ adapters = ["Shell/Drawer/src/state/memo.rs", "Shell/Drawer/src/ui/memo_tab.rs"]
 package = "neuzot-view-provider"
 entry = "Shared/ViewProvider/src/lib.rs"
 contracts = ["Shared/Protocol/src/view.rs", "Shared/Protocol/src/transport.rs"]
-implementation = ["Shared/ViewProvider/src/session.rs", "Shared/ViewProvider/src/exchange.rs"]
-related = ["explorer", "ui-host"]
+implementation = ["Shared/ViewProvider/src/session.rs", "Shared/ViewProvider/src/exchange.rs", "Shared/Protocol/src/transport/sealed.rs"]
+related = ["explorer", "translation", "ui-host"]
 
 [workspace.metadata.neuzot.ui-host]
 package = "neuzot-view-host"
