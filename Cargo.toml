@@ -7,6 +7,7 @@ members = [
     "Application/Explorer/Settings",
     "Application/ImageViewer",
     "Application/Memo",
+    "Application/Memo/Protocol",
     "Application/PingDial",
     "Application/PingDial/Protocol",
     "Application/Terminal",
@@ -83,6 +84,7 @@ neuzot-keyboard = { path = "Input/Keyboard" }
 
 [patch."https://github.com/neuzot/neuzot-memo.git"]
 neuzot-memo = { path = "Application/Memo" }
+neuzot-memo-protocol = { path = "Application/Memo/Protocol" }
 
 [patch."https://github.com/neuzot/neuzot-pingdial.git"]
 neuzot-pingdial-protocol = { path = "Application/PingDial/Protocol" }
@@ -235,8 +237,8 @@ package = "neuzot-memo"
 bin = "neuzot-memo"
 aliases = ["메모"]
 entry = "Application/Memo/src/main.rs"
-contracts = ["Application/Memo/src/lib.rs", "Application/Memo/src/ipc.rs", "Application/Memo/src/view.rs"]
-implementation = ["Application/Memo/src/document.rs", "Application/Memo/src/structured.rs", "Application/Memo/src/storage.rs", "Application/Memo/src/assets.rs"]
+contracts = ["Application/Memo/Protocol/src/lib.rs", "Application/Memo/Protocol/src/wire.rs", "Application/Memo/Protocol/src/ipc.rs", "Application/Memo/Protocol/src/view.rs", "Application/Memo/Protocol/src/projection.rs"]
+implementation = ["Application/Memo/src/document.rs", "Application/Memo/Protocol/src/structured.rs", "Application/Memo/src/ipc.rs", "Application/Memo/src/storage.rs", "Application/Memo/src/assets.rs"]
 rpm = "neuzot-memo"
 ipc = ["neuzot-drawer ipc tab memo"]
 adapters = ["Shell/Drawer/src/state/memo.rs", "Shell/Drawer/src/ui/memo_tab.rs"]

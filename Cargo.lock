@@ -2639,6 +2639,7 @@ dependencies = [
  "neuzot-input",
  "neuzot-keyboard",
  "neuzot-memo",
+ "neuzot-memo-protocol",
  "neuzot-popup-settings",
  "neuzot-proto",
  "neuzot-shell-common",
@@ -2831,10 +2832,23 @@ dependencies = [
  "libc",
  "neuzot-config",
  "neuzot-formats",
- "pulldown-cmark",
+ "neuzot-memo-protocol",
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "neuzot-memo-protocol"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "neuzot-form-model",
+ "neuzot-formats",
+ "neuzot-proto",
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
