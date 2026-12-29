@@ -2630,6 +2630,7 @@ dependencies = [
  "libc",
  "mermaid-rs-renderer",
  "neuzot-ai-chat",
+ "neuzot-appearance-settings",
  "neuzot-comp-settings",
  "neuzot-device-controls",
  "neuzot-explorer",
@@ -2638,6 +2639,7 @@ dependencies = [
  "neuzot-formats",
  "neuzot-input",
  "neuzot-keyboard",
+ "neuzot-keyboard-protocol",
  "neuzot-memo",
  "neuzot-memo-protocol",
  "neuzot-popup-settings",
@@ -2784,10 +2786,19 @@ name = "neuzot-keyboard"
 version = "0.1.0"
 dependencies = [
  "neuzot-config",
+ "neuzot-keyboard-protocol",
  "serde",
  "serde_json",
  "tempfile",
  "yaml_serde",
+]
+
+[[package]]
+name = "neuzot-keyboard-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

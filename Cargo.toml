@@ -23,6 +23,7 @@ members = [
     "Device/Controls",
     "Input/Bindings",
     "Input/Keyboard",
+    "Input/Keyboard/Protocol",
     "Input/Mouse",
     "Input/Text",
     "Input/Text/IME",
@@ -81,6 +82,7 @@ neuzot-input = { path = "Input/Text" }
 
 [patch."https://github.com/neuzot/neuzot-keyboard.git"]
 neuzot-keyboard = { path = "Input/Keyboard" }
+neuzot-keyboard-protocol = { path = "Input/Keyboard/Protocol" }
 
 [patch."https://github.com/neuzot/neuzot-memo.git"]
 neuzot-memo = { path = "Application/Memo" }

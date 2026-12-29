@@ -5,6 +5,7 @@ mod document;
 mod edit;
 mod fields;
 mod schema;
+mod sections;
 
 pub use appearance::{
     AppearanceSettings, ThemeMode, next_icon_theme, parse_css_color, parse_hex_rgba,
@@ -15,3 +16,4 @@ pub use document::{
 pub use edit::AppearanceEdit;
 pub use fields::{UiColorField, UiNumField, UiNumUnit};
 pub use schema::{KeymapUiConfig, SystemUiConfig, UI_CONFIG_SCHEMA, UiColors, UiConfig};
+pub use sections::{AppearanceControl, AppearanceSection};
