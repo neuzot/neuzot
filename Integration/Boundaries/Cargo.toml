@@ -10,6 +10,9 @@ name = "boundaries"
 path = "boundary.rs"
 
 [dev-dependencies]
+neuzot-ai-chat = { path = "../../Shell/Drawer/ai-chat" }
+neuzot-llm = { path = "../../Shared/LLM" }
+zeroize = "1"
 neuzot-appearance-settings = { path = "../../Appearance/Settings" }
 neuzot-config = { path = "../../Shared/Config" }
 neuzot-explorer-core = { path = "../../Application/Explorer" }
@@ -19,7 +22,7 @@ neuzot-form-model = { path = "../../Shared/FormModel" }
 neuzot-memo-core = { path = "../../Application/Memo" }
 neuzot-popup-settings = { path = "../../Application/TranslatePopup/Settings" }
 neuzot-proto = { path = "../../Shared/Protocol", features = ["view"] }
-neuzot-shell-common = { path = "../../Shared/ShellCommon", default-features = false, features = ["translation"] }
+neuzot-shell-common = { path = "../../Shared/ShellCommon", default-features = false, features = ["translation-service"] }
 neuzot-translation = { path = "../../Shared/Translation" }
 neuzot-translation-forms = { path = "../../Application/Translation/Forms" }
 neuzot-ui = { path = "../../Shared/UI", default-features = false, features = ["view"] }

@@ -1,15 +1,41 @@
-use std::{path::PathBuf, sync::{Arc, atomic::AtomicU32, mpsc::SyncSender}};
+use neuzot_llm::{
+    AI_BACKENDS, CommandSpec, DEFAULT_BACKEND_ID, PromptInput, ProviderEnv, Registry, StreamEvent,
+    prompt_input, run_stream,
+};
 use neuzot_shell_common::{
     config::UiLanguage,
+    paths,
     services::{
-        ai_backend::{
-            AI_BACKENDS, AiBackendRegistry, AiEvent, DEFAULT_BACKEND_ID, PromptInput,
-            execution, policy::Selection, prompt_input,
-        },
-        process::{CommandSpec, ProviderEnv},
+        ai_backend::{ShellCredentials, provider_env},
+        process::{command_exists, find_node_binary},
     },
+    translate_state::policy::Selection,
 };
 use neuzot_translation::{TranslateRequest, build_deep_translate_prompt};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicU32, mpsc::SyncSender},
+};
+
+struct TranslationEnv {
+    llm: ProviderEnv,
+    papago_dir: PathBuf,
+    node_bin: Option<PathBuf>,
+    has_trans: bool,
+}
+
+impl TranslationEnv {
+    fn from_selection(selection: &Selection) -> Self {
+        let mut llm = provider_env();
+        llm.select(&selection.route);
+        Self {
+            llm,
+            papago_dir: paths::data_path("papago"),
+            node_bin: find_node_binary(),
+            has_trans: command_exists("trans"),
+        }
+    }
+}
 
 /// Keep stdin paired with the prepared command. Codex takes its prompt
 /// through the pipe and requires EOF before generating a response.
@@ -28,12 +54,12 @@ impl From<CommandSpec> for TranslationCommand {
 }
 
 /// Strategy trait for pluggable translation providers.
-pub trait TranslateProvider: Send + Sync {
+trait TranslateProvider: Send + Sync {
     fn id(&self) -> &'static str;
     fn build_command(
         &self,
         req: &TranslateRequest,
-        env: &ProviderEnv,
+        env: &TranslationEnv,
     ) -> Result<TranslationCommand, String>;
 }
 
@@ -47,7 +73,7 @@ impl TranslateProvider for GoogleTranslateProvider {
     fn build_command(
         &self,
         req: &TranslateRequest,
-        env: &ProviderEnv,
+        env: &TranslationEnv,
     ) -> Result<TranslationCommand, String> {
         if !env.has_trans {
             return Err(UiLanguage::current()
@@ -84,7 +110,7 @@ impl TranslateProvider for PapagoTranslateProvider {
     fn build_command(
         &self,
         req: &TranslateRequest,
-        env: &ProviderEnv,
+        env: &TranslationEnv,
     ) -> Result<TranslationCommand, String> {
         let Some(ref node_bin) = env.node_bin else {
             return Err("node binary not found".to_string());
@@ -115,12 +141,12 @@ impl TranslateProvider for AiTranslateProvider {
     fn build_command(
         &self,
         req: &TranslateRequest,
-        env: &ProviderEnv,
+        env: &TranslationEnv,
     ) -> Result<TranslationCommand, String> {
         let prompt = build_deep_translate_prompt(req);
-        let registry = AiBackendRegistry::default_registry();
-        let backend = registry.resolve(self.id());
-        let spec = backend.build_chat_command(&prompt, env.translation_model(self.id()), env)?;
+        let registry = Registry::default_registry();
+        let backend = registry.resolve(self.id()).ok_or("Unknown provider")?;
+        let spec = backend.build_command(&prompt, &env.llm);
         Ok(TranslationCommand {
             spec,
             input: prompt_input(backend.id(), prompt),
@@ -128,12 +154,12 @@ impl TranslateProvider for AiTranslateProvider {
     }
 }
 
-pub struct TranslateProviderRegistry {
+struct TranslateProviderRegistry {
     providers: Vec<Box<dyn TranslateProvider>>,
 }
 
 impl TranslateProviderRegistry {
-    pub fn default_registry() -> Self {
+    fn default_registry() -> Self {
         let mut providers: Vec<Box<dyn TranslateProvider>> = vec![
             Box::new(GoogleTranslateProvider),
             Box::new(PapagoTranslateProvider),
@@ -144,12 +170,7 @@ impl TranslateProviderRegistry {
         Self { providers }
     }
 
-    pub fn resolve(
-        &self,
-        mode: &str,
-        cli_backend: &str,
-        _has_trans: bool,
-    ) -> &dyn TranslateProvider {
+    fn resolve(&self, mode: &str, cli_backend: &str) -> &dyn TranslateProvider {
         let target_id = match mode {
             "papago" => "papago",
             "fast" => "google",
@@ -168,22 +189,36 @@ pub(crate) fn start(
     req: &TranslateRequest,
     selection: &Selection,
     pid: Arc<AtomicU32>,
-    tx: SyncSender<AiEvent>,
+    tx: SyncSender<StreamEvent>,
     bus: &zbus::Connection,
 ) -> Result<(), String> {
-    let mut env = ProviderEnv::from_system();
+    let env = TranslationEnv::from_selection(selection);
     let registry = TranslateProviderRegistry::default_registry();
-    let provider = registry.resolve(&req.mode, &req.cli_backend, env.has_trans);
+    let provider = registry.resolve(&req.mode, &req.cli_backend);
     if provider.id() != selection.provider
         || !matches!(req.mode.as_str(), "fast" | "papago" | "deep" | "wiki")
         || (matches!(req.mode.as_str(), "deep" | "wiki") && provider.id() != req.cli_backend)
     {
         return Err("Translation provider changed".into());
     }
-    env.select(selection);
     let command = provider.build_command(req, &env)?;
     // Command discovery may block. Revalidate after it, before dispatch.
     crate::verify(bus).map_err(|_| "Translation service owner changed".to_string())?;
-    execution::run_translation(command.spec, provider.id(), env, pid, command.input, tx);
+    run_stream(
+        command.spec,
+        provider.id(),
+        ShellCredentials,
+        pid,
+        command.input,
+        8 * 1024 * 1024,
+        move |event| {
+            if !matches!(event, StreamEvent::Stderr(_)) {
+                let _ = tx.send(event);
+            }
+        },
+    );
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

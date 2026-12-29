@@ -1,9 +1,10 @@
 //! Only this process holds provider handles. A disconnect, timeout or failed
 //! write drops this operation's guard, including while the child is starting.
 use crate::{cache::{self, Lookup, TranslationCache}, provider, session::fail};
+use neuzot_llm::{StreamEvent, Report, kill_group};
 use neuzot_shell_common::{
     config::UiLanguage,
-    services::{ai_backend::{AiEvent, execution::Report}, process::cancel_translation},
+    services::ai_backend::error_message,
     translate_state::{Frame, routing::Plan},
 };
 use neuzot_translation::document::MAX_RESULT;
@@ -20,7 +21,7 @@ struct Running(Arc<AtomicU32>);
 
 impl Drop for Running {
     fn drop(&mut self) {
-        cancel_translation(&self.0);
+        kill_group(&self.0);
     }
 }
 
@@ -67,7 +68,7 @@ pub(crate) fn translate(
             return fail(stream, lang.pick("번역 시간이 초과되었습니다.", "Translation timed out."));
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(AiEvent::TranslateChunk { text, .. }) => {
+            Ok(StreamEvent::Chunk(text)) => {
                 bytes += text.len();
                 if bytes > MAX_RESULT {
                     return fail(stream, lang.pick(
@@ -83,8 +84,10 @@ pub(crate) fn translate(
                 }
                 ipc::send(stream, &Frame::Chunk(text))?;
             }
-            Ok(AiEvent::TranslateDone { ok, err, report, .. }) => {
-                let ok = ok && err.is_none() && received;
+            Ok(StreamEvent::Stderr(_)) => continue,
+            Ok(StreamEvent::Done { error, report }) => {
+                let err = error.as_ref().map(|e| error_message(e, lang));
+                let ok = err.is_none() && received;
                 let err = (!ok).then(|| {
                     let mut message = err.unwrap_or_else(|| lang.pick(
                         "번역 응답이 비어 있거나 중단됐습니다.",

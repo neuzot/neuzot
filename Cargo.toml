@@ -39,6 +39,7 @@ members = [
     "Shared/Config/Editor",
     "Shared/FormModel",
     "Shared/Formats",
+    "Shared/LLM",
     "Shared/Protocol",
     "Shared/ShellCommon",
     "Shared/Translation",

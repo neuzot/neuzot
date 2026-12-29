@@ -2530,9 +2530,11 @@ name = "neuzot-ai-chat"
 version = "0.1.0"
 dependencies = [
  "neuzot-file-system",
+ "neuzot-llm",
  "neuzot-shell-common",
  "serde",
  "serde_json",
+ "toml_edit",
 ]
 
 [[package]]
@@ -2557,12 +2559,14 @@ dependencies = [
 name = "neuzot-boundaries"
 version = "0.1.0"
 dependencies = [
+ "neuzot-ai-chat",
  "neuzot-appearance-settings",
  "neuzot-config",
  "neuzot-explorer-core",
  "neuzot-explorer-settings",
  "neuzot-file-system",
  "neuzot-form-model",
+ "neuzot-llm",
  "neuzot-memo-core",
  "neuzot-popup-settings",
  "neuzot-proto",
@@ -2573,6 +2577,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]
@@ -2861,6 +2866,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-llm"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "neuzot-lock"
 version = "0.1.0"
 dependencies = [
@@ -3003,6 +3018,7 @@ dependencies = [
  "neuzot-config",
  "neuzot-explorer-settings",
  "neuzot-input",
+ "neuzot-llm",
  "neuzot-proto",
  "neuzot-translation",
  "neuzot-translation-protocol",
@@ -3127,6 +3143,7 @@ dependencies = [
  "libc",
  "neuzot-bus",
  "neuzot-config",
+ "neuzot-llm",
  "neuzot-popup-settings",
  "neuzot-proto",
  "neuzot-shell-common",

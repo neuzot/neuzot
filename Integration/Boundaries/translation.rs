@@ -1,7 +1,6 @@
 use neuzot_form_model::{Delta, Value};
-use neuzot_shell_common::{
-    services::ai_backend::policy::{Selection, Task},
-    translate_state::{Draft, Frame, ipc, routing::{Change, Plan}},
+use neuzot_shell_common::translate_state::{
+    Draft, Frame, ipc, policy::{Selection, TranslationTask}, routing::{Change, Plan},
 };
 use neuzot_translation::{TranslateRequest, document::{Document, Phase}};
 use neuzot_translation_forms::{Forms, Page};
@@ -64,7 +63,7 @@ fn unconnected_review_closes_before_host_poll_without_approval() {
             wiki_context: String::new(), browser_context: None,
             glossary: vec![], cli_backend: draft.setup.backend,
         },
-        selection: Selection::default_for("fixture", Task::Translation),
+        selection: Selection::default_for("fixture", TranslationTask::Translation),
         changes: vec![Change::Split(2)],
     };
     assert!(plan.needs_review());

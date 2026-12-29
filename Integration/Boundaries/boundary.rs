@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod forms;
+mod llm;
+mod model_policy;
 mod protocol;
 mod settings;
 mod storage;

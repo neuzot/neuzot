@@ -5,6 +5,7 @@ edition = "2024"
 description = "On-demand translation, glossary, history and MyDic service"
 
 [dependencies]
+neuzot-llm = { path = "../../Shared/LLM" }
 neuzot-translation-protocol = { path = "Protocol" }
 neuzot-bus = { path = "../../Shared/Bus" }
 libc = "0.2"

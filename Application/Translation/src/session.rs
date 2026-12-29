@@ -1,12 +1,10 @@
 //! A session consumes exactly one draft and one approval. The proposed
 //! transfer never comes back from the client and cannot be edited in place.
 use crate::{cache::TranslationCache, run, store};
+use neuzot_llm::{AvailableModel, Report, ChoiceError};
 use neuzot_shell_common::{
     config::UiLanguage,
-    services::{
-        ai_backend::{self, AvailableModel, execution::Report, policy::ChoiceError},
-        process::ProviderEnv,
-    },
+    services::ai_backend,
     translate_state::{Draft, Frame, routing::{self, Change, Plan, Problem, Setup}},
 };
 use neuzot_translation_protocol::{self as ipc, stream::{Approve, peer_waiting}};
@@ -49,7 +47,7 @@ impl Sessions {
             "codex" => ai_backend::codex_catalog(),
             "agy" => {
                 let Ok(_slot) = self.catalogs.try_acquire() else { return Vec::new() };
-                ai_backend::agy_catalog(&ProviderEnv::from_system())
+                ai_backend::agy_catalog()
             }
             _ => Vec::new(),
         }
