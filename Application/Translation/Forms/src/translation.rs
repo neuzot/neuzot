@@ -47,8 +47,7 @@ fn select<T: Copy + Eq>(
 }
 
 fn drawer_mode() -> TranslateMode {
-    let cfg = config::load_app_config();
-    TranslateMode::parse_or_default(cfg.translate.drawer_mode.as_deref().unwrap_or_default())
+    config::load_app_config().translate.mode()
 }
 
 pub(crate) struct Translation {

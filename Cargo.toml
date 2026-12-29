@@ -1,8 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
+    "Appearance/Settings",
     "Application/Explorer",
     "Application/Explorer/Protocol",
+    "Application/Explorer/Settings",
     "Application/ImageViewer",
     "Application/Memo",
     "Application/PingDial",
@@ -30,6 +32,7 @@ members = [
     "Session/Store",
     "Shared/Bus",
     "Shared/Config",
+    "Shared/Config/Editor",
     "Shared/FormModel",
     "Shared/Formats",
     "Shared/Protocol",
@@ -61,6 +64,7 @@ neuzot-comp-settings = { path = "Compositor/Settings" }
 
 [patch."https://github.com/neuzot/neuzot-config.git"]
 neuzot-config = { path = "Shared/Config" }
+neuzot-config-editor = { path = "Shared/Config/Editor" }
 
 [patch."https://github.com/neuzot/neuzot-device-controls.git"]
 neuzot-device-controls = { path = "Device/Controls" }

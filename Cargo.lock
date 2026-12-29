@@ -2537,6 +2537,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-appearance-settings"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "neuzot-bindings"
 version = "0.1.0"
 dependencies = [
@@ -2587,9 +2596,17 @@ dependencies = [
 name = "neuzot-config"
 version = "0.1.0"
 dependencies = [
- "eframe",
  "libc",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "neuzot-config-editor"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "neuzot-config",
  "serde_json",
 ]
 
@@ -2676,6 +2693,14 @@ dependencies = [
 [[package]]
 name = "neuzot-explorer-protocol"
 version = "0.1.0"
+
+[[package]]
+name = "neuzot-explorer-settings"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "neuzot-file-system"
@@ -2820,6 +2845,7 @@ dependencies = [
  "libc",
  "neuzot-bindings",
  "neuzot-config",
+ "neuzot-config-editor",
  "neuzot-pingdial-protocol",
  "serde_json",
  "signal-hook",
@@ -2851,6 +2877,7 @@ dependencies = [
  "cosmic-text",
  "neuzot-bindings",
  "neuzot-config",
+ "neuzot-config-editor",
  "neuzot-pingdial-protocol",
  "neuzot-proto",
  "neuzot-shell-common",
@@ -2940,8 +2967,10 @@ version = "0.1.0"
 dependencies = [
  "glyphon",
  "libc",
+ "neuzot-appearance-settings",
  "neuzot-bus",
  "neuzot-config",
+ "neuzot-explorer-settings",
  "neuzot-input",
  "neuzot-proto",
  "neuzot-translation",
@@ -3011,6 +3040,7 @@ dependencies = [
  "glyphon",
  "image",
  "neuzot-config",
+ "neuzot-config-editor",
  "neuzot-input",
  "neuzot-popup-settings",
  "neuzot-shell-common",
