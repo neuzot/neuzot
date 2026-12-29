@@ -25,11 +25,12 @@ async fn main() -> zbus::Result<()> {
     let updates = catalog.clone();
     let views = Provider::new(manifest, move |open| Ok(surface::Surface::new(catalog.clone(), open)));
     let channels = channels::Channels::new();
-    let connection = zbus::connection::Builder::session()?
+    let builder = zbus::connection::Builder::session()?
         .serve_at(PATH, views.clone())?
         .serve_at(PATH, Transport::new(views.clone()))?
-        .serve_at(neuzot_proto::explorer::FILES_PATH, channels.clone())?
-        .name(BUS)?.build().await?;
+        .serve_at(neuzot_proto::explorer::FILES_PATH, channels.clone())?;
+    let Some(mut service) = neuzot_bus::claim(builder, BUS).await? else { return Ok(()) };
+    let connection = service.connection().clone();
     watch_appimages();
     watch_apps(move |apps| {
         let Ok(mut catalog) = updates.lock() else { return false };
@@ -41,10 +42,15 @@ async fn main() -> zbus::Result<()> {
     });
 
     let idle = Duration::from_secs(60);
-    loop {
-        tokio::time::sleep(Duration::from_secs(30)).await;
-        views.reap(&connection).await?;
-        if views.idle_for(idle)? && channels.idle_for(idle)? { break; }
+    let maintenance = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            views.reap(&connection).await?;
+            if views.idle_for(idle)? && channels.idle_for(idle)? { return Ok(()); }
+        }
+    };
+    tokio::select! {
+        _ = service.lost() => Ok(()),
+        result = maintenance => result,
     }
-    Ok(())
 }

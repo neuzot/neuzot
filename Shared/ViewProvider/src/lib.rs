@@ -77,7 +77,7 @@ impl Provider {
     }
 
     async fn with_view(
-        &self, key: Key,
+        &self, key: Key, bus: &Connection,
         operation: impl FnOnce(&mut Session) -> fdo::Result<Reply> + Send + 'static,
     ) -> fdo::Result<Reply> {
         // Reserve the lease before queueing work. Even when the blocking
@@ -89,10 +89,14 @@ impl Provider {
             guard
         };
         let service = self.clone();
+        let bus = bus.clone();
         tokio::task::spawn_blocking(move || {
             // A failed render may have already mutated the app. Retire that
             // lease before releasing the guard, including on a provider panic.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Work can outlive the name while queued. The unique address
+                // alone does not authorize an old instance to run an action.
+                neuzot_bus::verify_blocking(&bus, &service.manifest.bus)?;
                 operation(&mut session)
             })).map_err(unavailable).and_then(|result| result);
             if result.is_err() {
@@ -152,6 +156,7 @@ impl Provider {
         if uid != unsafe { libc::geteuid() } {
             return Err(fdo::Error::AccessDenied("Different user".into()));
         }
+        neuzot_bus::verify(bus, &self.manifest.bus).await?;
         let owner = owner.to_string();
         let key = {
             let mut registry = self.registry()?;
@@ -184,15 +189,15 @@ impl Provider {
         }
     }
 
-    async fn apply_event(&self, body: &str, header: Header<'_>) -> fdo::Result<String> {
+    async fn apply_event(&self, body: &str, bus: &Connection, header: Header<'_>) -> fdo::Result<String> {
         let request: Event = decode(body)?;
-        encode(self.with_view((sender(&header)?, request.view),
+        encode(self.with_view((sender(&header)?, request.view), bus,
             move |view| view.event(request)).await?)
     }
 
-    async fn read_snapshot(&self, body: &str, header: Header<'_>) -> fdo::Result<String> {
+    async fn read_snapshot(&self, body: &str, bus: &Connection, header: Header<'_>) -> fdo::Result<String> {
         let cursor: Cursor = decode(body)?;
-        encode(self.with_view((sender(&header)?, cursor.view),
+        encode(self.with_view((sender(&header)?, cursor.view), bus,
             move |view| view.refresh(cursor)).await?)
     }
 
@@ -226,24 +231,32 @@ impl Provider {
         descriptor(self.open_view(&self.read_command(body)?, bus, header).await?)
     }
 
-    async fn event(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
+    async fn event(
+        &self, body: &str, #[zbus(connection)] bus: &Connection, #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<String> {
         self.require_channel(false)?;
-        self.apply_event(body, header).await
+        self.apply_event(body, bus, header).await
     }
 
     #[zbus(name = "EventFd")]
-    async fn event_fd(&self, body: OwnedFd, #[zbus(header)] header: Header<'_>) -> fdo::Result<OwnedFd> {
-        descriptor(self.apply_event(&self.read_command(body)?, header).await?)
+    async fn event_fd(
+        &self, body: OwnedFd, #[zbus(connection)] bus: &Connection, #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<OwnedFd> {
+        descriptor(self.apply_event(&self.read_command(body)?, bus, header).await?)
     }
 
-    async fn snapshot(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
+    async fn snapshot(
+        &self, body: &str, #[zbus(connection)] bus: &Connection, #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<String> {
         self.require_channel(false)?;
-        self.read_snapshot(body, header).await
+        self.read_snapshot(body, bus, header).await
     }
 
     #[zbus(name = "SnapshotFd")]
-    async fn snapshot_fd(&self, body: OwnedFd, #[zbus(header)] header: Header<'_>) -> fdo::Result<OwnedFd> {
-        descriptor(self.read_snapshot(&self.read_command(body)?, header).await?)
+    async fn snapshot_fd(
+        &self, body: OwnedFd, #[zbus(connection)] bus: &Connection, #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<OwnedFd> {
+        descriptor(self.read_snapshot(&self.read_command(body)?, bus, header).await?)
     }
 
     fn close(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {

@@ -6,6 +6,7 @@ description = "Sender-bound View1 and Transport1 services for Neuzot application
 
 [dependencies]
 libc = "0.2"
+neuzot-bus = { path = "../Bus" }
 neuzot-proto = { git = "https://github.com/neuzot/neuzot-proto.git", features = ["view"] }
 serde = "1"
 serde_json = "1"

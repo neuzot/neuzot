@@ -8,6 +8,7 @@ pub use neuzot_proto::view::Selection;
 
 use bus::Bus;
 use neuzot_proto::{transport::{Outcome, RequestId}, view::*};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::time::{Duration, Instant};
 
@@ -37,7 +38,7 @@ pub struct Feedback {
 }
 
 // Adapt the original View1 launch receipt here, including receipts recovered
-// after a disconnection. Native hosts do not interpret provider operations.
+// after a timeout on the same bus. Native hosts do not interpret provider operations.
 impl Feedback {
     fn confirmed(outcome: Outcome) -> Option<Self> {
         let Outcome::Confirmed { spawned, saved } = outcome else { return None };
@@ -52,6 +53,8 @@ impl Feedback {
 
 pub enum Update {
     List(Vec<Manifest>),
+    /// The view ID exposed to the UI identifies this local lease. Only the
+    /// worker sees the provider's wire ID, which can repeat after restart.
     Ready(Frame),
     Completed(Feedback),
     Unchanged,
@@ -98,7 +101,7 @@ impl Host {
                             current = None;
                             match Lease::open(provider, slot, query) {
                                 Ok(lease) => {
-                                    let frame = lease.frame.clone();
+                                    let frame = lease.present();
                                     current = Some(lease);
                                     Update::Ready(frame)
                                 }
@@ -107,7 +110,7 @@ impl Host {
                         }
                     }
                     Job::Activate(view, rev, selection) => {
-                        let result = current.as_mut().filter(|l| l.frame.view == view && l.frame.rev == rev)
+                        let result = current.as_mut().filter(|l| l.local_view == view && l.frame.rev == rev)
                             .ok_or("화면이 변경되었습니다")
                             .and_then(|l| l.activate(selection));
                         match result {
@@ -167,6 +170,7 @@ impl Host {
 struct Lease {
     bus: Bus,
     provider: Manifest,
+    local_view: u64,
     frame: Frame,
     latest: RequestId,
 }
@@ -180,7 +184,14 @@ impl Lease {
         let frame = reply.into_frame(None).ok_or("올바르지 않은 화면 명세")?;
         if frame.query != req.query { return Err("다른 요청에 대한 응답입니다"); }
         let latest = RequestId { view: frame.view, seq: 0 };
-        Ok(Self { bus, provider, frame, latest })
+        static NEXT_VIEW: AtomicU64 = AtomicU64::new(1);
+        let local_view = NEXT_VIEW.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| "화면 식별자가 소진되었습니다")?;
+        Ok(Self { bus, provider, local_view, frame, latest })
+    }
+
+    fn present(&self) -> Frame {
+        Frame { view: self.local_view, ..self.frame.clone() }
     }
 
     fn refresh(&mut self, query: String, force: bool) -> Result<Update> {
@@ -201,14 +212,13 @@ impl Lease {
     }
 
     fn snapshot(&mut self, known: u64) -> Result<Update> {
-        self.bus.check_owner(&self.provider.bus)?;
         let cursor = Cursor { view: self.frame.view, known };
         let reply = self.bus.snapshot(&cursor)?;
         if matches!(reply, Reply::Unchanged { view, rev } if view == cursor.view && rev == known && known != 0) {
             return Ok(Update::Unchanged);
         }
         self.frame = reply.into_frame(Some(&self.frame)).ok_or("화면을 다시 연결하세요")?;
-        Ok(Update::Ready(self.frame.clone()))
+        Ok(Update::Ready(self.present()))
     }
 
     fn activate(&mut self, selection: Selection) -> Result<Update> {
@@ -220,7 +230,6 @@ impl Lease {
         let id = self.latest.advance().ok_or("화면을 다시 연결하세요")?;
         let event = Event { view: id.view, base: self.frame.rev, seq: id.seq, action, input };
         if !event.allowed(&self.frame) { return Err("지원하지 않는 동작입니다"); }
-        self.bus.check_owner(&self.provider.bus)?;
         let response = self.bus.event(&event)?;
         let reply = response.for_request(self.latest).ok_or("다른 요청에 대한 응답입니다")?;
         if let Input::Item(_) = event.input
@@ -235,7 +244,7 @@ impl Lease {
                     return self.snapshot(0);
                 };
                 self.frame = frame;
-                Ok(Update::Ready(self.frame.clone()))
+                Ok(Update::Ready(self.present()))
             }
             _ => Err("요청 결과를 확인하지 못했습니다"),
         }

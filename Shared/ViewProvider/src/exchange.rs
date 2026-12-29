@@ -4,7 +4,7 @@ use super::{Provider, decode, encode, sender, unavailable};
 use neuzot_proto::transport::{Outcome, Receipt, Request, RequestId, Response};
 use std::{collections::VecDeque, sync::Mutex, time::Duration};
 use tokio::sync::watch;
-use zbus::{fdo, message::Header};
+use zbus::{Connection, fdo, message::Header};
 
 const HISTORY: usize = 128;
 const WAIT: Duration = Duration::from_secs(2);
@@ -33,11 +33,15 @@ impl Transport {
 
 #[zbus::interface(name = "org.neuzot.Transport1")]
 impl Transport {
-    async fn open(&self, body: &str, #[zbus(connection)] bus: &zbus::Connection, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
+    async fn open(
+        &self, body: &str, #[zbus(connection)] bus: &Connection, #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<String> {
         self.service.open(body, bus, header).await
     }
 
-    async fn exchange(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
+    async fn exchange(
+        &self, body: &str, #[zbus(connection)] bus: &Connection, #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<String> {
         self.service.require_channel(false)?;
         let request: Request = decode(body)?;
         let receipt = request.receipt();
@@ -46,7 +50,7 @@ impl Transport {
         let id = RequestId::from(&event);
         let caller = sender(&header)?;
         let tx = receipt.map(|key| self.track(key)).transpose()?;
-        let result = self.service.with_view((caller, id.view), move |surface| {
+        let result = self.service.with_view((caller, id.view), bus, move |surface| {
             let reply = surface.event(event)?;
             // Publish in the worker before serializing or attempting delivery.
             // Losing the caller during a launch does not discard its outcome.
@@ -58,9 +62,10 @@ impl Transport {
         encode(Response { id, result })
     }
 
-    async fn outcome(&self, body: &str) -> fdo::Result<String> {
+    async fn outcome(&self, body: &str, #[zbus(connection)] bus: &Connection) -> fdo::Result<String> {
         self.service.require_channel(false)?;
         let receipt: Receipt = decode(body)?;
+        neuzot_bus::verify(bus, &self.service.manifest.bus).await?;
         let pending = self.outcomes.lock().map_err(unavailable)?.iter()
             .find(|(key, _)| *key == receipt).map(|(_, rx)| rx.clone());
         let result = if let Some(mut rx) = pending {

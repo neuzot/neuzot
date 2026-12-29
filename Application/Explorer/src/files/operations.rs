@@ -91,9 +91,10 @@ fn execute(command: Command) -> Result<(Output, Vec<Entry>), Error> {
 }
 
 #[cfg(feature = "service")]
-pub fn serve(mut stream: UnixStream) {
+pub fn serve(mut stream: UnixStream, still_owner: impl FnOnce() -> bool) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let Ok(command) = recv(&mut stream, COMMAND_LIMIT) else { return };
+    if !still_owner() { return; }
     let (output, rows) = match execute(command) {
         Ok((output, rows)) => (Ok(output), rows),
         Err(error) => (Err(error), Vec::new()),
@@ -115,8 +116,9 @@ pub enum Failure {
 }
 
 pub fn request(command: &Command) -> Result<(Output, Vec<Entry>), Failure> {
-    let mut stream = transport::connect(Channel::Files).map_err(|_| Failure::Unavailable)?;
+    let (mut stream, owner) = transport::connect(Channel::Files).map_err(|_| Failure::Unavailable)?;
     stream.set_read_timeout(Some(Duration::from_secs(30))).map_err(|_| Failure::Unavailable)?;
+    owner.check().map_err(|_| Failure::Unavailable)?;
     send(&mut stream, command, COMMAND_LIMIT).map_err(|_| Failure::Interrupted)?;
     let output: Result<Output, Error> = recv(&mut stream, REPLY_LIMIT).map_err(|_| Failure::Interrupted)?;
     let output = output.map_err(Failure::Rejected)?;
@@ -135,5 +137,6 @@ pub fn request(command: &Command) -> Result<(Output, Vec<Entry>), Failure> {
             rows.extend(block);
         }
     }
+    owner.check().map_err(|_| Failure::Interrupted)?;
     Ok((output, rows))
 }

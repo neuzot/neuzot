@@ -53,6 +53,7 @@ impl Channels {
         if uid != unsafe { libc::geteuid() } {
             return Err(fdo::Error::AccessDenied("Different user".into()));
         }
+        neuzot_bus::verify(bus, neuzot_explorer::BUS).await?;
         let mut registry = self.0.lock().map_err(unavailable)?;
         if registry.channels >= 16 {
             return Err(fdo::Error::LimitsExceeded("Explorer busy".into()));
@@ -77,7 +78,11 @@ impl Channels {
     async fn open_files(&self, version: u32, #[zbus(connection)] bus: &Connection,
         #[zbus(header)] header: Header<'_>) -> fdo::Result<BusFd> {
         let lease = self.authorize(version, bus, &header).await?;
-        start(lease, operations::serve)
+        let bus = bus.clone();
+        let runtime = tokio::runtime::Handle::current();
+        start(lease, move |stream| operations::serve(stream, || {
+            runtime.block_on(neuzot_bus::verify(&bus, neuzot_explorer::BUS)).is_ok()
+        }))
     }
 
     async fn open_preview(&self, version: u32, #[zbus(connection)] bus: &Connection,

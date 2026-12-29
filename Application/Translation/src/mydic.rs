@@ -195,7 +195,7 @@ fn with_backlink(raw: &str, source_stem: &str, bullet: &str) -> Option<String> {
     (updated != raw).then_some(updated)
 }
 
-fn save(dir: &Path, note: Note) -> io::Result<Reply> {
+fn save(dir: &Path, note: Note, before_write: impl FnOnce() -> io::Result<()>) -> io::Result<Reply> {
     let term = note.term.trim();
     let mut body = note.summary.trim().to_owned();
     if term.is_empty() || body.is_empty() || note.highlights.len() > MAX_HIGHLIGHTS {
@@ -271,6 +271,8 @@ fn save(dir: &Path, note: Note) -> io::Result<Reply> {
         }
     }
     check_note(&md, term)?;
+    // Guard the whole update once, before the first file is replaced.
+    before_write()?;
     replace(&source, &md)?;
     for (target, content) in changes {
         replace(&target, &content)?;
@@ -278,13 +280,13 @@ fn save(dir: &Path, note: Note) -> io::Result<Reply> {
     lookup(dir, term)
 }
 
-pub(crate) fn handle(request: Request) -> io::Result<Reply> {
+pub(crate) fn handle(request: Request, before_write: impl FnOnce() -> io::Result<()>) -> io::Result<Reply> {
     let home = std::env::var_os("HOME").map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .ok_or(io::ErrorKind::NotFound)?;
     let dir = home.join("Documents").join("MyDic");
     match request {
         Request::Read(term) => lookup(&dir, &term),
-        Request::Save(note) => save(&dir, note),
+        Request::Save(note) => save(&dir, note, before_write),
     }
 }

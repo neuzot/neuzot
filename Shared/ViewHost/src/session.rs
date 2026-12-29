@@ -55,7 +55,7 @@ impl Screen {
     pub fn retained_button(&self, update: &Update, key: usize) -> Option<usize> {
         let Update::Ready(next) = update else { return None };
         let old = self.current(&next.query)?;
-        if old.field.id != next.field_node().id { return None; }
+        if old.frame.view != next.view || old.field.id != next.field_node().id { return None; }
         let button = self.node(key)?;
         View::new(next).buttons().find_map(|(i, node)| {
             (node.id == button.id).then(|| Selection::Button(i).key())
@@ -194,7 +194,7 @@ impl Session {
         }
         match update {
             Update::Ready(frame) if request.command || frame.query == query || replaced => {
-                let selected = screen.frame.as_ref().filter(|_| !replaced)
+                let selected = screen.frame.as_ref().filter(|old| !replaced && old.view == frame.view)
                     .and_then(|old| retained_selection(old, selected, &frame));
                 let query = (replaced || frame.query != query).then(|| frame.query.clone());
                 screen.clear(None);

@@ -58,12 +58,12 @@ pub fn restore_glossary(source: &Path) -> io::Result<()> {
     })
 }
 
-pub(crate) fn handle(edit: Edit) -> io::Result<Updated> {
+pub(crate) fn handle(edit: Edit, before_write: impl FnOnce() -> io::Result<()>) -> io::Result<Updated> {
     match edit {
         Edit::History => history().map(Updated::History),
         Edit::Glossary => glossary().map(Updated::Glossary),
         Edit::Record { source, result, language } => {
-            update(HISTORY, parse_translate_history, |items| {
+            update(HISTORY, parse_translate_history, before_write, |items| {
                 if !record(items, &source, &result, &language) {
                     return Err(io::ErrorKind::InvalidInput.into());
                 }
@@ -71,12 +71,12 @@ pub(crate) fn handle(edit: Edit) -> io::Result<Updated> {
             }).map(Updated::History)
         }
         Edit::Put { source, translation, expected } => {
-            update(GLOSSARY, parse_glossary, |items| {
+            update(GLOSSARY, parse_glossary, before_write, |items| {
                 put_term(items, &source, &translation, &expected).map_err(term_error)
             }).map(Updated::Glossary)
         }
         Edit::Remove { source, translation } => {
-            update(GLOSSARY, parse_glossary, |items| {
+            update(GLOSSARY, parse_glossary, before_write, |items| {
                 remove_term(items, &source, &translation).map_err(term_error)
             }).map(Updated::Glossary)
         }
@@ -142,6 +142,7 @@ pub(crate) fn write_lock(path: &Path) -> io::Result<File> {
 fn update<T: Default + serde::Serialize>(
     name: &str,
     parse: Parse<T>,
+    before_write: impl FnOnce() -> io::Result<()>,
     change: impl FnOnce(&mut T) -> io::Result<bool>,
 ) -> io::Result<T> {
     let path = data_path(name);
@@ -153,6 +154,8 @@ fn update<T: Default + serde::Serialize>(
         if serde_json::to_vec_pretty(&current)?.len() > LIBRARY_LIMIT {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
+        // Lock contention and parsing may have outlived the request's owner.
+        before_write()?;
         write_json_under_lock(&path, &current)?;
     }
     Ok(current)

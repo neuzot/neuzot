@@ -11,14 +11,38 @@ mod store;
 use neuzot_shell_common::translate_state::ipc::{self, Reply, Request};
 use std::{
     io,
+    net::Shutdown,
     os::{fd::OwnedFd, unix::net::UnixStream},
-    sync::Arc,
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 use tokio::sync::Semaphore;
 use zbus::{Connection, fdo, message::Header, zvariant};
 
+// One generation of Translation1 owns every private channel it opened.
+// Retiring it wakes blocked reads immediately, including unapproved drafts.
+struct Channels(Mutex<Option<Vec<Weak<UnixStream>>>>);
+
+impl Channels {
+    fn track(&self, stream: &UnixStream) -> io::Result<Arc<UnixStream>> {
+        let socket = Arc::new(stream.try_clone()?);
+        let mut current = self.0.lock().map_err(|_| io::ErrorKind::Interrupted)?;
+        let entries = current.as_mut().ok_or(io::ErrorKind::ConnectionAborted)?;
+        entries.retain(|entry| entry.strong_count() > 0);
+        entries.push(Arc::downgrade(&socket));
+        Ok(socket)
+    }
+
+    fn retire(&self) {
+        let entries = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        for socket in entries.into_iter().flatten().filter_map(|entry| entry.upgrade()) {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+}
+
 struct Translation {
+    channels: Arc<Channels>,
     slots: Arc<Semaphore>,
     sessions: Arc<session::Sessions>,
 }
@@ -42,13 +66,17 @@ impl Translation {
         if uid != unsafe { libc::geteuid() } {
             return Err(fdo::Error::AccessDenied("Different session user".into()));
         }
+        neuzot_bus::verify(bus, ipc::NAME).await?;
         let (server, client) = UnixStream::pair()
             .map_err(|_| fdo::Error::Failed("Cannot open translation channel".into()))?;
+        let active = self.channels.track(&server)
+            .map_err(|_| fdo::Error::Failed("Translation service stopped".into()))?;
         let sessions = self.sessions.clone();
+        let bus = bus.clone();
         tokio::task::spawn_blocking(move || {
-            let _slot = slot;
+            let (_slot, _active) = (slot, active);
             // Never log a failed frame, a document, or provider output.
-            let _ = handle(server, &sessions);
+            let _ = handle(server, &sessions, &bus);
         });
         Ok(OwnedFd::from(client).into())
     }
@@ -64,19 +92,27 @@ fn preference<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> io::Re
     Ok(edit)
 }
 
-fn handle(mut stream: UnixStream, sessions: &session::Sessions) -> io::Result<()> {
-    let reply = match ipc::receive(&mut stream)? {
-        Request::Translate => return sessions.translate(&mut stream),
+fn verify(bus: &Connection) -> io::Result<()> {
+    neuzot_bus::verify_blocking(bus, ipc::NAME).map_err(io::Error::other)
+}
+
+fn handle(mut stream: UnixStream, sessions: &session::Sessions, bus: &Connection) -> io::Result<()> {
+    let request = ipc::receive(&mut stream)?;
+    verify(bus)?;
+    let reply = match request {
+        Request::Translate => return sessions.translate(&mut stream, bus),
         Request::Catalog(backend) => return ipc::send(&mut stream, &sessions.catalog(&backend)),
         Request::Preference(kind) => {
             let result = match kind {
                 ipc::Preference::Translation => {
                     let edit: neuzot_shell_common::translate_state::preferences::Edit =
                         preference(&mut stream)?;
-                    edit.commit(|backend| sessions.catalog(backend))
+                    verify(bus)?;
+                    edit.commit_if(|backend| sessions.catalog(backend), || verify(bus))
                 }
                 ipc::Preference::Popup => {
                     let edit: neuzot_popup_settings::Edit = preference(&mut stream)?;
+                    verify(bus)?;
                     edit.commit()
                 }
             };
@@ -86,11 +122,11 @@ fn handle(mut stream: UnixStream, sessions: &session::Sessions) -> io::Result<()
                 Err(e) => Err(e),
             }
         }
-        Request::Library(edit) => match store::handle(edit) {
+        Request::Library(edit) => match store::handle(edit, || verify(bus)) {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(Reply::Conflict),
             result => result.map(Reply::Library),
         },
-        Request::MyDic(action) => mydic::handle(action).map(Reply::MyDic),
+        Request::MyDic(action) => mydic::handle(action, || verify(bus)).map(Reply::MyDic),
     };
     ipc::send(&mut stream, &reply.unwrap_or(Reply::Failed))
 }
@@ -98,7 +134,9 @@ fn handle(mut stream: UnixStream, sessions: &session::Sessions) -> io::Result<()
 #[tokio::main(worker_threads = 2)]
 async fn main() -> zbus::Result<()> {
     let sessions = Arc::new(session::Sessions::new());
+    let channels = Arc::new(Channels(Mutex::new(Some(Vec::new()))));
     let service = Translation {
+        channels: channels.clone(),
         slots: Arc::new(Semaphore::new(12)),
         sessions: sessions.clone(),
     };
@@ -112,16 +150,18 @@ async fn main() -> zbus::Result<()> {
     } else {
         eprintln!("Translation history view disabled: invalid registration");
     }
-    let bus = builder.name(ipc::NAME)?.build().await?;
-    loop {
-        tokio::select! {
-            _ = bus.closed() => break,
-            _ = tokio::time::sleep(Duration::from_secs(60)) => {
-                sessions.expire();
-                // A transient lookup failure must not interrupt translation.
-                if let Some(provider) = &views { let _ = provider.reap(&bus).await; }
-            }
+    let Some(mut owner) = neuzot_bus::claim(builder, ipc::NAME).await? else { return Ok(()) };
+    let bus = owner.connection().clone();
+    let maintenance = async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            sessions.expire();
+            if let Some(provider) = &views { let _ = provider.reap(&bus).await; }
         }
+    };
+    tokio::select! {
+        _ = owner.lost() => channels.retire(),
+        _ = maintenance => {}
     }
     Ok(())
 }

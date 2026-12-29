@@ -67,7 +67,7 @@ fn session(
     serial: u64,
     video: &mut bool,
 ) -> io::Result<Finish> {
-    let mut stream = transport::connect(Channel::Preview)?;
+    let (mut stream, owner) = transport::connect(Channel::Preview)?;
     let timeout = Some(Duration::from_secs(3));
     stream.set_write_timeout(timeout)?;
     stream.set_read_timeout(timeout)?;
@@ -111,6 +111,7 @@ fn session(
             continue;
         }
         let reply = wire::read(&mut stream)?;
+        if owner.is_lost() { return Err(io::ErrorKind::ConnectionAborted.into()); }
         if reply.serial != serial {
             return Err(io::ErrorKind::InvalidData.into());
         }

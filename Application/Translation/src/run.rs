@@ -28,6 +28,7 @@ pub(crate) fn translate(
     plan: &Plan,
     cache: &Mutex<TranslationCache>,
     lang: UiLanguage,
+    bus: &zbus::Connection,
 ) -> io::Result<()> {
     let selection = &plan.selection;
     let lookup = cache.lock().map_err(|_| io::Error::other("Cache unavailable"))?
@@ -50,7 +51,7 @@ pub(crate) fn translate(
     if !peer_waiting(stream) {
         return Ok(());
     }
-    if let Err(error) = provider::start(&plan.req, selection, running.0.clone(), tx) {
+    if let Err(error) = provider::start(&plan.req, selection, running.0.clone(), tx, bus) {
         return fail(stream, error);
     }
     let deadline = Instant::now() + ipc::RUN_TIMEOUT;

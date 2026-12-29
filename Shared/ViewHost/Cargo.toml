@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+neuzot-bus = { path = "../Bus" }
 neuzot-proto = { git = "https://github.com/neuzot/neuzot-proto.git", features = ["view"] }
 neuzot-ui = { git = "https://github.com/neuzot/neuzot-ui.git", features = ["view"] }
 serde = "1"

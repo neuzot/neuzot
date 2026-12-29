@@ -1,5 +1,6 @@
 //! Blocking transport for one worker. Only Open addresses a well-known name.
 use super::Result;
+use neuzot_bus::Peer;
 use neuzot_proto::{
     transport::{self, Outcome, Receipt, Request, RequestId, Response, sealed},
     view::{Cursor, Event, INTERFACE, MAX_COMMAND, MAX_FRAME, Manifest, Open, PATH, Reply},
@@ -15,6 +16,7 @@ enum Channel {
 
 pub(super) struct Bus {
     connection: Connection,
+    peer: Peer,
     owner: String,
     channel: Channel,
     unanswered: Option<Receipt>,
@@ -69,18 +71,8 @@ fn call<T: DeserializeOwned>(
 }
 
 impl Bus {
-    // A process can release its well-known name without disconnecting. Never
-    // route an old event to the replacement, even if view numbers are reused.
-    pub(super) fn check_owner(&self, provider: &str) -> Result<()> {
-        let lost = "화면 연결이 끊겼습니다";
-        let reply = self.connection.call_method(
-            Some("org.freedesktop.DBus"), "/org/freedesktop/DBus",
-            Some("org.freedesktop.DBus"), "GetNameOwner", &(provider,),
-        ).map_err(|_| lost)?;
-        let body = reply.body();
-        let owner: &str = body.deserialize().map_err(|_| lost)?;
-        if owner != self.owner { return Err(lost); }
-        Ok(())
+    fn check_owner(&self) -> Result<()> {
+        self.peer.check().map_err(|_| "화면 연결이 끊겼습니다")
     }
 
     pub(super) fn open(provider: &Manifest, req: &Open) -> Result<(Self, Reply)> {
@@ -89,12 +81,20 @@ impl Bus {
         let payload = encode(req)?;
         // Decide before Open so a missing or older service never receives a
         // private query through the legacy string fallback.
-        if provider.private {
-            let (owner, reply) = private_call(&connection, dest, "OpenFd", &payload)?;
-            return Ok((Self { connection, owner, channel: Channel::Private, unanswered: None }, reply));
-        }
+        let (channel, (owner, reply)) = if provider.private {
+            (Channel::Private, private_call(&connection, dest, "OpenFd", &payload)?)
+        } else {
+            Self::open_public(&connection, dest, &payload)?
+        };
+        // A unique name is meaningful only on the connection that received
+        // Open. A subsequent loss invalidates this lease even if IDs repeat.
+        let peer = Peer::watch(&connection, dest, &owner).map_err(|_| "제공자가 변경되었습니다")?;
+        Ok((Self { connection, peer, owner, channel, unanswered: None }, reply))
+    }
+
+    fn open_public(connection: &Connection, dest: &str, payload: &str) -> Result<(Channel, (String, Reply))> {
         let open = |interface: &str| {
-            connection.call_method(Some(dest), PATH, Some(interface), "Open", &(payload.as_str(),))
+            connection.call_method(Some(dest), PATH, Some(interface), "Open", &(payload,))
         };
         // Negotiate on the read only. A timeout or a lost command reply must
         // never cause another dispatch through a different interface.
@@ -104,35 +104,41 @@ impl Bus {
                 "org.freedesktop.DBus.Error.UnknownMethod") => (Channel::View, open(INTERFACE)),
             result => (Channel::Transport, result),
         };
-        let (owner, reply) = decode(dest, answer.map_err(|_| "화면을 열 수 없습니다")?)?;
-        Ok((Self { connection, owner, channel, unanswered: None }, reply))
+        Ok((channel, decode(dest, answer.map_err(|_| "화면을 열 수 없습니다")?)?))
     }
 
     pub(super) fn snapshot(&self, cursor: &Cursor) -> Result<Reply> {
-        if matches!(self.channel, Channel::Private) {
-            return private_call(&self.connection, &self.owner, "SnapshotFd", &encode(cursor)?)
-                .map(|(_, reply)| reply);
-        }
-        call(&self.connection, &self.owner, INTERFACE, "Snapshot", &encode(cursor)?)
+        self.check_owner()?;
+        let reply = if matches!(self.channel, Channel::Private) {
+            private_call(&self.connection, &self.owner, "SnapshotFd", &encode(cursor)?)?.1
+        } else {
+            call(&self.connection, &self.owner, INTERFACE, "Snapshot", &encode(cursor)?)?
+        };
+        self.check_owner()?;
+        Ok(reply)
     }
 
     pub(super) fn event(&mut self, event: &Event) -> Result<Response<Reply>> {
         if !matches!(self.channel, Channel::Transport) {
             // View1 has one outstanding call per lease, correlated by D-Bus.
             let payload = encode(event)?;
+            self.check_owner()?;
             let result = if matches!(self.channel, Channel::Private) {
                 private_call(&self.connection, &self.owner, "EventFd", &payload)?.1
             } else {
                 call(&self.connection, &self.owner, INTERFACE, "Event", &payload)?
             };
+            self.check_owner().map_err(|_| "제공자가 변경되어 처리 결과를 확인할 수 없습니다.")?;
             return Ok(Response { id: RequestId::from(event), result });
         }
         let request = Request::new(event.clone()).map_err(|_| "요청 ID를 만들 수 없습니다")?;
         let payload = encode(&request)?;
+        self.check_owner()?;
         self.unanswered = request.receipt();
         let response: Response<Reply> = call(
             &self.connection, &self.owner, transport::INTERFACE, "Exchange", &payload,
         )?;
+        self.check_owner()?;
         if response.id != RequestId::from(event)
             || matches!(&response.result, Reply::Spawned { .. } | Reply::Failed { .. })
                 && matches!(Outcome::from_reply(response.id, &response.result), Outcome::Unconfirmed)
@@ -144,18 +150,22 @@ impl Bus {
         Ok(response)
     }
 
-    /// The old connection may already be gone. A new one can only read the
-    /// receipt, not resume the lease or activate a replacement provider.
+    /// A timeout can leave the original connection usable. Never resolve
+    /// its receipt on a new bus, where the same unique name may be reused.
     pub(super) fn outcome(&self) -> Option<Outcome> {
         let receipt = self.unanswered?;
         let lookup = || -> Result<Response<Outcome>> {
-            call(&connect()?, &self.owner, transport::INTERFACE, "Outcome", &encode(&receipt)?)
+            self.check_owner()?;
+            let response = call(&self.connection, &self.owner, transport::INTERFACE, "Outcome", &encode(&receipt)?)?;
+            self.check_owner()?;
+            Ok(response)
         };
         Some(lookup().ok().and_then(|reply| reply.for_request(receipt.id))
             .unwrap_or(Outcome::Unconfirmed))
     }
 
     pub(super) fn close(&self, cursor: &Cursor) {
+        if self.check_owner().is_err() { return; }
         if let Ok(json) = encode(cursor) {
             let dest = Some(self.owner.as_str());
             if matches!(self.channel, Channel::Private) {

@@ -122,7 +122,7 @@ impl Sessions {
         Ok(plan)
     }
 
-    pub(crate) fn translate(&self, stream: &mut UnixStream) -> io::Result<()> {
+    pub(crate) fn translate(&self, stream: &mut UnixStream, bus: &zbus::Connection) -> io::Result<()> {
         let lang = UiLanguage::current();
         let Ok(_slot) = self.translations.try_acquire() else {
             return fail(stream, lang.pick(
@@ -138,6 +138,7 @@ impl Sessions {
         if !peer_waiting(stream) {
             return Ok(());
         }
+        crate::verify(bus)?;
         let ticket = self.tickets.fetch_add(1, Ordering::Relaxed);
         ipc::send(stream, &Frame::Ready { plan: Box::new(proposed.clone()), ticket })?;
         let approval: Approve = ipc::receive_for(stream, ipc::REVIEW_TIMEOUT, 256)?;
@@ -146,6 +147,7 @@ impl Sessions {
         {
             return Ok(());
         }
+        crate::verify(bus)?;
         // A user can keep the dialog open while another host changes the
         // profile, consent or relevant terms. Never run a replacement plan.
         match self.prepare(&draft, lang) {
@@ -156,8 +158,9 @@ impl Sessions {
         if !peer_waiting(stream) {
             return Ok(());
         }
+        crate::verify(bus)?;
         let remembered = if approval.remember {
-            match proposed.save_preferences(&draft.setup) {
+            match proposed.save_preferences_if(&draft.setup, || crate::verify(bus)) {
                 Ok(saved) => Some(Box::new(saved)),
                 Err(_) => return fail(stream, lang.pick(
                     "번역 설정이나 동의를 저장하지 못했습니다. 설정을 확인하세요.",
@@ -171,11 +174,12 @@ impl Sessions {
             return fail(stream, changed(lang));
         }
         let deep = approval.remember && proposed.changes.contains(&Change::Deep);
+        crate::verify(bus)?;
         ipc::send(stream, &Frame::Accepted { remembered, deep })?;
         if !peer_waiting(stream) {
             return Ok(());
         }
-        run::translate(stream, &proposed, &self.cache, lang)
+        run::translate(stream, &proposed, &self.cache, lang, bus)
     }
 }
 

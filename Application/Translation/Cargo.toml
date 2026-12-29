@@ -5,6 +5,7 @@ edition = "2024"
 description = "On-demand translation, glossary, history and MyDic service"
 
 [dependencies]
+neuzot-bus = { path = "../../Shared/Bus" }
 libc = "0.2"
 neuzot-config = { git = "https://github.com/neuzot/neuzot-config.git" }
 neuzot-popup-settings = { git = "https://github.com/neuzot/neuzot-translate-popup.git", features = ["translation-service"] }

@@ -169,6 +169,7 @@ pub(crate) fn start(
     selection: &Selection,
     pid: Arc<AtomicU32>,
     tx: SyncSender<AiEvent>,
+    bus: &zbus::Connection,
 ) -> Result<(), String> {
     let mut env = ProviderEnv::from_system();
     let registry = TranslateProviderRegistry::default_registry();
@@ -181,6 +182,8 @@ pub(crate) fn start(
     }
     env.select(selection);
     let command = provider.build_command(req, &env)?;
+    // Command discovery may block. Revalidate after it, before dispatch.
+    crate::verify(bus).map_err(|_| "Translation service owner changed".to_string())?;
     execution::run_translation(command.spec, provider.id(), env, pid, command.input, tx);
     Ok(())
 }

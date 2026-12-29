@@ -2654,6 +2654,7 @@ name = "neuzot-explorer"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "neuzot-bus",
  "neuzot-config",
  "neuzot-file-system",
  "neuzot-formats",
@@ -3015,6 +3016,7 @@ name = "neuzot-translation-service"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "neuzot-bus",
  "neuzot-config",
  "neuzot-popup-settings",
  "neuzot-proto",
@@ -3064,6 +3066,7 @@ name = "neuzot-view-host"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "neuzot-bus",
  "neuzot-proto",
  "neuzot-ui",
  "serde",
@@ -3076,6 +3079,7 @@ name = "neuzot-view-provider"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "neuzot-bus",
  "neuzot-proto",
  "serde",
  "serde_json",
