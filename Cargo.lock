@@ -2627,6 +2627,7 @@ dependencies = [
  "neuzot-shell-common",
  "neuzot-terminal-protocol",
  "neuzot-translation",
+ "neuzot-translation-forms",
  "neuzot-ui",
  "neuzot-view-host",
  "notify",
