@@ -209,7 +209,10 @@ impl Reader {
         if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self(AsyncFd::new(File::from(copy))?))
+        let file = File::from(copy);
+        // SAFETY: File owns the duplicated descriptor. Reader only borrows it for I/O
+        // and never replaces or closes it before AsyncFd deregisters it on drop.
+        Ok(Self(unsafe { AsyncFd::register(file) }?))
     }
 
     async fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
