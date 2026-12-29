@@ -342,8 +342,12 @@ impl<L: Default> FilesState<L> {
         }
     }
 
+    pub fn change_in_progress(&self) -> bool {
+        self.busy == Some(Busy::Changing)
+    }
+
     pub fn input_mut(&mut self) -> Option<&mut InputBuffer> {
-        if self.busy == Some(Busy::Changing) {
+        if self.change_in_progress() {
             return None;
         }
         match self.editing {
@@ -501,13 +505,21 @@ impl<L: Default> FilesState<L> {
         }
     }
 
+    pub fn list_idle(&self) -> bool {
+        self.busy.is_none()
+    }
+
+    /// Suppress the previous error while the next operation is in flight.
+    pub fn list_error(&self) -> Option<Notice> {
+        self.page.load_error.filter(|_| self.list_idle())
+    }
+
+    pub fn has_failure_notice(&self) -> bool {
+        self.notice.is_some_and(|n| !matches!(n, Notice::Trashed | Notice::Copied))
+    }
+
     pub fn empty_label(&self, lang: UiLanguage) -> &'static str {
-        if self.page.load_error.is_some()
-            || self.busy.is_some()
-            || self
-                .notice
-                .is_some_and(|n| !matches!(n, Notice::Trashed | Notice::Copied))
-        {
+        if self.page.load_error.is_some() || self.busy.is_some() || self.has_failure_notice() {
             return "";
         }
         if self.page.filter.is_empty() {
@@ -527,7 +539,7 @@ impl<L: Default> FilesState<L> {
 
     pub fn allowed(&self, action: Action) -> bool {
         use Action::*;
-        if self.busy == Some(Busy::Changing) || !self.controls.offers(action) {
+        if self.change_in_progress() || !self.controls.offers(action) {
             return false;
         }
         if self.editing.is_some() {
@@ -539,10 +551,10 @@ impl<L: Default> FilesState<L> {
         match action {
             Home | ToggleHidden | TogglePreview => true,
             Up => page.location.parent().is_some(),
-            Refresh => self.busy.is_none(),
-            Retry => self.busy.is_none() && page.load_error.is_some(),
+            Refresh => self.list_idle(),
+            Retry => self.list_error().is_some(),
             Clear => self.show_search,
-            _ if self.busy.is_some() => false,
+            _ if !self.list_idle() => false,
             ZoomIn | ZoomOut | ZoomFit | PreviousPage | NextPage | TogglePlayback => {
                 self.preview.allows(action)
             }
