@@ -6,13 +6,14 @@ mod session;
 pub use exchange::Transport;
 pub use session::{Change, Surface};
 use neuzot_proto::view::{Cursor, Event, Manifest, Open, Reply, MAX_COMMAND, MAX_FRAME};
+use neuzot_proto::transport::sealed;
 use session::Session;
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
-use zbus::{Connection, fdo, message::Header};
+use zbus::{Connection, fdo, message::Header, zvariant::OwnedFd};
 
 type Key = (String, u64);
 type Factory = dyn Fn(u64, Open) -> fdo::Result<Session> + Send + Sync;
@@ -126,13 +127,21 @@ impl Provider {
         let registry = self.registry()?;
         Ok(registry.views.is_empty() && registry.last_use.elapsed() >= duration)
     }
-}
 
-#[zbus::interface(name = "org.neuzot.View1")]
-impl Provider {
-    async fn open(
-        &self, body: &str, #[zbus(connection)] bus: &Connection, #[zbus(header)] header: Header<'_>,
-    ) -> fdo::Result<String> {
+    fn require_channel(&self, private: bool) -> fdo::Result<()> {
+        if self.manifest.private != private {
+            return Err(fdo::Error::NotSupported("Unsupported view channel".into()));
+        }
+        Ok(())
+    }
+
+    fn read_command(&self, fd: OwnedFd) -> fdo::Result<String> {
+        self.require_channel(true)?;
+        sealed::decode(fd.into(), MAX_COMMAND)
+            .map_err(|_| fdo::Error::InvalidArgs("Invalid view descriptor".into()))
+    }
+
+    async fn open_view(&self, body: &str, bus: &Connection, header: Header<'_>) -> fdo::Result<String> {
         let req: Open = decode(body)?;
         if !self.manifest.accepts(&req) {
             return Err(fdo::Error::InvalidArgs("Unsupported view".into()));
@@ -175,18 +184,60 @@ impl Provider {
         }
     }
 
-    async fn event(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
+    async fn apply_event(&self, body: &str, header: Header<'_>) -> fdo::Result<String> {
         let request: Event = decode(body)?;
         encode(self.with_view((sender(&header)?, request.view),
             move |view| view.event(request)).await?)
     }
 
-    async fn snapshot(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
+    async fn read_snapshot(&self, body: &str, header: Header<'_>) -> fdo::Result<String> {
         let cursor: Cursor = decode(body)?;
         encode(self.with_view((sender(&header)?, cursor.view),
             move |view| view.refresh(cursor)).await?)
     }
+}
 
+fn descriptor(json: String) -> fdo::Result<OwnedFd> {
+    sealed::encode(&json, MAX_FRAME).map(Into::into).map_err(unavailable)
+}
+
+#[zbus::interface(name = "org.neuzot.View1")]
+impl Provider {
+    async fn open(
+        &self, body: &str, #[zbus(connection)] bus: &Connection, #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<String> {
+        self.require_channel(false)?;
+        self.open_view(body, bus, header).await
+    }
+
+    #[zbus(name = "OpenFd")]
+    async fn open_fd(
+        &self, body: OwnedFd, #[zbus(connection)] bus: &Connection, #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<OwnedFd> {
+        descriptor(self.open_view(&self.read_command(body)?, bus, header).await?)
+    }
+
+    async fn event(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
+        self.require_channel(false)?;
+        self.apply_event(body, header).await
+    }
+
+    #[zbus(name = "EventFd")]
+    async fn event_fd(&self, body: OwnedFd, #[zbus(header)] header: Header<'_>) -> fdo::Result<OwnedFd> {
+        descriptor(self.apply_event(&self.read_command(body)?, header).await?)
+    }
+
+    async fn snapshot(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
+        self.require_channel(false)?;
+        self.read_snapshot(body, header).await
+    }
+
+    #[zbus(name = "SnapshotFd")]
+    async fn snapshot_fd(&self, body: OwnedFd, #[zbus(header)] header: Header<'_>) -> fdo::Result<OwnedFd> {
+        descriptor(self.read_snapshot(&self.read_command(body)?, header).await?)
+    }
+
+    // Close carries only a numeric cursor and never returns view data.
     fn close(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
         let request: Cursor = decode(body)?;
         let mut registry = self.registry()?;

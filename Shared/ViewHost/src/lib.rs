@@ -176,7 +176,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 impl Lease {
     fn open(provider: Manifest, slot: &str, query: String) -> Result<Self> {
         let req = provider.open(slot, query).ok_or("지원하지 않는 화면입니다")?;
-        let (bus, reply) = Bus::open(&provider.bus, &req)?;
+        let (bus, reply) = Bus::open(&provider, &req)?;
         let frame = reply.into_frame(None).ok_or("올바르지 않은 화면 명세")?;
         if frame.query != req.query { return Err("다른 요청에 대한 응답입니다"); }
         let latest = RequestId { view: frame.view, seq: 0 };

@@ -38,6 +38,7 @@ impl Transport {
     }
 
     async fn exchange(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
+        self.service.require_channel(false)?;
         let request: Request = decode(body)?;
         let receipt = request.receipt();
         let event = request.into_event()

@@ -1,16 +1,22 @@
 //! Blocking transport for one worker. Only Open addresses a well-known name.
 use super::Result;
 use neuzot_proto::{
-    transport::{self, Outcome, Receipt, Request, RequestId, Response},
-    view::{Cursor, Event, INTERFACE, MAX_COMMAND, MAX_FRAME, Open, PATH, Reply},
+    transport::{self, Outcome, Receipt, Request, RequestId, Response, sealed},
+    view::{Cursor, Event, INTERFACE, MAX_COMMAND, MAX_FRAME, Manifest, Open, PATH, Reply},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use zbus::{Message, blocking::{Connection, connection::Builder}};
+use zbus::{Message, blocking::{Connection, connection::Builder}, zvariant::OwnedFd};
+
+enum Channel {
+    View,
+    Transport,
+    Private,
+}
 
 pub(super) struct Bus {
     connection: Connection,
     owner: String,
-    extended: bool,
+    channel: Channel,
     unanswered: Option<Receipt>,
 }
 
@@ -25,15 +31,33 @@ fn encode(value: &impl Serialize) -> Result<String> {
     Ok(payload)
 }
 
-fn decode<T: DeserializeOwned>(dest: &str, answer: Message) -> Result<(String, T)> {
+fn sender(dest: &str, answer: &Message) -> Result<String> {
     let owner = answer.header().sender().ok_or("발신자가 없습니다")?.to_string();
     if !owner.starts_with(':') || (dest.starts_with(':') && owner != dest) {
         return Err("제공자가 변경되었습니다");
     }
+    Ok(owner)
+}
+
+fn decode<T: DeserializeOwned>(dest: &str, answer: Message) -> Result<(String, T)> {
+    let owner = sender(dest, &answer)?;
     let body = answer.body();
     let data: &str = body.deserialize().map_err(|_| "잘못된 응답")?;
     if data.len() > MAX_FRAME { return Err("응답이 너무 큽니다"); }
     Ok((owner, serde_json::from_str(data).map_err(|_| "지원하지 않는 화면입니다")?))
+}
+
+fn private_call(
+    connection: &Connection, dest: &str, method: &str, payload: &str,
+) -> Result<(String, Reply)> {
+    let fd = OwnedFd::from(sealed::encode(payload, MAX_COMMAND)
+        .map_err(|_| "비공개 요청을 만들 수 없습니다.")?);
+    let reply = connection.call_method(Some(dest), PATH, Some(INTERFACE), method, &(fd,))
+        .map_err(|_| "비공개 화면에 연결할 수 없습니다.")?;
+    let owner = sender(dest, &reply)?;
+    let fd: OwnedFd = reply.body().deserialize().map_err(|_| "잘못된 화면 응답입니다.")?;
+    let data = sealed::decode(fd.into(), MAX_FRAME).map_err(|_| "화면 응답을 읽을 수 없습니다.")?;
+    Ok((owner, serde_json::from_str(&data).map_err(|_| "지원하지 않는 화면입니다.")?))
 }
 
 fn call<T: DeserializeOwned>(
@@ -59,32 +83,48 @@ impl Bus {
         Ok(())
     }
 
-    pub(super) fn open(dest: &str, req: &Open) -> Result<(Self, Reply)> {
+    pub(super) fn open(provider: &Manifest, req: &Open) -> Result<(Self, Reply)> {
         let connection = connect()?;
+        let dest = provider.bus.as_str();
         let payload = encode(req)?;
+        // Decide before Open so a missing or older service never receives a
+        // private query through the legacy string fallback.
+        if provider.private {
+            let (owner, reply) = private_call(&connection, dest, "OpenFd", &payload)?;
+            return Ok((Self { connection, owner, channel: Channel::Private, unanswered: None }, reply));
+        }
         let open = |interface: &str| {
             connection.call_method(Some(dest), PATH, Some(interface), "Open", &(payload.as_str(),))
         };
         // Negotiate on the read only. A timeout or a lost command reply must
         // never cause another dispatch through a different interface.
-        let (extended, answer) = match open(transport::INTERFACE) {
+        let (channel, answer) = match open(transport::INTERFACE) {
             Err(zbus::Error::MethodError(name, ..)) if matches!(name.as_str(),
                 "org.freedesktop.DBus.Error.UnknownInterface" |
-                "org.freedesktop.DBus.Error.UnknownMethod") => (false, open(INTERFACE)),
-            result => (true, result),
+                "org.freedesktop.DBus.Error.UnknownMethod") => (Channel::View, open(INTERFACE)),
+            result => (Channel::Transport, result),
         };
         let (owner, reply) = decode(dest, answer.map_err(|_| "화면을 열 수 없습니다")?)?;
-        Ok((Self { connection, owner, extended, unanswered: None }, reply))
+        Ok((Self { connection, owner, channel, unanswered: None }, reply))
     }
 
     pub(super) fn snapshot(&self, cursor: &Cursor) -> Result<Reply> {
+        if matches!(self.channel, Channel::Private) {
+            return private_call(&self.connection, &self.owner, "SnapshotFd", &encode(cursor)?)
+                .map(|(_, reply)| reply);
+        }
         call(&self.connection, &self.owner, INTERFACE, "Snapshot", &encode(cursor)?)
     }
 
     pub(super) fn event(&mut self, event: &Event) -> Result<Response<Reply>> {
-        if !self.extended {
+        if !matches!(self.channel, Channel::Transport) {
             // View1 has one outstanding call per lease, correlated by D-Bus.
-            let result = call(&self.connection, &self.owner, INTERFACE, "Event", &encode(event)?)?;
+            let payload = encode(event)?;
+            let result = if matches!(self.channel, Channel::Private) {
+                private_call(&self.connection, &self.owner, "EventFd", &payload)?.1
+            } else {
+                call(&self.connection, &self.owner, INTERFACE, "Event", &payload)?
+            };
             return Ok(Response { id: RequestId::from(event), result });
         }
         let request = Request::new(event.clone()).map_err(|_| "요청 ID를 만들 수 없습니다")?;
