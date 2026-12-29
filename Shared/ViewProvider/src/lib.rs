@@ -195,6 +195,15 @@ impl Provider {
         encode(self.with_view((sender(&header)?, cursor.view),
             move |view| view.refresh(cursor)).await?)
     }
+
+    fn release(&self, body: &str, header: Header<'_>) -> fdo::Result<()> {
+        let request: Cursor = decode(body)?;
+        let mut registry = self.registry()?;
+        if registry.views.remove(&(sender(&header)?, request.view)).is_some() {
+            registry.last_use = Instant::now();
+        }
+        Ok(())
+    }
 }
 
 fn descriptor(json: String) -> fdo::Result<OwnedFd> {
@@ -237,13 +246,14 @@ impl Provider {
         descriptor(self.read_snapshot(&self.read_command(body)?, header).await?)
     }
 
-    // Close carries only a numeric cursor and never returns view data.
     fn close(&self, body: &str, #[zbus(header)] header: Header<'_>) -> fdo::Result<String> {
-        let request: Cursor = decode(body)?;
-        let mut registry = self.registry()?;
-        if registry.views.remove(&(sender(&header)?, request.view)).is_some() {
-            registry.last_use = Instant::now();
-        }
+        self.require_channel(false)?;
+        self.release(body, header)?;
         Ok("{}".into())
+    }
+
+    #[zbus(name = "CloseFd")]
+    fn close_fd(&self, body: OwnedFd, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+        self.release(&self.read_command(body)?, header)
     }
 }

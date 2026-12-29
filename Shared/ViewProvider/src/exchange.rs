@@ -59,6 +59,7 @@ impl Transport {
     }
 
     async fn outcome(&self, body: &str) -> fdo::Result<String> {
+        self.service.require_channel(false)?;
         let receipt: Receipt = decode(body)?;
         let pending = self.outcomes.lock().map_err(unavailable)?.iter()
             .find(|(key, _)| *key == receipt).map(|(_, rx)| rx.clone());

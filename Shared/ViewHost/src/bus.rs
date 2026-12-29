@@ -157,7 +157,14 @@ impl Bus {
 
     pub(super) fn close(&self, cursor: &Cursor) {
         if let Ok(json) = encode(cursor) {
-            let _ = self.connection.call_method(Some(self.owner.as_str()), PATH, Some(INTERFACE), "Close", &(json,));
+            let dest = Some(self.owner.as_str());
+            if matches!(self.channel, Channel::Private) {
+                if let Ok(fd) = sealed::encode(&json, MAX_COMMAND) {
+                    let _ = self.connection.call_method(dest, PATH, Some(INTERFACE), "CloseFd", &(OwnedFd::from(fd),));
+                }
+            } else {
+                let _ = self.connection.call_method(dest, PATH, Some(INTERFACE), "Close", &(json,));
+            }
         }
     }
 }

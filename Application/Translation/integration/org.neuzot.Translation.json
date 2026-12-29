@@ -1,6 +1,6 @@
 {
   "major": 1,
-  "minor": 0,
+  "minor": 1,
   "bus": "org.neuzot.Translation",
   "name": "translation-history",
   "title": "번역 기록",
