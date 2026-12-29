@@ -40,7 +40,7 @@ fn call<T: DeserializeOwned>(
     conn: &Connection, owner: &str, interface: &str, method: &str, payload: &str,
 ) -> Result<T> {
     let reply = conn.call_method(Some(owner), PATH, Some(interface), method, &(payload,))
-        .map_err(|_| "응답을 받지 못했습니다. 실행 결과를 확인하세요")?;
+        .map_err(|_| "화면 제공자의 응답을 받지 못했습니다.")?;
     decode(owner, reply).map(|(_, value)| value)
 }
 

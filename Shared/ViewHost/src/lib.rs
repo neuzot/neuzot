@@ -29,10 +29,31 @@ pub fn resolve(providers: &[Manifest], name: &str) -> Option<usize> {
     matches.next().is_none().then_some(index)
 }
 
+/// Only an acknowledged external action may move focus away from a view.
+/// Ordinary selections return a frame, including detail and navigation edits.
+pub struct Feedback {
+    pub release_focus: bool,
+    pub notice: Option<&'static str>,
+}
+
+// Adapt the original View1 launch receipt here, including receipts recovered
+// after a disconnection. Native hosts do not interpret provider operations.
+impl Feedback {
+    fn confirmed(outcome: Outcome) -> Option<Self> {
+        let Outcome::Confirmed { spawned, saved } = outcome else { return None };
+        let notice = match (spawned, saved) {
+            (false, _) => Some("실행할 수 없습니다."),
+            (true, false) => Some("실행했지만 기록을 저장하지 못했습니다."),
+            (true, true) => None,
+        };
+        Some(Self { release_focus: spawned, notice })
+    }
+}
+
 pub enum Update {
     List(Vec<Manifest>),
     Ready(Frame),
-    Completed { spawned: bool, saved: bool },
+    Completed(Feedback),
     Unchanged,
     Error(&'static str),
 }
@@ -93,10 +114,9 @@ impl Host {
                             Ok(update) => update,
                             Err(reason) => {
                                 match current.take().and_then(|lease| lease.bus.outcome()) {
-                                    Some(Outcome::Confirmed { spawned, saved }) =>
-                                        Update::Completed { spawned, saved },
-                                    Some(Outcome::Unconfirmed) =>
-                                        Update::Error("실행 결과가 미확인 상태입니다. 다시 실행하기 전에 확인하세요"),
+                                    Some(outcome) => Feedback::confirmed(outcome)
+                                        .map(Update::Completed)
+                                        .unwrap_or(Update::Error("처리 결과를 확인하지 못했습니다. 다시 시도하기 전에 확인하세요.")),
                                     None => Update::Error(reason),
                                 }
                             }
@@ -204,9 +224,9 @@ impl Lease {
         let response = self.bus.event(&event)?;
         let reply = response.for_request(self.latest).ok_or("다른 요청에 대한 응답입니다")?;
         if let Input::Item(_) = event.input
-            && let Outcome::Confirmed { spawned, saved } = Outcome::from_reply(id, &reply)
+            && let Some(feedback) = Feedback::confirmed(Outcome::from_reply(id, &reply))
         {
-            return Ok(Update::Completed { spawned, saved });
+            return Ok(Update::Completed(feedback));
         }
         match reply {
             Reply::Stale => self.snapshot(0),

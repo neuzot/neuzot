@@ -1,7 +1,7 @@
 //! One presentation and one transport per mounted View1 instance. The native
 //! adapters own editing, IME and scroll geometry. Neither adapter interprets
 //! provider action IDs or applies patches.
-use super::{Host, Selection, Update};
+use super::{Feedback, Host, Selection, Update};
 use neuzot_proto::view::{Frame, Manifest, MAX_QUERY, Node, Row};
 use neuzot_ui::view::{View, retained_selection};
 use std::{
@@ -89,7 +89,7 @@ pub enum Change {
     Unchanged,
     Redraw,
     Frame { selected: Option<usize>, query: Option<String> },
-    Completed { spawned: bool, saved: bool },
+    Completed(Feedback),
 }
 
 struct Request {
@@ -180,9 +180,9 @@ impl Session {
         if let Update::Error(reason) = update { return self.fail(screen, reason); }
         self.backoff = RETRY;
         self.next = Instant::now() + POLL;
-        if let Update::Completed { spawned, saved } = update && request.command {
+        if request.command && let Update::Completed(feedback) = update {
             self.next = Instant::now();
-            return Change::Completed { spawned, saved };
+            return Change::Completed(feedback);
         }
         let replaced = screen.frame.is_some() && screen.changes_field(&update);
         if request.query != query && !replaced {

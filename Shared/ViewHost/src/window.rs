@@ -130,7 +130,7 @@ impl Window {
             }
             Err(TryRecvError::Disconnected) => {
                 self.connection = None;
-                self.screen.clear(Some("연결이 종료되었습니다. 실행한 작업의 결과를 확인하세요."));
+                self.screen.clear(Some("화면 연결이 종료되었습니다."));
                 self.read_at = Some(Instant::now() + Duration::from_secs(1));
                 return;
             }
@@ -148,15 +148,11 @@ impl Window {
                 self.cursor = selected.unwrap_or(0);
                 if command { self.notice = None; }
             }
-            Change::Completed { spawned, saved } => {
-                if self.slot == POPUP && spawned && saved {
+            Change::Completed(feedback) => {
+                if self.slot == POPUP && feedback.release_focus && feedback.notice.is_none() {
                     context.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                self.notice = Some(match (spawned, saved) {
-                    (true, true) => "실행했습니다.",
-                    (true, false) => "실행했지만 기록을 저장하지 못했습니다.",
-                    (false, _) => "실행할 수 없습니다.",
-                });
+                self.notice = feedback.notice.or(Some("완료했습니다."));
             }
             Change::Unchanged | Change::Redraw => {}
         }
