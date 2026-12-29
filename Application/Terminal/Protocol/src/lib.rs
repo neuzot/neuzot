@@ -1,5 +1,8 @@
 //! Private, versioned terminal transport. No escape sequences or commands are
 //! accepted by the desktop's general IPC endpoint.
+pub mod input;
+pub mod view;
+
 use nanoserde::{DeBin, SerBin};
 use std::{
     env,
@@ -99,7 +102,7 @@ pub struct Frame {
     pub lines: Vec<Row>,
 }
 
-#[derive(SerBin, DeBin)]
+#[derive(Debug, Clone, PartialEq, Eq, SerBin, DeBin)]
 pub struct Row {
     pub runs: Vec<TermCellRun>,
     pub text_span: Option<(u16, u16)>,

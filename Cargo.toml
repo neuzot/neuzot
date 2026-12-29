@@ -171,8 +171,12 @@ bin = "neuzot-terminal"
 aliases = ["term", "터미널"]
 entry = "Application/Terminal/src/main.rs"
 implementation = ["Application/Terminal/src/session.rs", "Application/Terminal/src/screen.rs"]
-contracts = ["Application/Terminal/Protocol/src/lib.rs"]
-adapters = ["Shell/Drawer/src/services/term_pty.rs"]
+contracts = [
+    "Application/Terminal/Protocol/src/lib.rs",
+    "Application/Terminal/Protocol/src/view.rs",
+    "Application/Terminal/Protocol/src/input.rs",
+]
+adapters = ["Shell/Drawer/src/services/term_pty.rs", "Shell/Drawer/src/ui/tabs.rs"]
 rpm = "neuzot-terminal"
 
 [workspace.metadata.neuzot.ai-chat]
