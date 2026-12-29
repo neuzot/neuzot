@@ -3064,6 +3064,7 @@ dependencies = [
  "bytemuck",
  "egui",
  "glyphon",
+ "neuzot-config",
  "neuzot-proto",
  "png 0.17.16",
  "pollster",
