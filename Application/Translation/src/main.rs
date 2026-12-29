@@ -8,7 +8,7 @@ mod run;
 mod session;
 mod store;
 
-use neuzot_translation::ipc::{self, Reply, Request};
+use neuzot_shell_common::translate_state::ipc::{self, Reply, Request};
 use std::{
     io,
     os::{fd::OwnedFd, unix::net::UnixStream},
@@ -22,6 +22,9 @@ struct Translation {
     slots: Arc<Semaphore>,
     sessions: Arc<session::Sessions>,
 }
+
+// Translation1 must be able to return every valid library file as one reply.
+const _: () = assert!(ipc::MAX_FRAME >= neuzot_translation::store::LIBRARY_LIMIT + 256);
 
 #[zbus::interface(name = "org.neuzot.Translation1")]
 impl Translation {
@@ -51,6 +54,16 @@ impl Translation {
     }
 }
 
+fn preference<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> io::Result<T> {
+    let edit = ipc::receive_for(stream, ipc::CONTROL_TIMEOUT, ipc::MAX_PREFERENCE)?;
+    // Exactly one edit per live request. Discard queued extra messages or
+    // an already abandoned request before starting the commit.
+    if !neuzot_shell_common::translate_state::remote::peer_waiting(stream) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(edit)
+}
+
 fn handle(mut stream: UnixStream, sessions: &session::Sessions) -> io::Result<()> {
     let reply = match ipc::receive(&mut stream)? {
         Request::Translate => return sessions.translate(&mut stream),
@@ -59,12 +72,11 @@ fn handle(mut stream: UnixStream, sessions: &session::Sessions) -> io::Result<()
             let result = match kind {
                 ipc::Preference::Translation => {
                     let edit: neuzot_shell_common::translate_state::preferences::Edit =
-                        ipc::receive_for(&mut stream, ipc::CONTROL_TIMEOUT, ipc::MAX_PREFERENCE)?;
+                        preference(&mut stream)?;
                     edit.commit(|backend| sessions.catalog(backend))
                 }
                 ipc::Preference::Popup => {
-                    let edit: neuzot_popup_settings::Edit =
-                        ipc::receive_for(&mut stream, ipc::CONTROL_TIMEOUT, ipc::MAX_PREFERENCE)?;
+                    let edit: neuzot_popup_settings::Edit = preference(&mut stream)?;
                     edit.commit()
                 }
             };

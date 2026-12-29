@@ -1,10 +1,7 @@
 //! MyDic keeps the existing Markdown filenames and wikilink notation.
 //! Each save holds the same lock across the source note and all linked notes.
 use crate::store::write_lock;
-use neuzot_translation::{
-    ipc::MAX_FRAME,
-    mydic::{Note, Reply, Request},
-};
+use neuzot_translation::mydic::{Note, Reply, Request};
 use std::{
     collections::HashSet,
     fs::{self, File},
@@ -14,8 +11,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-// Allow for JSON escaping and link metadata in the response.
-const NOTE_LIMIT: usize = MAX_FRAME / 8;
+// File and update limits do not change when the transport evolves.
+const NOTE_LIMIT: usize = 2 * 1024 * 1024;
+const BACKLINK_BUDGET: usize = 16 * 1024 * 1024;
 const MAX_HIGHLIGHTS: usize = 1024;
 
 fn stem(term: &str) -> String {
@@ -251,7 +249,7 @@ fn save(dir: &Path, note: Note) -> io::Result<Reply> {
     }
     // Read and validate the linked notes before changing the source. Bound
     // the aggregate work even when a request names many large existing files.
-    let mut budget = MAX_FRAME;
+    let mut budget = BACKLINK_BUDGET;
     let mut changes = Vec::new();
     let source_stem = stem(term);
     let bullet = format!("- {}", wikilink(term));

@@ -154,23 +154,26 @@ implementation = [
     "Application/Translation/src/provider.rs",
     "Shared/Translation/src/options.rs",
     "Shared/Translation/src/document.rs",
+    "Shared/Translation/src/store.rs",
+    "Shared/Translation/src/library.rs",
+    "Shared/Translation/src/mydic.rs",
     "Shared/Translation/src/policy.rs",
     "Shared/Translation/src/request.rs",
 ]
 contracts = [
     "Application/Translation/integration/org.neuzot.Translation.json",
     "Shared/Protocol/src/view.rs",
-    "Shared/Translation/src/ipc.rs",
-    "Shared/Translation/src/library.rs",
-    "Shared/Translation/src/mydic.rs",
+    "Shared/ShellCommon/src/translate_state/ipc.rs",
+    "Shared/ShellCommon/src/translate_state/ipc/wire.rs",
+]
+adapters = [
+    "Shared/ShellCommon/src/framed_stream.rs",
     "Shared/ShellCommon/src/translate_state.rs",
     "Shared/ShellCommon/src/translate_state/remote.rs",
     "Shared/ShellCommon/src/translate_state/workflow.rs",
     "Shared/ShellCommon/src/translate_state/preferences.rs",
     "Shared/ShellCommon/src/translate_state/routing.rs",
     "Application/TranslatePopup/Settings/src/edit.rs",
-]
-adapters = [
     "Application/TranslatePopup/src/main.rs",
     "Shell/Drawer/src/app/requests.rs",
     "Shell/Drawer/src/ui/translate_tab.rs",

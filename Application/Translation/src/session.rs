@@ -8,12 +8,13 @@ use neuzot_shell_common::{
         process::ProviderEnv,
     },
     translate_state::{
+        ipc,
         remote::{Approve, Draft, Frame, peer_waiting},
         routing::{self, Change, Plan, Problem, Setup},
     },
 };
 use neuzot_translation::{
-    TargetLang, TranslateMode, TranslatePolicy, TranslateRequest, TranslateTone, ipc,
+    TargetLang, TranslateMode, TranslatePolicy, TranslateRequest, TranslateTone,
 };
 use std::{
     io,

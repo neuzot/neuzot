@@ -4,9 +4,9 @@ use crate::{cache::{self, Lookup, TranslationCache}, provider, session::fail};
 use neuzot_shell_common::{
     config::UiLanguage,
     services::{ai_backend::{AiEvent, execution::Report}, process::cancel_translation},
-    translate_state::{remote::{Frame, peer_waiting}, routing::Plan},
+    translate_state::{ipc, remote::{Frame, peer_waiting}, routing::Plan},
 };
-use neuzot_translation::{document::MAX_RESULT, ipc};
+use neuzot_translation::document::MAX_RESULT;
 use std::{
     io,
     os::unix::net::UnixStream,
