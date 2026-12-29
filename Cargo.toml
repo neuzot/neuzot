@@ -179,8 +179,9 @@ rpm = "neuzot-terminal"
 package = "neuzot-ai-chat"
 aliases = ["chat", "채팅"]
 entry = "Shell/Drawer/ai-chat/src/lib.rs"
-contracts = ["Shell/Drawer/ai-chat/src/ipc.rs"]
-adapters = ["Shell/Drawer/src/state/ai_state.rs", "Shell/Drawer/src/app/requests.rs"]
+contracts = ["Shell/Drawer/ai-chat/src/ipc.rs", "Shell/Drawer/ai-chat/src/menu.rs"]
+implementation = ["Shell/Drawer/ai-chat/src/history.rs", "Shell/Drawer/ai-chat/src/preferences.rs"]
+adapters = ["Shell/Drawer/src/state/ai_state.rs", "Shell/Drawer/src/app/requests.rs", "Shell/Drawer/src/ui/ai_tab.rs"]
 related = ["drawer"]
 
 [workspace.metadata.neuzot.translate-popup]
