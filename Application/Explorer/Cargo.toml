@@ -1,32 +1,26 @@
 [package]
-name = "neuzot-explorer"
+name = "neuzot-explorer-core"
 version = "0.1.0"
 edition = "2024"
-description = "Application launcher and file explorer for Drawer and standalone views"
+description = "Explorer catalog, file contracts and optional host and service adapters"
 
 [features]
-default = ["service"]
-service = ["dep:png", "dep:neuzot-formats", "dep:neuzot-view-provider"]
-
-[[bin]]
-name = "neuzot-explorer"
-path = "src/main.rs"
-required-features = ["service"]
+default = []
+host = ["dep:notify", "dep:neuzot-ui", "dep:rice-input"]
+service = ["dep:notify", "dep:png", "dep:neuzot-formats"]
 
 [dependencies]
 neuzot-bus = { path = "../../Shared/Bus" }
 neuzot-explorer-protocol = { path = "Protocol" }
-neuzot-view-provider = { path = "../../Shared/ViewProvider", optional = true }
 neuzot-formats = { git = "https://github.com/neuzot/neuzot-formats.git", optional = true }
-neuzot-ui = { git = "https://github.com/neuzot/neuzot-ui.git", features = ["raster"] }
-rice-input = { package = "neuzot-input", git = "https://github.com/neuzot/neuzot-input.git" }
+neuzot-ui = { optional = true, git = "https://github.com/neuzot/neuzot-ui.git", features = ["raster"] }
+rice-input = { optional = true, package = "neuzot-input", git = "https://github.com/neuzot/neuzot-input.git" }
 png = { version = "0.17", optional = true }
 libc = "0.2"
 neuzot-config = { git = "https://github.com/neuzot/neuzot-config.git" }
 neuzot-file-system = { git = "https://github.com/neuzot/neuzot-file-system.git" }
 neuzot-proto = { git = "https://github.com/neuzot/neuzot-proto.git", features = ["view"] }
-notify = { version = "8.2", default-features = false }
+notify = { optional = true, version = "8.2", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }

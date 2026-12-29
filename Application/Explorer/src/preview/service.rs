@@ -1,5 +1,5 @@
 use super::{
-    Content, Directory, Entry, Error, Event, FOLDER_ENTRIES, Reply, Request, TEXT_BYTES, TEXT_LINES,
+    Content, Directory, Error, Event, FOLDER_ENTRIES, Reply, Request, TEXT_BYTES, TEXT_LINES,
     TextKind, image_format, media, signature, wire,
 };
 use std::net::Shutdown;

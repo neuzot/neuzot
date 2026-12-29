@@ -2,6 +2,7 @@
 //! No file is opened by this adapter and no decoder runs on the UI thread.
 use super::{Content, Error, Event, Reply, Request, wire};
 use crate::transport::{self, Channel};
+pub use neuzot_ui::raster::RasterImage;
 use std::{
     io,
     os::{fd::AsRawFd, unix::net::UnixStream},
@@ -110,7 +111,7 @@ fn session(
         if !ready(&stream)? {
             continue;
         }
-        let reply = wire::read(&mut stream)?;
+        let reply = wire::read(&mut stream, RasterImage::new)?;
         if owner.is_lost() { return Err(io::ErrorKind::ConnectionAborted.into()); }
         if reply.serial != serial {
             return Err(io::ErrorKind::InvalidData.into());

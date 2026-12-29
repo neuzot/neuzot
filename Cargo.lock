@@ -2633,7 +2633,7 @@ dependencies = [
  "neuzot-appearance-settings",
  "neuzot-comp-settings",
  "neuzot-device-controls",
- "neuzot-explorer",
+ "neuzot-explorer-core",
  "neuzot-explorer-protocol",
  "neuzot-file-system",
  "neuzot-formats",
@@ -2678,18 +2678,32 @@ dependencies = [
  "libc",
  "neuzot-bus",
  "neuzot-config",
+ "neuzot-explorer-core",
+ "neuzot-explorer-protocol",
+ "neuzot-proto",
+ "neuzot-view-provider",
+ "serde_json",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
+name = "neuzot-explorer-core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "neuzot-bus",
+ "neuzot-config",
  "neuzot-explorer-protocol",
  "neuzot-file-system",
  "neuzot-formats",
  "neuzot-input",
  "neuzot-proto",
  "neuzot-ui",
- "neuzot-view-provider",
  "notify",
  "png 0.17.16",
  "serde",
  "serde_json",
- "tokio",
  "zbus",
 ]
 

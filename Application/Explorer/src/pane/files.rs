@@ -1,5 +1,6 @@
 //! File browser state. Keep native paths for navigation, selection and actions.
-use neuzot_ui::UiLanguage;
+pub use crate::files::controls::Action;
+use neuzot_config::language::UiLanguage;
 use neuzot_file_system::{Directory, Entry, Error, Kind};
 use rice_input::InputBuffer;
 use std::io::ErrorKind;
@@ -28,99 +29,6 @@ impl Preference {
             Self::Search => files.show_search,
             Self::Hidden => files.show_hidden,
             Self::Preview => files.preview.enabled,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(serde::Serialize, serde::Deserialize)]
-pub enum Action {
-    Up,
-    Home,
-    Refresh,
-    Retry,
-    ToggleHidden,
-    TogglePreview,
-    ZoomIn,
-    ZoomOut,
-    ZoomFit,
-    PreviousPage,
-    NextPage,
-    TogglePlayback,
-    Clear,
-    Select(usize),
-    SelectPreview(u64, usize),
-    ColumnParent(u64),
-    Activate(usize),
-    Open,
-    CopyPath,
-    Terminal,
-    Attach,
-    NewFile,
-    NewFolder,
-    Rename,
-    Trash,
-    Confirm,
-    Cancel,
-}
-
-impl Action {
-    pub fn label(self, lang: UiLanguage) -> &'static str {
-        use Action::*;
-        match self {
-            Up => lang.pick("상위로", "Up"),
-            ColumnParent(_) => lang.pick("이전 열로", "Previous column"),
-            Home => lang.pick("홈", "Home"),
-            Refresh => lang.pick("새로고침", "Refresh"),
-            Retry => lang.pick("다시 시도", "Retry"),
-            ToggleHidden => lang.pick("숨김 파일 표시", "Show hidden files"),
-            TogglePreview => lang.pick("미리보기", "Preview"),
-            ZoomIn => lang.pick("확대", "Zoom in"),
-            ZoomOut => lang.pick("축소", "Zoom out"),
-            ZoomFit => lang.pick("화면에 맞추기", "Fit"),
-            PreviousPage => lang.pick("이전 페이지", "Previous page"),
-            NextPage => lang.pick("다음 페이지", "Next page"),
-            TogglePlayback => lang.pick("재생", "Play"),
-            Clear => lang.pick("파일 검색어 지우기", "Clear file search"),
-            Select(_) | SelectPreview(..) => lang.pick("선택", "Select"),
-            Open | Activate(_) => lang.pick("열기", "Open"),
-            CopyPath => lang.pick("경로 복사", "Copy path"),
-            Terminal => lang.pick("터미널에서 열기", "Open in terminal"),
-            Attach => lang.pick("AI에 첨부", "Attach to AI"),
-            NewFile => lang.pick("새 파일", "New file"),
-            NewFolder => lang.pick("새 폴더", "New folder"),
-            Rename => lang.pick("이름 변경", "Rename"),
-            Trash => lang.pick("휴지통으로 이동", "Move to trash"),
-            Confirm => lang.pick("확인", "Confirm"),
-            Cancel => lang.pick("취소", "Cancel"),
-        }
-    }
-
-    pub fn shortcut(self) -> &'static str {
-        use Action::*;
-        match self {
-            Up => "Alt+↑",
-            ColumnParent(_) => "←",
-            Home => "Alt+Home",
-            Refresh | Retry => "F5",
-            ToggleHidden => "Ctrl+H",
-            TogglePreview => "F3",
-            ZoomIn => "Ctrl++",
-            ZoomOut => "Ctrl+-",
-            ZoomFit => "Ctrl+0",
-            PreviousPage => "Alt+←",
-            NextPage => "Alt+→",
-            TogglePlayback => "F4",
-            Open | Activate(_) | Confirm => "Enter",
-            CopyPath => "Ctrl+Shift+C",
-            Terminal => "Ctrl+T",
-            Attach => "Ctrl+Shift+A",
-            NewFile => "Ctrl+N",
-            NewFolder => "Ctrl+Shift+N",
-            Rename => "F2",
-            Trash => "Del",
-            Cancel | Clear => "Esc",
-            _ => "",
         }
     }
 }

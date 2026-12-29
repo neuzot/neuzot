@@ -1,9 +1,11 @@
 //! Explorer owns the decoder, pinned files and playback session. A single
 //! full-duplex connection carries control messages and bounded RGBA frames.
+#[cfg(feature = "host")]
 mod client;
 mod wire;
-pub use client::spawn;
-pub use neuzot_ui::raster::RasterImage;
+#[cfg(feature = "host")]
+pub use client::{RasterImage, spawn};
+pub use wire::Frame;
 mod signature;
 #[cfg(feature = "service")]
 mod media;
@@ -19,9 +21,11 @@ use neuzot_file_system::{Directory, Entry};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+#[cfg(any(feature = "service", feature = "host"))]
 const TEXT_BYTES: usize = 16 * 1024;
 #[cfg(feature = "service")]
 const TEXT_LINES: usize = 400;
+#[cfg(any(feature = "service", feature = "host"))]
 const FOLDER_ENTRIES: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,14 +56,21 @@ pub enum Request {
     Cancel,
 }
 
+// Keep the host's existing unparameterized types. The service always uses
+// Frame explicitly, even when Cargo unifies the host and service features.
+#[cfg(feature = "host")]
+use client::RasterImage as DefaultImage;
+#[cfg(not(feature = "host"))]
+use wire::Frame as DefaultImage;
+
 #[derive(Serialize, Deserialize)]
-pub struct Reply<Image = RasterImage> {
+pub struct Reply<Image = DefaultImage> {
     pub serial: u64,
     pub event: Event<Image>,
 }
 
 #[derive(Serialize, Deserialize)]
-pub enum Event<Image = RasterImage> {
+pub enum Event<Image = DefaultImage> {
     Folder {
         directory: Directory,
         entries: Vec<Entry>,
@@ -72,7 +83,7 @@ pub enum Event<Image = RasterImage> {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub enum Content<PixelData = RasterImage> {
+pub enum Content<PixelData = DefaultImage> {
     Text {
         text: String,
         kind: TextKind,

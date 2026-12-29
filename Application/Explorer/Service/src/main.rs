@@ -15,7 +15,7 @@ async fn main() -> zbus::Result<()> {
     let apps = load_desktop_apps();
     let history = load_app_frecency(&apps);
     let catalog = Arc::new(Mutex::new(Catalog { apps, history, generation: 1 }));
-    let manifest: Manifest = serde_json::from_str(include_str!("../integration/org.neuzot.Explorer.json"))
+    let manifest: Manifest = serde_json::from_str(include_str!("../../integration/org.neuzot.Explorer.json"))
         .map_err(|_| zbus::fdo::Error::Failed("Invalid Explorer registration".into()))?;
     if manifest.bus != BUS || manifest.name != VIEW {
         return Err(zbus::fdo::Error::Failed("Explorer registration mismatch".into()).into());

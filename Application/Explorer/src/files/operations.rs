@@ -1,6 +1,6 @@
 //! One request per private socket. File changes never use the read retry path.
 //! Draft/session identifiers are intentionally absent from the wire format.
-use crate::pane::{controls::Controls, files::Action};
+use super::controls::{Action, Controls};
 use super::{Directory, Entry, Error};
 #[cfg(feature = "service")]
 use crate::attachment;

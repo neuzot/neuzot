@@ -4,6 +4,7 @@ members = [
     "Appearance/Settings",
     "Application/Explorer",
     "Application/Explorer/Protocol",
+    "Application/Explorer/Service",
     "Application/Explorer/Settings",
     "Application/ImageViewer",
     "Application/Memo",
@@ -127,13 +128,13 @@ neuzot-ui = { path = "Shared/UI" }
 package = "neuzot-explorer"
 bin = "neuzot-explorer"
 aliases = ["app-search", "apps", "launcher", "앱 검색", "앱검색", "files", "file-preview", "file-attachment"]
-entry = "Application/Explorer/src/main.rs"
+entry = "Application/Explorer/Service/src/main.rs"
 related = ["view-provider", "ui-host", "window", "drawer"]
 implementation = [
-    "Application/Explorer/src/app_view.rs",
-    "Application/Explorer/src/folder_view.rs",
-    "Application/Explorer/src/surface.rs",
-    "Application/Explorer/src/channels.rs",
+    "Application/Explorer/Service/src/app_view.rs",
+    "Application/Explorer/Service/src/folder_view.rs",
+    "Application/Explorer/Service/src/surface.rs",
+    "Application/Explorer/Service/src/channels.rs",
     "Application/Explorer/src/apps/catalog.rs",
     "Application/Explorer/src/apps/ranking.rs",
     "Application/Explorer/src/apps/frecency.rs",
@@ -145,7 +146,7 @@ contracts = [
     "Application/Explorer/src/lib.rs",
     "Application/Explorer/src/apps/mod.rs",
     "Application/Explorer/src/files/operations.rs",
-    "Application/Explorer/src/pane/controls.rs",
+    "Application/Explorer/src/files/controls.rs",
     "Application/Explorer/src/preview.rs",
 ]
 adapters = [

@@ -1,21 +1,29 @@
-use neuzot_config::paths;
-mod ranking;
-pub use ranking::{ranked, now_unix_secs};
-mod appimage;
-mod monitor;
-pub use monitor::{watch_apps, watch_appimages};
 mod catalog;
-mod frecency;
-mod icon;
 mod launch;
-pub use launch::start;
 mod model;
+mod monitor;
 
-pub use catalog::load_desktop_apps;
-pub use frecency::{export_history, load_app_frecency, restore_history, save_app_frecency};
-pub use icon::resolve_icon_path;
-pub use frecency::record_attempt;
-pub use model::{AppEntry, AppId, FrecencyEntry};
+#[cfg(feature = "host")]
+pub mod host;
+#[cfg(feature = "host")]
+mod icon;
+
+#[cfg(feature = "service")]
+mod appimage;
+#[cfg(feature = "service")]
+mod frecency;
+#[cfg(feature = "service")]
+mod ranking;
+
+#[cfg(feature = "service")]
+pub use {
+    catalog::load_desktop_apps,
+    frecency::{export_history, load_app_frecency, record_attempt, restore_history, save_app_frecency},
+    launch::start,
+    model::{AppEntry, AppId, FrecencyEntry},
+    monitor::{watch_appimages, watch_apps},
+    ranking::{now_unix_secs, ranked},
+};
 
 #[cfg(test)]
 mod tests;

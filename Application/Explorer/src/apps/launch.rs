@@ -89,7 +89,7 @@ mod tests;
 
 /// Use only the local catalog's parsed arguments or an actual desktop entry.
 /// Never turn a host label, search query or malformed Exec line into shell code.
-pub fn start(app: &super::AppEntry) -> std::io::Result<()> {
+pub fn start(app: &super::model::AppEntry) -> std::io::Result<()> {
     use std::process::Command;
     let mut command;
     if let Some((program, args)) = app.exec_argv.split_first() {

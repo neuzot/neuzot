@@ -1,26 +1,32 @@
 //! One bounded JSON header per request or reply. A raster header is
 //! immediately followed by exactly width * height * 4 straight RGBA8 bytes.
-use super::{Content, Event, RasterImage, Reply, FOLDER_ENTRIES, TEXT_BYTES};
+#[cfg(any(feature = "service", feature = "host"))]
+use super::{Content, Event, Reply};
+#[cfg(feature = "host")]
+use super::{FOLDER_ENTRIES, TEXT_BYTES};
+#[cfg(any(feature = "service", feature = "host"))]
 use crate::transport;
 use serde::{Deserialize, Serialize};
-use std::{
-    io::{self, Read},
-    os::unix::net::UnixStream,
-};
+#[cfg(any(feature = "service", feature = "host"))]
+use std::{io, os::unix::net::UnixStream};
 
+#[cfg(feature = "host")]
+use std::io::Read;
 #[cfg(feature = "service")]
 use std::io::Write;
 #[cfg(feature = "service")]
 pub(super) const MAX_PATH: usize = 4096;
+#[cfg(any(feature = "service", feature = "host"))]
 pub(super) const MAX_COMMAND: usize = 24 * 1024;
 // Folder snapshots can contain up to 128 full, non-UTF8 native paths.
+#[cfg(any(feature = "service", feature = "host"))]
 const MAX_HEADER: usize = 4 * 1024 * 1024;
 const MAX_EDGE: u32 = 1600;
 
-// The decoder produces straight RGBA. Premultiplication belongs to the
-// renderer and must happen exactly once, after the interprocess transfer.
+/// The wire header carries dimensions only. Pixels follow as straight RGBA,
+/// with premultiplication deferred to the host after transfer.
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Frame {
+pub struct Frame {
     width: u32,
     height: u32,
     #[serde(skip)]
@@ -28,28 +34,19 @@ pub(super) struct Frame {
 }
 
 impl Frame {
-    #[cfg(feature = "service")]
-    pub(super) fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
         let frame = Self { width, height, rgba };
         (frame.bytes()? == frame.rgba.len()).then_some(frame)
     }
 
-    #[cfg(feature = "service")]
-    pub(super) fn width(&self) -> u32 { self.width }
-    #[cfg(feature = "service")]
-    pub(super) fn height(&self) -> u32 { self.height }
+    pub fn width(&self) -> u32 { self.width }
+    pub fn height(&self) -> u32 { self.height }
 
     fn bytes(&self) -> Option<usize> {
         if !(1..=MAX_EDGE).contains(&self.width) || !(1..=MAX_EDGE).contains(&self.height) {
             return None;
         }
         Some((self.width * self.height * 4) as usize)
-    }
-
-    fn read(self, stream: &mut UnixStream) -> io::Result<RasterImage> {
-        let mut rgba = vec![0; self.bytes().ok_or(io::ErrorKind::InvalidData)?];
-        stream.read_exact(&mut rgba)?;
-        RasterImage::new(self.width, self.height, rgba).ok_or(io::ErrorKind::InvalidData.into())
     }
 }
 
@@ -64,8 +61,17 @@ pub(super) fn write(stream: &mut UnixStream, reply: Reply<Frame>) -> io::Result<
     }
 }
 
-pub(super) fn read(stream: &mut UnixStream) -> io::Result<Reply> {
+#[cfg(feature = "host")]
+pub(super) fn read<Image>(
+    stream: &mut UnixStream,
+    from_rgba: impl FnOnce(u32, u32, Vec<u8>) -> Option<Image>,
+) -> io::Result<Reply<Image>> {
     let Reply { serial, event } = transport::recv::<Reply<Frame>>(stream, MAX_HEADER)?;
+    let read_frame = |frame: Frame| -> io::Result<Image> {
+        let mut rgba = vec![0; frame.bytes().ok_or(io::ErrorKind::InvalidData)?];
+        stream.read_exact(&mut rgba)?;
+        from_rgba(frame.width, frame.height, rgba).ok_or(io::ErrorKind::InvalidData.into())
+    };
     let event = match event {
         Event::Folder { directory, entries, truncated } => {
             if entries.len() > FOLDER_ENTRIES || !directory.path().is_absolute()
@@ -78,14 +84,14 @@ pub(super) fn read(stream: &mut UnixStream) -> io::Result<Reply> {
         Event::Loaded(Ok(content)) => Event::Loaded(Ok(match content {
             Content::Text { text, kind, truncated } if text.len() <= TEXT_BYTES =>
                 Content::Text { text, kind, truncated },
-            Content::Image(frame) => Content::Image(frame.read(stream)?),
+            Content::Image(frame) => Content::Image(read_frame(frame)?),
             Content::Pdf { image, pages } if pages > 0 =>
-                Content::Pdf { image: image.read(stream)?, pages },
-            Content::Video(frame) => Content::Video(frame.read(stream)?),
+                Content::Pdf { image: read_frame(image)?, pages },
+            Content::Video(frame) => Content::Video(read_frame(frame)?),
             _ => return Err(io::ErrorKind::InvalidData.into()),
         })),
         Event::Loaded(Err(error)) => Event::Loaded(Err(error)),
-        Event::Frame(frame) => Event::Frame(frame.read(stream)?),
+        Event::Frame(frame) => Event::Frame(read_frame(frame)?),
         Event::Ended => Event::Ended,
         Event::PlaybackFailed => Event::PlaybackFailed,
     };

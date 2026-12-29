@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+#[cfg(feature = "service")]
 use serde::{Deserialize, Serialize};
 
 pub type AppId = String;
@@ -21,6 +22,7 @@ pub struct AppEntry {
     pub startup_wm_class: String,
 }
 
+#[cfg(feature = "service")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrecencyEntry {
     pub count: u32,

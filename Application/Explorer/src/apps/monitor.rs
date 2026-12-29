@@ -1,4 +1,6 @@
-use super::{AppEntry, appimage, catalog};
+use super::{catalog, model::AppEntry};
+#[cfg(feature = "service")]
+use super::appimage;
 use crate::paths;
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use std::{path::PathBuf, sync::mpsc, time::Duration};
@@ -63,6 +65,7 @@ pub fn watch_apps(send: impl Fn(Vec<AppEntry>) -> bool + Send + 'static) {
     });
 }
 
+#[cfg(feature = "service")]
 pub fn watch_appimages() {
     let images = paths::home_dir().join("Applications");
     let entries = paths::data_home().join("applications");

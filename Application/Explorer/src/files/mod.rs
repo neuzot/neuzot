@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 pub use neuzot_file_system::{Change, Directory, DirectoryWatch, Entry, Error, Kind};
 
+pub mod controls;
 pub mod operations;
 pub mod watch;
 

@@ -1,6 +1,6 @@
 //! Decoders receive a pinned regular file on stdin, never a user-controlled
 //! command argument. Keep only one child alive, promptly reaping it on cancel.
-use super::{Error, service::{Decoded as Content, Output as Event, Job}, wire::Frame as RasterImage};
+use super::{Error, service::{Decoded as Content, Output as Event, Job}, wire::Frame};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::{fd::AsRawFd, unix::process::CommandExt};
@@ -132,7 +132,7 @@ fn raster(
     file: &File,
     program: &str,
     args: &[&str],
-) -> Result<RasterImage, Error> {
+) -> Result<Frame, Error> {
     let bytes = capture(job, file, program, args, PNG_LIMIT)?;
     let mut decoder = png::Decoder::new(&bytes[..]);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -161,7 +161,7 @@ fn raster(
             .collect(),
         png::ColorType::Indexed => return Err(Error::Failed),
     };
-    RasterImage::new(w, h, rgba).ok_or(Error::Failed)
+    Frame::new(w, h, rgba).ok_or(Error::Failed)
 }
 
 // GStreamer normalizes timestamps to 12 fps. Pace the pipe here, so a pause
@@ -193,7 +193,7 @@ pub(super) fn play(job: &mut Job<'_>, file: &File, (w, h): (u32, u32)) -> Result
         job.check(next.saturating_duration_since(Instant::now()))?;
         job.wait_for_play()?;
         job.send(Event::Frame(
-            RasterImage::new(w, h, frame).ok_or(Error::Failed)?,
+            Frame::new(w, h, frame).ok_or(Error::Failed)?,
         ))?;
         next = Instant::now() + Duration::from_secs_f64(1.0 / 12.0);
         played = true;
