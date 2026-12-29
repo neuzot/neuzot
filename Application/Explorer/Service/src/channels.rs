@@ -11,6 +11,7 @@ use zbus::{Connection, fdo, message::Header, zvariant::OwnedFd as BusFd};
 
 struct Registry {
     channels: usize,
+    retired: bool,
     last_use: Instant,
 }
 
@@ -21,7 +22,7 @@ fn unavailable<T>(_: T) -> fdo::Error {
 #[derive(Clone)]
 pub struct Channels(Arc<Mutex<Registry>>);
 
-struct Lease(Arc<Mutex<Registry>>);
+pub(super) struct Lease(Arc<Mutex<Registry>>);
 
 impl Drop for Lease {
     fn drop(&mut self) {
@@ -34,16 +35,30 @@ impl Drop for Lease {
 
 impl Channels {
     pub fn new() -> Self {
-        Self(Arc::new(Mutex::new(Registry { channels: 0, last_use: Instant::now() })))
+        Self(Arc::new(Mutex::new(Registry { channels: 0, retired: false, last_use: Instant::now() })))
     }
 
-    pub fn idle_for(&self, duration: Duration) -> fdo::Result<bool> {
-        let registry = self.0.lock().map_err(unavailable)?;
-        Ok(registry.channels == 0 && registry.last_use.elapsed() >= duration)
+    pub fn retire_if_idle(&self, duration: Duration) -> fdo::Result<bool> {
+        let mut registry = self.0.lock().map_err(unavailable)?;
+        if registry.channels != 0 || registry.last_use.elapsed() < duration {
+            return Ok(false);
+        }
+        registry.retired = true;
+        Ok(true)
     }
 
-    async fn authorize(&self, version: u32, bus: &Connection, header: &Header<'_>) -> fdo::Result<Lease> {
-        if version != FILES_VERSION {
+    // The provider reserves a view before invoking its factory. A factory
+    // racing the last idle check must either renew the owner or fail closed.
+    pub fn admit_view(&self) -> fdo::Result<()> {
+        let mut registry = self.0.lock().map_err(unavailable)?;
+        if registry.retired { return Err(fdo::Error::Disconnected("Explorer stopping".into())); }
+        registry.last_use = Instant::now();
+        Ok(())
+    }
+
+    pub(super) async fn authorize(&self, version: u32, expected: u32, bus: &Connection,
+        header: &Header<'_>) -> fdo::Result<Lease> {
+        if version != expected {
             return Err(fdo::Error::NotSupported("Incompatible Explorer client".into()));
         }
         let sender = header.sender().ok_or_else(|| fdo::Error::AccessDenied("Missing sender".into()))?;
@@ -55,6 +70,7 @@ impl Channels {
         }
         neuzot_bus::verify(bus, neuzot_explorer::BUS).await?;
         let mut registry = self.0.lock().map_err(unavailable)?;
+        if registry.retired { return Err(fdo::Error::Disconnected("Explorer stopping".into())); }
         if registry.channels >= 16 {
             return Err(fdo::Error::LimitsExceeded("Explorer busy".into()));
         }
@@ -77,7 +93,7 @@ fn start(lease: Lease, run: impl FnOnce(UnixStream) + Send + 'static) -> fdo::Re
 impl Channels {
     async fn open_files(&self, version: u32, #[zbus(connection)] bus: &Connection,
         #[zbus(header)] header: Header<'_>) -> fdo::Result<BusFd> {
-        let lease = self.authorize(version, bus, &header).await?;
+        let lease = self.authorize(version, FILES_VERSION, bus, &header).await?;
         let bus = bus.clone();
         let runtime = tokio::runtime::Handle::current();
         start(lease, move |stream| operations::serve(stream, || {
@@ -87,13 +103,13 @@ impl Channels {
 
     async fn open_preview(&self, version: u32, #[zbus(connection)] bus: &Connection,
         #[zbus(header)] header: Header<'_>) -> fdo::Result<BusFd> {
-        let lease = self.authorize(version, bus, &header).await?;
+        let lease = self.authorize(version, FILES_VERSION, bus, &header).await?;
         start(lease, |stream| { let _ = preview::serve(stream); })
     }
 
     async fn open_watch(&self, version: u32, path: Vec<u8>, #[zbus(connection)] bus: &Connection,
         #[zbus(header)] header: Header<'_>) -> fdo::Result<BusFd> {
-        let lease = self.authorize(version, bus, &header).await?;
+        let lease = self.authorize(version, FILES_VERSION, bus, &header).await?;
         tokio::task::spawn_blocking(move || {
             let _lease = lease;
             watch::subscribe(path).map(BusFd::from).map_err(unavailable)

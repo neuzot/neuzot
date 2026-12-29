@@ -1,6 +1,7 @@
 //! One owner per desktop session. Translation1 keeps drafts and approvals on
 //! private streams. The read-only history view has separate leases and FDs.
 mod cache;
+mod channels;
 mod history;
 mod mydic;
 mod provider;
@@ -8,39 +9,20 @@ mod run;
 mod session;
 mod store;
 
+use channels::Channels;
 use neuzot_shell_common::translate_state::preferences;
 use neuzot_translation_protocol::{self as ipc, Reply, Request};
 use std::{
     io,
-    net::Shutdown,
     os::{fd::OwnedFd, unix::net::UnixStream},
-    sync::{Arc, Mutex, Weak},
+    sync::Arc,
     time::Duration,
 };
 use tokio::sync::Semaphore;
 use zbus::{Connection, fdo, message::Header, zvariant};
 
-// One generation of Translation1 owns every private channel it opened.
-// Retiring it wakes blocked reads immediately, including unapproved drafts.
-struct Channels(Mutex<Option<Vec<Weak<UnixStream>>>>);
-
-impl Channels {
-    fn track(&self, stream: &UnixStream) -> io::Result<Arc<UnixStream>> {
-        let socket = Arc::new(stream.try_clone()?);
-        let mut current = self.0.lock().map_err(|_| io::ErrorKind::Interrupted)?;
-        let entries = current.as_mut().ok_or(io::ErrorKind::ConnectionAborted)?;
-        entries.retain(|entry| entry.strong_count() > 0);
-        entries.push(Arc::downgrade(&socket));
-        Ok(socket)
-    }
-
-    fn retire(&self) {
-        let entries = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
-        for socket in entries.into_iter().flatten().filter_map(|entry| entry.upgrade()) {
-            let _ = socket.shutdown(Shutdown::Both);
-        }
-    }
-}
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30);
 
 struct Translation {
     channels: Arc<Channels>,
@@ -70,7 +52,7 @@ impl Translation {
         neuzot_bus::verify(bus, ipc::NAME).await?;
         let (server, client) = UnixStream::pair()
             .map_err(|_| fdo::Error::Failed("Cannot open translation channel".into()))?;
-        let active = self.channels.track(&server)
+        let active = self.channels.lease(Some(&server))
             .map_err(|_| fdo::Error::Failed("Translation service stopped".into()))?;
         let sessions = self.sessions.clone();
         let bus = bus.clone();
@@ -136,14 +118,14 @@ fn handle(mut stream: UnixStream, sessions: &session::Sessions, bus: &Connection
 #[tokio::main(worker_threads = 2)]
 async fn main() -> zbus::Result<()> {
     let sessions = Arc::new(session::Sessions::new());
-    let channels = Arc::new(Channels(Mutex::new(Some(Vec::new()))));
+    let channels = Arc::new(Channels::new());
     let service = Translation {
         channels: channels.clone(),
         slots: Arc::new(Semaphore::new(12)),
         sessions: sessions.clone(),
     };
     // A broken optional view registration must not take down Translation1.
-    let views = history::provider().ok();
+    let views = history::provider(channels.clone()).ok();
     let mut builder = zbus::connection::Builder::session()?
         .method_timeout(ipc::CONTROL_TIMEOUT)
         .serve_at(ipc::PATH, service)?;
@@ -156,14 +138,20 @@ async fn main() -> zbus::Result<()> {
     let bus = owner.connection().clone();
     let maintenance = async {
         loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
+            tokio::time::sleep(MAINTENANCE_INTERVAL).await;
             sessions.expire();
-            if let Some(provider) = &views { let _ = provider.reap(&bus).await; }
+            if let Some(provider) = &views
+                && (provider.reap(&bus).await.is_err() || !provider.idle_for(IDLE_TIMEOUT).unwrap_or(false))
+            {
+                continue;
+            }
+            if channels.retire_if_idle(IDLE_TIMEOUT) { break; }
         }
     };
     tokio::select! {
+        biased;
         _ = owner.lost() => channels.retire(),
-        _ = maintenance => {}
+        _ = maintenance => bus.close().await?,
     }
     Ok(())
 }

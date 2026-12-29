@@ -1,72 +1,157 @@
-//! Local metadata for workspace icons and notification routing. The desktop
-//! command and entry path stay private to the snapshot that resolved the ID.
-use super::{catalog, launch, model::AppEntry, monitor};
+//! Workspace icons and notification routing use a one-shot Explorer snapshot.
+//! Keep the optional local fallback private to snapshots loaded without Explorer.
+use super::{AppMetadata, catalog, launch, model::AppEntry, monitor};
 pub use super::icon::resolve_icon_path;
+use neuzot_explorer_protocol as wire;
+use neuzot_proto::framing::CHANNEL_TIMEOUT;
+use std::{io, sync::Arc};
 
-pub struct LocalCatalog(Vec<AppEntry>);
+#[derive(Default)]
+pub struct Catalog {
+    apps: Vec<AppMetadata>,
+    local: Option<Arc<LocalCatalog>>,
+}
+
+struct LocalCatalog(Vec<AppEntry>);
 
 #[derive(Clone, Copy)]
-pub struct App<'a>(&'a AppEntry);
+pub struct App<'a>(&'a AppMetadata);
 
 impl<'a> App<'a> {
     pub fn id(self) -> &'a str { &self.0.id }
     pub fn icon(self) -> &'a str { &self.0.icon }
 }
 
-/// A notification launch can only be obtained from an unambiguous match with
-/// a parsed program. Do not fall back to opening the desktop file.
-pub struct NotificationLaunch<'a>(&'a AppEntry);
+fn request(
+    method: &str, args: &(impl serde::Serialize + zbus::zvariant::Type),
+) -> zbus::Result<zbus::Message> {
+    let bus = zbus::blocking::connection::Builder::session()?
+        .method_timeout(CHANNEL_TIMEOUT).build()?;
+    let reply = bus.call_method(Some(wire::BUS), wire::CATALOG_PATH, Some(wire::CATALOG_IFACE),
+        method, args);
+    let _ = bus.close();
+    reply
+}
 
-impl NotificationLaunch<'_> {
-    pub fn start(self) -> std::io::Result<()> {
-        launch::start(self.0)
+// Only the bus daemon can attest that it could not deliver a call. A provider
+// error, policy denial, timeout or disconnect must never trigger a second launch.
+fn unavailable(error: &zbus::Error) -> bool {
+    let zbus::Error::MethodError(name, _, reply) = error else { return false };
+    reply.header().sender().is_some_and(|sender| sender.as_str() == "org.freedesktop.DBus")
+        && matches!(name.as_str(),
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+            | "org.freedesktop.DBus.Error.NameHasNoOwner"
+            | "org.freedesktop.DBus.Error.Spawn.ServiceNotFound"
+            | "org.freedesktop.DBus.Error.Spawn.ExecFailed"
+            | "org.freedesktop.DBus.Error.Spawn.Failed"
+            | "org.freedesktop.DBus.Error.Spawn.ChildExited"
+            | "org.freedesktop.DBus.Error.Spawn.ChildSignaled")
+}
+
+// A read can race idle shutdown or a cold activation. Reconnect once for
+// this snapshot only. Neither an owner refusal nor a launch is replayed.
+fn interrupted_snapshot(error: &zbus::Error) -> bool {
+    match error {
+        zbus::Error::InputOutput(e) => matches!(e.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset),
+        zbus::Error::MethodError(name, ..) => matches!(name.as_str(),
+            "org.freedesktop.DBus.Error.NoReply" | "org.freedesktop.DBus.Error.Disconnected"
+            | "org.freedesktop.DBus.Error.TimedOut"),
+        _ => false,
     }
 }
 
-fn unique<'a>(mut matches: impl Iterator<Item = &'a AppEntry>) -> Option<&'a AppEntry> {
+/// Owned so that activation and launch can run off the UI thread. Only an
+/// unambiguous, launchable match can construct a request.
+pub struct NotificationLaunch {
+    id: String,
+    local: Option<Arc<LocalCatalog>>,
+}
+
+impl NotificationLaunch {
+    pub fn start(self) -> io::Result<()> {
+        let result = request(wire::LAUNCH, &(wire::CATALOG_VERSION, self.id.as_str()));
+        match (result, self.local) {
+            (Ok(reply), _) => reply.body().deserialize::<()>().map_err(io::Error::other),
+            (Err(error), Some(local)) if unavailable(&error) => local.start(&self.id),
+            (Err(error), _) => Err(io::Error::other(error)),
+        }
+    }
+}
+
+impl LocalCatalog {
+    fn start(&self, id: &str) -> io::Result<()> {
+        let entry = self.0.iter().find(|app| app.id == id && app.notification_launchable())
+            .ok_or(io::ErrorKind::NotFound)?;
+        launch::start(entry)
+    }
+}
+
+fn unique<'a>(mut matches: impl Iterator<Item = &'a AppMetadata>) -> Option<&'a AppMetadata> {
     let first = matches.next()?;
     matches.next().is_none().then_some(first)
 }
 
-impl LocalCatalog {
-    pub fn load() -> Self {
-        Self(catalog::load_desktop_apps())
+impl Catalog {
+    pub fn load() -> zbus::Result<Self> {
+        match request(wire::SNAPSHOT, &(wire::CATALOG_VERSION,)) {
+            Ok(reply) => Ok(Self { apps: reply.body().deserialize()?, local: None }),
+            Err(error) if unavailable(&error) => {
+                let local = LocalCatalog(catalog::load_desktop_apps());
+                let apps = local.0.iter().map(AppMetadata::from).collect();
+                Ok(Self { apps, local: Some(Arc::new(local)) })
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn watch(send: impl Fn(Self) -> bool + Send + 'static) {
-        monitor::watch_apps(move |entries| send(Self(entries)));
+        monitor::watch_catalog(move || {
+            let mut snapshot = Self::load();
+            if snapshot.as_ref().is_err_and(interrupted_snapshot) {
+                snapshot = Self::load();
+            }
+            // Preserve the previous snapshot on failure.
+            snapshot.map_or(true, &send)
+        });
+    }
+
+    // The suffix can be part of the actual ID (e.g. org.telegram.desktop).
+    // A collision must not silently choose a different ID or a weaker alias.
+    fn resolve<'a>(&'a self, raw: &str, aliases: impl FnOnce() -> Option<&'a AppMetadata>) -> Option<&'a AppMetadata> {
+        for id in [Some(raw), raw.strip_suffix(".desktop")].into_iter().flatten() {
+            let mut matches = self.apps.iter().filter(|app| app.id.eq_ignore_ascii_case(id));
+            if let Some(first) = matches.next() {
+                return matches.next().is_none().then_some(first);
+            }
+        }
+        aliases()
     }
 
     pub fn window_app(&self, window_id: &str) -> Option<App<'_>> {
         let raw = window_id.trim();
         let id = raw.strip_suffix(".desktop").unwrap_or(raw);
         if id.is_empty() { return None; }
-        // Some application IDs (e.g. org.telegram.desktop) include the suffix.
-        let by_id = |name: &str| self.0.iter().find(|app| app.id.eq_ignore_ascii_case(name));
-        if let Some(app) = by_id(raw).or_else(|| raw.strip_suffix(".desktop").and_then(by_id)) {
-            return Some(App(app));
-        }
-        // A shared class is ambiguous even if a lower-priority alias matches.
-        let mut classes = self.0.iter().filter(|app| app.startup_wm_class.eq_ignore_ascii_case(id));
-        if let Some(app) = classes.next() {
-            return classes.next().is_none().then_some(App(app));
-        }
-        unique(self.0.iter().filter(|app| {
-            [&app.exec_bin, &app.name, &app.local_name, &app.icon]
-                .iter().any(|alias| alias.eq_ignore_ascii_case(id))
-        })).map(App)
+        self.resolve(raw, || {
+            // A shared class is ambiguous even if a lower-priority alias matches.
+            let mut classes = self.apps.iter().filter(|app| app.startup_wm_class.eq_ignore_ascii_case(id));
+            if let Some(app) = classes.next() {
+                return classes.next().is_none().then_some(app);
+            }
+            unique(self.apps.iter().filter(|app| {
+                [&app.exec_bin, &app.name, &app.local_name, &app.icon]
+                    .iter().any(|alias| alias.eq_ignore_ascii_case(id))
+            }))
+        }).map(App)
     }
 
     pub fn notification<'a, 's>(&'a self, sender: SenderIdentity<'s>) -> Option<NotificationTarget<'a, 's>> {
         let identity = sender.identity;
         if identity.is_empty() || identity == ".desktop" { return None; }
-        let by_id = |name: &str| unique(self.0.iter().filter(|app| app.id.eq_ignore_ascii_case(name)));
-        let app = by_id(identity)
-            .or_else(|| identity.strip_suffix(".desktop").and_then(by_id))
-            .or_else(|| {
-                if !sender.legacy { return None; }
-                unique(self.0.iter().filter(|entry| sender.matches(&entry.id, Some(App(entry)))))
-            });
+        let app = self.resolve(identity, || {
+            if !sender.legacy { return None; }
+            unique(self.apps.iter().filter(|entry| sender.matches(&entry.id, Some(App(entry)))))
+        });
         Some(NotificationTarget { catalog: self, app, sender })
     }
 }
@@ -99,8 +184,8 @@ impl<'a> SenderIdentity<'a> {
 }
 
 pub struct NotificationTarget<'a, 's> {
-    catalog: &'a LocalCatalog,
-    app: Option<&'a AppEntry>,
+    catalog: &'a Catalog,
+    app: Option<&'a AppMetadata>,
     sender: SenderIdentity<'s>,
 }
 
@@ -113,9 +198,11 @@ impl<'a> NotificationTarget<'a, '_> {
         }
     }
 
-    pub fn launcher(&self) -> Option<NotificationLaunch<'a>> {
-        self.app
-            .filter(|app| app.exec_argv.first().is_some_and(|arg| !arg.is_empty()))
-            .map(NotificationLaunch)
+    pub fn launcher(&self) -> Option<NotificationLaunch> {
+        let app = self.app.filter(|app| app.launchable)?;
+        Some(NotificationLaunch { id: app.id.clone(), local: self.catalog.local.clone() })
     }
 }
+
+#[cfg(test)]
+mod tests;

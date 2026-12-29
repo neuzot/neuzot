@@ -1,6 +1,7 @@
 //! Run with cargo test --locked --offline -p neuzot-boundaries --test boundaries.
 #![forbid(unsafe_code)]
 
+mod catalog;
 mod forms;
 mod llm;
 mod model_policy;
@@ -42,6 +43,7 @@ fn in_temp_home(case: &str, bus: bool) -> bool {
     };
     let output = cmd.env_clear().current_dir(root)
         .env("PATH", "/usr/bin").env("HOME", root).env("XDG_RUNTIME_DIR", root)
+        .env("XDG_DATA_DIRS", root.join("system"))
         .env("NEUZOT_BOUNDARY_HOME", root)
         .args(["--exact", case]).output().unwrap();
     let log = String::from_utf8_lossy(&output.stdout);

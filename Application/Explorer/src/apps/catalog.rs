@@ -7,16 +7,21 @@ use crate::paths;
 use super::launch::{ExecParse, parse_exec};
 use super::model::AppEntry;
 
-/// XDG user data, then Flatpak user/system exports, then distro packages.
-/// Earlier roots win when two `.desktop` files share the same display name.
+/// Use the same ordered roots for directory notifications and desktop IDs.
 pub fn collect_data_roots() -> Vec<PathBuf> {
-    vec![
+    let mut roots = vec![
         paths::data_home(),
         paths::home_dir().join(".local/share/flatpak/exports/share"),
         PathBuf::from("/var/lib/flatpak/exports/share"),
-        PathBuf::from("/usr/local/share"),
-        PathBuf::from("/usr/share"),
-    ]
+    ];
+    let dirs = std::env::var_os("XDG_DATA_DIRS").filter(|dirs| !dirs.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    for dir in std::env::split_paths(&dirs) {
+        if dir.is_absolute() && !roots.contains(&dir) {
+            roots.push(dir);
+        }
+    }
+    roots
 }
 
 pub fn collect_data_dirs(subdir: &str) -> Vec<PathBuf> {
@@ -65,6 +70,8 @@ pub(super) fn load_desktop_apps_from_roots(roots: &[PathBuf]) -> Vec<AppEntry> {
 
 fn parse_desktop_file(path: &Path) -> Option<AppEntry> {
     let content = fs::read_to_string(path).ok()?;
+    // A malformed entry must not make the entire D-Bus string array invalid.
+    if content.contains('\0') { return None; }
     let mut in_desktop_entry = false;
     let mut name = None;
     let mut local_name = String::new();
@@ -151,7 +158,7 @@ fn parse_desktop_file(path: &Path) -> Option<AppEntry> {
     }
     let generic_name = generic_parts.join(" ");
     let keywords = keyword_parts.join(" ");
-    let exec_bin = extract_exec_bin(&exec_clean);
+    let exec_bin = extract_exec_bin(&exec_argv);
 
     // XDG Desktop Entry `Terminal=true`: wrap TUI apps (e.g. btop, nvtop) in kitty
     // so they open in a visible terminal instead of exiting immediately with null stdio.
@@ -187,17 +194,17 @@ fn parse_desktop_file(path: &Path) -> Option<AppEntry> {
     })
 }
 
-fn extract_exec_bin(exec: &str) -> String {
-    for tok in exec.split_whitespace() {
-        let cleaned = tok.trim_matches(|c| c == '"' || c == '\'');
-        if cleaned.is_empty() || cleaned == "env" || cleaned.contains('=') {
-            continue;
-        }
-        return Path::new(cleaned)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(cleaned)
-            .to_string();
-    }
-    String::new()
+// Preserve token boundaries: re-splitting a joined command can turn part of
+// a quoted environment value into a public alias. Never parse fallback text.
+fn extract_exec_bin(argv: &[String]) -> String {
+    let Some((first, args)) = argv.split_first() else { return String::new() };
+    let program = if Path::new(first).file_name().is_some_and(|name| name == "env") {
+        // Only recognize simple env assignments. Do not guess which option
+        // arguments are values when the wrapper uses more complex syntax.
+        args.iter().find(|arg| arg.starts_with('-') || !arg.contains('=')).unwrap_or(first)
+    } else {
+        first
+    };
+    if program.starts_with('-') || program.contains('=') { return String::new(); }
+    Path::new(program).file_name().and_then(|name| name.to_str()).unwrap_or_default().into()
 }

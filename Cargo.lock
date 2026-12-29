@@ -2563,6 +2563,7 @@ dependencies = [
  "neuzot-appearance-settings",
  "neuzot-config",
  "neuzot-explorer-core",
+ "neuzot-explorer-protocol",
  "neuzot-explorer-settings",
  "neuzot-file-system",
  "neuzot-form-model",
@@ -2574,6 +2575,7 @@ dependencies = [
  "neuzot-translation",
  "neuzot-translation-forms",
  "neuzot-ui",
+ "rustix 1.1.6",
  "serde_json",
  "tempfile",
  "zbus",
@@ -2706,6 +2708,7 @@ dependencies = [
  "neuzot-proto",
  "neuzot-view-provider",
  "serde_json",
+ "tempfile",
  "tokio",
  "zbus",
 ]

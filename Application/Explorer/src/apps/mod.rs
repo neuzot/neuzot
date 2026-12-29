@@ -3,6 +3,8 @@ mod launch;
 mod model;
 mod monitor;
 
+pub use model::AppMetadata;
+
 #[cfg(feature = "host")]
 pub mod host;
 #[cfg(feature = "host")]
@@ -21,6 +23,6 @@ pub use {
     frecency::{export_history, load_app_frecency, record_attempt, restore_history, save_app_frecency},
     launch::start,
     model::{AppEntry, AppId, FrecencyEntry},
-    monitor::{watch_appimages, watch_apps},
+    monitor::{CatalogWatch, watch_appimages},
     ranking::{now_unix_secs, ranked},
 };

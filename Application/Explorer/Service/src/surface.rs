@@ -17,10 +17,6 @@ pub struct Surface {
     folder: Option<FolderView>,
 }
 
-fn unavailable<T>(_: T) -> fdo::Error {
-    fdo::Error::Failed("Explorer catalog unavailable".into())
-}
-
 impl Surface {
     pub fn new(catalog: Arc<Mutex<Catalog>>, open: Open) -> Self {
         Self {
@@ -34,7 +30,7 @@ impl neuzot_view_provider::Surface for Surface {
     fn render(&mut self, view: u64, rev: u64) -> fdo::Result<Frame> {
         match self.section {
             Section::Apps => {
-                let catalog = self.catalog.lock().map_err(unavailable)?;
+                let catalog = Catalog::current(&self.catalog)?;
                 self.app_generation = catalog.generation;
                 let (frame, offset) = catalog.screen(
                     view, rev, self.app_query.clone(), self.app_offset, self.window,
@@ -48,7 +44,7 @@ impl neuzot_view_provider::Surface for Surface {
 
     fn refresh(&mut self, force: bool) -> fdo::Result<bool> {
         match self.section {
-            Section::Apps => Ok(self.app_generation != self.catalog.lock().map_err(unavailable)?.generation),
+            Section::Apps => Ok(self.app_generation != Catalog::current(&self.catalog)?.generation),
             Section::Files => Ok(self.folder.as_mut().is_some_and(|folder| {
                 if force { folder.refresh() } else { folder.refresh_if_changed() }
             })),
@@ -70,7 +66,7 @@ impl neuzot_view_provider::Surface for Surface {
                 self.section = Section::Files;
             }
             Section::Apps => {
-                let mut catalog = self.catalog.lock().map_err(unavailable)?;
+                let mut catalog = Catalog::current(&self.catalog)?;
                 if self.app_generation != catalog.generation { return Ok(Change::Stale); }
                 match &req.input {
                     Input::Item(id) => {
