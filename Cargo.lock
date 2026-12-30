@@ -2862,6 +2862,7 @@ dependencies = [
  "base64",
  "eframe",
  "futures-util",
+ "neuzot-llm",
  "neuzot-shell-common",
  "neuzot-ui",
  "openssl",
