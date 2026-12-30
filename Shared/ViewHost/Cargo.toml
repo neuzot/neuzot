@@ -1,0 +1,21 @@
+[package]
+name = "neuzot-view-host"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+neuzot-view-host-core = { path = "Core" }
+neuzot-translation-forms = { path = "../../Application/Translation/Forms", optional = true }
+neuzot-proto = { optional = true, git = "https://github.com/neuzot/neuzot-proto.git", features = ["view"] }
+neuzot-ui = { optional = true, git = "https://github.com/neuzot/neuzot-ui.git", features = ["view"] }
+eframe = { version = "0.37", optional = true, default-features = false, features = ["glow", "wayland", "default_fonts", "system_fonts"] }
+
+[features]
+forms = ["window", "dep:neuzot-translation-forms"]
+trusted-review = ["forms", "neuzot-translation-forms/trusted-review"]
+window = ["dep:eframe", "dep:neuzot-proto", "dep:neuzot-ui", "neuzot-ui/view-egui"]
+
+[[bin]]
+name = "neuzot-view"
+path = "src/window.rs"
+required-features = ["window"]

@@ -1,0 +1,22 @@
+[package]
+name = "neuzot-translation-client"
+version = "0.1.0"
+edition = "2024"
+description = "Translation1 client state, review plans and optional service and native UI adapters"
+
+[features]
+default = []
+service = []
+ui = ["dep:smithay-client-toolkit", "dep:rice-input"]
+
+[dependencies]
+neuzot-config = { git = "https://github.com/neuzot/neuzot-config.git" }
+neuzot-keyhub-client = { git = "https://github.com/neuzot/neuzot-keyhub.git" }
+neuzot-llm = { path = "../../../Shared/LLM" }
+neuzot-shell-common = { git = "https://github.com/neuzot/neuzot-shell-common.git", default-features = false, features = ["application"] }
+neuzot-translation = { git = "https://github.com/neuzot/neuzot-translation.git" }
+neuzot-translation-protocol = { path = "../Protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smithay-client-toolkit = { optional = true, version = "0.21", default-features = false, features = ["calloop"] }
+rice-input = { optional = true, package = "neuzot-input", git = "https://github.com/neuzot/neuzot-input.git" }

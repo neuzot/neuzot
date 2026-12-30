@@ -1,0 +1,623 @@
+//! File browser state. Keep native paths for navigation, selection and actions.
+pub use crate::files::controls::Action;
+use neuzot_config::language::UiLanguage;
+use neuzot_file_system::{Directory, Entry, Error, Kind};
+use rice_input::InputBuffer;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preference {
+    Search,
+    Hidden,
+    Preview,
+}
+
+impl Preference {
+    pub const ALL: [Self; 3] = [Self::Search, Self::Hidden, Self::Preview];
+
+    pub fn label(self, lang: UiLanguage) -> &'static str {
+        match self {
+            Self::Search => lang.pick("검색창 표시", "Show search"),
+            Self::Hidden => lang.pick("숨김 파일 표시", "Show hidden files"),
+            Self::Preview => lang.pick("미리보기", "Preview"),
+        }
+    }
+
+    pub fn enabled<L: Default>(self, files: &FilesState<L>) -> bool {
+        match self {
+            Self::Search => files.show_search,
+            Self::Hidden => files.show_hidden,
+            Self::Preview => files.preview.enabled,
+        }
+    }
+}
+
+pub struct Page {
+    pub location: PathBuf,
+    pub directory: Option<Directory>,
+    pub load_error: Option<Notice>,
+    pub rows: Vec<Entry>,
+    pub input: InputBuffer,
+    pub filtered: Vec<usize>,
+    pub selected: usize,
+    pub scroll: usize,
+    pub capacity: usize,
+    filter: String,
+    hidden: bool,
+}
+
+impl Page {
+    pub fn new(location: PathBuf) -> Self {
+        Self {
+            location,
+            directory: None,
+            load_error: None,
+            rows: Vec::new(),
+            input: InputBuffer::new(),
+            filtered: Vec::new(),
+            selected: 0,
+            scroll: 0,
+            capacity: 1,
+            filter: String::new(),
+            hidden: false,
+        }
+    }
+
+    pub fn selected_index(&self) -> Option<usize> {
+        self.filtered.get(self.selected).copied()
+    }
+
+    pub fn current(&self) -> Option<&Entry> {
+        self.rows.get(self.selected_index()?)
+    }
+
+    pub fn visible(&self, index: usize) -> bool {
+        self.filtered
+            .iter()
+            .skip(self.scroll)
+            .take(self.capacity)
+            .any(|&i| i == index)
+    }
+
+    pub fn scroll_to(&mut self, offset: usize) {
+        self.scroll = offset.min(self.filtered.len().saturating_sub(self.capacity));
+    }
+
+    pub fn set_capacity(&mut self, capacity: usize) {
+        let visible = self.selected_index().is_some_and(|i| self.visible(i));
+        self.capacity = capacity.max(1);
+        if visible {
+            self.reveal();
+        } else {
+            self.scroll_to(self.scroll);
+        }
+    }
+
+    pub fn reveal(&mut self) {
+        self.selected = self.selected.min(self.filtered.len().saturating_sub(1));
+        self.scroll_to(
+            self.scroll
+                .min(self.selected)
+                .max((self.selected + 1).saturating_sub(self.capacity)),
+        );
+    }
+
+    pub fn move_by(&mut self, delta: isize) {
+        self.selected = self.selected.saturating_add_signed(delta);
+        self.reveal();
+    }
+
+    pub fn sync_filter(&mut self, preedit: &str, hidden: bool, show_search: bool) -> bool {
+        let filter = if show_search {
+            rice_input::format_input_text(&self.input.text, self.input.cursor, preedit)
+                .0
+                .to_lowercase()
+        } else {
+            String::new()
+        };
+        if self.filter != filter || self.hidden != hidden {
+            self.filter = filter;
+            self.hidden = hidden;
+            self.selected = 0;
+            self.scroll = 0;
+            self.refilter();
+            return true;
+        }
+        false
+    }
+
+    pub fn filter_current(&self, show_search: bool) -> bool {
+        if show_search {
+            self.filter == self.input.text.to_lowercase()
+        } else {
+            self.filter.is_empty()
+        }
+    }
+
+    fn refilter(&mut self) {
+        self.filtered.clear();
+        self.filtered.extend(crate::files::matching(
+            &self.rows, &self.filter, self.hidden,
+        ));
+    }
+
+    /// Restore by native path so a reordered listing keeps the same selection.
+    pub fn install(
+        &mut self,
+        directory: Option<Directory>,
+        rows: Vec<Entry>,
+        focus: Option<&Path>,
+    ) {
+        let was_visible = self.selected_index().is_some_and(|i| self.visible(i));
+        let previous = self.current().map(|entry| entry.path().to_owned());
+        self.rows = rows;
+        self.directory = directory;
+        self.load_error = None;
+        self.refilter();
+        let selected = focus.or(previous.as_deref()).and_then(|path| {
+            self.filtered
+                .iter()
+                .position(|&i| self.rows[i].path() == path)
+        });
+        self.selected = selected
+            .unwrap_or(self.selected)
+            .min(self.filtered.len().saturating_sub(1));
+        if focus.is_some() || was_visible {
+            self.reveal();
+        } else {
+            self.scroll_to(self.scroll);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Notice {
+    Offline,
+    Unconfirmed,
+    Local(Error),
+    OpenFailed,
+    CopyFailed,
+    Copied,
+    AttachmentFailed,
+    AttachmentLimit,
+    TermFailed,
+    InvalidPath,
+    Trashed,
+}
+
+impl Notice {
+    pub fn text(self, lang: UiLanguage) -> &'static str {
+        match self {
+            Self::Offline => lang.pick("Explorer 연결 실패 · F5로 다시 연결", "Explorer unavailable. Press F5 to reconnect."),
+            Self::Unconfirmed => lang.pick(
+                "처리 결과를 받지 못했습니다. 폴더를 새로 고쳐 확인하세요.",
+                "No confirmation. Refresh the folder to check the result.",
+            ),
+            Self::Local(Error::InvalidName) => {
+                lang.pick("올바른 이름을 입력하세요", "Enter a valid name")
+            }
+            Self::Local(Error::Changed) => lang.pick(
+                "항목이 변경됨 · 새로고침하세요",
+                "Item changed. Refresh to retry.",
+            ),
+            Self::Local(Error::TrashUnavailable) => {
+                lang.pick("휴지통으로 옮길 수 없습니다", "Could not move to trash")
+            }
+            Self::Local(Error::Io(ErrorKind::AlreadyExists)) => {
+                lang.pick("이미 있는 이름입니다", "Name already in use")
+            }
+            Self::Local(Error::Io(ErrorKind::PermissionDenied)) => {
+                lang.pick("접근 권한이 없습니다", "Permission denied")
+            }
+            Self::Local(Error::Io(ErrorKind::NotFound)) => {
+                lang.pick("항목을 찾을 수 없습니다", "Item not found")
+            }
+            Self::Local(Error::Io(_)) => lang.pick(
+                "파일 작업 실패 · 다시 시도하세요",
+                "File operation failed. Retry.",
+            ),
+            Self::OpenFailed => lang.pick("파일을 열 수 없습니다", "Could not open file"),
+            Self::CopyFailed => lang.pick("경로를 복사할 수 없습니다", "Could not copy path"),
+            Self::Copied => lang.pick("경로를 복사했습니다", "Path copied"),
+            Self::AttachmentFailed => {
+                lang.pick("첨부할 수 없는 항목입니다", "Could not attach item")
+            }
+            Self::AttachmentLimit => lang.pick("첨부는 최대 4개입니다", "Attach up to four items"),
+            Self::TermFailed => {
+                lang.pick("새 터미널을 열 수 없습니다", "Could not start a terminal")
+            }
+            Self::InvalidPath => lang.pick("사용할 수 없는 경로입니다", "Unsupported path"),
+            Self::Trashed => lang.pick("휴지통으로 옮겼습니다", "Moved to trash"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Busy {
+    Reading,
+    Changing,
+    Attaching,
+}
+
+pub struct FilesState<L: Default> {
+    pub controls: super::controls::Controls,
+    pub home: PathBuf,
+    pub preview: super::preview::Preview<L>,
+    pub(super) watches: Vec<crate::files::watch::Subscription>,
+    pub(super) watching: Vec<PathBuf>,
+    pub page: Page,
+    pub show_hidden: bool,
+    pub show_search: bool,
+    pub editing: Option<Action>,
+    pub(crate) edit_item: Option<(Directory, Entry)>,
+    pub(crate) child_focus: Option<PathBuf>,
+    pub name: InputBuffer,
+    pub notice: Option<Notice>,
+    pub busy: Option<Busy>,
+    pub serial: u64,
+    pub focus: Option<PathBuf>,
+    pub input_epoch: u64,
+    pub input_scroll: f32,
+    pub(crate) last_click: Option<(Action, u32)>,
+}
+
+impl<L: Default> FilesState<L> {
+    pub fn new(home: PathBuf) -> Self {
+        Self {
+            controls: Default::default(),
+            page: Page::new(home.clone()),
+            home,
+            preview: Default::default(),
+            watches: Vec::new(),
+            watching: Vec::new(),
+            show_hidden: false,
+            show_search: true,
+            editing: None,
+            edit_item: None,
+            child_focus: None,
+            name: InputBuffer::new(),
+            notice: None,
+            busy: None,
+            serial: 0,
+            focus: None,
+            input_epoch: 0,
+            input_scroll: 0.,
+            last_click: None,
+        }
+    }
+
+    pub fn with_preferences(mut self, search: bool, hidden: bool, preview: bool) -> Self {
+        self.show_search = search;
+        self.show_hidden = hidden;
+        self.preview.enabled = preview;
+        self
+    }
+
+    /// The toolbar, shortcuts and System settings share the same preferences.
+    pub fn toggle_preference(&mut self, pref: Preference) {
+        self.last_click = None;
+        match pref {
+            Preference::Search => {
+                self.show_search = !self.show_search;
+                if self.editing.is_none() {
+                    self.switch_input();
+                }
+            }
+            Preference::Hidden => self.show_hidden = !self.show_hidden,
+            Preference::Preview => {
+                self.preview.enabled = !self.preview.enabled;
+                self.select_parent();
+                if self.preview.enabled {
+                    self.page.reveal();
+                }
+                return;
+            }
+        }
+        if self.editing.is_none() {
+            self.sync_filter("");
+        }
+    }
+
+    pub fn searching(&self) -> bool {
+        self.show_search && !self.page.input.text.is_empty()
+    }
+
+    pub fn sync_filter(&mut self, preedit: &str) {
+        if self
+            .page
+            .sync_filter(preedit, self.show_hidden, self.show_search)
+        {
+            self.select_parent();
+            self.last_click = None;
+            self.notice = None;
+        }
+    }
+
+    pub fn input(&self) -> Option<&InputBuffer> {
+        match self.editing {
+            Some(Action::Trash) => None,
+            Some(_) => Some(&self.name),
+            None => self.show_search.then_some(&self.page.input),
+        }
+    }
+
+    pub fn change_in_progress(&self) -> bool {
+        self.busy == Some(Busy::Changing)
+    }
+
+    pub fn input_mut(&mut self) -> Option<&mut InputBuffer> {
+        if self.change_in_progress() {
+            return None;
+        }
+        match self.editing {
+            Some(Action::Trash) => None,
+            Some(_) => Some(&mut self.name),
+            None => self.show_search.then_some(&mut self.page.input),
+        }
+    }
+
+    pub fn switch_input(&mut self) {
+        self.input_epoch = self.input_epoch.wrapping_add(1);
+        self.last_click = None;
+        self.input_scroll = 0.;
+        self.notice = None;
+    }
+
+    /// A late read must never switch tabs once the user has left Files, even
+    /// if they return before it completes. Confirmed disk changes still finish.
+    pub fn leave(&mut self) {
+        self.last_click = None;
+        if self.busy == Some(Busy::Attaching) {
+            self.serial = self.serial.wrapping_add(1);
+            self.busy = None;
+        }
+    }
+
+    pub fn click(&mut self, action: Action, time: u32) -> Action {
+        if self
+            .last_click
+            .take()
+            .is_some_and(|(previous, at)| previous == action && time.wrapping_sub(at) < 400)
+        {
+            match action {
+                Action::Select(index) => Action::Activate(index),
+                Action::SelectPreview(..) if self.preview.columns.action() == Some(action) => {
+                    Action::Open
+                }
+                _ => action,
+            }
+        } else {
+            self.last_click = Some((action, time));
+            action
+        }
+    }
+
+    pub fn select_parent(&mut self) {
+        self.child_focus = None;
+        self.preview.columns.parent();
+    }
+
+    pub fn child_path(&self) -> Option<PathBuf> {
+        let (col, index) = self.preview.columns.active()?;
+        Some(col.rows.get(index)?.path().to_owned())
+    }
+
+    pub fn target(&self) -> Option<&Entry> {
+        match self.preview.columns.active() {
+            Some((col, index)) => col.rows.get(index),
+            None => self.page.current(),
+        }
+    }
+
+    pub fn target_directory(&self) -> Option<&Directory> {
+        match self.preview.columns.active() {
+            Some((col, _)) => Some(&col.directory),
+            None => self.page.directory.as_ref(),
+        }
+    }
+
+    pub fn column_key(&mut self, key: u32) -> bool {
+        if !self.preview.enabled
+            || self.busy.is_some()
+            || self.editing.is_some()
+            || !self.page.filter_current(self.show_search)
+        {
+            return false;
+        }
+        if matches!(key, 105 | 106)
+            && self.searching()
+            && (self.page.input.selection_range().is_some()
+                || self.page.input.cursor < self.page.input.text.len()
+                || (key == 105 && self.preview.columns.active().is_none()))
+        {
+            return false;
+        }
+        if !self.preview.columns.key(key) {
+            return false;
+        }
+        self.child_focus = None;
+        if self.preview.columns.active().is_none() {
+            self.page.reveal();
+        }
+        self.notice = None;
+        self.last_click = None;
+        true
+    }
+
+    pub fn edit_detail(&self, action: Action, lang: UiLanguage) -> String {
+        if matches!(action, Action::Trash | Action::Rename) {
+            if let Some((_, item)) = &self.edit_item {
+                if let Ok(relative) = item.path().strip_prefix(&self.page.location) {
+                    return relative.to_string_lossy().into_owned();
+                }
+                return item.name().into_owned();
+            }
+            self.target()
+                .map(|r| r.name().into_owned())
+                .unwrap_or_default()
+        } else {
+            self.location_name(lang)
+        }
+    }
+
+    pub fn trash_question(&self, lang: UiLanguage) -> &'static str {
+        match &self.edit_item {
+            Some((_, e)) if e.is_link() => lang.pick(
+                "링크만 휴지통으로 옮길까요?",
+                "Move only this link to trash?",
+            ),
+            Some((_, e)) if e.kind() == Kind::Folder => {
+                lang.pick("폴더와 내용을 모두 옮길까요?", "Trash folder and contents?")
+            }
+            _ => lang.pick("이 파일을 휴지통으로 옮길까요?", "Move this file to trash?"),
+        }
+    }
+
+    pub fn input_label(&self, lang: UiLanguage) -> &'static str {
+        if self.editing.is_some() {
+            return lang.pick("이름", "Name");
+        }
+        lang.pick("파일 검색", "Search files")
+    }
+
+    pub fn location_name(&self, lang: UiLanguage) -> String {
+        let path = &self.page.location;
+        if *path == self.home {
+            return Action::Home.label(lang).to_string();
+        }
+        match path.strip_prefix(&self.home) {
+            Ok(relative) => format!("~/{}", relative.display()),
+            Err(_) => path.display().to_string(),
+        }
+    }
+
+    pub fn status(&self, lang: UiLanguage) -> Option<&'static str> {
+        match self.busy {
+            Some(Busy::Reading) => Some(lang.pick("불러오는 중…", "Loading…")),
+            Some(Busy::Changing) => Some(lang.pick("변경 중…", "Applying changes…")),
+            Some(Busy::Attaching) => Some(lang.pick("첨부 중…", "Attaching…")),
+            None if self.child_focus.is_some() => Some(lang.pick("불러오는 중…", "Loading…")),
+            None if self.notice.is_none() && !self.preview.columns.panes().is_empty() => {
+                self.preview.message(lang)
+            }
+            None => self.page.load_error.or(self.notice).map(|n| n.text(lang)),
+        }
+    }
+
+    pub fn list_idle(&self) -> bool {
+        self.busy.is_none()
+    }
+
+    /// Suppress the previous error while the next operation is in flight.
+    pub fn list_error(&self) -> Option<Notice> {
+        self.page.load_error.filter(|_| self.list_idle())
+    }
+
+    pub fn has_failure_notice(&self) -> bool {
+        self.notice.is_some_and(|n| !matches!(n, Notice::Trashed | Notice::Copied))
+    }
+
+    pub fn empty_label(&self, lang: UiLanguage) -> &'static str {
+        if self.page.load_error.is_some() || self.busy.is_some() || self.has_failure_notice() {
+            return "";
+        }
+        if self.page.filter.is_empty() {
+            lang.pick("빈 폴더입니다", "Empty folder")
+        } else {
+            lang.pick("검색 결과가 없습니다", "No matches")
+        }
+    }
+
+    pub fn terminal_path(&self) -> Option<&Path> {
+        match self.target() {
+            Some(row) if row.kind() == Kind::Folder => Some(row.path()),
+            Some(row) => row.path().parent(),
+            None => self.page.directory.as_ref().map(Directory::path),
+        }
+    }
+
+    pub fn allowed(&self, action: Action) -> bool {
+        use Action::*;
+        if self.change_in_progress() || !self.controls.offers(action) {
+            return false;
+        }
+        if self.editing.is_some() {
+            return matches!(action, Cancel | Confirm);
+        }
+        let page = &self.page;
+        let selected = self.target();
+        let can_open = |entry: &Entry| entry.kind() != Kind::Other;
+        match action {
+            Home | ToggleHidden | TogglePreview => true,
+            Up => page.location.parent().is_some(),
+            Refresh => self.list_idle(),
+            Retry => self.list_error().is_some(),
+            Clear => self.show_search,
+            _ if !self.list_idle() => false,
+            ZoomIn | ZoomOut | ZoomFit | PreviousPage | NextPage | TogglePlayback => {
+                self.preview.allows(action)
+            }
+            NewFile | NewFolder => page.directory.is_some(),
+            Select(i) => page.visible(i),
+            ColumnParent(id) => self.preview.enabled && self.preview.columns.get(id).is_some(),
+            SelectPreview(id, i) => {
+                self.preview.enabled
+                    && self.preview.columns.get(id).is_some_and(|col| col.shows(i))
+                    && self.preview.columns.panes().first().is_some_and(|root| {
+                        page.current().map(Entry::path) == Some(root.directory.path())
+                    })
+            }
+            _ if self.child_focus.is_some() => false,
+            Activate(i) => page.visible(i) && page.rows.get(i).is_some_and(can_open),
+            Rename | Trash => selected.is_some() && self.target_directory().is_some(),
+            Terminal => self.terminal_path().is_some(),
+            Attach | Open => selected.is_some_and(can_open),
+            CopyPath => selected.is_some(),
+            Cancel | Confirm => false,
+        }
+    }
+
+    pub fn escape(&self) -> Option<Action> {
+        if self.editing.is_some() {
+            Some(Action::Cancel)
+        } else if self.preview.enabled {
+            Some(Action::TogglePreview)
+        } else if self.searching() {
+            Some(Action::Clear)
+        } else {
+            None
+        }
+    }
+
+    pub fn action_name(&self, action: Action, lang: UiLanguage) -> Option<String> {
+        use Action::*;
+        Some(match action {
+            TogglePlayback if self.preview.playing => lang.pick("일시 정지", "Pause").into(),
+            Select(i) => self.page.rows.get(i)?.name().into_owned(),
+            SelectPreview(id, i) => self
+                .preview
+                .columns
+                .get(id)?
+                .rows
+                .get(i)?
+                .name()
+                .into_owned(),
+            Activate(i) => format!("{} · {}", Open.label(lang), self.page.rows.get(i)?.name()),
+            Confirm if self.editing == Some(Trash) => {
+                format!("{} · {}", Trash.label(lang), self.edit_detail(Trash, lang))
+            }
+            Confirm if self.editing == Some(Rename) => Rename.label(lang).into(),
+            Confirm => lang.pick("만들기", "Create").into(),
+            _ => action.label(lang).into(),
+        })
+    }
+
+    pub fn shortcut(&self, action: Action) -> &'static str {
+        if action == Action::Trash && self.searching() {
+            "Ctrl+Shift+Del"
+        } else {
+            action.shortcut()
+        }
+    }
+}

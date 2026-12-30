@@ -1,0 +1,14 @@
+[package]
+name = "neuzot-bus"
+version = "0.1.0"
+edition = "2024"
+description = "Single-owner session services and connection-scoped D-Bus peers"
+
+[dependencies]
+futures-lite = "2"
+tokio = { version = "1", features = ["macros", "rt"] }
+zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["time"] }

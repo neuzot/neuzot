@@ -1,0 +1,10 @@
+{
+  "major": 1,
+  "minor": 1,
+  "bus": "org.neuzot.Translation",
+  "name": "translation-history",
+  "title": "번역 기록",
+  "slots": ["drawer", "window"],
+  "private": true,
+  "priority": 60
+}

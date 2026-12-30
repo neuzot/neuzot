@@ -1,0 +1,13 @@
+{
+  "major": 1,
+  "minor": 0,
+  "bus": "org.neuzot.Explorer",
+  "name": "explorer",
+  "title": "앱·파일",
+  "slots": [
+    "drawer",
+    "window",
+    "popup"
+  ],
+  "priority": 100
+}

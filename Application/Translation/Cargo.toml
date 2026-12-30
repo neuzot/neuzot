@@ -1,0 +1,22 @@
+[package]
+name = "neuzot-translation-service"
+version = "0.1.0"
+edition = "2024"
+description = "On-demand translation, glossary, history and MyDic service"
+
+[dependencies]
+neuzot-llm = { path = "../../Shared/LLM" }
+neuzot-translation-client = { path = "Client", features = ["service"] }
+neuzot-translation-protocol = { path = "Protocol" }
+neuzot-bus = { path = "../../Shared/Bus" }
+libc = "0.2"
+neuzot-config = { git = "https://github.com/neuzot/neuzot-config.git" }
+neuzot-popup-settings = { git = "https://github.com/neuzot/neuzot-translate-popup.git", features = ["translation-service"] }
+neuzot-proto = { git = "https://github.com/neuzot/neuzot-proto.git", features = ["view"] }
+neuzot-shell-common = { git = "https://github.com/neuzot/neuzot-shell-common.git", default-features = false, features = ["application"] }
+neuzot-translation = { git = "https://github.com/neuzot/neuzot-translation.git" }
+neuzot-view-provider = { path = "../../Shared/ViewProvider" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }

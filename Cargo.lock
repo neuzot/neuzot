@@ -61,9 +61,9 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "ahash"
-version = "0.8.15"
+version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
+checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "getrandom 0.4.3",
@@ -147,6 +147,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f2a05fd1bd10b2527e20a2cd32d8873d115b8b39fe219ee25f42a8aca6ba278"
 dependencies = [
  "num-traits",
+]
+
+[[package]]
+name = "ar_archive_writer"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec"
+dependencies = [
+ "object",
 ]
 
 [[package]]
@@ -557,6 +566,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "camino"
+version = "1.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbad30e4b4c14a39e3cc8aed085a12a327257c316619c93581e017bc52be591"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
+name = "cargo-platform"
+version = "0.3.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0aa8ee19b1d5c1b18522f23aa3a3d34781aea3ea82de3332bbb588df666b2b7"
+dependencies = [
+ "serde",
+ "serde_core",
+]
+
+[[package]]
+name = "cargo_metadata"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef987d17b0a113becdd19d3d0022d04d7ef41f9efe4f3fb63ac44ba61df3ade9"
+dependencies = [
+ "camino",
+ "cargo-platform",
+ "semver",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cc"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -566,6 +608,16 @@ dependencies = [
  "jobserver",
  "libc",
  "shlex",
+]
+
+[[package]]
+name = "cfg-expr"
+version = "0.20.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd44d82755fb9210fb10d9daf8dd7e522da0efe1d5f263cffc5db07725663ff"
+dependencies = [
+ "smallvec",
+ "target-lexicon",
 ]
 
 [[package]]
@@ -884,6 +936,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
+name = "debug-ignore"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffe7ed1d93f4553003e20b629abe9085e1e81b1429520f897f8f8860bc6dfc21"
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -947,6 +1005,21 @@ checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
 ]
+
+[[package]]
+name = "dot-generator"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0aaac7ada45f71873ebce336491d1c1bc4a7c8042c7cea978168ad59e805b871"
+dependencies = [
+ "dot-structures",
+]
+
+[[package]]
+name = "dot-structures"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "498cfcded997a93eb31edd639361fa33fd229a8784e953b37d71035fe3890b7b"
 
 [[package]]
 name = "downcast-rs"
@@ -1610,6 +1683,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "getopts"
+version = "0.2.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfe4fbac503b8d1f88e6676011885f34b7174f46e59956bba534ba83abded4df"
+dependencies = [
+ "unicode-width 0.2.3",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1787,6 +1869,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphviz-rust"
+version = "0.9.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "157ff5a1bcd9d9b877e9088b7192fc3da99826e2d004fbd51b3b66b000100a39"
+dependencies = [
+ "dot-generator",
+ "dot-structures",
+ "into-attr",
+ "into-attr-derive",
+ "pest",
+ "pest_derive",
+ "tempfile",
+]
+
+[[package]]
 name = "grid"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1800,6 +1897,37 @@ checksum = "6b17e70c989c36bad147b27a58d148c0741c51448aa5653436547323e524d0ab"
 dependencies = [
  "euclid",
 ]
+
+[[package]]
+name = "guppy"
+version = "0.19.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e466741c9bdd24a52c6d7f02a43519d70660de3e8046d6a145b156bd6e22138"
+dependencies = [
+ "ahash",
+ "camino",
+ "cargo_metadata",
+ "cfg-if",
+ "debug-ignore",
+ "fixedbitset",
+ "guppy-workspace-hack",
+ "indexmap",
+ "itertools",
+ "pathdiff",
+ "petgraph",
+ "semver",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "static_assertions",
+ "target-spec",
+]
+
+[[package]]
+name = "guppy-workspace-hack"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92620684d99f750bae383ecb3be3748142d6095760afd5cbcf2261e9a279d780"
 
 [[package]]
 name = "half"
@@ -2003,6 +2131,28 @@ name = "input-sys"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36eee07d8e02bd95bf52b2e642cf13d33701b94c6e4b04fbf1d1fb07e9cb19e7"
+
+[[package]]
+name = "into-attr"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18b48c537e49a709e678caec3753a7dba6854661a1eaa27675024283b3f8b376"
+dependencies = [
+ "dot-structures",
+]
+
+[[package]]
+name = "into-attr-derive"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ecac7c1ae6cd2c6a3a64d1061a8bdc7f52ff62c26a831a2301e54c1b5d70d5b1"
+dependencies = [
+ "dot-generator",
+ "dot-structures",
+ "into-attr",
+ "quote",
+ "syn 1.0.109",
+]
 
 [[package]]
 name = "io-lifetimes"
@@ -2517,6 +2667,64 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-agent-metrics"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "libc",
+ "neuzot-shell-common",
+ "notify",
+ "prost",
+ "rusqlite",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "neuzot-ai-chat"
+version = "0.1.0"
+dependencies = [
+ "neuzot-file-system",
+ "neuzot-llm",
+ "neuzot-shell-common",
+ "serde",
+ "serde_json",
+ "toml_edit",
+]
+
+[[package]]
+name = "neuzot-ai-worker"
+version = "0.1.0"
+dependencies = [
+ "neuzot-ai-chat",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "neuzot-appearance-settings"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "neuzot-arch-check"
+version = "0.1.0"
+dependencies = [
+ "dot-structures",
+ "graphviz-rust",
+ "guppy",
+ "tempfile",
+]
+
+[[package]]
 name = "neuzot-bindings"
 version = "0.1.0"
 dependencies = [
@@ -2526,10 +2734,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-boundaries"
+version = "0.1.0"
+dependencies = [
+ "neuzot-ai-chat",
+ "neuzot-appearance-settings",
+ "neuzot-config",
+ "neuzot-explorer-core",
+ "neuzot-explorer-protocol",
+ "neuzot-explorer-settings",
+ "neuzot-file-system",
+ "neuzot-form-model",
+ "neuzot-keyhub-client",
+ "neuzot-llm",
+ "neuzot-memo-core",
+ "neuzot-popup-settings",
+ "neuzot-proto",
+ "neuzot-shell-common",
+ "neuzot-translation",
+ "neuzot-translation-client",
+ "neuzot-translation-forms",
+ "neuzot-ui",
+ "rustix 1.1.6",
+ "serde_json",
+ "tempfile",
+ "zbus",
+ "zeroize",
+]
+
+[[package]]
+name = "neuzot-bus"
+version = "0.1.0"
+dependencies = [
+ "futures-lite",
+ "tempfile",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
 name = "neuzot-comp"
 version = "0.1.0"
 dependencies = [
  "image",
+ "neuzot-bus",
  "neuzot-comp-settings",
  "neuzot-input",
  "neuzot-proto",
@@ -2538,8 +2786,6 @@ dependencies = [
  "smithay",
  "tracing",
  "tracing-subscriber",
- "wayland-client",
- "wayland-protocols",
  "zbus",
 ]
 
@@ -2550,16 +2796,23 @@ dependencies = [
  "neuzot-config",
  "neuzot-proto",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]
 name = "neuzot-config"
 version = "0.1.0"
 dependencies = [
- "eframe",
  "libc",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "neuzot-config-editor"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "neuzot-config",
  "serde_json",
 ]
 
@@ -2575,40 +2828,47 @@ dependencies = [
 name = "neuzot-drawer"
 version = "0.1.0"
 dependencies = [
- "base64",
  "bytemuck",
  "chrono",
+ "futures-util",
  "glyphon",
  "libc",
  "mermaid-rs-renderer",
+ "neuzot-agent-metrics",
+ "neuzot-ai-chat",
+ "neuzot-appearance-settings",
  "neuzot-comp-settings",
  "neuzot-device-controls",
+ "neuzot-explorer-core",
+ "neuzot-explorer-protocol",
  "neuzot-file-system",
  "neuzot-formats",
  "neuzot-input",
- "neuzot-keyboard",
- "neuzot-memo",
+ "neuzot-keyboard-core",
+ "neuzot-keyboard-protocol",
+ "neuzot-keyhub-client",
+ "neuzot-memo-core",
+ "neuzot-memo-protocol",
  "neuzot-popup-settings",
  "neuzot-proto",
  "neuzot-shell-common",
+ "neuzot-terminal-protocol",
  "neuzot-translation",
+ "neuzot-translation-client",
+ "neuzot-translation-forms",
  "neuzot-ui",
+ "neuzot-view-host-core",
  "notify",
  "png 0.17.16",
  "pollster",
- "portable-pty",
- "prost",
  "pulldown-cmark",
  "raw-window-handle",
  "resvg",
- "rusqlite",
- "rustix 1.1.6",
  "serde",
  "serde_json",
- "sha2",
  "smithay-client-toolkit 0.21.1",
+ "tokio",
  "unicode-segmentation",
- "vt100",
  "wayland-client",
  "wayland-protocols",
  "wgpu",
@@ -2616,12 +2876,66 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-explorer"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "neuzot-bus",
+ "neuzot-config",
+ "neuzot-explorer-core",
+ "neuzot-explorer-protocol",
+ "neuzot-proto",
+ "neuzot-view-provider",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
+name = "neuzot-explorer-core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "neuzot-bus",
+ "neuzot-config",
+ "neuzot-explorer-protocol",
+ "neuzot-file-system",
+ "neuzot-formats",
+ "neuzot-input",
+ "neuzot-proto",
+ "neuzot-ui",
+ "notify",
+ "png 0.17.16",
+ "serde",
+ "serde_json",
+ "zbus",
+]
+
+[[package]]
+name = "neuzot-explorer-protocol"
+version = "0.1.0"
+
+[[package]]
+name = "neuzot-explorer-settings"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "neuzot-file-system"
 version = "0.1.0"
 dependencies = [
  "rustix 1.1.6",
- "tempfile",
+ "serde",
 ]
+
+[[package]]
+name = "neuzot-form-model"
+version = "0.1.0"
 
 [[package]]
 name = "neuzot-formats"
@@ -2660,7 +2974,6 @@ dependencies = [
  "image",
  "neuzot-ui",
  "rustix 1.1.6",
- "tempfile",
 ]
 
 [[package]]
@@ -2679,6 +2992,7 @@ dependencies = [
  "neuzot-config",
  "neuzot-ime",
  "neuzot-proto",
+ "serde",
  "serde_json",
  "shell-words",
  "tempfile",
@@ -2689,11 +3003,26 @@ dependencies = [
 name = "neuzot-keyboard"
 version = "0.1.0"
 dependencies = [
+ "neuzot-keyboard-core",
+]
+
+[[package]]
+name = "neuzot-keyboard-core"
+version = "0.1.0"
+dependencies = [
  "neuzot-config",
+ "neuzot-keyboard-protocol",
  "serde",
  "serde_json",
- "tempfile",
  "yaml_serde",
+]
+
+[[package]]
+name = "neuzot-keyboard-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2701,22 +3030,59 @@ name = "neuzot-keyhub"
 version = "0.1.0"
 dependencies = [
  "base64",
- "calloop 0.14.5",
- "eframe",
  "futures-util",
+ "neuzot-keyhub-client",
+ "neuzot-llm",
  "neuzot-shell-common",
- "neuzot-ui",
  "openssl",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
- "unicode-script",
- "wl-clipboard-rs",
  "zbus",
  "zeroize",
  "zvariant",
+]
+
+[[package]]
+name = "neuzot-keyhub-client"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "neuzot-llm",
+ "serde",
+ "serde_json",
+ "unicode-script",
+ "zbus",
+ "zeroize",
+]
+
+[[package]]
+name = "neuzot-keyhub-prompt"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "neuzot-keyhub-client",
+ "neuzot-shell-common",
+ "neuzot-ui",
+ "openssl",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wl-clipboard-rs",
+ "zeroize",
+]
+
+[[package]]
+name = "neuzot-llm"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -2724,16 +3090,43 @@ name = "neuzot-lock"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "rustix 1.1.6",
  "smithay-client-toolkit 0.21.1",
+ "tempfile",
  "wayland-client",
  "wayland-protocols",
+ "zeroize",
 ]
 
 [[package]]
 name = "neuzot-memo"
 version = "0.1.0"
 dependencies = [
+ "neuzot-memo-core",
+]
+
+[[package]]
+name = "neuzot-memo-core"
+version = "0.1.0"
+dependencies = [
+ "libc",
  "neuzot-config",
+ "neuzot-formats",
+ "neuzot-memo-protocol",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "neuzot-memo-protocol"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "neuzot-form-model",
+ "neuzot-formats",
+ "neuzot-proto",
+ "pulldown-cmark",
  "serde",
  "serde_json",
 ]
@@ -2746,7 +3139,7 @@ dependencies = [
  "libc",
  "neuzot-bindings",
  "neuzot-config",
- "neuzot-proto",
+ "neuzot-config-editor",
  "serde_json",
  "signal-hook",
  "wayland-client",
@@ -2757,6 +3150,7 @@ name = "neuzot-notify"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "neuzot-bus",
  "neuzot-shell-common",
  "neuzot-ui",
  "rustix 1.1.6",
@@ -2770,41 +3164,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "neuzot-pingdial"
-version = "0.1.0"
-dependencies = [
- "cosmic-text",
- "neuzot-bindings",
- "neuzot-config",
- "neuzot-proto",
- "neuzot-shell-common",
- "neuzot-ui",
- "png 0.17.16",
- "pollster",
- "raw-window-handle",
- "resvg",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "signal-hook",
- "smithay-client-toolkit 0.21.1",
- "tiny-skia",
- "wayland-client",
- "wgpu",
-]
-
-[[package]]
 name = "neuzot-polkit"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "futures-lite",
  "glyphon",
  "libc",
  "neuzot-ui",
  "smithay-client-toolkit 0.21.1",
+ "tempfile",
  "tokio",
  "wayland-client",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]
@@ -2814,7 +3187,6 @@ dependencies = [
  "neuzot-config",
  "serde",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -2822,12 +3194,16 @@ name = "neuzot-portal"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "futures-lite",
  "glyphon",
+ "neuzot-bus",
  "neuzot-file-system",
+ "neuzot-shell-common",
  "neuzot-ui",
  "rustix 1.1.6",
  "serde_json",
  "smithay-client-toolkit 0.21.1",
+ "tempfile",
  "tokio",
  "wayland-client",
  "zbus",
@@ -2848,14 +3224,18 @@ version = "0.1.0"
 dependencies = [
  "glyphon",
  "libc",
+ "neuzot-appearance-settings",
+ "neuzot-bus",
  "neuzot-config",
+ "neuzot-explorer-settings",
  "neuzot-input",
+ "neuzot-keyhub-client",
+ "neuzot-llm",
  "neuzot-proto",
  "neuzot-translation",
  "neuzot-ui",
  "serde",
  "serde_json",
- "smithay-client-toolkit 0.21.1",
  "tokio",
  "toml_edit",
  "zbus",
@@ -2866,13 +3246,36 @@ dependencies = [
 name = "neuzot-store"
 version = "0.1.0"
 dependencies = [
+ "futures-lite",
+ "neuzot-bus",
  "neuzot-device-controls",
  "neuzot-proto",
  "neuzot-shell-common",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "zbus",
+]
+
+[[package]]
+name = "neuzot-terminal"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "neuzot-terminal-protocol",
+ "portable-pty",
+ "tokio",
+ "vt100",
+]
+
+[[package]]
+name = "neuzot-terminal-protocol"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nanoserde",
 ]
 
 [[package]]
@@ -2881,11 +3284,11 @@ version = "0.1.0"
 dependencies = [
  "image",
  "libc",
+ "neuzot-proto",
  "rusto-core",
  "rusto-rs",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
 ]
 
@@ -2894,15 +3297,14 @@ name = "neuzot-translate-popup"
 version = "0.1.0"
 dependencies = [
  "glyphon",
- "image",
  "neuzot-config",
+ "neuzot-config-editor",
  "neuzot-input",
  "neuzot-popup-settings",
  "neuzot-shell-common",
  "neuzot-translation",
+ "neuzot-translation-client",
  "neuzot-ui",
- "rusto-core",
- "rusto-rs",
  "serde_json",
  "smithay-client-toolkit 0.21.1",
  "wayland-client",
@@ -2914,16 +3316,79 @@ dependencies = [
 name = "neuzot-translation"
 version = "0.1.0"
 dependencies = [
- "neuzot-config",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "neuzot-translation-client"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "neuzot-input",
+ "neuzot-keyhub-client",
+ "neuzot-llm",
+ "neuzot-shell-common",
+ "neuzot-translation",
+ "neuzot-translation-protocol",
+ "serde",
+ "serde_json",
+ "smithay-client-toolkit 0.21.1",
+]
+
+[[package]]
+name = "neuzot-translation-forms"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "neuzot-form-model",
+ "neuzot-popup-settings",
+ "neuzot-translation",
+ "neuzot-translation-client",
+ "neuzot-translation-protocol",
+ "serde_json",
+]
+
+[[package]]
+name = "neuzot-translation-protocol"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "neuzot-bus",
+ "neuzot-config",
+ "neuzot-translation",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
+name = "neuzot-translation-service"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "neuzot-bus",
+ "neuzot-config",
+ "neuzot-llm",
+ "neuzot-popup-settings",
+ "neuzot-proto",
+ "neuzot-shell-common",
+ "neuzot-translation",
+ "neuzot-translation-client",
+ "neuzot-translation-protocol",
+ "neuzot-view-provider",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zbus",
 ]
 
 [[package]]
 name = "neuzot-tray"
 version = "0.1.0"
 dependencies = [
- "serde",
+ "neuzot-proto",
  "serde_json",
  "tokio",
  "zbus",
@@ -2936,7 +3401,11 @@ dependencies = [
  "accesskit",
  "accesskit_unix",
  "bytemuck",
+ "egui",
  "glyphon",
+ "neuzot-config",
+ "neuzot-form-model",
+ "neuzot-proto",
  "png 0.17.16",
  "pollster",
  "raw-window-handle",
@@ -2947,6 +3416,42 @@ dependencies = [
  "taffy",
  "tiny-skia",
  "wgpu",
+]
+
+[[package]]
+name = "neuzot-view-host"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "neuzot-proto",
+ "neuzot-translation-forms",
+ "neuzot-ui",
+ "neuzot-view-host-core",
+]
+
+[[package]]
+name = "neuzot-view-host-core"
+version = "0.1.0"
+dependencies = [
+ "neuzot-bus",
+ "neuzot-proto",
+ "neuzot-ui",
+ "serde",
+ "serde_json",
+ "zbus",
+]
+
+[[package]]
+name = "neuzot-view-provider"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "neuzot-bus",
+ "neuzot-proto",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zbus",
 ]
 
 [[package]]
@@ -3380,6 +3885,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "object"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3503,6 +4017,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73072a9470554c8e794778acece2312661218aaabb635600957d952cf01c716e"
 
 [[package]]
+name = "pathdiff"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
+dependencies = [
+ "camino",
+]
+
+[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3520,6 +4043,59 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+
+[[package]]
+name = "pest"
+version = "2.9.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44cf434b793f79ab490e99ae3b2f9acce4ef02cdac3eee541a69de78c1aadd7c"
+dependencies = [
+ "memchr",
+ "pest_stack_guard",
+ "ucd-trie",
+]
+
+[[package]]
+name = "pest_derive"
+version = "2.9.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "082f5f21b49230a02b9ee78a8a39d5771fd0ed6dc4d88ecc9fd583cb781e5751"
+dependencies = [
+ "pest",
+ "pest_generator",
+]
+
+[[package]]
+name = "pest_generator"
+version = "2.9.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e4725db179c5bc5ea719d3312ce518f4b70d368139d630f4c9309d9117a3ac1"
+dependencies = [
+ "pest",
+ "pest_meta",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "pest_meta"
+version = "2.9.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8363b5d48f0960fc3db68b1c8aa0bdc1a370d465a8c74287172ed5093a4cf293"
+dependencies = [
+ "pest",
+]
+
+[[package]]
+name = "pest_stack_guard"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ac6154fd4418b8f0b82532c59c26f303f9ca59a64c883e8ce3971fd82733439"
+dependencies = [
+ "psm",
+ "stacker",
+]
 
 [[package]]
 name = "petgraph"
@@ -3824,15 +4400,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "psm"
+version = "0.1.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4dcd034599e63b970727f70d79e02d62390a4a84f7c6b827c27c46d5ac3fa622"
+dependencies = [
+ "ar_archive_writer",
+ "cc",
+]
+
+[[package]]
 name = "pulldown-cmark"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
 dependencies = [
  "bitflags 2.13.2",
+ "getopts",
  "memchr",
+ "pulldown-cmark-escape",
  "unicase",
 ]
+
+[[package]]
+name = "pulldown-cmark-escape"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
 
 [[package]]
 name = "pxfm"
@@ -4273,6 +4867,10 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+dependencies = [
+ "serde",
+ "serde_core",
+]
 
 [[package]]
 name = "send_wrapper"
@@ -4282,9 +4880,9 @@ checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -4292,18 +4890,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4674,6 +5272,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "stacker"
+version = "0.1.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "707f49d46706bacf8a2b00d51dace3f9de527c13eec3778f570c411f89e69967"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "psm",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4713,6 +5324,17 @@ dependencies = [
  "skrifa 0.44.0",
  "yazi",
  "zeno",
+]
+
+[[package]]
+name = "syn"
+version = "1.0.109"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b64191b275b66ffe2469e8af2c1cfe3bafa67b529ead792a6d0160888b4237"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -4763,6 +5385,23 @@ name = "tap"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
+
+[[package]]
+name = "target-lexicon"
+version = "0.13.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
+
+[[package]]
+name = "target-spec"
+version = "3.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dddd95e2aee921a87faadbd480d6da21a3afed89cc0e3bf72fecf32db0bbacbc"
+dependencies = [
+ "cfg-expr",
+ "guppy-workspace-hack",
+ "target-lexicon",
+]
 
 [[package]]
 name = "tempfile"

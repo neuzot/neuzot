@@ -1,35 +1,63 @@
 [workspace]
 resolver = "2"
 members = [
+    "Appearance/Settings",
+    "Application/AiWorker",
+    "Application/Explorer",
+    "Application/Explorer/Protocol",
+    "Application/Explorer/Service",
+    "Application/Explorer/Settings",
     "Application/ImageViewer",
     "Application/Memo",
-    "Application/PingDial",
+    "Application/Memo/Protocol",
+    "Application/Memo/Service",
+    "Application/Terminal",
+    "Application/Terminal/Protocol",
     "Application/TextExtractor",
     "Application/TranslatePopup",
     "Application/TranslatePopup/Settings",
+    "Application/Translation",
+    "Application/Translation/Client",
+    "Application/Translation/Forms",
+    "Application/Translation/Protocol",
     "Compositor",
     "Compositor/Settings",
     "Device/Controls",
     "Input/Bindings",
     "Input/Keyboard",
+    "Input/Keyboard/Protocol",
+    "Input/Keyboard/Service",
     "Input/Mouse",
     "Input/Text",
     "Input/Text/IME",
+    "Integration/Boundaries",
     "Security/KeyHub",
+    "Security/KeyHub/Client",
+    "Security/KeyHub/Prompt",
     "Security/Lock",
     "Security/Polkit",
     "Session/Portal",
     "Session/Store",
+    "Shared/Bus",
     "Shared/Config",
+    "Shared/Config/Editor",
+    "Shared/FormModel",
     "Shared/Formats",
+    "Shared/LLM",
     "Shared/Protocol",
     "Shared/ShellCommon",
     "Shared/Translation",
     "Shared/UI",
+    "Shared/ViewHost",
+    "Shared/ViewHost/Core",
+    "Shared/ViewProvider",
     "Shell/Drawer",
+    "Shell/Drawer/ai-chat",
+    "Shell/Drawer/metrics",
     "Shell/Notify",
     "Shell/Tray",
     "Storage/FileSystem",
+    "tools/arch-check",
 ]
 
 [profile.release]
@@ -37,6 +65,13 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[profile.preview]
+inherits = "release"
+opt-level = 1
+lto = "off"
+codegen-units = 16
+incremental = true
 
 # Individual projects use Git dependencies. In this workspace the submodule
 # commits selected by the parent replace those sources, also for RPM builds.
@@ -48,6 +83,7 @@ neuzot-comp-settings = { path = "Compositor/Settings" }
 
 [patch."https://github.com/neuzot/neuzot-config.git"]
 neuzot-config = { path = "Shared/Config" }
+neuzot-config-editor = { path = "Shared/Config/Editor" }
 
 [patch."https://github.com/neuzot/neuzot-device-controls.git"]
 neuzot-device-controls = { path = "Device/Controls" }
@@ -62,10 +98,15 @@ neuzot-formats = { path = "Shared/Formats" }
 neuzot-input = { path = "Input/Text" }
 
 [patch."https://github.com/neuzot/neuzot-keyboard.git"]
-neuzot-keyboard = { path = "Input/Keyboard" }
+neuzot-keyboard-core = { path = "Input/Keyboard" }
+neuzot-keyboard-protocol = { path = "Input/Keyboard/Protocol" }
+
+[patch."https://github.com/neuzot/neuzot-keyhub.git"]
+neuzot-keyhub-client = { path = "Security/KeyHub/Client" }
 
 [patch."https://github.com/neuzot/neuzot-memo.git"]
-neuzot-memo = { path = "Application/Memo" }
+neuzot-memo-core = { path = "Application/Memo" }
+neuzot-memo-protocol = { path = "Application/Memo/Protocol" }
 
 [patch."https://github.com/neuzot/neuzot-proto.git"]
 neuzot-proto = { path = "Shared/Protocol" }
@@ -84,3 +125,190 @@ neuzot-translation = { path = "Shared/Translation" }
 
 [patch."https://github.com/neuzot/neuzot-ui.git"]
 neuzot-ui = { path = "Shared/UI" }
+
+# python3 tools/feature.py show app-search  (also tree, impact, build, time)
+# Each entry selects one package target. Cargo manifests own dependency edges.
+# Consumers in adapters use exported Rust APIs or IPC. Implementation files
+# belong to their package and must never be imported via #[path] or include!.
+# An IPC call back to a host does not add a Cargo edge to that host.
+#
+# A clean checkout uses git submodule update --init --recursive --checkout
+# at the selected parent commit, never --remote. The parent pins each gitlink,
+# each child pins its children, and the root Cargo.lock governs --locked builds.
+# Use the same workspace target directory, toolchain, target triple, profile,
+# features and rustflags for reuse. Cargo tracks source and dependency changes.
+# For example, app_view.rs only feeds the Explorer binary. Changes in apps/
+# can also reach Drawer through the library, even if its public API is stable.
+# A view.rs change affects neuzot-proto consumers. See impact for the reverse tree.
+[workspace.metadata.neuzot.explorer]
+package = "neuzot-explorer"
+bin = "neuzot-explorer"
+aliases = ["app-search", "apps", "launcher", "앱 검색", "앱검색", "files", "file-preview", "file-attachment"]
+entry = "Application/Explorer/Service/src/main.rs"
+related = ["view-provider", "ui-host", "window", "drawer"]
+implementation = [
+    "Application/Explorer/Service/src/app_view.rs",
+    "Application/Explorer/Service/src/folder_view.rs",
+    "Application/Explorer/Service/src/surface.rs",
+    "Application/Explorer/Service/src/channels.rs",
+    "Application/Explorer/src/apps/catalog.rs",
+    "Application/Explorer/src/apps/ranking.rs",
+    "Application/Explorer/src/apps/frecency.rs",
+]
+contracts = [
+    "Shared/Protocol/src/view.rs",
+    "Application/Explorer/Protocol/src/lib.rs",
+    "Application/Explorer/integration/org.neuzot.Explorer.json",
+    "Application/Explorer/src/lib.rs",
+    "Application/Explorer/src/apps/mod.rs",
+    "Application/Explorer/src/files/operations.rs",
+    "Application/Explorer/src/files/controls.rs",
+    "Application/Explorer/src/preview.rs",
+]
+adapters = [
+    "Shell/Drawer/src/view_host.rs",
+    "Shell/Drawer/src/apps.rs",
+    "Shell/Drawer/src/services/files.rs",
+    "Shell/Drawer/src/services/file_preview.rs",
+]
+rpm = "neuzot-explorer"
+
+[workspace.metadata.neuzot.translation]
+package = "neuzot-translation-service"
+bin = "neuzot-translation-service"
+aliases = ["translate", "번역", "glossary", "mydic", "translation-history", "번역 기록"]
+entry = "Application/Translation/src/main.rs"
+related = ["translate-popup", "drawer", "view-provider", "ui-host"]
+implementation = [
+    "Application/Translation/src/history.rs",
+    "Application/Translation/src/history/page.rs",
+    "Application/Translation/src/run.rs",
+    "Application/Translation/src/session.rs",
+    "Application/Translation/src/store.rs",
+    "Application/Translation/src/provider.rs",
+    "Shared/Translation/src/options.rs",
+    "Shared/Translation/src/document.rs",
+    "Shared/Translation/src/store.rs",
+    "Shared/Translation/src/library.rs",
+    "Shared/Translation/src/mydic.rs",
+    "Shared/Translation/src/policy.rs",
+    "Shared/Translation/src/request.rs",
+]
+contracts = [
+    "Application/Translation/integration/org.neuzot.Translation.json",
+    "Shared/Protocol/src/view.rs",
+    "Application/Translation/Protocol/src/lib.rs",
+    "Application/Translation/Protocol/src/wire.rs",
+    "Application/Translation/Protocol/src/stream.rs",
+    "Application/Translation/Protocol/src/preferences.rs",
+]
+adapters = [
+    "Application/Translation/Protocol/src/framed_stream.rs",
+    "Application/Translation/Protocol/src/client.rs",
+    "Application/Translation/Client/src/lib.rs",
+    "Application/Translation/Client/src/policy.rs",
+    "Application/Translation/Client/src/remote.rs",
+    "Application/Translation/Client/src/workflow.rs",
+    "Application/Translation/Client/src/preferences.rs",
+    "Application/Translation/Client/src/preferences/editor.rs",
+    "Application/Translation/Client/src/routing.rs",
+    "Application/TranslatePopup/Settings/src/edit.rs",
+    "Application/TranslatePopup/src/main.rs",
+    "Shell/Drawer/src/app/requests.rs",
+    "Shell/Drawer/src/ui/translate_tab.rs",
+]
+rpm = "neuzot-translation-service"
+consumers = ["neuzot-translate-popup", "neuzot-drawer", "neuzot-view-host"]
+
+[workspace.metadata.neuzot.terminal]
+package = "neuzot-terminal"
+bin = "neuzot-terminal"
+aliases = ["term", "터미널"]
+entry = "Application/Terminal/src/main.rs"
+implementation = ["Application/Terminal/src/session.rs", "Application/Terminal/src/screen.rs"]
+contracts = [
+    "Application/Terminal/Protocol/src/lib.rs",
+    "Application/Terminal/Protocol/src/view.rs",
+    "Application/Terminal/Protocol/src/input.rs",
+]
+adapters = ["Shell/Drawer/src/services/term_pty.rs", "Shell/Drawer/src/ui/tabs.rs"]
+rpm = "neuzot-terminal"
+
+[workspace.metadata.neuzot.ai-chat]
+package = "neuzot-ai-chat"
+aliases = ["chat", "채팅"]
+entry = "Shell/Drawer/ai-chat/src/lib.rs"
+contracts = ["Shell/Drawer/ai-chat/src/ipc.rs", "Shell/Drawer/ai-chat/src/menu.rs"]
+implementation = ["Shell/Drawer/ai-chat/src/history.rs", "Shell/Drawer/ai-chat/src/preferences.rs"]
+adapters = ["Shell/Drawer/src/state/ai_state.rs", "Shell/Drawer/src/app/requests.rs", "Shell/Drawer/src/ui/ai_tab.rs"]
+related = ["drawer", "ai-worker"]
+
+[workspace.metadata.neuzot.ai-worker]
+package = "neuzot-ai-worker"
+bin = "neuzot-ai-worker"
+entry = "Application/AiWorker/src/main.rs"
+contracts = ["Shell/Drawer/ai-chat/src/ipc.rs"]
+implementation = ["Shell/Drawer/ai-chat/src/ipc/worker.rs", "Shell/Drawer/ai-chat/src/ipc/worker/auth.rs"]
+related = ["ai-chat", "drawer"]
+rpm = "neuzot-ai-worker"
+
+[workspace.metadata.neuzot.translate-popup]
+package = "neuzot-translate-popup"
+bin = "neuzot-mouse-popup"
+aliases = ["translation-popup", "번역 팝업"]
+entry = "Application/TranslatePopup/src/main.rs"
+implementation = ["Application/TranslatePopup/src/lookup.rs", "Application/TranslatePopup/src/ipc.rs"]
+contracts = ["Shared/Translation/src/lib.rs", "Application/TranslatePopup/Settings/src/lib.rs"]
+ipc = ["neuzot-mouse-popup selection", "neuzot-mouse-popup cursor"]
+
+[workspace.metadata.neuzot.keyboard]
+package = "neuzot-keyboard"
+bin = "neuzot-xremap"
+entry = "Input/Keyboard/Service/src/main.rs"
+contracts = ["Input/Keyboard/Protocol/src/panel.rs", "Input/Keyboard/Protocol/src/keymap.rs"]
+implementation = ["Input/Keyboard/src/lib.rs", "Input/Keyboard/src/panel.rs", "Input/Keyboard/src/xremap.rs"]
+adapters = ["Input/Keyboard/Protocol/src/client.rs", "Shell/Drawer/src/services/keyboard_mapping.rs"]
+
+[workspace.metadata.neuzot.memo]
+package = "neuzot-memo"
+bin = "neuzot-memo"
+aliases = ["메모"]
+entry = "Application/Memo/Service/src/main.rs"
+contracts = ["Application/Memo/Protocol/src/lib.rs", "Application/Memo/Protocol/src/wire.rs", "Application/Memo/Protocol/src/ipc.rs", "Application/Memo/Protocol/src/view.rs", "Application/Memo/Protocol/src/projection.rs"]
+implementation = ["Application/Memo/src/lib.rs", "Application/Memo/src/document.rs", "Application/Memo/Protocol/src/structured.rs", "Application/Memo/src/ipc.rs", "Application/Memo/src/storage.rs", "Application/Memo/src/assets.rs"]
+rpm = "neuzot-memo"
+ipc = ["neuzot-drawer ipc tab memo"]
+adapters = ["Shell/Drawer/src/state/memo.rs", "Shell/Drawer/src/ui/memo_tab.rs"]
+
+[workspace.metadata.neuzot.view-provider]
+package = "neuzot-view-provider"
+entry = "Shared/ViewProvider/src/lib.rs"
+contracts = ["Shared/Protocol/src/view.rs", "Shared/Protocol/src/transport.rs"]
+implementation = ["Shared/ViewProvider/src/session.rs", "Shared/ViewProvider/src/exchange.rs", "Shared/Protocol/src/transport/sealed.rs"]
+related = ["explorer", "translation", "ui-host"]
+
+[workspace.metadata.neuzot.ui-host]
+package = "neuzot-view-host-core"
+entry = "Shared/ViewHost/Core/src/lib.rs"
+related = ["window", "drawer"]
+contracts = ["Shared/Protocol/src/view.rs", "Shared/Protocol/src/transport.rs", "Shared/UI/src/view.rs"]
+implementation = ["Shared/Protocol/src/discovery.rs", "Shared/ViewHost/Core/src/session.rs", "Shared/ViewHost/Core/src/bus.rs"]
+adapters = ["Shell/Drawer/src/view_host.rs", "Shell/Drawer/src/ui/hosted.rs", "Shared/UI/src/view/egui.rs"]
+rpm = "neuzot-view-host"
+
+[workspace.metadata.neuzot.window]
+package = "neuzot-view-host"
+bin = "neuzot-view"
+features = ["window"]
+entry = "Shared/ViewHost/src/window.rs"
+contracts = ["Shared/Protocol/src/view.rs", "Shared/ViewHost/src/lib.rs"]
+
+[workspace.metadata.neuzot.drawer]
+package = "neuzot-drawer"
+bin = "neuzot-drawer"
+entry = "Shell/Drawer/src/main.rs"
+related = ["ai-chat", "ai-worker"]
+contracts = ["Shared/ViewHost/Core/src/lib.rs", "Shared/UI/src/lib.rs", "Shared/Protocol/src/drawer.rs"]
+implementation = ["Shared/ShellCommon/src/calendar.rs", "Shared/ShellCommon/src/shortcuts.rs"]
+adapters = ["Shell/Drawer/src/ui/sidebar_context.rs", "Shell/Drawer/src/ui/system_tab/keyboard.rs"]
+rpm = "neuzot-drawer"
