@@ -31,6 +31,8 @@ members = [
     "Input/Text/IME",
     "Integration/Boundaries",
     "Security/KeyHub",
+    "Security/KeyHub/Client",
+    "Security/KeyHub/Prompt",
     "Security/Lock",
     "Security/Polkit",
     "Session/Portal",

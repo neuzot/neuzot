@@ -2861,22 +2861,43 @@ name = "neuzot-keyhub"
 version = "0.1.0"
 dependencies = [
  "base64",
- "eframe",
  "futures-util",
+ "neuzot-keyhub-client",
  "neuzot-llm",
  "neuzot-shell-common",
- "neuzot-ui",
  "openssl",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
- "unicode-script",
- "wl-clipboard-rs",
  "zbus",
  "zeroize",
  "zvariant",
+]
+
+[[package]]
+name = "neuzot-keyhub-client"
+version = "0.1.0"
+dependencies = [
+ "unicode-script",
+]
+
+[[package]]
+name = "neuzot-keyhub-prompt"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "neuzot-keyhub-client",
+ "neuzot-shell-common",
+ "neuzot-ui",
+ "openssl",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wl-clipboard-rs",
+ "zeroize",
 ]
 
 [[package]]

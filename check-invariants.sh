@@ -64,6 +64,7 @@ ui_allowed_pkgs=(
   # UI 호스트·전용 창·UI 기반 크레이트
   neuzot-drawer
   neuzot-translate-popup
+  neuzot-keyhub-prompt
   neuzot-polkit
   neuzot-portal
   neuzot-image-viewer
@@ -72,8 +73,7 @@ ui_allowed_pkgs=(
   neuzot-view-host-core
   neuzot-config-editor
   neuzot-ui
-  # R3 완료 전 임시 예외 (R3a: neuzot-keyhub-prompt 분리, R3b: neuzot-shell-common default = [])
-  neuzot-keyhub
+  # R3b에서 neuzot-shell-common의 기본 UI 기능을 분리할 때까지의 임시 예외
   neuzot-shell-common
 )
 
@@ -83,6 +83,7 @@ contract_pkgs=(
   neuzot-form-model
   neuzot-translation
   neuzot-llm
+  neuzot-keyhub-client
 )
 feature_guard_pkgs=(
   neuzot-proto
@@ -93,7 +94,7 @@ feature_guard_pkgs=(
   neuzot-view-host
 )
 
-require_pkg "${ui_allowed_pkgs[@]}" "${contract_pkgs[@]}" "${feature_guard_pkgs[@]}"
+require_pkg "${ui_allowed_pkgs[@]}" "${contract_pkgs[@]}" "${feature_guard_pkgs[@]}" neuzot-keyhub
 [ "$failures" -eq 0 ] || exit 1
 
 # 1. 실행 앱(bin) 간 운영(normal)·빌드(build) 직접/전이 의존 금지 (dev 의존성 분리)
@@ -157,6 +158,7 @@ check_direct_allowlist neuzot-form-model
 check_direct_allowlist neuzot-proto serde
 check_direct_allowlist neuzot-translation serde serde_json
 check_direct_allowlist neuzot-llm libc serde serde_json zeroize
+check_direct_allowlist neuzot-keyhub-client unicode-script
 
 # neuzot-proto는 기본 feature에서 선택 의존성(framing→serde_json, view→rustix)이 전이 유입되지 않아야 한다.
 proto_leaked=$(tree_crates "" -p neuzot-proto | grep -Ex 'rustix|serde_json' || true)
@@ -186,7 +188,7 @@ check_features_off neuzot-ai-chat worker
 check_features_off neuzot-view-host window forms trusted-review
 
 # 4. 헤드리스 패키지의 UI·GPU·Wayland 운영/빌드 의존성 유입 금지
-ui_forbidden_re='^(eframe|egui|wgpu|glyphon|smithay|smithay-client-toolkit|wayland-client|neuzot-ui)$'
+ui_forbidden_re='^(eframe|egui|wgpu|glyphon|smithay|smithay-client-toolkit|wayland-client|wl-clipboard-rs|neuzot-ui)$'
 gpu_forbidden_re='^(eframe|egui|wgpu|glyphon)$'
 renderer_forbidden_re='^(eframe|egui|wgpu|glyphon|smithay|smithay-client-toolkit|wayland-client)$'
 
@@ -239,7 +241,7 @@ check_forbidden_tree() {
 
 check_forbidden_tree "no-renderer" "$renderer_forbidden_re" neuzot-ui neuzot-view-host-core neuzot-view-host
 check_forbidden_tree "no-gpu" "$gpu_forbidden_re" neuzot-lock neuzot-notify
-check_forbidden_tree "no-wgpu-glyphon" '^(wgpu|glyphon)$' neuzot-keyhub
+check_forbidden_tree "no-wgpu-glyphon" '^(wgpu|glyphon)$' neuzot-keyhub-prompt
 
 if [ "$failures" -gt 0 ]; then
   echo "FAILED invariants ($failures violation(s))"
