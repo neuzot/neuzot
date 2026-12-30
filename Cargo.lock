@@ -2526,6 +2526,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-agent-metrics"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "libc",
+ "neuzot-shell-common",
+ "notify",
+ "prost",
+ "rusqlite",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "neuzot-ai-chat"
 version = "0.1.0"
 dependencies = [
@@ -2659,13 +2677,13 @@ dependencies = [
 name = "neuzot-drawer"
 version = "0.1.0"
 dependencies = [
- "base64",
  "bytemuck",
  "chrono",
  "futures-util",
  "glyphon",
  "libc",
  "mermaid-rs-renderer",
+ "neuzot-agent-metrics",
  "neuzot-ai-chat",
  "neuzot-appearance-settings",
  "neuzot-comp-settings",
@@ -2692,15 +2710,11 @@ dependencies = [
  "notify",
  "png 0.17.16",
  "pollster",
- "prost",
  "pulldown-cmark",
  "raw-window-handle",
  "resvg",
- "rusqlite",
- "rustix 1.1.6",
  "serde",
  "serde_json",
- "sha2",
  "smithay-client-toolkit 0.21.1",
  "tokio",
  "unicode-segmentation",

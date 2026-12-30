@@ -53,6 +53,7 @@ members = [
     "Shared/ViewProvider",
     "Shell/Drawer",
     "Shell/Drawer/ai-chat",
+    "Shell/Drawer/metrics",
     "Shell/Notify",
     "Shell/Tray",
     "Storage/FileSystem",

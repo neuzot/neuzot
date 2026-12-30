@@ -94,7 +94,7 @@ feature_guard_pkgs=(
   neuzot-view-host
 )
 
-require_pkg "${ui_allowed_pkgs[@]}" "${contract_pkgs[@]}" "${feature_guard_pkgs[@]}" neuzot-keyhub
+require_pkg "${ui_allowed_pkgs[@]}" "${contract_pkgs[@]}" "${feature_guard_pkgs[@]}" neuzot-keyhub neuzot-agent-metrics
 [ "$failures" -eq 0 ] || exit 1
 
 # 1. 실행 앱(bin) 간 운영(normal)·빌드(build) 직접/전이 의존 금지 (dev 의존성 분리)
