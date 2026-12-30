@@ -74,6 +74,13 @@ async fn serve(mut socket: UnixStream, sessions: Sessions, mut changes: broadcas
         if matches!(command.action, Action::Detach) {
             return Ok(());
         }
+        // A termios change may have no corresponding output. Probe the
+        // live PTY without consuming queued changes or resetting the view.
+        if let Action::Probe(nonce) = command.action {
+            let sensitive = sessions.borrow().probe(&view, command.epoch, command.id);
+            send(&mut writer, Event::Sensitive(command.epoch, nonce, sensitive)).await?;
+            continue;
+        }
         if view.epoch == 0 && !matches!(command.action, Action::Attach | Action::New(_)) {
             return Err(io::ErrorKind::InvalidInput.into());
         }

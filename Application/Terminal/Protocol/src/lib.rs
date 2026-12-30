@@ -25,7 +25,7 @@ pub fn address() -> io::Result<SocketAddr> {
         .find(|value| !value.is_empty())
         .hash(&mut scope);
     let uid = unsafe { libc::geteuid() };
-    SocketAddr::from_abstract_name(format!("neuzot-terminal-v1-{uid}-{:x}", scope.finish()))
+    SocketAddr::from_abstract_name(format!("neuzot-terminal-v2-{uid}-{:x}", scope.finish()))
 }
 
 pub fn check_peer(socket: &impl AsRawFd) -> io::Result<()> {
@@ -60,6 +60,8 @@ pub enum Action {
     Scroll(i32),
     Latest,
     Detach,
+    /// Query the selected PTY without advancing the view epoch.
+    Probe(u64),
 }
 
 #[derive(SerBin, DeBin)]
@@ -76,6 +78,7 @@ pub enum Event {
     Reply(u64, bool, Frame),
     Output(u64, Frame),
     Clipboard(u64, u64, String),
+    Sensitive(u64, u64, bool), // request epoch, probe nonce, sensitive
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, SerBin, DeBin)]
@@ -89,6 +92,7 @@ pub struct Tab {
 pub struct Frame {
     pub tabs: Vec<Tab>,
     pub selected: u64,
+    pub sensitive: bool,
     pub cols: u16,
     pub rows: u16,
     pub cursor_row: u16,

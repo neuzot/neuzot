@@ -29,6 +29,10 @@ impl Registry {
         self.tabs.iter().find(|s| s.id == id)
     }
 
+    pub fn probe(&self, view: &View, epoch: u64, id: u64) -> bool {
+        epoch != view.epoch || id != view.selected || self.get(id).is_none_or(Session::sensitive)
+    }
+
     pub fn frame(&self, view: &View) -> Frame {
         let mut frame = Frame::default();
         if let Some(session) = self.get(view.selected) {

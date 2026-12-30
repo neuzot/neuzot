@@ -6,7 +6,7 @@ use std::{
     cell::RefCell,
     fs::File,
     io::{self, Read, Write},
-    os::fd::BorrowedFd,
+    os::fd::{BorrowedFd, RawFd},
     path::PathBuf,
     rc::Rc,
 };
@@ -16,6 +16,21 @@ use tokio::{
     sync::mpsc,
     task::JoinHandle,
 };
+
+#[cfg(test)]
+mod tests;
+
+fn pty_sensitive(fd: Option<RawFd>) -> bool {
+    let Some(fd) = fd else { return true };
+    // SAFETY: termios has only numeric fields. tcgetattr writes to this
+    // local buffer, and the running PTY owns its fd throughout the call.
+    let mut settings: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(fd, &mut settings) } != 0 {
+        return true;
+    }
+    // Raw-mode TUIs commonly disable both canonical input and echo.
+    settings.c_lflag & libc::ICANON != 0 && settings.c_lflag & libc::ECHO == 0
+}
 
 struct Running {
     master: Box<dyn MasterPty + Send>,
@@ -155,8 +170,14 @@ impl Session {
         self.running.borrow().is_some()
     }
 
+    pub fn sensitive(&self) -> bool {
+        self.running.borrow().as_ref().is_some_and(|pty| pty_sensitive(pty.master.as_raw_fd()))
+    }
+
     pub fn frame(&self) -> Frame {
-        screen::capture(self.grid.borrow().screen())
+        let mut frame = screen::capture(self.grid.borrow().screen());
+        frame.sensitive = self.sensitive();
+        frame
     }
 
     pub fn resize(&self, size: PtySize) -> bool {
