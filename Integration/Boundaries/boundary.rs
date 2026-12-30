@@ -6,6 +6,7 @@ mod forms;
 mod llm;
 mod model_policy;
 mod protocol;
+mod providers;
 mod settings;
 mod storage;
 mod translation;
@@ -41,8 +42,10 @@ fn in_temp_home(case: &str, bus: bool) -> bool {
     } else {
         Command::new(exe)
     };
+    // Non-bus tests discover only the CLI fixtures installed by that case.
+    let path = if bus { "/usr/bin".into() } else { root.join("bin") };
     let output = cmd.env_clear().current_dir(root)
-        .env("PATH", "/usr/bin").env("HOME", root).env("XDG_RUNTIME_DIR", root)
+        .env("PATH", path).env("HOME", root).env("XDG_RUNTIME_DIR", root)
         .env("XDG_DATA_DIRS", root.join("system"))
         .env("NEUZOT_BOUNDARY_HOME", root)
         .args(["--exact", case]).output().unwrap();

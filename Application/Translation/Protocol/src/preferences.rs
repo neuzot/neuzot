@@ -10,12 +10,13 @@ pub enum Choice<Model, Effort> {
     Effort(Option<Effort>),
 }
 
-/// The only writable fields are the drawer mode and a model or effort in
-/// the active translation profile. The backend and old profile are guards.
+/// Each edit carries the value the user saw. Model and effort choices are
+/// bound to both the observed provider and its translation profile.
 /// Consent is written exclusively by a separately approved transfer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Edit<Profile, Model, Effort> {
     Mode { before: TranslateMode, next: TranslateMode },
+    Backend { before: String, next: String },
     Profile { backend: String, before: Profile, choice: Choice<Model, Effort> },
 }

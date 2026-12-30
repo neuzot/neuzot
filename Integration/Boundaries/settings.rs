@@ -23,6 +23,8 @@ fn app_config_owner_preserves_unknown_keys_and_rejects_invalid_files() -> io::Re
     fs::write(&path, raw.to_string())?;
     config::update_app_config(|cfg| cfg.apps.preview = true)?;
     raw["schema_version"] = json!(config::APP_CONFIG_SCHEMA);
+    raw["ai"] = json!({"profiles": neuzot_llm::Profiles::default()});
+    raw["translate"] = json!({"backend": neuzot_llm::DEFAULT_BACKEND_ID});
     raw["apps"]["preview"] = json!(true);
     assert_eq!(serde_json::from_slice::<Value>(&fs::read(&path)?)?, raw);
     for invalid in [json!({"apps":{"view_mode":"invalid"}}),
