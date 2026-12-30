@@ -1,0 +1,12 @@
+[package]
+name = "neuzot-ai-worker"
+version = "0.1.0"
+edition = "2024"
+description = "Headless worker for a single Neuzot AI chat request"
+
+[dependencies]
+neuzot-ai-chat = { path = "../../Shell/Drawer/ai-chat", features = ["worker"] }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"

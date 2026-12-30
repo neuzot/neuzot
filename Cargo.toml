@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "Appearance/Settings",
+    "Application/AiWorker",
     "Application/Explorer",
     "Application/Explorer/Protocol",
     "Application/Explorer/Service",
@@ -224,7 +225,16 @@ entry = "Shell/Drawer/ai-chat/src/lib.rs"
 contracts = ["Shell/Drawer/ai-chat/src/ipc.rs", "Shell/Drawer/ai-chat/src/menu.rs"]
 implementation = ["Shell/Drawer/ai-chat/src/history.rs", "Shell/Drawer/ai-chat/src/preferences.rs"]
 adapters = ["Shell/Drawer/src/state/ai_state.rs", "Shell/Drawer/src/app/requests.rs", "Shell/Drawer/src/ui/ai_tab.rs"]
-related = ["drawer"]
+related = ["drawer", "ai-worker"]
+
+[workspace.metadata.neuzot.ai-worker]
+package = "neuzot-ai-worker"
+bin = "neuzot-ai-worker"
+entry = "Application/AiWorker/src/main.rs"
+contracts = ["Shell/Drawer/ai-chat/src/ipc.rs"]
+implementation = ["Shell/Drawer/ai-chat/src/ipc/worker.rs", "Shell/Drawer/ai-chat/src/ipc/worker/auth.rs"]
+related = ["ai-chat", "drawer"]
+rpm = "neuzot-ai-worker"
 
 [workspace.metadata.neuzot.translate-popup]
 package = "neuzot-translate-popup"
@@ -281,6 +291,7 @@ contracts = ["Shared/Protocol/src/view.rs", "Shared/ViewHost/src/lib.rs"]
 package = "neuzot-drawer"
 bin = "neuzot-drawer"
 entry = "Shell/Drawer/src/main.rs"
+related = ["ai-chat", "ai-worker"]
 contracts = ["Shared/ViewHost/Core/src/lib.rs", "Shared/UI/src/lib.rs", "Shared/Protocol/src/drawer.rs"]
 implementation = ["Shared/ShellCommon/src/calendar.rs", "Shared/ShellCommon/src/shortcuts.rs"]
 adapters = ["Shell/Drawer/src/ui/sidebar_context.rs", "Shell/Drawer/src/ui/system_tab/keyboard.rs"]

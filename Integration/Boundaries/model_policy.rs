@@ -169,31 +169,69 @@ fn translation_retains_length_fidelity_and_consent_rules() {
 }
 
 #[test]
-fn host_file_fallback_is_masked_and_never_overrides_keyring_failure() {
+fn only_a_missing_managed_key_permits_cli_login() -> std::io::Result<()> {
+    use neuzot_shell_common::{keyhub::credentials, paths};
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
     if !crate::in_temp_home(
-        "model_policy::host_file_fallback_is_masked_and_never_overrides_keyring_failure",
-        false,
+        "model_policy::only_a_missing_managed_key_permits_cli_login",
+        true,
     ) {
-        return;
+        return Ok(());
     }
-    use neuzot_shell_common::paths;
-    use std::{fs, process::Command};
+
     let file = paths::config_path("secrets.env");
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(&file, "export GEMINI_API_KEY='fixture-only'\n").unwrap();
-    let mut cmd = Command::new("/bin/true");
-    let masks = ShellCredentials.apply(&mut cmd, "gemini").unwrap();
-    assert_eq!(masks.len(), 1);
-    assert_eq!(masks[0].as_slice(), b"fixture-only");
+    assert!(file.starts_with(std::env::current_dir()?));
+    let original = b"export GEMINI_API_KEY='fixture-only'\nUNRELATED=ignored\n";
+    fs::create_dir_all(file.parent().unwrap())?;
+    fs::write(&file, original)?;
+
+    assert_eq!(credentials::status(), credentials::Status::Inactive);
+    let mut cmd = Command::new("stdbuf");
+    cmd.args(["-oL", "-eL", "gemini"]);
     assert!(
-        cmd.get_envs()
-            .any(|(k, v)| k == "GEMINI_API_KEY" && v == Some("fixture-only".as_ref()))
+        ShellCredentials
+            .apply(&mut cmd, "gemini")
+            .unwrap()
+            .is_empty()
     );
-    fs::write(paths::runtime_dir().join("neuzot-keyhub-switching"), "").unwrap();
-    let mut denied = Command::new("/bin/true");
-    assert!(matches!(
-        ShellCredentials.apply(&mut denied, "gemini"),
-        Err(LlmError::Credentials)
-    ));
-    assert_eq!(denied.get_envs().count(), 0);
+    assert_eq!(cmd.get_envs().count(), 0);
+
+    let mut expect_denied = || {
+        assert!(matches!(
+            ShellCredentials.apply(&mut cmd, "gemini"),
+            Err(LlmError::Credentials)
+        ));
+        assert_eq!(cmd.get_envs().count(), 0);
+    };
+    let switching = paths::runtime_dir().join("neuzot-keyhub-switching");
+    fs::write(&switching, "")?;
+    expect_denied();
+    fs::remove_file(switching)?;
+
+    let personal = credentials::personal_dir()?;
+    fs::create_dir_all(&personal)?;
+    fs::set_permissions(&personal, fs::Permissions::from_mode(0o700))?;
+    // An incomplete store must not be mistaken for an unconfigured one.
+    assert_eq!(
+        credentials::personal_status(),
+        credentials::Status::Unavailable
+    );
+    expect_denied();
+
+    let vault = personal.join("vault");
+    fs::write(&vault, "fixture-only")?;
+    fs::set_permissions(&vault, fs::Permissions::from_mode(0o600))?;
+    // The private bus has no owner for this configured vault.
+    assert_eq!(credentials::personal_status(), credentials::Status::Locked);
+    expect_denied();
+
+    fs::set_permissions(&personal, fs::Permissions::from_mode(0o755))?;
+    assert_eq!(
+        credentials::personal_status(),
+        credentials::Status::Unavailable
+    );
+    expect_denied();
+    assert_eq!(fs::read(file)?, original);
+    Ok(())
 }

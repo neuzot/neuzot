@@ -2538,6 +2538,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-ai-worker"
+version = "0.1.0"
+dependencies = [
+ "neuzot-ai-chat",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "neuzot-appearance-settings"
 version = "0.1.0"
 dependencies = [
