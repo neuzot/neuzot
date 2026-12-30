@@ -66,6 +66,13 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+[profile.preview]
+inherits = "release"
+opt-level = 1
+lto = "off"
+codegen-units = 16
+incremental = true
+
 # Individual projects use Git dependencies. In this workspace the submodule
 # commits selected by the parent replace those sources, also for RPM builds.
 [patch."https://github.com/neuzot/neuzot-bindings.git"]
