@@ -22,6 +22,9 @@ members = [
     "Application/Translation/Protocol",
     "Compositor",
     "Compositor/Settings",
+    "Compositor/Settings/Client",
+    "Compositor/Settings/Protocol",
+    "Compositor/Settings/Service",
     "Device/Controls",
     "Input/Bindings",
     "Input/Keyboard",
@@ -80,6 +83,8 @@ neuzot-bindings = { path = "Input/Bindings" }
 
 [patch."https://github.com/neuzot/neuzot-comp.git"]
 neuzot-comp-settings = { path = "Compositor/Settings" }
+neuzot-settings-client = { path = "Compositor/Settings/Client" }
+neuzot-settings-protocol = { path = "Compositor/Settings/Protocol" }
 
 [patch."https://github.com/neuzot/neuzot-config.git"]
 neuzot-config = { path = "Shared/Config" }
@@ -303,11 +308,22 @@ features = ["window"]
 entry = "Shared/ViewHost/src/window.rs"
 contracts = ["Shared/Protocol/src/view.rs", "Shared/ViewHost/src/lib.rs"]
 
+[workspace.metadata.neuzot.settings]
+package = "neuzot-settings"
+bin = "neuzot-settings"
+aliases = ["window-gaps", "창 간격"]
+entry = "Compositor/Settings/Service/src/main.rs"
+contracts = ["Compositor/Settings/Protocol/src/lib.rs"]
+implementation = ["Compositor/Settings/src/gaps.rs", "Compositor/Settings/Service/src/model.rs", "Compositor/Settings/Service/src/layout.rs"]
+adapters = ["Compositor/Settings/Client/src/lib.rs", "Compositor/src/settings_cli.rs", "Shell/Drawer/src/state/gaps.rs"]
+related = ["drawer"]
+rpm = "neuzot-comp"
+
 [workspace.metadata.neuzot.drawer]
 package = "neuzot-drawer"
 bin = "neuzot-drawer"
 entry = "Shell/Drawer/src/main.rs"
-related = ["ai-chat", "ai-worker"]
+related = ["ai-chat", "ai-worker", "settings"]
 contracts = ["Shared/ViewHost/Core/src/lib.rs", "Shared/UI/src/lib.rs", "Shared/Protocol/src/drawer.rs"]
 implementation = ["Shared/ShellCommon/src/calendar.rs", "Shared/ShellCommon/src/shortcuts.rs"]
 adapters = ["Shell/Drawer/src/ui/sidebar_context.rs", "Shell/Drawer/src/ui/system_tab/keyboard.rs"]

@@ -1,5 +1,7 @@
 //! Bind each service or request to one session-bus connection. A unique name
 //! alone can be reused after the daemon restarts. Never reconnect in a lease.
+#[cfg(feature = "framing")]
+pub mod framed;
 mod peer;
 pub use peer::Peer;
 
@@ -100,4 +102,48 @@ pub async fn verify(bus: &Connection, name: &str) -> fdo::Result<()> {
 /// For a service's spawn_blocking workers only.
 pub fn verify_blocking(bus: &Connection, name: &str) -> fdo::Result<()> {
     tokio::runtime::Handle::current().block_on(verify(bus, name))
+}
+
+/// Async counterpart of Peer for clients that can select on the loss signal.
+/// Keep this watch for exactly one Open reply and discard the channel on loss.
+pub struct Owner {
+    bus: Connection,
+    name: &'static str,
+    sender: zbus::names::OwnedUniqueName,
+    changes: MessageStream,
+}
+
+impl Owner {
+    pub async fn watch(
+        bus: Connection,
+        name: &'static str,
+        reply: &zbus::Message,
+    ) -> zbus::Result<Self> {
+        let sender = reply
+            .header()
+            .sender()
+            .ok_or_else(|| zbus::Error::Failure("Missing reply sender".into()))?
+            .to_owned()
+            .into();
+        let changes = signals(&bus, "NameOwnerChanged", name).await?;
+        let owner = Self {
+            bus,
+            name,
+            sender,
+            changes,
+        };
+        owner.check().await?;
+        Ok(owner)
+    }
+
+    pub async fn check(&self) -> zbus::Result<()> {
+        if current(&self.bus, self.name).await? != self.sender {
+            return Err(zbus::Error::Failure("Service owner changed".into()));
+        }
+        Ok(())
+    }
+
+    pub async fn lost(&mut self) {
+        lost(&self.bus, &mut self.changes).await;
+    }
 }

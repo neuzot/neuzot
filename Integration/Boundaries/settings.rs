@@ -110,6 +110,26 @@ fn locked_edit_rejects_competing_writer_and_replaces_the_document() -> io::Resul
 }
 
 #[test]
+fn checked_edit_can_veto_publication_while_the_document_is_locked() -> io::Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("settings.json");
+    let original = br#"{"value":1,"extension":true}"#;
+    fs::write(&path, original)?;
+    let result = neuzot_config::try_update_json_checked(path.clone(), |data| {
+        data["value"] = json!(2);
+        Ok(|| {
+            let busy = try_update_json(path.clone(), |_| panic!("lock released before check"));
+            assert_eq!(SaveFailure::classify(&busy.unwrap_err()), SaveFailure::LockBusy);
+            Err(ErrorKind::TimedOut.into())
+        })
+    });
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
+    assert_eq!(fs::read(path)?, original);
+    assert_eq!(fs::read_dir(dir.path())?.count(), 2); // Original plus its lock.
+    Ok(())
+}
+
+#[test]
 fn invalid_layered_edit_rejects_the_whole_batch() -> io::Result<()> {
     let dir = tempdir()?;
     let roots = Roots {

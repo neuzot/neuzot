@@ -4,11 +4,11 @@
 
 **M1 · Track 1 · Track 2A · Track 2B · 전체 모듈 리팩토링·안정화(R1~R4) 마감 · 설치·배포 준비 완료 판정 보류**
 
-`integration/modules`의 현행 운영 코드 기준은 `0a4fbcd`다(M1 기준 태그 `m1-clean-arch` / `6dc0624`). 워크스페이스 57개 멤버는 운영 패키지 55개(헤드리스 41개 + UI·컴포지터·표시 14개), 공개 API 경계 테스트 1개(`neuzot-boundaries`), 아키텍처 불변식·그래프 개발 도구 1개(`neuzot-arch-check`, 운영 RPM 미포함)다. 멤버 수로 실행 프로세스 수를 추정하지 않는다.
+창 간격 IPC 전환(#44) 후 워크스페이스 60개 멤버는 운영 패키지 58개(헤드리스 44개 + UI·컴포지터·표시 14개), 공개 API 경계 테스트 1개(`neuzot-boundaries`), 아키텍처 불변식·그래프 개발 도구 1개(`neuzot-arch-check`, 운영 RPM 미포함)다. 불변식 검사의 헤드리스 45개에는 개발 도구가 포함된다. 멤버 수로 실행 프로세스 수를 추정하지 않는다.
 
 UI 프레임워크나 렌더러를 교체할 때 백엔드·도메인·계약 크레이트를 수정하지 않는 것이 설계 기준이다. 새 화면은 기본 비활성 상태다.
 
-기능별 원본과 설치 후 반영 시점은 [RPM 소유권과 적용 경로](rpm-ownership.md)에 정리한다. 창 간격 변경의 저장과 적용을 구분하는 [설정 IPC 설계](settings-ipc.md)는 구현 전 계약이다.
+기능별 원본과 설치 후 반영 시점은 [RPM 소유권과 적용 경로](rpm-ownership.md)에 정리한다. [창 간격 설정 IPC](settings-ipc.md)에서 Drawer와 CLI는 같은 계약을 사용한다. `neuzot-settings`가 저장을 맡고 컴포지터가 실제 배치 입력값을 보고한다.
 
 ## 1. 설계 원칙
 
@@ -56,7 +56,7 @@ UI 프레임워크나 렌더러를 교체할 때 백엔드·도메인·계약 �
 | **Memo** | `Application/Memo`(코어), `Memo/Protocol`, `Memo/Service`(`neuzot-memo`) | `--memo-ipc-v1` stdio · 코어·서비스 무-UI/GPU · 리치 서식·도표·이미지만 전용 · 기본 fallback 유지·`memo-projection` 기본 OFF |
 | **Keyboard · Bindings** | `Input/Keyboard`(코어), `Keyboard/Protocol`, `Keyboard/Service`(`neuzot-keyboard`), `Input/Bindings` | `--keyboard-panel` stdio · 코어 무-UI/GPU · 배열 그림만 전용 · `Drawer` 3곳 호출 어댑터 격리 완료 |
 | **Mouse · Input** | `Input/Mouse`, `Input/Text(/IME)` | 마우스·단축키·설정 진입 유지 |
-| **Appearance · Compositor** | `Appearance/Settings`, `Appearance/Wallpaper`(일회성 CLI), `Compositor(/Settings)` | `Drawer` 시스템 탭 통합 설정 호스트 방향 · 일반 수치·색상 선언 이관 완료 |
+| **Appearance · Compositor** | `Appearance/Settings`, `Appearance/Wallpaper`(일회성 CLI), `Compositor/Settings`(규칙·계약·클라이언트·서비스) | 창 간격은 Settings1 구독과 명령을 사용한다. 다른 컴포지터 설정은 기존 편집 경로를 유지한다. |
 | **Controls · Dashboard** | `Device/Controls`, `Storage/FileSystem`, `Shell/Drawer/metrics`(`neuzot-agent-metrics` 헤드리스 lib: `agent_metrics`+`quota` 소유, `rusqlite`/`prost`/`sha2`/`base64` 격리), `Shell/Drawer` `services/dashboard` | `Drawer` 직접 의존에서 `rusqlite`/`prost`/`sha2`/`base64`/`rustix` 제거 · `Drawer` 초대형 파일 6종 역할별 분할(최장 874행) 및 Clippy 0건 · 차트·연속 슬라이더만 전용 · 새 상주 서비스·신규 RPM 없음 |
 | **AI Chat** | `Shell/Drawer/ai-chat`(헤드리스 lib: 채팅 정책·컨텍스트·카탈로그 소유, `worker` feature 기본 OFF), `Application/AiWorker`(`neuzot-ai-worker` 독립 헤드리스 바이너리·RPM), `Shell/Drawer` `state/ai_state/display` | UI에서 `ai_backend` 직접 참조 및 Drawer `--ai-chat-worker` 제거 완료 · `neuzot-ai-worker` UI·GPU·Wayland 의존 0건 · 형제 바이너리 전용 실행(`Requires: neuzot-ai-worker`) |
 | **Terminal · 기타 앱** | `Application/Terminal(/Protocol)`, `Application/ImageViewer`, `Application/TextExtractor`, `Shell/Drawer` `zoom` | `neuzot-terminal-v2` 추상 소켓·`Frame.sensitive`·실시간 `Action::Probe`/`Event::Sensitive` · PTY `ICANON && !ECHO`(오류 시 fail-closed) 감지 → Drawer `text-pty` `"text": null` 강제 → `TextExtractor` `Failure::Forbidden` · `TextExtractor` OCR 경로 `NEUZOT_OCR_MODELS` 우선 + `$XDG_DATA_HOME/neuzot/rusto-models` 읽기 전용 폴백(`O_PATH\|O_NOFOLLOW` + `/proc/self/fd` 고정 + `RTEN` 헤더 검증) |
@@ -163,12 +163,12 @@ Drawer에서 번역·설정, 메모·탐색기, 대시보드·제어, AI 표시�
 
 ## 6. 마감 판정과 후속 순서
 
-**M1 · Track 1(로컬·격리·사용자 실사용 확인) · Track 2A · Track 2B · 전체 모듈 리팩토링·안정화(R1~R4) 및 `guppy`/`graphviz-rust` 불변식·시각화 도구 도입을 로컬 마감한다. 설치·배포 준비 완료 판정은 보류하며, 코드 원격 푸시·PR·`main` 병합·실설치·실세션 변경은 사용자 명시 승인 전 금지한다.** (추적: GitHub `#44` 진행 중, 감사·계획 총괄 `#51` 및 단계별 이슈 `#47`~`#50` 프로젝트 `In review` 대기)
+**M1과 Track 1·2A·2B, R1~R4를 마쳤다.** [#44](https://github.com/neuzot/neuzot/issues/44)에서는 첫 대표 경로로 창 간격을 독립 설정 프로세스에 이관했다. 설치·배포 준비 판정과 신규 화면 활성화는 별도로 검토한다.
 
 1. **Track 1 — 완료** (실제 RPM 배포·호스트 실설치는 배포 승인 게이트로 분리).
 2. **Track 2A — 완료** (헤드리스 `Shared/LLM`, AI·번역 정책 분리, 번역 서비스 유휴 종료, Explorer `Catalog1` 단일화).
 3. **Track 2B — 완료** (`2B-1` 채팅·번역 공급자 이관 및 KeyHub 설정 소켓 폐지, `2B-2` 독립 `neuzot-ai-worker`·안 A·KeyHub 3축 권한 정책·암호화 저장·데몬 주도 승인·재인증 CLI, `2B-3` `neuzot-terminal-v2` 및 `text-pty` `sensitive` 전달).
-4. **Track 3 전 전체 모듈 리팩토링·안정화 (`R1~R4`, `#51`) — 로컬 완료 (`In review`)**
+4. **Track 3 전 전체 모듈 리팩토링·안정화 (`R1~R4`, `#51`) — 완료**
    - **R1 (`#47`, `512188d`)**: `KeyHub` 무-`wgpu`, `TranslatePopup` 중복 `rusto` OCR 제거·`TextExtractor` 단일화, 비-smithay 경고 정리 완료.
    - **R2 (`#48`, `1d994e9`)**: `Bus`·`Lock`·`Polkit`·`Store` 계약 테스트 61건 구축 및 `Polkit --out` 보안·인자 보완 완료.
    - **불변식·시각화 (`#51`, `f98a899`, `2080f5a`)**: `guppy` + `graphviz-rust` 기반 `tools/arch-check` 도입 및 `check-invariants.sh` 전환 완료.
