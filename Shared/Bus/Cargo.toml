@@ -8,3 +8,7 @@ description = "Single-owner session services and connection-scoped D-Bus peers"
 futures-lite = "2"
 tokio = { version = "1", features = ["macros", "rt"] }
 zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["time"] }

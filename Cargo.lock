@@ -2596,6 +2596,7 @@ name = "neuzot-bus"
 version = "0.1.0"
 dependencies = [
  "futures-lite",
+ "tempfile",
  "tokio",
  "zbus",
 ]
@@ -2895,6 +2896,7 @@ dependencies = [
  "libc",
  "rustix 1.1.6",
  "smithay-client-toolkit 0.21.1",
+ "tempfile",
  "wayland-client",
  "wayland-protocols",
  "zeroize",
@@ -3049,12 +3051,15 @@ dependencies = [
 name = "neuzot-store"
 version = "0.1.0"
 dependencies = [
+ "futures-lite",
  "neuzot-bus",
  "neuzot-device-controls",
  "neuzot-proto",
  "neuzot-shell-common",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "zbus",
 ]
