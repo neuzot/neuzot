@@ -41,23 +41,6 @@ pub(crate) fn glossary() -> io::Result<Glossary> {
     read(&data_path(GLOSSARY), parse_glossary)
 }
 
-/// Recovery belongs to the service that owns the glossary file.
-pub fn export_glossary(destination: &Path) -> io::Result<()> {
-    neuzot_config::recovery::export(&data_path(GLOSSARY), destination)
-}
-
-pub fn restore_glossary(source: &Path) -> io::Result<()> {
-    neuzot_config::recovery::restore_json(source, &data_path(GLOSSARY), |bytes| {
-        if bytes.len() > LIBRARY_LIMIT {
-            return Err(io::ErrorKind::FileTooLarge.into());
-        }
-        let raw = std::str::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData)?;
-        parse_glossary(raw)
-            .map(|_| ())
-            .map_err(|_| io::ErrorKind::InvalidData.into())
-    })
-}
-
 pub(crate) fn handle(edit: Edit, before_write: impl FnOnce() -> io::Result<()>) -> io::Result<Updated> {
     match edit {
         Edit::History => history().map(Updated::History),

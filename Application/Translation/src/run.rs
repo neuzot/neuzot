@@ -103,7 +103,7 @@ pub(crate) fn translate(
                 // Do not retain partial output or a result the client could
                 // not receive. The lock is never held across provider or IPC I/O.
                 if ok && let Some(entry) = pending && let Ok(mut cache) = cache.lock() {
-                    cache.finish(entry, result);
+                    cache.finish(*entry, result);
                 }
                 return Ok(());
             }

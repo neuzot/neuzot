@@ -59,7 +59,7 @@ pub(super) struct Pending {
 
 pub(super) enum Lookup {
     Hit(String),
-    Miss(Pending),
+    Miss(Box<Pending>),
     Bypass,
 }
 
@@ -92,14 +92,14 @@ impl TranslationCache {
             self.entries.push_front(hit);
             return Lookup::Hit(result);
         }
-        Lookup::Miss(Pending {
+        Lookup::Miss(Box::new(Pending {
             key: Key {
                 request: request.clone(),
                 provider: provider.to_owned(),
                 model: model.to_owned(),
             },
             remaining,
-        })
+        }))
     }
 
     pub(super) fn finish(&mut self, pending: Pending, result: String) {

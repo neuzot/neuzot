@@ -11,7 +11,7 @@ bad=$(jq -r '
   | select($apps | any(.name == $dep.name))
   | "\($from.name) -> \($dep.name)"' <<<"$meta")
 
-# 기본 프로토콜은 serde만 필요하다. PingDial 전송 계층은 선택 기능이다.
+# neuzot-proto는 기본으로 serde만 사용하고 framing과 view에서 선택 의존성을 활성화한다.
 proto=$(jq -r '
   .packages[] | select(.name=="neuzot-proto")
   | .dependencies[] | select(.kind==null)
