@@ -7,12 +7,12 @@ use neuzot_llm::{
 use neuzot_shell_common::{
     config::{AppConfig, UiLanguage},
     services::ai_backend::{ReportDisplay, ShellCredentials},
-    translate_state::{
-        policy::{Selection, TranslationReason, TranslationTask},
-        routing::{Change, Problem, Setup, prepare},
-    },
 };
 use neuzot_translation::TranslateRequest;
+use neuzot_translation_client::{
+    policy::{Selection, TranslationReason, TranslationTask},
+    routing::{Change, Problem, Setup, prepare},
+};
 use serde_json::json;
 
 fn request(mode: &str, source: &str) -> TranslateRequest {
@@ -170,7 +170,8 @@ fn translation_retains_length_fidelity_and_consent_rules() {
 
 #[test]
 fn only_a_missing_managed_key_permits_cli_login() -> std::io::Result<()> {
-    use neuzot_shell_common::{keyhub::credentials, paths};
+    use neuzot_keyhub_client::credentials;
+    use neuzot_shell_common::paths;
     use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
     if !crate::in_temp_home(

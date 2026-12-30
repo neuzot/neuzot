@@ -9,9 +9,9 @@ use neuzot_shell_common::{
         ai_backend::{ShellCredentials, provider_env},
         process::{command_exists, find_node_binary},
     },
-    translate_state::policy::Selection,
 };
 use neuzot_translation::{TranslateRequest, build_deep_translate_prompt};
+use neuzot_translation_client::policy::Selection;
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::AtomicU32, mpsc::SyncSender},

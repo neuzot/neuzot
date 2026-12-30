@@ -73,8 +73,6 @@ ui_allowed_pkgs=(
   neuzot-view-host-core
   neuzot-config-editor
   neuzot-ui
-  # R3b에서 neuzot-shell-common의 기본 UI 기능을 분리할 때까지의 임시 예외
-  neuzot-shell-common
 )
 
 # 핵심 계약·순수 도메인·기본 비활성 feature 검사 대상
@@ -87,6 +85,8 @@ contract_pkgs=(
 )
 feature_guard_pkgs=(
   neuzot-proto
+  neuzot-shell-common
+  neuzot-translation-client
   neuzot-ui
   neuzot-drawer
   neuzot-memo
@@ -158,7 +158,8 @@ check_direct_allowlist neuzot-form-model
 check_direct_allowlist neuzot-proto serde
 check_direct_allowlist neuzot-translation serde serde_json
 check_direct_allowlist neuzot-llm libc serde serde_json zeroize
-check_direct_allowlist neuzot-keyhub-client unicode-script
+check_direct_allowlist neuzot-keyhub-client neuzot-config neuzot-llm serde serde_json unicode-script zbus zeroize
+check_direct_allowlist neuzot-translation-client neuzot-config neuzot-keyhub-client neuzot-llm neuzot-shell-common neuzot-translation neuzot-translation-protocol serde serde_json
 
 # neuzot-proto는 기본 feature에서 선택 의존성(framing→serde_json, view→rustix)이 전이 유입되지 않아야 한다.
 proto_leaked=$(tree_crates "" -p neuzot-proto | grep -Ex 'rustix|serde_json' || true)
@@ -181,6 +182,8 @@ check_features_off() {
 }
 
 check_features_off neuzot-proto framing view
+check_features_off neuzot-shell-common ui
+check_features_off neuzot-translation-client ui service
 check_features_off neuzot-ui glass-renderer view-egui
 check_features_off neuzot-drawer forms trusted-review
 check_features_off neuzot-memo memo-projection

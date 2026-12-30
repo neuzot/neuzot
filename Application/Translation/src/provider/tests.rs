@@ -1,6 +1,6 @@
 use super::*;
 use neuzot_llm::Effort;
-use neuzot_shell_common::translate_state::policy::TranslationTask;
+use neuzot_translation_client::policy::TranslationTask;
 
 fn request(mode: &str) -> TranslateRequest {
     TranslateRequest {

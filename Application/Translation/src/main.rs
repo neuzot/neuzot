@@ -10,7 +10,7 @@ mod session;
 mod store;
 
 use channels::Channels;
-use neuzot_shell_common::translate_state::preferences;
+use neuzot_translation_client::preferences;
 use neuzot_translation_protocol::{self as ipc, Reply, Request};
 use std::{
     io,

@@ -2,12 +2,9 @@
 //! write drops this operation's guard, including while the child is starting.
 use crate::{cache::{self, Lookup, TranslationCache}, provider, session::fail};
 use neuzot_llm::{StreamEvent, Report, kill_group};
-use neuzot_shell_common::{
-    config::UiLanguage,
-    services::ai_backend::error_message,
-    translate_state::{Frame, routing::Plan},
-};
+use neuzot_shell_common::{config::UiLanguage, services::ai_backend::error_message};
 use neuzot_translation::document::MAX_RESULT;
+use neuzot_translation_client::{Frame, routing::Plan};
 use neuzot_translation_protocol::{self as ipc, stream::peer_waiting};
 use std::{
     io,

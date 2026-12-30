@@ -5,10 +5,10 @@ use neuzot_llm::{DEFAULT_BACKEND_ID, Effort, ModelProfile, parse_agy_models};
 use neuzot_shell_common::{
     config::{self, AppsChange},
     paths,
-    translate_state::{
-        preferences::{Choice, Edit, commit_if},
-        routing::Setup,
-    },
+};
+use neuzot_translation_client::{
+    preferences::{Choice, Edit, commit_if},
+    routing::Setup,
 };
 use serde_json::{Value, json};
 use std::{fs, io, io::ErrorKind, os::unix::fs::PermissionsExt};

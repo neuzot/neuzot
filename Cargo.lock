@@ -2576,12 +2576,14 @@ dependencies = [
  "neuzot-explorer-settings",
  "neuzot-file-system",
  "neuzot-form-model",
+ "neuzot-keyhub-client",
  "neuzot-llm",
  "neuzot-memo-core",
  "neuzot-popup-settings",
  "neuzot-proto",
  "neuzot-shell-common",
  "neuzot-translation",
+ "neuzot-translation-client",
  "neuzot-translation-forms",
  "neuzot-ui",
  "rustix 1.1.6",
@@ -2675,6 +2677,7 @@ dependencies = [
  "neuzot-input",
  "neuzot-keyboard-core",
  "neuzot-keyboard-protocol",
+ "neuzot-keyhub-client",
  "neuzot-memo-core",
  "neuzot-memo-protocol",
  "neuzot-popup-settings",
@@ -2682,6 +2685,7 @@ dependencies = [
  "neuzot-shell-common",
  "neuzot-terminal-protocol",
  "neuzot-translation",
+ "neuzot-translation-client",
  "neuzot-translation-forms",
  "neuzot-ui",
  "neuzot-view-host-core",
@@ -2880,7 +2884,13 @@ dependencies = [
 name = "neuzot-keyhub-client"
 version = "0.1.0"
 dependencies = [
+ "neuzot-config",
+ "neuzot-llm",
+ "serde",
+ "serde_json",
  "unicode-script",
+ "zbus",
+ "zeroize",
 ]
 
 [[package]]
@@ -3054,14 +3064,13 @@ dependencies = [
  "neuzot-config",
  "neuzot-explorer-settings",
  "neuzot-input",
+ "neuzot-keyhub-client",
  "neuzot-llm",
  "neuzot-proto",
  "neuzot-translation",
- "neuzot-translation-protocol",
  "neuzot-ui",
  "serde",
  "serde_json",
- "smithay-client-toolkit 0.21.1",
  "tokio",
  "toml_edit",
  "zbus",
@@ -3129,6 +3138,7 @@ dependencies = [
  "neuzot-popup-settings",
  "neuzot-shell-common",
  "neuzot-translation",
+ "neuzot-translation-client",
  "neuzot-ui",
  "serde_json",
  "smithay-client-toolkit 0.21.1",
@@ -3146,14 +3156,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuzot-translation-client"
+version = "0.1.0"
+dependencies = [
+ "neuzot-config",
+ "neuzot-input",
+ "neuzot-keyhub-client",
+ "neuzot-llm",
+ "neuzot-shell-common",
+ "neuzot-translation",
+ "neuzot-translation-protocol",
+ "serde",
+ "serde_json",
+ "smithay-client-toolkit 0.21.1",
+]
+
+[[package]]
 name = "neuzot-translation-forms"
 version = "0.1.0"
 dependencies = [
  "neuzot-config",
  "neuzot-form-model",
  "neuzot-popup-settings",
- "neuzot-shell-common",
  "neuzot-translation",
+ "neuzot-translation-client",
  "neuzot-translation-protocol",
  "serde_json",
 ]
@@ -3184,6 +3210,7 @@ dependencies = [
  "neuzot-proto",
  "neuzot-shell-common",
  "neuzot-translation",
+ "neuzot-translation-client",
  "neuzot-translation-protocol",
  "neuzot-view-provider",
  "serde",

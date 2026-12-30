@@ -2,16 +2,14 @@
 //! Transfer approval is intentionally absent from the form's action table.
 mod transfer;
 
+use neuzot_config::language::UiLanguage;
 use neuzot_form_model::{Choice, Form, Kind, Node, Value};
-use neuzot_shell_common::{
-    config::{self, UiLanguage},
-    translate_state::preferences::Edit,
-};
 use neuzot_translation::{
     TargetLang, TranslateMode, TranslateTone,
     document::{Document, Phase},
     library,
 };
+use neuzot_translation_client::preferences::{Edit, drawer_mode};
 use neuzot_translation_protocol as ipc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use transfer::Transfer;
@@ -44,10 +42,6 @@ fn select<T: Copy + Eq>(
         Choice::new(id, label(item))
     }).collect();
     Kind::Select { options, selected }
-}
-
-fn drawer_mode() -> TranslateMode {
-    config::load_app_config().translate.mode()
 }
 
 pub(crate) struct Translation {

@@ -1,11 +1,11 @@
 //! One private channel per generation. Dropping a transfer closes its socket
 //! and receiver, so late notifications have no path to a new document.
-use super::{Translation, drawer_mode};
-use neuzot_shell_common::{
-    config::UiLanguage,
-    translate_state::{Draft, Event, routing::{Change, Plan, Setup}},
-};
+use super::Translation;
+use neuzot_config::language::UiLanguage;
 use neuzot_translation::{TranslateMode, document::MAX_SOURCE};
+use neuzot_translation_client::{
+    Draft, Event, preferences::drawer_mode, routing::{Change, Plan, Setup},
+};
 use neuzot_translation_protocol::{Failure, Job};
 use std::{io, sync::mpsc::{self, Receiver, TryRecvError}};
 

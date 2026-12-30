@@ -20,11 +20,13 @@ neuzot-explorer-protocol = { path = "../../Application/Explorer/Protocol" }
 neuzot-explorer-settings = { path = "../../Application/Explorer/Settings" }
 neuzot-file-system = { path = "../../Storage/FileSystem" }
 neuzot-form-model = { path = "../../Shared/FormModel" }
+neuzot-keyhub-client = { git = "https://github.com/neuzot/neuzot-keyhub.git" }
 neuzot-memo-core = { path = "../../Application/Memo" }
 neuzot-popup-settings = { path = "../../Application/TranslatePopup/Settings" }
 neuzot-proto = { path = "../../Shared/Protocol", features = ["view"] }
-neuzot-shell-common = { path = "../../Shared/ShellCommon", default-features = false, features = ["translation-service"] }
+neuzot-shell-common = { path = "../../Shared/ShellCommon", default-features = false, features = ["application"] }
 neuzot-translation = { path = "../../Shared/Translation" }
+neuzot-translation-client = { path = "../../Application/Translation/Client", features = ["service"] }
 neuzot-translation-forms = { path = "../../Application/Translation/Forms" }
 neuzot-ui = { path = "../../Shared/UI", default-features = false, features = ["view"] }
 rustix = { version = "1", features = ["fs"] }

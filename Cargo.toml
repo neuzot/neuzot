@@ -17,6 +17,7 @@ members = [
     "Application/TranslatePopup",
     "Application/TranslatePopup/Settings",
     "Application/Translation",
+    "Application/Translation/Client",
     "Application/Translation/Forms",
     "Application/Translation/Protocol",
     "Compositor",
@@ -90,6 +91,9 @@ neuzot-input = { path = "Input/Text" }
 [patch."https://github.com/neuzot/neuzot-keyboard.git"]
 neuzot-keyboard-core = { path = "Input/Keyboard" }
 neuzot-keyboard-protocol = { path = "Input/Keyboard/Protocol" }
+
+[patch."https://github.com/neuzot/neuzot-keyhub.git"]
+neuzot-keyhub-client = { path = "Security/KeyHub/Client" }
 
 [patch."https://github.com/neuzot/neuzot-memo.git"]
 neuzot-memo-core = { path = "Application/Memo" }
@@ -192,12 +196,13 @@ contracts = [
 adapters = [
     "Application/Translation/Protocol/src/framed_stream.rs",
     "Application/Translation/Protocol/src/client.rs",
-    "Shared/ShellCommon/src/translate_state.rs",
-    "Shared/ShellCommon/src/translate_state/remote.rs",
-    "Shared/ShellCommon/src/translate_state/workflow.rs",
-    "Shared/ShellCommon/src/translate_state/preferences.rs",
-    "Shared/ShellCommon/src/translate_state/preferences/editor.rs",
-    "Shared/ShellCommon/src/translate_state/routing.rs",
+    "Application/Translation/Client/src/lib.rs",
+    "Application/Translation/Client/src/policy.rs",
+    "Application/Translation/Client/src/remote.rs",
+    "Application/Translation/Client/src/workflow.rs",
+    "Application/Translation/Client/src/preferences.rs",
+    "Application/Translation/Client/src/preferences/editor.rs",
+    "Application/Translation/Client/src/routing.rs",
     "Application/TranslatePopup/Settings/src/edit.rs",
     "Application/TranslatePopup/src/main.rs",
     "Shell/Drawer/src/app/requests.rs",

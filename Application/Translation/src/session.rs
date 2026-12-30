@@ -2,15 +2,12 @@
 //! transfer never comes back from the client and cannot be edited in place.
 use crate::{cache::TranslationCache, run, store};
 use neuzot_llm::{AvailableModel, Report, ChoiceError};
-use neuzot_shell_common::{
-    config::UiLanguage,
-    services::ai_backend,
-    translate_state::{Draft, Frame, routing::{self, Change, Plan, Problem, Setup}},
-};
-use neuzot_translation_protocol::{self as ipc, stream::{Approve, peer_waiting}};
+use neuzot_shell_common::{config::UiLanguage, services::ai_backend};
 use neuzot_translation::{
     TargetLang, TranslateMode, TranslatePolicy, TranslateRequest, TranslateTone,
 };
+use neuzot_translation_client::{Draft, Frame, routing::{self, Change, Plan, Problem, Setup}};
+use neuzot_translation_protocol::{self as ipc, stream::{Approve, peer_waiting}};
 use std::{
     io,
     os::unix::net::UnixStream,

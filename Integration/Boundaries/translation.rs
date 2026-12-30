@@ -1,8 +1,8 @@
 use neuzot_form_model::{Delta, Value};
-use neuzot_shell_common::translate_state::{
+use neuzot_translation::{TranslateRequest, document::{Document, Phase}};
+use neuzot_translation_client::{
     Draft, Frame, ipc, policy::{Selection, TranslationTask}, routing::{Change, Plan},
 };
-use neuzot_translation::{TranslateRequest, document::{Document, Phase}};
 use neuzot_translation_forms::{Forms, Page};
 use std::{io::Read, os::{fd::OwnedFd, unix::net::UnixStream}, sync::mpsc};
 
