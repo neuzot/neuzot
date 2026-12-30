@@ -2767,6 +2767,8 @@ name = "neuzot-bus"
 version = "0.1.0"
 dependencies = [
  "futures-lite",
+ "neuzot-proto",
+ "serde",
  "tempfile",
  "tokio",
  "zbus",
@@ -2781,9 +2783,13 @@ dependencies = [
  "neuzot-comp-settings",
  "neuzot-input",
  "neuzot-proto",
+ "neuzot-settings-client",
+ "neuzot-settings-protocol",
  "serde",
  "serde_json",
  "smithay",
+ "tempfile",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "zbus",
@@ -2795,7 +2801,9 @@ version = "0.1.0"
 dependencies = [
  "neuzot-config",
  "neuzot-proto",
+ "neuzot-settings-protocol",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2851,6 +2859,8 @@ dependencies = [
  "neuzot-memo-protocol",
  "neuzot-popup-settings",
  "neuzot-proto",
+ "neuzot-settings-client",
+ "neuzot-settings-protocol",
  "neuzot-shell-common",
  "neuzot-terminal-protocol",
  "neuzot-translation",
@@ -3216,6 +3226,38 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "neuzot-settings"
+version = "0.1.0"
+dependencies = [
+ "neuzot-bus",
+ "neuzot-comp-settings",
+ "neuzot-settings-client",
+ "neuzot-settings-protocol",
+ "rustix 1.1.6",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
+name = "neuzot-settings-client"
+version = "0.1.0"
+dependencies = [
+ "neuzot-bus",
+ "neuzot-settings-protocol",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
+name = "neuzot-settings-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

@@ -4,7 +4,12 @@ version = "0.1.0"
 edition = "2024"
 description = "Single-owner session services and connection-scoped D-Bus peers"
 
+[features]
+framing = ["dep:neuzot-proto", "dep:serde", "tokio/io-util", "tokio/time", "tokio/net"]
+
 [dependencies]
+neuzot-proto = { git = "https://github.com/neuzot/neuzot-proto.git", features = ["framing"], optional = true }
+serde = { version = "1", optional = true }
 futures-lite = "2"
 tokio = { version = "1", features = ["macros", "rt"] }
 zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }

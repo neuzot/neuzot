@@ -63,6 +63,10 @@ pub fn neuzot_rules() -> Rules {
         required_extra: vec!["neuzot-keyhub", "neuzot-agent-metrics"],
         direct_allowlists: vec![
             DirectAllowlist {
+                package: "neuzot-settings-protocol",
+                allowed_direct_deps: &["serde"],
+            },
+            DirectAllowlist {
                 package: "neuzot-form-model",
                 allowed_direct_deps: &[],
             },
@@ -146,6 +150,11 @@ pub fn neuzot_rules() -> Rules {
             "neuzot-ui",
         ],
         forbidden_trees: vec![
+            ForbiddenTreeRule {
+                label: "settings-client",
+                packages: &["neuzot-settings-client"],
+                forbidden_crates: &["neuzot-comp-settings", "neuzot-settings", "neuzot-comp"],
+            },
             ForbiddenTreeRule {
                 label: "default-optional",
                 packages: &["neuzot-proto"],
