@@ -345,6 +345,12 @@ impl UiNumField {
         }
     }
 
+    /// Bound layout inputs to the editor range without changing the saved value.
+    pub fn layout_value(self, cfg: &UiConfig) -> f32 {
+        let (_, _, min, max, _) = self.meta();
+        self.get(cfg).clamp(min, max)
+    }
+
     pub fn step(self, cfg: &mut UiConfig, dir: i8) {
         let (_, step, min, max, _) = self.meta();
         let slot = self.slot_mut(cfg);
