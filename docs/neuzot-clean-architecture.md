@@ -2,7 +2,7 @@
 
 > Neuzot은 각 기능을 독립적인 경량 헤드리스 백엔드로 분리하고, IPC와 선언적 UI 계약을 통해 Drawer를 중심으로 한 공통 UI 호스트에서 통합 렌더링하는 아키텍처를 지향한다.
 
-**M1 · Track 1 · Track 2A · Track 2B 마감 · Track 3 전 전체 모듈 리팩토링 감사 단계 · 설치·배포 준비 완료 판정 보류**
+**M1 · Track 1 · Track 2A · Track 2B 마감 · 전체 모듈 리팩토링 감사 완료 · R1~R4 안정화 진행 · 설치·배포 준비 완료 판정 보류**
 
 `integration/modules`의 현행 운영 코드 기준은 `1937cce`다(M1 기준 태그 `m1-clean-arch` / `6dc0624`). 워크스페이스 52개 멤버는 운영 패키지 51개와 공개 API 경계 테스트 1개(`neuzot-boundaries`)다. 멤버 수로 실행 프로세스 수를 추정하지 않는다.
 
@@ -120,19 +120,40 @@ Drawer에서 번역·설정, 메모·탐색기, 대시보드·제어, AI 표시�
 - **기존 번역 탭 IME Enter 결함 — 해결**: `46aae63`에서 `TabId::Translate`·`TabId::Ai`(`AiAuth` 포함)의 조합 중·동일 배치 커밋 직후 Enter/Shift+Enter를 차단했고, Track 1C 실환경 클라이언트 실사용 검증을 통과했다.
 - **과거 설정 저장 `WouldBlock` — 실패 지점 계측 완료(과거 원인 미확정 유지)**: `46aae63`에서 잠금 경합(`LockBusy`), 로컬 진행 중(`Pending`), 잠금 전/후 관찰 충돌(`PreLockStale`/`Stale`), 미확인(`Unconfirmed`)을 타입·로그·UI 전 구간에서 구분하도록 보완했다. 과거 M1 시점 장애의 단발 원인은 단정하지 않는다.
 
-### 5.3 미검증 및 보류 범위
+### 5.3 전체 모듈 리팩토링 감사 결과 (`e3306c2`, 읽기 전용)
 
-- 호스트 RPM DB 기준 `BuildRequires` 충족 확인, 실제 호스트 RPM 설치·제거·업그레이드, 실제 로그인·`systemd --user` 자동 복구, 실 KeyHub·시스템 키링 전환·외부 AI 통신, 실 Wayland `neuzot-keyhub-prompt`·`sudo`/`ssh` PTY 실세션 테스트는 실환경 변경 금지 원칙에 따라 미수행.
-- Track 3 전 **전체 모듈 리팩토링 읽기 전용 감사**와 Track 3(전용 `TranslatePopup` 전체 동작, Drawer 320px 7탭, 2 MiB 직접 편집, 스트림 중단 시점, AI 화면 전체 동작 및 `5-B` 신규 화면 활성화 심의)은 남아 있다.
+- **달성 확인**: 51개 운영 패키지의 개별 `cargo tree` 실측 기준 **36개 순수 헤드리스**(UI·Wayland·GPU·폰트 의존 0건), bin-to-bin 직접 의존 0건, 운영 파일 인라인 `#[test]` 0건(§1.3 준수), `TODO/FIXME/HACK` 0건.
+- **발견된 주요 문제점**:
+  1. **의존성 누수**: `Security/KeyHub/Cargo.toml`의 `neuzot-shell-common`에 `default-features = false`가 누락되어 불필요한 `wgpu`·`glyphon`·`neuzot-ui/glass-renderer`가 유입됨. 또한 헤드리스 데몬(`neuzot-keyhub`)과 `eframe` GUI(`neuzot-keyhub-prompt`)가 단일 크레이트에 결합됨.
+  2. **중복 OCR 및 자동 다운로드**: `Application/TranslatePopup/src/cursor_ocr.rs`가 `Application/TextExtractor/src/ocr.rs`와 별도로 `rusto` OCR 엔진을 중복 내장하고 런타임에 모델을 자동 다운로드함.
+  3. **비-smithay 컴파일 경고 11건 + 구 주석**: `Shell/Drawer`(9건), `Application/Translation/src/store.rs` 미사용 `export_glossary`/`restore_glossary`(2건), `Shared/UI/src/raster.rs`(테스트 2건), `check-invariants.sh` 구 `PingDial` 주석.
+  4. **테스트 편중**: 전체 133,988 prod LOC 대비 5,089 test LOC(3.8%), 37/52 크레이트가 직접 테스트 0건(`Shared/Bus`, `Security/Lock`, `Security/Polkit`, `Session/Store`, `Compositor`, `Input/*`, `TranslatePopup` 등).
+  5. **수평 결합 및 UI 호스트 비대화**: `Shared/ShellCommon`(4,904 LOC, 9개 역의존)이 `translate_state/*`·`keyhub/*`·`theme.rs` 등을 혼재하고 `default = ["ui"]`를 유지함. `Shell/Drawer`(53,304 prod LOC)가 `agent_metrics`+`quota`(4,246 LOC: `rusqlite`, `prost`, Google Calendar OAuth·HTTP)와 1,000+ LOC 초대형 파일을 다수 보유.
+  6. **관찰 항목(이번 라운드 범위 외)**: `tools/feature.py` 메타데이터(12/52), `RICE_*`/`rice-input` 잔존 명명, `neuzot-mouse-popup` 바이너리명, 3개 UI 렌더링 스택(`eframe/egui`·`wgpu GlassRenderer`·CPU) 병존.
+
+### 5.4 미검증 항목과 별도 후속 과제 구분
+
+- **미검증 항목(실환경 승인 및 Track 3 대상)**:
+  - 실환경 변경 금지 원칙에 따른 미수행: 호스트 RPM DB `BuildRequires`·실제 호스트 RPM 설치/업그레이드/제거, 실 로그인·`systemd --user` 복구, 실 KeyHub·시스템 키링 전환·외부 AI 통신, 실 Wayland `neuzot-keyhub-prompt`·`sudo`/`ssh` PTY, `main` 병합 및 CI 재실행.
+  - R2 이후 후속 테스트 대상: `Compositor` · `Input/*` · `Application/Memo` · `Application/TranslatePopup` · `Shared/ViewHost` · `Shared/ViewProvider` · `Shell/Notify` · `Device/Controls`.
+  - Track 3 UI 검증 대상: 전용 `TranslatePopup` 전체 동작, Drawer 320px 7탭, 2 MiB 직접 편집, 스트림 중단 시점, AI 화면 전체 동작, `5-B` 신규 화면(`forms`, `trusted-review`, `memo-projection`) 활성화 심의.
+- **별도 후속 과제(이번 리팩토링·안정화 범위에서 제외)**:
+  - 신규 기능 개발·제품 확장, 대규모 UI 디자인 개편 및 3개 UI 렌더러 통일.
+  - KeyHub 장기 과제: 외부 프로그램 실제 연동(표준 Secret Service 우선)·권한 관리 GUI·OTP/SSH·시스템 키링 전환(`transition activate`).
+  - 이번 라운드 미선택 정리 항목: `tools/feature.py` 전수 확장(`P1-4`), `Shell/Drawer` 내장 `memo-fallback`·`--keyboard-panel` 제거(`P1-5`), 레거시 명명 일괄 정리.
 
 ## 6. 마감 판정과 후속 순서
 
-**M1 · Track 1(로컬·격리·사용자 실사용 확인) · Track 2A · Track 2B를 마감한다. 설치·배포 준비 완료 판정은 보류하며, 원격 푸시·`main` 병합·실설치·실세션 변경은 사용자 명시 승인 전 금지한다.**
+**M1 · Track 1(로컬·격리·사용자 실사용 확인) · Track 2A · Track 2B 및 Track 3 전 전체 모듈 감사를 마감한다. 설치·배포 준비 완료 판정은 보류하며, 코드 원격 푸시·PR·`main` 병합·실설치·실세션 변경은 사용자 명시 승인 전 금지한다.** (추적: GitHub `#44`, 감사·계획 총괄 `#51`, 단계별 이슈 `#47`~`#50`)
 
 1. **Track 1 — 완료** (실제 RPM 배포·호스트 실설치는 배포 승인 게이트로 분리).
 2. **Track 2A — 완료** (헤드리스 `Shared/LLM`, AI·번역 정책 분리, 번역 서비스 유휴 종료, Explorer `Catalog1` 단일화).
 3. **Track 2B — 완료** (`2B-1` 채팅·번역 공급자 이관 및 KeyHub 설정 소켓 폐지, `2B-2` 독립 `neuzot-ai-worker`·안 A·KeyHub 3축 권한 정책·암호화 저장·데몬 주도 승인·재인증 CLI, `2B-3` `neuzot-terminal-v2` 및 `text-pty` `sensitive` 전달).
-4. **Track 3 전 전체 모듈 리팩토링 감사 (읽기 전용)** — 코드 변경 없이 최초 설계 목표 대비 구현 현황, 모듈별 책임·소유권·의존성·독립성, SSOT·DRY·SRP·KISS·YAGNI 준수, 잔존 레거시·중복·결합도·불필요한 복잡성, 기능 누락·회귀·미검증 항목, AI 에이전트의 기능별 코드 이해·수정 범위를 근거와 함께 보고해 후속 안정화·리팩토링 범위를 확정한다.
-5. **Track 3 — 검증·안정화 및 화면 심의**: 감사 결과에 따라 리팩토링 보완과 미검증 경로 안정화에 집중한 뒤 `5-B` 신규 화면 활성화를 심의한다. 신규 기능 개발·제품 확장·대규모 UI 디자인 개편은 별도 후속 과제로 분리한다.
+4. **Track 3 전 전체 모듈 리팩토링·안정화 (`R1~R4`, `#51`)**
+   - **R1 (`#47`, 진행 중)**: `KeyHub` `default-features = false` 수정(`wgpu` 제거), `TranslatePopup` 중복 `rusto` OCR 제거 및 `TextExtractor` 단일화(기존 `rusto-models` 읽기 전용 폴백, `Recommends` 격상), 비-smithay 경고 11건·`export/restore_glossary` 제거·`check-invariants.sh` 구 주석 정리.
+   - **R2 (`#48`, 대기)**: `Shared/Bus` · `Security/Lock` · `Security/Polkit` · `Session/Store` 격리 계약 테스트 구축(§1.3 분리 파일).
+   - **R3 (`#49`, 대기)**: `KeyHub` 헤드리스 데몬 / `Prompt` GUI 크레이트 분리(단일 RPM 유지, 순수 공유 클라이언트/계약 lib로 bin-to-bin 0건 유지) + `Shared/ShellCommon` 책임 분해(`translate_state`·`keyhub` 이관, `default = []`).
+   - **R4 (`#50`, 대기)**: `Shell/Drawer` `agent_metrics`·`quota` 헤드리스 라이브러리 분리(새 프로세스·RPM 없음, 단위 테스트 추가) + 초대형 파일(`wayland.rs`, `ui/ai_tab.rs`, `ui/system_tab.rs`, `app/reducer.rs`, `ui/markdown.rs`, `main.rs`) 역할별 무동작-변경 분할.
+5. **Track 3 — 검증·안정화 및 화면 심의**: `R1~R4` 마감 후 미검증 UI 경로와 `5-B` 신규 화면 활성화를 심의한다. 신규 기능 개발·제품 확장·대규모 UI 디자인 개편은 별도 후속 과제로 분리한다.
 
 최종 완료 기준은 저장 손실·미승인 전송·권한 확대·이중 실행 없이 장애를 격리하고 복구하는 것이다. 헤드리스 빌드와 패키지 의존 경계를 유지하며 핵심 통합 테스트, 격리 검증과 실제 패키징·업그레이드 검증을 통과해야 한다.
