@@ -8,6 +8,8 @@
 
 UI 프레임워크나 렌더러를 교체할 때 백엔드·도메인·계약 크레이트를 수정하지 않는 것이 설계 기준이다. 새 화면은 기본 비활성 상태다.
 
+기능별 원본과 설치 후 반영 시점은 [RPM 소유권과 적용 경로](rpm-ownership.md)에 정리한다. 창 간격 변경의 저장과 적용을 구분하는 [설정 IPC 설계](settings-ipc.md)는 구현 전 계약이다.
+
 ## 1. 설계 원칙
 
 ### 1.1 책임과 의존 방향
@@ -43,7 +45,7 @@ UI 프레임워크나 렌더러를 교체할 때 백엔드·도메인·계약 �
 | `Shared/UI` | 레이아웃·토큰·테마·접근성·공통 입력 상태·`GlassRenderer`·`egui` 어댑터 | 렌더러·어댑터는 feature 분리 |
 | `Shared/ViewHost/Core`, `Shared/ViewHost`, `Shared/ViewProvider` | `View1` 소비/제공 런타임 및 독립 창(`neuzot-view`) | `ViewHost/Core`는 기능·`eframe` 비의존 |
 | `Shared/ShellCommon` | `default = []` · `framed_stream`, `clipboard`, `desktop` 구독, `AppConfig` 병합(`APP_CONFIG_SCHEMA = 3` 일회성 v2→v3 이관·`keyhub.json` 읽기 전용 폴백), `ShellCredentials`(`secrets.env` 자동 주입 제거), 선택적 `ui`/`shortcuts` 어댑터 | 기본 feature UI·GPU·Wayland 의존 0건 · `keyhub*`·`translate_state*` 이관 완료 · KeyHub 키 부재(`Ok(None)`) 시에만 CLI 자체 OAuth 유지 |
-| `Storage/FileSystem` | 파일시스템 유틸 및 읽기 전용 Git 조회·검색·취소 세션 | 무-UI/GPU/`calloop` |
+| `Storage/FileSystem` | 파일시스템 유틸, 읽기 전용 Git 조회·검색·취소 세션, 선택한 프로젝트의 확인 후 Pull·Commit·Push | 무-UI/GPU/`calloop` |
 | `tools/arch-check` (`neuzot-arch-check`) | `guppy` (`0.19.3`) Cargo V2 패키지·feature 불변식 검증기(`check-invariants.sh` 백엔드) 및 `graphviz-rust` (`0.9.10`) DOT/SVG/PNG 의존성 시각화 도구 | `publish = false` · 운영 RPM 미포함 · `neuzot-*` 및 UI·GPU 의존 0건 |
 
 ### 2.2 기능 모듈 · 백엔드 · 호스트
