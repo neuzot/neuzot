@@ -33,6 +33,21 @@ fn live_workspace_passes_all_neuzot_invariants() {
 }
 
 #[test]
+fn default_feature_rules_target_features_declared_by_the_package() {
+    let graph = load_graph(Some(&workspace_manifest())).unwrap();
+    for rule in neuzot_rules().features_off {
+        let package = graph.workspace().member_by_name(rule.package).unwrap();
+        for &feature in rule.forbidden_default_features {
+            assert!(
+                package.named_features().any(|name| name == feature),
+                "{} does not declare {feature}",
+                rule.package
+            );
+        }
+    }
+}
+
+#[test]
 fn missing_referenced_package_fails_loudly() {
     let graph = load_graph(Some(&workspace_manifest())).unwrap();
     let mut rules = neuzot_rules();
@@ -40,10 +55,9 @@ fn missing_referenced_package_fails_loudly() {
     let report = check_workspace(&graph, &rules).unwrap();
     assert!(!report.is_ok());
     assert!(
-        report
-            .violations
-            .iter()
-            .any(|v| v.rule == "missing-package" && v.message.contains("neuzot-nonexistent-package"))
+        report.violations.iter().any(
+            |v| v.rule == "missing-package" && v.message.contains("neuzot-nonexistent-package")
+        )
     );
 }
 
@@ -73,7 +87,8 @@ fn headless_ui_leak_and_default_feature_and_contract_violations_are_detected() {
         feat_report
             .violations
             .iter()
-            .any(|v| v.rule == "default-feature(neuzot-drawer)" && v.message.contains("memo-fallback"))
+            .any(|v| v.rule == "default-feature(neuzot-drawer)"
+                && v.message.contains("memo-fallback"))
     );
 
     // Tightening neuzot-llm's allowlist (removing zeroize) must catch the direct dep.

@@ -65,9 +65,7 @@ fn resolve_package<'g>(
         .resolve_ids([pkg_id])
         .map_err(|err| format!("failed to resolve package id {pkg_id}: {err}"))?
         .to_feature_set(StandardFeatures::Default);
-    let features_only = graph
-        .resolve_none()
-        .to_feature_set(StandardFeatures::None);
+    let features_only = graph.resolve_none().to_feature_set(StandardFeatures::None);
     CargoSet::new(initials, features_only, opts)
         .map_err(|err| format!("failed to build CargoSet for {pkg_id}: {err}"))
 }
@@ -182,10 +180,8 @@ fn direct_normal_and_build_deps<'g>(
 pub fn check_workspace(graph: &PackageGraph, rules: &Rules) -> Result<Report, String> {
     let mut violations = Vec::new();
     let workspace = graph.workspace();
-    let ws_by_name: BTreeMap<&str, PackageMetadata<'_>> = workspace
-        .iter()
-        .map(|pkg| (pkg.name(), pkg))
-        .collect();
+    let ws_by_name: BTreeMap<&str, PackageMetadata<'_>> =
+        workspace.iter().map(|pkg| (pkg.name(), pkg)).collect();
 
     if ws_by_name.is_empty() {
         return Err("workspace contains no member packages".into());
@@ -335,9 +331,7 @@ pub fn check_workspace(graph: &PackageGraph, rules: &Rules) -> Result<Report, St
                         .unwrap_or_else(|| format!("{pkg_name} -> {dep_name}"));
                     violations.push(Violation {
                         rule: format!("{}({pkg_name})", rule.label),
-                        message: format!(
-                            "forbidden normal/build dep '{dep_name}' ({chain})"
-                        ),
+                        message: format!("forbidden normal/build dep '{dep_name}' ({chain})"),
                     });
                 }
             }

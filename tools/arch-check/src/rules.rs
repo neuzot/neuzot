@@ -123,11 +123,7 @@ pub fn neuzot_rules() -> Rules {
             },
             FeatureOffRule {
                 package: "neuzot-drawer",
-                forbidden_default_features: &["forms", "trusted-review"],
-            },
-            FeatureOffRule {
-                package: "neuzot-memo",
-                forbidden_default_features: &["memo-projection"],
+                forbidden_default_features: &["forms", "trusted-review", "memo-projection"],
             },
             FeatureOffRule {
                 package: "neuzot-ai-chat",

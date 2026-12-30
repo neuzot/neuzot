@@ -160,12 +160,7 @@ pub fn build_dot_graph(graph: &PackageGraph, rules: &Rules, include_dev: bool) -
             let kinds = [
                 (link.normal().is_present(), "normal", "solid", "#334155"),
                 (link.build().is_present(), "build", "dashed", "#7c3aed"),
-                (
-                    include_dev && link.dev_only(),
-                    "dev",
-                    "dotted",
-                    "#94a3b8",
-                ),
+                (include_dev && link.dev_only(), "dev", "dotted", "#94a3b8"),
             ];
             for (present, kind, style, color) in kinds {
                 if present && emitted_edges.insert((pkg.name(), to.name(), kind)) {
