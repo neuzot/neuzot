@@ -2,9 +2,9 @@
 
 > Neuzot은 각 기능을 독립적인 경량 헤드리스 백엔드로 분리하고, IPC와 선언적 UI 계약을 통해 Drawer를 중심으로 한 공통 UI 호스트에서 통합 렌더링하는 아키텍처를 지향한다.
 
-**M1 · Track 1 · Track 2A 마감 · Track 2B 진행 준비 · 설치·배포 준비 완료 판정 보류**
+**M1 · Track 1 · Track 2A · Track 2B 마감 · Track 3 전 전체 모듈 리팩토링 감사 단계 · 설치·배포 준비 완료 판정 보류**
 
-`integration/modules`의 현행 운영 코드 기준은 `f10d2d4`다(M1 기준 태그 `m1-clean-arch` / `6dc0624`). 워크스페이스 51개 멤버는 운영 패키지 50개와 공개 API 경계 테스트 1개(`neuzot-boundaries`)다. 멤버 수로 실행 프로세스 수를 추정하지 않는다.
+`integration/modules`의 현행 운영 코드 기준은 `1937cce`다(M1 기준 태그 `m1-clean-arch` / `6dc0624`). 워크스페이스 52개 멤버는 운영 패키지 51개와 공개 API 경계 테스트 1개(`neuzot-boundaries`)다. 멤버 수로 실행 프로세스 수를 추정하지 않는다.
 
 UI 프레임워크나 렌더러를 교체할 때 백엔드·도메인·계약 크레이트를 수정하지 않는 것이 설계 기준이다. 새 화면은 기본 비활성 상태다.
 
@@ -28,7 +28,7 @@ UI 프레임워크나 렌더러를 교체할 때 백엔드·도메인·계약 �
 - 단위 테스트와 테스트 전용 헬퍼는 대상 모듈의 별도 파일에 둔다. 예를 들어 `wayland.rs`에는 `#[cfg(test)] mod tests;` 선언만 추가하고, 테스트는 `wayland/tests.rs`에 작성한다.
 - 통합 테스트는 별도 테스트 파일에 작성한다. 여러 모듈의 공개 API 경계를 검증하는 테스트는 `Integration/Boundaries`에 둔다.
 
-## 2. 현행 구조와 소유권 (M1 ~ Track 2A)
+## 2. 현행 구조와 소유권 (M1 ~ Track 2B)
 
 ### 2.1 공통 기반
 | 경로 | 역할 | 경계 / 비고 |
@@ -41,35 +41,37 @@ UI 프레임워크나 렌더러를 교체할 때 백엔드·도메인·계약 �
 | `Shared/LLM` | 헤드리스 LLM 런타임(`neuzot-llm`): 제공자 등록·모델/추론 타입·스트리밍 디코더·프로세스 그룹 취소·stdout/stderr 각 8 MiB 상한·다중 키 마스킹·`CredentialProvider` 주입 | 직접 의존 `libc`·`serde`·`serde_json`·`zeroize`만 사용 · 무-UI/GPU/D-Bus |
 | `Shared/UI` | 레이아웃·토큰·테마·접근성·공통 입력 상태·`GlassRenderer`·`egui` 어댑터 | 렌더러·어댑터는 feature 분리 |
 | `Shared/ViewHost/Core`, `Shared/ViewHost`, `Shared/ViewProvider` | `View1` 소비/제공 런타임 및 독립 창(`neuzot-view`) | `ViewHost/Core`는 기능·`eframe` 비의존 |
-| `Shared/ShellCommon` | `framed_stream`, `clipboard`, `desktop` 구독, `AppConfig` 병합, `ShellCredentials`, 번역 상태·정책 | `StreamEvent` / `TranslationEvent` / `HostEvent` 분리 완료 |
+| `Shared/ShellCommon` | `framed_stream`, `clipboard`, `desktop` 구독, `AppConfig` 병합(`APP_CONFIG_SCHEMA = 3` 일회성 v2→v3 이관·`keyhub.json` 읽기 전용 폴백), `ShellCredentials`(`secrets.env` 자동 주입 제거), KeyHub 클라이언트(`125s` 대화형 타임아웃·`query_status`), 번역 상태·정책 | `StreamEvent` / `TranslationEvent` / `HostEvent` 분리 완료 · KeyHub 키 부재(`Ok(None)`) 시에만 CLI 자체 OAuth 유지 |
 | `Storage/FileSystem` | 파일시스템 유틸 및 읽기 전용 Git 조회·검색·취소 세션 | 무-UI/GPU/`calloop` |
 
 ### 2.2 기능 모듈 · 백엔드 · 호스트
 | 기능 | 소유 경로 (계약 · 설정 · 코어 · 서비스) | 호스트 / 전용 영역 · 비고 |
 |---|---|---|
 | **Explorer** | `Application/Explorer`(코어), `Explorer/Protocol`, `Explorer/Settings`, `Explorer/Service`(`neuzot-explorer`) | `View1` 목록 + `Files2` + `Catalog1`(메타데이터 7필드·ID 단건 실행) · 정상 서비스 시 Drawer `.desktop` 스캔 0건 · 서비스 미전달 시에만 fallback |
-| **Translation** | `Shared/Translation`(순수 도메인, `serde`·`serde_json`만 의존), `Application/Translation/Protocol`, `Translation/Forms`, `Application/Translation`(서비스), `Application/TranslatePopup(/Settings)` | `View1.1` 비공개 기록 + `Translation1`(`Reply::Busy`/`Conflict` 구분·`Draft→Plan+ticket→Approve`) + `Translation1`·`View1.1` 단일 수락 게이트 60초 유휴 종료 · `forms`/`trusted-review` 기본 OFF |
+| **Translation** | `Shared/Translation`(순수 도메인, `serde`·`serde_json`만 의존), `Application/Translation/Protocol`, `Translation/Forms`, `Application/Translation`(서비스), `Application/TranslatePopup(/Settings)` | `View1.1` 비공개 기록 + `Translation1`(`Edit::Backend` 공급자 변경·`Reply::Busy`/`Conflict`·`Draft→Plan+ticket→Approve`) + `Translation1`·`View1.1` 단일 수락 게이트 60초 유휴 종료 · 공급자 변경 시 이전 검토·모델 목록 무효화 · `forms`/`trusted-review` 기본 OFF |
 | **Memo** | `Application/Memo`(코어), `Memo/Protocol`, `Memo/Service`(`neuzot-memo`) | `--memo-ipc-v1` stdio · 코어·서비스 무-UI/GPU · 리치 서식·도표·이미지만 전용 · 기본 fallback 유지·`memo-projection` 기본 OFF |
 | **Keyboard · Bindings** | `Input/Keyboard`(코어), `Keyboard/Protocol`, `Keyboard/Service`(`neuzot-keyboard`), `Input/Bindings` | `--keyboard-panel` stdio · 코어 무-UI/GPU · 배열 그림만 전용 · `Drawer` 3곳 호출 어댑터 격리 완료 |
 | **Mouse · Input** | `Input/Mouse`, `Input/Text(/IME)` | 마우스·단축키·설정 진입 유지 |
 | **Appearance · Compositor** | `Appearance/Settings`, `Appearance/Wallpaper`(일회성 CLI), `Compositor(/Settings)` | `Drawer` 시스템 탭 통합 설정 호스트 방향 · 일반 수치·색상 선언 이관 완료 |
 | **Controls · Dashboard** | `Device/Controls`, `Storage/FileSystem`, `Shell/Drawer` `services/dashboard` | 제어 초기화에서 `quota`·대시보드·Git 분리 · 차트·연속 슬라이더만 전용 · 새 상주 서비스 없음 |
-| **AI Chat** | `Shell/Drawer/ai-chat`(헤드리스 lib: 채팅 정책·컨텍스트·카탈로그 소유), `Shell/Drawer` `state/ai_state/display` | UI에서 `ai_backend` 직접 참조 제거 완료 · 독립 `neuzot-ai-worker` 분리는 Track 2B 대상 |
-| **Terminal · 기타 앱** | `Application/Terminal(/Protocol)`, `Application/ImageViewer`, `Application/TextExtractor`, `Shell/Drawer` `zoom` | PTY 셀/선택·Zoom 전용 표면 · `Terminal` `calloop` 주입·`AsyncFd` 안전화 완료 |
-| **세션 · 셸 · 보안** | `Session/Store`, `Session/Portal`, `Session/bin`, `Shell/Notify`, `Shell/Tray`, `Security/{KeyHub, Lock, Polkit}` | `Store` 무-UI/GPU(Desktop+Clipboard 단일 시작점) · `neuzot-profile` 선택적 팝업 처리 통합 · `KeyHub` 권한 재설계는 Track 2B 대상 |
-| **경계 통합 테스트** | `Integration/Boundaries` (`neuzot-boundaries`) | 공개 API 40건 · 프로토콜, 설정·실패 분류·용어집, 폼·IME, `Shared/LLM` 정책·마스킹, `Catalog1`·번역 유휴·전송 차단 |
+| **AI Chat** | `Shell/Drawer/ai-chat`(헤드리스 lib: 채팅 정책·컨텍스트·카탈로그 소유, `worker` feature 기본 OFF), `Application/AiWorker`(`neuzot-ai-worker` 독립 헤드리스 바이너리·RPM), `Shell/Drawer` `state/ai_state/display` | UI에서 `ai_backend` 직접 참조 및 Drawer `--ai-chat-worker` 제거 완료 · `neuzot-ai-worker` UI·GPU·Wayland 의존 0건 · 형제 바이너리 전용 실행(`Requires: neuzot-ai-worker`) |
+| **Terminal · 기타 앱** | `Application/Terminal(/Protocol)`, `Application/ImageViewer`, `Application/TextExtractor`, `Shell/Drawer` `zoom` | `neuzot-terminal-v2` 추상 소켓·`Frame.sensitive`·실시간 `Action::Probe`/`Event::Sensitive` · PTY `ICANON && !ECHO`(오류 시 fail-closed) 감지 → Drawer `text-pty` `"text": null` 강제 → `TextExtractor` `Failure::Forbidden` |
+| **세션 · 셸 · 보안** | `Session/Store`, `Session/Portal`, `Session/bin`, `Shell/Notify`, `Shell/Tray`, `Security/{KeyHub, Lock, Polkit}` | `Store` 무-UI/GPU(Desktop+Clipboard 단일 시작점) · `neuzot-profile` 선택적 팝업 처리 통합 · `KeyHub` Drawer 독립 동작, `serve` 소켓 폐지, `auth login`, 3축 권한 정책·암호화 저장·데몬 주도 승인·재인증 `policy` CLI 완료 |
+| **경계 통합 테스트** | `Integration/Boundaries` (`neuzot-boundaries`) | 공개 API 46건 · 프로토콜, 설정·v3 마이그레이션·실패 분류·용어집, 폼·IME, `Shared/LLM` 정책·마스킹, `ShellCredentials` 안 A 계약, `Catalog1`·번역 유휴·공급자 이관·전송 차단 |
 
 Drawer에서 번역·설정, 메모·탐색기, 대시보드·제어, AI 표시부의 UI와 기능 어댑터를 분리했다. 실행 파일을 제공하는 패키지 간 직접 크레이트 의존은 0건이다. `forms`, `trusted-review`, `memo-projection`은 기본 비활성이다.
 
 ## 3. 보안과 전송 정책
 
-- **KeyHub(현행 동결 경계 및 Track 2B 목표 경계)**:
-  - 현행 동결 상태는 `CONSUMERS` 발신 PID·실행 파일·FD 피어 검증을 유지하며 일반 UI 호스트에 키나 비밀을 중계하지 않는다.
-  - 확정된 목표 방향은 **Neuzot 데스크톱 전체에서 Drawer 종료 상태에서도 독립 동작하는 통합 인증정보 관리자**다. AI 공급자 선택·저장 책임은 채팅과 번역 각 모듈이 독점 관리하도록 이관하며, KeyHub는 공급자 선택과 독립적으로 **프로그램별·인증정보별 접근 권한**을 표현·판정한다.
-  - **사용자 관리 CLI 실행과 실제 사용자 승인을 구분**해 다른 프로그램이 CLI를 실행하는 것만으로 관리 권한을 획득하지 못하게 설계한다. 기존 브라우저 OAuth 로그인·사용자 인증정보를 보존하며 시스템 키링 전환·외부 프로그램 연동(T3 Code, Paseo, Codex CLI, Claude Code, 브라우저 등)·OTP·SSH·권한 관리 GUI는 장기 목표로 두고 Track 2B에서는 책임 경계와 최소 범위만 확립한다.
+- **KeyHub(Track 2B 적용 완료 경계 및 장기 방향)**:
+  - **독립 통합 인증정보 관리자**: Drawer 종료 상태에서도 개인 금고·시스템 키링 데몬, `neuzot-keyhub-prompt`, CLI(`auth login`, `vault`, `keyring`, `api`, `policy`)가 독립 동작한다. AI 공급자 설정 소켓(`serve`)과 Drawer KeyHub 공급자 선택 쓰기는 제거했고, 채팅(`ai.backend`)·번역(`translate.backend`) 각 모듈이 공급자 선택을 독점 소유한다.
+  - **3축 권한 정책과 암호화 저장**: `Principal × Resource × Action -> Allow | Ask | Deny`(기본값 fail-closed `Deny`) 모델을 개인 금고(`PersonalData`)와 시스템 키링(`Database`) AEAD 암호화 파일 내부에 저장한다(기존 `policy` 없는 금고 하위 호환). 기본 내장 규칙으로 `neuzot-ai-worker`·`neuzot-translation-service`에 API 키 `use-secret` `Allow`, `neuzot-drawer`에 메타데이터 `read-metadata` `Allow`(비밀 작업 `Deny`), `neuzot-mouse-popup` 및 미등록 주체는 `Status` 포함 `Deny`를 적용한다.
+  - **데몬 주도 승인과 자동화 경계**: CLI 실행 자체를 사용자 승인으로 간주하지 않으며 무승인 우회 옵션(`api set --stdin`, `api delete --yes`, `api personal add/edit --stdin`)을 제거했다. 잠금 해제 상태 변경·열람·`Ask` 확인은 데몬이 자체 세션 환경에서 단일 프롬프트 세마포어와 락 해제 대기로 `neuzot-keyhub-prompt`를 직접 실행하며, `RevealPersonal` 원문은 데몬 밖으로 내보내지 않는다. `policy set|delete`는 마스터 암호 재인증을 요구하고, `vault lock`·`keyring lock`은 즉시 잠금을 유지하며 열린 프롬프트를 즉시 취소한다. 셸·스크립트 인터프리터·범용 런처·`neuzot-keyhub` CLI·UI 호스트·비-ELF·심볼릭링크·다중 하드링크·임시/쓰기 가능 경로에는 자동화(`Allow`)를 부여하지 않는다.
+  - **기존 인증정보 보존(안 A)**: `ShellCredentials`에서 `~/.config/neuzot/secrets.env` 자동 주입을 제거하되 기존 파일과 CLI 자체 OAuth 로그인은 보존한다. KeyHub에 키가 없는 정상 응답(`Ok(None)`)일 때만 CLI 자체 OAuth를 사용하며 잠금·접근 거부·오류를 키 부재로 취급하지 않는다.
+  - **장기 방향(이번 구현 범위 제외)**: 외부 프로그램(T3 Code·Paseo는 Codex/AGY CLI 경유 간접 클라이언트 우선, 브라우저 등) 연동은 표준 Linux Secret Service(`org.freedesktop.secrets`) 호환성을 우선하며, 실제 외부 앱 연동·권한 관리 GUI·OTP·SSH·시스템 키링 전환(`transition activate`)은 별도 후속 과제로 분리한다.
 - **Translation1**은 독립 창에서도 같은 정책을 적용한다. 일반 번역은 즉시 실행한다. `needs_review=true`이면 동일 스트림에서 `Draft → Plan + ticket → Approve → 재대조 → Accepted` 순서를 지킨다.
 - 신뢰 검토 어댑터가 없으면 검토가 필요한 요청을 전송하지 않는다. 이름 상실·원문 또는 설정 변경·취소 시 검토를 폐기한다. 일반 뷰 이벤트에 승인·동의·키 제어권을 주지 않는다.
-- `Compositor watch-desktop`은 Wayland 등록 주체의 FD를, `TextExtractor text-pty`는 Drawer 활성 표면과 세대·일련번호를 확인한다(`text-pty`의 `sensitive` 전달은 KeyHub 작업 완료 후 별도 단계에서 심의·적용한다).
+- `Compositor watch-desktop`은 Wayland 등록 주체의 FD를 확인한다. `TextExtractor text-pty`는 Drawer 활성 표면과 세대·일련번호에 더해 `neuzot-terminal-v2`의 실시간 PTY `termios`(`ICANON && !ECHO`, 조회 오류·단절·불일치 시 fail-closed) 민감 여부를 확인하며, 민감 시 Drawer가 `"text": null`을 강제하고 `TextExtractor`가 `status`·`read`·`ensure_current` 전 구간에서 `Failure::Forbidden`으로 차단한다.
 
 ## 4. 변경 기록
 
@@ -85,8 +87,14 @@ Drawer에서 번역·설정, 메모·탐색기, 대시보드·제어, AI 표시�
 | Track 1B · `fbfd864` | `Session/bin/neuzot-profile` 원본에 선택적 팝업 처리를 통합하고 `os/rpm/neuzot-session-optional.patch`에서 깨진 프로필 hunk를 제거해 `--fuzz=0`·offset 0 적용을 복구했다. 패키징·세션 회귀 스크립트 4종을 현행 보안·운영 정책에 맞게 갱신했다. |
 | Track 2A-1 · `fb7689f` | 헤드리스 `Shared/LLM`(`neuzot-llm`) 크레이트를 신설해 제공자·스트리밍·프로세스 그룹 취소·출력 상한·키 마스킹·`CredentialProvider` 주입을 집약했다. 채팅 정책·컨텍스트·카탈로그는 `Shell/Drawer/ai-chat`으로, 번역 정책·제공자는 `translate_state`/`Application/Translation`으로 분리하고 `StreamEvent`/`TranslationEvent`/`HostEvent`를 나눴다. `Security/KeyHub`·`Shared/Translation`은 무변경 유지. |
 | Track 2A-2 · `f10d2d4` | `Application/Translation`에 `Translation1`·`View1.1` 단일 수락 게이트 기반 60초 유휴 종료를 적용했다. `Explorer`에 `org.neuzot.Explorer.Catalog1`(메타데이터 7필드·ID 단건 실행)을 추가해 정상 서비스 시 Drawer의 `.desktop` 중복 스캔을 제거하고 미전달 시에만 로컬 fallback을 유지했다. |
+| Track 2B-1 · `0ea6d75` | 채팅·번역 공급자 설정을 각 모듈 독점 소유로 이관했다(`APP_CONFIG_SCHEMA = 3` 일회성 v2→v3 이관, `keyhub.json` 읽기 전용 폴백, 채팅의 번역 필드 쓰기 제거). `Translation1` `Edit::Backend`와 Drawer 번역 공급자 선택기를 추가하고 공급자 변경 시 이전 검토·모델 목록을 무효화했다. `neuzot-keyhub serve` 설정 소켓을 폐지하고 독립 `neuzot-keyhub auth login <id>`를 추가했다. |
+| Track 2B-2a · `87a7c68` | 독립 헤드리스 `Application/AiWorker`(`neuzot-ai-worker` 바이너리·RPM, UI·GPU·Wayland 의존 0건)를 신설하고 `neuzot-drawer`의 `--ai-chat-worker` 제거·`neuzot-ai-chat` `worker` feature 격리·`Requires: neuzot-ai-worker`를 적용했다. `ShellCredentials`에서 `secrets.env` 자동 주입을 제거하고 기존 파일·OAuth 로그인을 보존하며 오류 시 OAuth 폴백을 차단했다. |
+| Track 2B-2b · `e3e12b8` | `Security/KeyHub`에 3축 권한 정책(`Principal × Resource × Action -> Allow | Ask | Deny`), 두 암호화 금고 내부 저장(하위 호환), 데몬 주도 `neuzot-keyhub-prompt` 승인·재인증, `policy list|set|delete` CLI, 신뢰 식별 기반 직접 자동화 경계(`Store`/`Remove` 기본 `Deny`), 무승인 우회 옵션 제거, 즉시 잠금 유지, `125s` 대화형 D-Bus 타임아웃·`query_status`, `transition/host.rs` 코어 3종+선택 연동 3종 정합화를 적용했다. |
+| Track 2B-3 · `1937cce` | `neuzot-terminal-protocol` 추상 소켓을 `neuzot-terminal-v2`로 상향하고 `Frame.sensitive`·실시간 읽기 전용 `Action::Probe`/`Event::Sensitive`를 추가했다. `neuzot-terminal`이 PTY `termios` `ICANON && !ECHO`(오류 시 fail-closed)를 감지하고, Drawer `text-pty`가 80ms 제한 실시간 조회 후 민감 시 `"text": null`을 강제해 `TextExtractor`가 전 구간 `Failure::Forbidden`으로 차단하도록 연결했다. |
 
-**업그레이드 주의** — 구 `neuzot-pingdial` RPM 자체가 이전 마우스 IPC 제공 여부를 검사한다. 설치된 경우 새 마우스 패키지와 충돌할 수 있어 업그레이드 전에 별도 제거가 필요하며(격리 RPM DB에서 재현 및 선제거 후 업그레이드 확인), 자동 삭제 규칙은 추가하지 않았다.
+**업그레이드 주의**
+- 구 `neuzot-pingdial` RPM 자체가 이전 마우스 IPC 제공 여부를 검사한다. 설치된 경우 새 마우스 패키지와 충돌할 수 있어 업그레이드 전에 별도 제거가 필요하며(격리 RPM DB에서 재현 및 선제거 후 업그레이드 확인), 자동 삭제 규칙은 추가하지 않았다.
+- `neuzot-drawer` Release 7은 `Requires: neuzot-ai-worker`와 `Conflicts: neuzot-terminal < 0.1.0-2`를 선언해 독립 AI 워커 부재 및 구 v1 터미널 소켓 불일치를 방지한다(`Suggests: neuzot-terminal` 선택 설치 유지).
 
 **단독 체크아웃 빌드 정책** — 재귀 gitlink 33개 중 Cargo 루트 26개에서 말단 6개(`Security/Lock`, `Shared/Config`, `Shared/Formats`, `Shared/Protocol`, `Shared/Translation`, `Storage/FileSystem`)만 단독 오프라인 체크아웃 빌드를 지원한다. 통합 의존 모듈 19개와 `smithay`는 상위 `integration/modules` 핀(`Cargo.toml` `[patch]` + `Cargo.lock`) 및 `os/scripts/build-rpm.py` 스테이징을 공식 빌드 경로로 사용한다.
 
@@ -102,6 +110,10 @@ Drawer에서 번역·설정, 메모·탐색기, 대시보드·제어, AI 표시�
 | Track 1C (실사용 확인) | 사용자가 실세션·실환경 클라이언트에서 직접 실사용 검증 | 합격 판정. |
 | Track 2A-1 · `fb7689f` | `check-invariants.sh`, 워크스페이스 51멤버, 헤드리스 8종 `--no-default-features`, `neuzot-llm` Clippy `-D warnings`·`fmt`·의존 트리, `forms,trusted-review`, `neuzot-boundaries` 37/37 + 분리 단위 28/28, 순수 `HEAD` `--prepare-only` 4종(`Shared/LLM` 포함·`Cargo.lock` 핀 일치) | 통과. 인라인 테스트 0건, 동결 경계 수정 0건. |
 | Track 2A-2 · `f10d2d4` | `check-invariants.sh`, 워크스페이스, 헤드리스 12종 `--no-default-features`, `forms,trusted-review`, `neuzot-boundaries` 40/40 + 단위·통합 16건, 사설 D-Bus 번역 60초 유휴 종료/재활성화/단절 종료 및 Explorer `Catalog1` 파일 열기 0건·부재 fallback·직접 거절 비재실행, `test-build-rpm.py`(4/4), `test-release-preflight.py`(9/9), 순수 `HEAD` `--prepare-only` 3종 | 통과. |
+| Track 2B-1 · `0ea6d75` | `check-invariants.sh`, 워크스페이스, 헤드리스 10종, `forms,trusted-review`, `neuzot-boundaries` 46/46, 관련 단위·통합 37/37(사설 D-Bus 공급자 변경 전 티켓 거절·320/440px 16조합 배치·모의 터미널 `auth login` 포함), 패키징 회귀 13/13, 순수 `HEAD` `--prepare-only` 3종(`neuzot-keyhub` 456핀·`neuzot-drawer` 433핀·`neuzot-translation-service` 337핀) | 통과. |
+| Track 2B-2a · `87a7c68` | `check-invariants.sh`, 워크스페이스 52멤버, 헤드리스 8종, `neuzot-ai-worker` 의존 트리(UI/GPU/Wayland 0건)·`neuzot-drawer` `worker` feature 미활성화, Clippy `-D warnings`, `neuzot-boundaries` 46/46·워커 계약·채팅·LLM·RPM 회귀 13/13, `secrets.env` 미접근 검증, 순수 `HEAD` `--prepare-only` 2종(`neuzot-ai-worker` 337핀·`neuzot-drawer` 433핀) | 통과. |
+| Track 2B-2b · `e3e12b8` | `check-invariants.sh`, 워크스페이스, 헤드리스 8종, `forms,trusted-review`, Clippy `-D warnings`(`--all-targets`), Rust 74/74(사설 D-Bus `tests/access`·`tests/auth`·구 금고 하위 호환·3.2초 지연 승인·즉시 잠금·OSTree 기준 경로 포함), 패키징 회귀 13/13, 순수 `HEAD` `--prepare-only` 4종(`neuzot-keyhub`·`neuzot-drawer`·`neuzot-ai-worker`·`neuzot-translation-service`) | 통과. |
+| Track 2B-3 · `1937cce` | `check-invariants.sh`, 워크스페이스, 헤드리스 3종, `forms,trusted-review`, Clippy `-D warnings`(`--all-targets`), Rust 63/63(신규 15: `neuzot-terminal-v2` 프로토콜·`termios` 4조합 및 invalid fd·격리 실제 PTY 무출력 `stty -echo`/`echo`·Drawer `TextPty`·격리 `neuzot-extractord` 전 구간 `Forbidden` 포함), 패키징 회귀 13/13, 순수 `HEAD` `--prepare-only` 3종(`neuzot-terminal`·`neuzot-drawer`·`neuzot-text-extractor`) | 통과. |
 
 ### 5.2 해결 및 원인 미확정 항목
 
@@ -110,19 +122,17 @@ Drawer에서 번역·설정, 메모·탐색기, 대시보드·제어, AI 표시�
 
 ### 5.3 미검증 및 보류 범위
 
-- 호스트 RPM DB 기준 `BuildRequires` 충족 확인, 실제 호스트 RPM 설치·제거·업그레이드, 실제 로그인·`systemd --user` 자동 복구, 실 KeyHub·외부 AI 통신은 실환경 변경 금지 원칙에 따라 미수행.
-- Track 2B(KeyHub 공급자 이관·`neuzot-ai-worker` 분리·수정된 권한 정책·`text-pty` `sensitive`)와 Track 3(전용 `TranslatePopup` 전체 동작, Drawer 320px 7탭, 2 MiB 직접 편집, 스트림 중단 시점, AI 화면 전체 동작 및 `5-B` 신규 화면 활성화 심의)은 남아 있다.
+- 호스트 RPM DB 기준 `BuildRequires` 충족 확인, 실제 호스트 RPM 설치·제거·업그레이드, 실제 로그인·`systemd --user` 자동 복구, 실 KeyHub·시스템 키링 전환·외부 AI 통신, 실 Wayland `neuzot-keyhub-prompt`·`sudo`/`ssh` PTY 실세션 테스트는 실환경 변경 금지 원칙에 따라 미수행.
+- Track 3 전 **전체 모듈 리팩토링 읽기 전용 감사**와 Track 3(전용 `TranslatePopup` 전체 동작, Drawer 320px 7탭, 2 MiB 직접 편집, 스트림 중단 시점, AI 화면 전체 동작 및 `5-B` 신규 화면 활성화 심의)은 남아 있다.
 
 ## 6. 마감 판정과 후속 순서
 
-**M1 · Track 1(로컬·격리·사용자 실사용 확인) · Track 2A를 마감한다. 설치·배포 준비 완료 판정은 보류하며, 원격 푸시·`main` 병합·실설치·실세션 변경은 사용자 명시 승인 전 금지한다.**
+**M1 · Track 1(로컬·격리·사용자 실사용 확인) · Track 2A · Track 2B를 마감한다. 설치·배포 준비 완료 판정은 보류하며, 원격 푸시·`main` 병합·실설치·실세션 변경은 사용자 명시 승인 전 금지한다.**
 
 1. **Track 1 — 완료** (실제 RPM 배포·호스트 실설치는 배포 승인 게이트로 분리).
 2. **Track 2A — 완료** (헤드리스 `Shared/LLM`, AI·번역 정책 분리, 번역 서비스 유휴 종료, Explorer `Catalog1` 단일화).
-3. **Track 2B — 보안·백엔드 (진행 예정, 단계별 결재)**
-   - **2B-1**: 채팅·번역 공급자 설정의 각 모듈 독점 이관(최초 마이그레이션 1회 분리, 채팅의 번역 설정 직접 수정 제거, KeyHub 설정 소켓 폐지).
-   - **2B-2**: 수정된 KeyHub 권한 정책(프로그램별·인증정보별 ACL, CLI 실행 vs 실제 사용자 승인 구분) 및 기존 환경변수 파일(`secrets.env`) 주입 경로 정리안 **사용자 사전 승인** 후 `neuzot-ai-worker` 헤드리스 분리 및 정책 적용.
-   - **2B-3**: `text-pty` `sensitive` 전달(KeyHub 작업 완료 후 별도 단계).
-4. **Track 3 — 화면과 렌더러**: 미검증 UI 경로와 신뢰 검토 동작을 확인한 뒤 `5-B` 신규 화면 활성화를 심의한다. 프레임워크 선정·렌더러 통일·디자인 개편은 백엔드·도메인·계약의 변경 없이 진행한다.
+3. **Track 2B — 완료** (`2B-1` 채팅·번역 공급자 이관 및 KeyHub 설정 소켓 폐지, `2B-2` 독립 `neuzot-ai-worker`·안 A·KeyHub 3축 권한 정책·암호화 저장·데몬 주도 승인·재인증 CLI, `2B-3` `neuzot-terminal-v2` 및 `text-pty` `sensitive` 전달).
+4. **Track 3 전 전체 모듈 리팩토링 감사 (읽기 전용)** — 코드 변경 없이 최초 설계 목표 대비 구현 현황, 모듈별 책임·소유권·의존성·독립성, SSOT·DRY·SRP·KISS·YAGNI 준수, 잔존 레거시·중복·결합도·불필요한 복잡성, 기능 누락·회귀·미검증 항목, AI 에이전트의 기능별 코드 이해·수정 범위를 근거와 함께 보고해 후속 안정화·리팩토링 범위를 확정한다.
+5. **Track 3 — 검증·안정화 및 화면 심의**: 감사 결과에 따라 리팩토링 보완과 미검증 경로 안정화에 집중한 뒤 `5-B` 신규 화면 활성화를 심의한다. 신규 기능 개발·제품 확장·대규모 UI 디자인 개편은 별도 후속 과제로 분리한다.
 
 최종 완료 기준은 저장 손실·미승인 전송·권한 확대·이중 실행 없이 장애를 격리하고 복구하는 것이다. 헤드리스 빌드와 패키지 의존 경계를 유지하며 핵심 통합 테스트, 격리 검증과 실제 패키징·업그레이드 검증을 통과해야 한다.
