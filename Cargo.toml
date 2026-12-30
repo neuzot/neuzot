@@ -57,6 +57,7 @@ members = [
     "Shell/Notify",
     "Shell/Tray",
     "Storage/FileSystem",
+    "tools/arch-check",
 ]
 
 [profile.release]
