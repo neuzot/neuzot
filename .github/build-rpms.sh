@@ -11,7 +11,9 @@ dnf install -y git-core python3 rpm-build redhat-rpm-config tar gzip findutils
 git config --global --add safe.directory '*'
 revision=$(git rev-parse HEAD)
 [[ "$revision" == "$GITHUB_SHA" ]]
-rpmspec --define "commit $revision" -q --buildrequires os/rpm/*.spec | sort -u > /tmp/buildrequires
+count=$(git rev-list --count "$revision")
+rpmspec --define "commit $revision" --define "commit_count $count" \
+    -q --buildrequires os/rpm/*.spec | sort -u > /tmp/buildrequires
 mapfile -t deps < /tmp/buildrequires
 dnf install -y dbus-daemon "${deps[@]}"
 dnf clean all

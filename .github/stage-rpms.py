@@ -19,7 +19,7 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def verify(source, expected, revision, dist):
+def verify(source, expected, revision, count, dist):
     found = {}
     for path in sorted(source.glob("*/*.rpm")):
         if path.is_symlink() or not path.is_file() or path.parent.is_symlink():
@@ -31,11 +31,12 @@ def verify(source, expected, revision, dist):
         if name not in expected or name in found:
             raise ValueError(f"unexpected or duplicate RPM: {name}")
         spec = expected[name]
-        planned = spec["release_template"].replace("%{shortcommit}", revision[:12]).replace("%{?dist}", dist)
+        planned = (spec["release_template"].replace("%{commit_count}", str(count))
+                   .replace("%{shortcommit}", revision[:12]).replace("%{?dist}", dist))
         if (version != spec["version"] or release != planned
                 or arch not in {"x86_64", "noarch"} or arch != path.parent.name
                 or not re.fullmatch(r"[0-9]+(\.[0-9]+)*", version)
-                or not re.fullmatch(rf"[0-9]+\.git{revision[:12]}{re.escape(dist)}", release)
+                or not re.fullmatch(rf"[0-9]+\.{count}\.git{revision[:12]}{re.escape(dist)}", release)
                 or srpm != f"{name}-{version}-{release}.src.rpm"
                 or path.name != f"{name}-{version}-{release}.{arch}.rpm"
                 or f"Source commit: {revision}" not in description.splitlines()):
@@ -57,7 +58,7 @@ def main(target, source, dest):
     dist = output("rpm", "--eval", "%{?dist}")
     if target == "neuzot-desktop" and dist != ".fc45":
         raise ValueError("expected Fedora 45")
-    files = verify(Path(source), plan["rpms"], plan["revision"], dist)
+    files = verify(Path(source), plan["rpms"], plan["revision"], plan["commit_count"], dist)
     directory = Path(dest)
     if any(directory.iterdir()):
         raise ValueError("output directory must be empty")
