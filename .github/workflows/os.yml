@@ -63,7 +63,7 @@ jobs:
           fi
           # Compiler diagnostics can include private source. Never upload the raw log.
           docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -w /src \
-            -v "$RUNNER_TEMP/rpms:/output" -e GITHUB_SHA -e CARGO_BUILD_JOBS=3 \
+            -v "$RUNNER_TEMP/rpms:/output" -e GITHUB_SHA \
             "registry.fedoraproject.org/fedora:$fedora" bash .github/build-rpms.sh "$target"
       - if: github.event_name == 'push'
         id: upload

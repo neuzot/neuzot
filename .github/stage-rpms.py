@@ -47,7 +47,7 @@ def verify(source, expected, revision, count, dist):
     return found.values()
 
 
-def main(target, source, dest):
+def release_plan(target):
     plan = json.loads(output("python3", "os/scripts/build-rpm.py", "--plan", "--with-deps", target))
     expected = set(plan["rpms"])
     if target == "neuzot-desktop":
@@ -55,6 +55,11 @@ def main(target, source, dest):
             raise ValueError(f"review changed public package set: {sorted(expected ^ PUBLIC)}")
     elif target != "neuzot-bootc":
         raise ValueError("unsupported build target")
+    return plan
+
+
+def main(target, source, dest):
+    plan = release_plan(target)
     dist = output("rpm", "--eval", "%{?dist}")
     if target == "neuzot-desktop" and dist != ".fc45":
         raise ValueError("expected Fedora 45")
@@ -72,4 +77,8 @@ def main(target, source, dest):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    if sys.argv[1:2] == ["--specs"]:
+        for name in release_plan(sys.argv[2])["rpms"]:
+            print(f"os/rpm/{name}.spec")
+    else:
+        main(*sys.argv[1:])

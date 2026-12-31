@@ -12,8 +12,15 @@ git config --global --add safe.directory '*'
 revision=$(git rev-parse HEAD)
 [[ "$revision" == "$GITHUB_SHA" ]]
 count=$(git rev-list --count "$revision")
+python3 .github/stage-rpms.py --specs "$target" > /tmp/specs 2>/tmp/build.log || {
+    echo "Failed to plan RPMs for $target" >&2
+    exit 1
+}
+mapfile -t specs < /tmp/specs
+(( ${#specs[@]} > 0 ))
+echo "Resolving build dependencies for ${#specs[@]} RPMs"
 rpmspec --define "commit $revision" --define "commit_count $count" \
-    -q --buildrequires os/rpm/*.spec | sort -u > /tmp/buildrequires
+    -q --buildrequires "${specs[@]}" | sort -u > /tmp/buildrequires
 mapfile -t deps < /tmp/buildrequires
 dnf install -y dbus-daemon "${deps[@]}"
 dnf clean all
@@ -21,13 +28,14 @@ dnf clean all
 # Logs from tools which read private modules can contain source snippets.
 # Keep them inside this disposable container, including on failure.
 run_private() {
-    local phase=$1
+    local phase=$1 start=$SECONDS
     shift
     echo "$phase"
     "$@" > /tmp/build.log 2>&1 || {
-        echo "Failed: $phase" >&2
+        echo "Failed: $phase ($((SECONDS - start))s)" >&2
         return 1
     }
+    echo "Finished: $phase ($((SECONDS - start))s)"
 }
 
 run_private 'RPM builder tests' python3 os/scripts/test-build-rpm.py
@@ -37,5 +45,7 @@ export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/tmp/cargo-target
 export CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_TEST_INCREMENTAL=false
 run_private 'Settings tests' cargo test --locked -p neuzot-boundaries --test boundaries 'settings::'
 run_private 'Drawer tests' cargo test --locked -p neuzot-drawer --bin neuzot-drawer
-run_private 'RPM build' python3 os/scripts/build-rpm.py --with-deps --out /tmp/rpmbuild "$target"
+# Only structured progress uses FD 3. Keep both diagnostic streams private.
+run_private 'RPM build' python3 os/scripts/build-rpm.py --with-deps --binary-only \
+    --progress-fd 3 --out /tmp/rpmbuild "$target" 3>&1
 run_private 'Verify package set and provenance' python3 .github/stage-rpms.py "$target" /tmp/rpmbuild/RPMS /output
