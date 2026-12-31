@@ -129,6 +129,8 @@ impl Default for SystemUiConfig {
 pub struct UiConfig {
     pub language: UiLanguage,
     pub appearance: AppearanceSettings,
+    /// Initial Drawer body visibility, independent of the live compact toggle.
+    pub start_collapsed: bool,
     pub schema_version: u32,
     pub inner_pad: f32,
     pub header_h: f32,
@@ -171,6 +173,7 @@ impl Default for UiConfig {
         Self {
             language: UiLanguage::default(),
             appearance: Default::default(),
+            start_collapsed: true,
             schema_version: UI_CONFIG_SCHEMA,
             inner_pad: 14.0,
             header_h: 30.0,

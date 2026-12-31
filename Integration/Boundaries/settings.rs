@@ -158,6 +158,22 @@ fn invalid_layered_edit_rejects_the_whole_batch() -> io::Result<()> {
 }
 
 #[test]
+fn drawer_starts_collapsed_unless_explicitly_disabled() -> io::Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("ui.json");
+    fs::write(&path, r#"{"appearance":{}}"#)?;
+    assert!(read_ui_config(&path)?.start_collapsed);
+    for value in [false, true] {
+        let raw = json!({"appearance": {}, "start_collapsed": value});
+        fs::write(&path, raw.to_string())?;
+        assert_eq!(read_ui_config(&path)?.start_collapsed, value);
+    }
+    fs::write(&path, r#"{"appearance":{},"start_collapsed":"false"}"#)?;
+    assert_eq!(read_ui_config(&path).unwrap_err().kind(), ErrorKind::InvalidData);
+    Ok(())
+}
+
+#[test]
 fn appearance_rejects_out_of_range_values_without_legacy_fallback() -> io::Result<()> {
     let dir = tempdir()?;
     let path = dir.path().join("ui.json");

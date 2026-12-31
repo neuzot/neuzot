@@ -2,3 +2,9 @@ version: '3'
 
 includes:
   drawer: ./tools/Taskfile.drawer.yml
+
+tasks:
+  dev:
+    desc: Drawer 개발 모드 실행 (task drawer:dev)
+    cmds:
+      - task: drawer:dev

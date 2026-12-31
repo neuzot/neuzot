@@ -5,9 +5,15 @@ env:
 
 tasks:
   dev:
-    desc: Drawer 저장 시 자동 빌드 및 적용 (Ctrl+C로 복구)
+    desc: Drawer 저장 시 테스트 후 자동 빌드 및 적용 (Ctrl+C로 복구)
     cmds:
       - bash tools/drawer-dev.sh dev
+
+  test:
+    desc: 설정 경계 테스트와 Drawer 단위 테스트 실행
+    cmds:
+      - cargo test --locked --target-dir "$DRAWER_TARGET" -p neuzot-boundaries --test boundaries 'settings::'
+      - cargo test --locked --target-dir "$DRAWER_TARGET" -p neuzot-drawer --bin neuzot-drawer
 
   build:
     desc: 현재 워크트리에서 Drawer preview 빌드
@@ -25,8 +31,9 @@ tasks:
       - bash tools/drawer-dev.sh restart
 
   apply:
-    desc: Drawer 빌드 성공 시 로컬 설치 후 재시작
+    desc: Drawer 테스트와 빌드 성공 시 로컬 설치 후 재시작
     cmds:
+      - task: test
       - task: build
       - task: install
       - task: restart
