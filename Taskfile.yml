@@ -1,0 +1,4 @@
+version: '3'
+
+includes:
+  drawer: ./tools/Taskfile.drawer.yml

@@ -1,0 +1,37 @@
+version: '3'
+
+env:
+  DRAWER_TARGET: '{{.CARGO_TARGET_DIR | default (printf "%s/.cache/cargo-target" .HOME)}}'
+
+tasks:
+  dev:
+    desc: Drawer 저장 시 자동 빌드 및 적용 (Ctrl+C로 복구)
+    cmds:
+      - bash tools/drawer-dev.sh dev
+
+  build:
+    desc: 현재 워크트리에서 Drawer preview 빌드
+    cmds:
+      - cargo build --locked --profile preview -p neuzot-drawer --bin neuzot-drawer --target-dir "$DRAWER_TARGET"
+
+  install:
+    desc: 빌드한 Drawer를 사용자 개발 경로에 설치
+    cmds:
+      - bash tools/drawer-dev.sh install
+
+  restart:
+    desc: 로컬 Drawer로 사용자 서비스 재시작
+    cmds:
+      - bash tools/drawer-dev.sh restart
+
+  apply:
+    desc: Drawer 빌드 성공 시 로컬 설치 후 재시작
+    cmds:
+      - task: build
+      - task: install
+      - task: restart
+
+  restore:
+    desc: Drawer 개발 설정 제거 및 기존 서비스 복구
+    cmds:
+      - bash tools/drawer-dev.sh restore
