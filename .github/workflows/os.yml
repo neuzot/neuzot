@@ -1,51 +1,86 @@
-name: Neuzot OS
+name: Neuzot releases
 
 on:
-  pull_request:
-    branches: [main]
   push:
-    branches: [main]
-  workflow_dispatch:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch: # Manual OS image only, run at a version tag.
 
 permissions:
   contents: read
 
 concurrency:
-  group: neuzot-os-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: neuzot-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  verify:
+  build:
+    if: >-
+      github.repository == 'neuzot/neuzot' && github.ref_type == 'tag' &&
+      (github.event_name == 'workflow_dispatch' || github.event.created)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    environment: neuzot-release
+    timeout-minutes: 330
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - run: python3 os/scripts/test-release-preflight.py
-
-  disk:
-    needs: verify
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Prepare runner for the container and disk builds
+      - name: Require a version tag on main
         run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+      - name: Read the pinned private submodules
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          token: ${{ secrets.NEUZOT_MODULES_READ }}
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Build and verify RPMs in Fedora
+        run: |
+          set -euo pipefail
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          mkdir "$RUNNER_TEMP/rpms"
+          target=neuzot-desktop
+          fedora=45
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            target=neuzot-bootc
+            fedora=44
+          fi
+          # Compiler diagnostics can include private source. Never upload the raw log.
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -w /src \
+            -v "$RUNNER_TEMP/rpms:/output" -e GITHUB_SHA -e CARGO_BUILD_JOBS=3 \
+            "registry.fedoraproject.org/fedora:$fedora" bash .github/build-rpms.sh "$target"
+      - if: github.event_name == 'push'
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/rpms/*.rpm
+            ${{ runner.temp }}/rpms/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+      - if: github.event_name == 'workflow_dispatch'
+        name: Build Fedora bootc image
+        run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends podman qemu-utils
-          df -h /
-      - name: Build Fedora bootc image
-        run: ./os/scripts/build-image.sh --rootful
-      - name: Build QCOW2 without the local VM test account
+          sudo apt-get install -y --no-install-recommends podman qemu-utils rpm
+          ./os/scripts/build-image.sh --rootful --rpms "$RUNNER_TEMP/rpms"
+      - if: github.event_name == 'workflow_dispatch'
+        name: Build QCOW2 without the local VM test account
         run: |
           printf '[customizations]\n' > os/config.toml
           ./os/scripts/build-disk.sh --type qcow2
-      - name: Verify disk and generate checksum
+      - if: github.event_name == 'workflow_dispatch'
+        name: Verify disk and generate checksum
         id: qcow2
         run: |
           set -euo pipefail
@@ -61,7 +96,8 @@ jobs:
           sha256sum disk.qcow2 > disk.qcow2.sha256
           sha256sum --check disk.qcow2.sha256
           echo "stage=$stage" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: neuzot-os-${{ github.sha }}
           path: |
@@ -69,3 +105,32 @@ jobs:
             ${{ steps.qcow2.outputs.stage }}/disk.qcow2.sha256
           if-no-files-found: error
           retention-days: 3
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: rpms
+      - name: Publish verified desktop packages for the original tag
+        working-directory: rpms
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict SHA256SUMS
+          diff -u <(awk '{print $2}' SHA256SUMS | sort) <(printf '%s\n' *.rpm | sort)
+          tag_sha=$(git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" \
+            "$GITHUB_REF" "$GITHUB_REF^{}" | tail -1 | cut -f1)
+          test "$tag_sha" = "$GITHUB_SHA"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Neuzot $GITHUB_REF_NAME" \
+            --notes "Fedora 45 x86_64 / noarch · unsigned desktop RPMs · $GITHUB_SHA" \
+            ./*.rpm SHA256SUMS
