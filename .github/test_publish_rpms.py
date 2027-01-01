@@ -1,6 +1,12 @@
 """Exercise release decisions without credentials or network access."""
+import hashlib
+import io
 import json
+from pathlib import Path
+import runpy
 import subprocess
+import tarfile
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +23,31 @@ def release(tag=TAG, digest=DIGEST):
         {"name": RPM, "state": "uploaded", "digest": digest},
         {"name": "SHA256SUMS", "state": "uploaded", "digest": "sha256:" + "b" * 64},
     ]}
+
+
+class LicenseTests(unittest.TestCase):
+    @patch("subprocess.check_output")
+    def test_license_flags_and_source_digests(self, query):
+        verify = runpy.run_path(str(Path(__file__).with_name("stage-rpms.py")))["verify_licenses"]
+        docs = {"LICENSE": b"terms", "THIRD-PARTY-NOTICES.txt": b"notices"}
+        rows = "".join(f"/usr/share/licenses/test/{filename}\tl\t{hashlib.sha256(data).hexdigest()}\n"
+                       for filename, data in docs.items())
+        with tempfile.TemporaryDirectory() as temp:
+            sources = Path(temp)
+            with tarfile.open(sources / "test-abc.tar.gz", "w:gz") as archive:
+                for filename, data in docs.items():
+                    info = tarfile.TarInfo(f"neuzot-abc/{filename}")
+                    info.size = len(data)
+                    archive.addfile(info, io.BytesIO(data))
+            query.return_value = rows
+            verify("file.rpm", "test", "abc", sources)
+            digest = hashlib.sha256(b"notices").hexdigest()
+            for bad in [rows.splitlines()[0], rows.replace("\tl\t", "\td\t"),
+                        rows.replace(digest, hashlib.sha256(b"").hexdigest()),
+                        rows.replace(digest, "1" * 64)]:
+                query.return_value = bad
+                with self.assertRaises(ValueError):
+                    verify("file.rpm", "test", "abc", sources)
 
 
 class PublishTests(unittest.TestCase):
@@ -72,6 +103,7 @@ class PublishTests(unittest.TestCase):
         command = create.call_args.args[0]
         self.assertEqual(command[:4], ["gh", "release", "create", TAG])
         self.assertIn("--verify-tag", command)
+        self.assertIn("--licensefiles", command[command.index("--notes") + 1])
         self.assertEqual(command[-2:], [RPM, "SHA256SUMS"])
 
 

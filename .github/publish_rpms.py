@@ -50,7 +50,11 @@ def publish(repo, tag, sha):
     subprocess.run([
         "gh", "release", "create", tag, "--repo", repo, "--verify-tag",
         "--title", f"Neuzot {tag}",
-        "--notes", f"Fedora 45 x86_64 / noarch · unsigned desktop RPMs · {sha}",
+        "--notes", (f"Fedora 45 x86_64 / noarch · unsigned desktop RPMs · {sha}\n\n"
+                    f"[개인 비상업용 이용약관](https://github.com/{repo}/blob/{sha}/LICENSE)\n\n"
+                    "각 RPM에 포함된 제3자 구성 요소에는 각각의 라이선스가 적용됩니다. "
+                    "설치 후 `rpm -q --licensefiles neuzot-drawer`처럼 패키지 이름으로 "
+                    "약관과 제3자 고지문 위치를 확인할 수 있습니다."),
         *sorted(rpms), "SHA256SUMS",
     ], check=True)
 

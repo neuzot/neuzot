@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 
 # Changes to the desktop dependency graph must not silently publish new tools.
 PUBLIC = {"neuzot-" + name for name in """
@@ -19,7 +20,34 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def verify(source, expected, revision, count, dist):
+def verify_licenses(path, name, revision, sources):
+    # Keep this check usable for downloaded binaries too. In CI compare the
+    # payload digests against the pinned files prepared before rpmbuild.
+    query = r"[%{FILENAMES}\t%{FILEFLAGS:fflags}\t%{FILEDIGESTS}\n]"
+    files = {}
+    rows = subprocess.check_output(["rpm", "-qp", "--qf", query, path], text=True)
+    for row in rows.splitlines():
+        filename, flags, digest = row.split("\t")
+        if "l" in flags:
+            files[filename] = digest
+    docs = ("LICENSE", "THIRD-PARTY-NOTICES.txt")
+    for doc in docs:
+        digest = files.get(f"/usr/share/licenses/{name}/{doc}", "")
+        if not re.fullmatch("[a-f0-9]{64}", digest) or digest == hashlib.sha256(b"").hexdigest():
+            raise ValueError(f"{name}: missing or empty %license {doc}")
+    if sources is None:
+        return
+    with tarfile.open(sources / f"{name}-{revision}.tar.gz") as archive:
+        for doc in docs:
+            entry = archive.getmember(f"neuzot-{revision}/{doc}")
+            if not entry.isfile():
+                raise ValueError(f"{name}: invalid source {doc}")
+            data = archive.extractfile(entry).read()
+            if hashlib.sha256(data).hexdigest() != files[f"/usr/share/licenses/{name}/{doc}"]:
+                raise ValueError(f"{name}: packaged {doc} differs from source")
+
+
+def verify(source, expected, revision, count, dist, sources=None):
     found = {}
     for path in sorted(source.glob("*/*.rpm")):
         if path.is_symlink() or not path.is_file() or path.parent.is_symlink():
@@ -41,6 +69,7 @@ def verify(source, expected, revision, count, dist):
                 or path.name != f"{name}-{version}-{release}.{arch}.rpm"
                 or f"Source commit: {revision}" not in description.splitlines()):
             raise ValueError(f"wrong architecture, source or filename: {path.name}")
+        verify_licenses(path, name, revision, sources)
         found[name] = path
     if missing := expected.keys() - found.keys():
         raise ValueError(f"missing RPMs: {sorted(missing)}")
@@ -63,7 +92,8 @@ def main(target, source, dest):
     dist = output("rpm", "--eval", "%{?dist}")
     if target == "neuzot-desktop" and dist != ".fc45":
         raise ValueError("expected Fedora 45")
-    files = verify(Path(source), plan["rpms"], plan["revision"], plan["commit_count"], dist)
+    files = verify(Path(source), plan["rpms"], plan["revision"], plan["commit_count"], dist,
+                   Path(source).parent / "SOURCES")
     directory = Path(dest)
     if any(directory.iterdir()):
         raise ValueError("output directory must be empty")
