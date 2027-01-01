@@ -106,10 +106,10 @@ fn resolve_cell_colors(
     default_fg: [u8; 3],
     default_bg: [u8; 3],
 ) -> ([u8; 3], Option<[u8; 3]>) {
-    let mut fg = vt_color_to_rgb(cell.fgcolor(), default_fg, true);
+    let mut fg = vt_color_to_rgb(cell.fgcolor(), default_fg);
     let mut bg = match cell.bgcolor() {
         vt100::Color::Default => None,
-        other => Some(vt_color_to_rgb(other, default_bg, false)),
+        other => Some(vt_color_to_rgb(other, default_bg)),
     };
     if cell.inverse() {
         let orig_fg = fg;
@@ -120,7 +120,7 @@ fn resolve_cell_colors(
     (fg, bg)
 }
 
-fn vt_color_to_rgb(c: vt100::Color, default: [u8; 3], _is_fg: bool) -> [u8; 3] {
+fn vt_color_to_rgb(c: vt100::Color, default: [u8; 3]) -> [u8; 3] {
     match c {
         vt100::Color::Default => default,
         vt100::Color::Rgb(r, g, b) => [r, g, b],

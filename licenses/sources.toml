@@ -55,11 +55,6 @@ serial = [
     "serial-0.4.0",
 ]
 
-# https://raw.githubusercontent.com/DioxusLabs/taffy/38c99d9452109f739a5ecebeeba423cacd3a703d/LICENSE.md
-taffy = [
-    "taffy-0.7.7",
-]
-
 # https://raw.githubusercontent.com/tree-sitter/tree-sitter-html/5a5ca8551a179998360b4a4ca2c0f366a35acc03/LICENSE
 tree-sitter-html = [
     "tree-sitter-html-0.23.2",

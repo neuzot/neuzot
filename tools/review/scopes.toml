@@ -79,15 +79,15 @@ drawer-actions = ["app/effects", "app/reducer", "app/requests"]
 drawer-layout = [
     "ui/layout", "ui/mod", "ui/modals", "ui/popover", "ui/sidebar_context", "ui/tabs",
     "ui/workspace", "state/popup", "state/scrollbar", "services/component_inspector",
-    "services/sidebar_status", "renderer", "frame_pacing", "shader", "zoom",
+    "services/sidebar_status", "frame_pacing", "shader", "zoom",
 ]
 text-input = ["wayland/keyboard", "wayland/text_input", "input_edit"]
 drawer-input = [
-    "accessibility.rs", "app/pointer", "state/pointer", "wayland.rs", "wayland/pointer",
+    "accessibility.rs", "app/pointer", "wayland.rs", "wayland/pointer",
     "wayland/tests", "app/clipboard", "services/shortcuts", "cheatsheet",
 ]
 views = ["view_host", "ui/hosted", "ui/field", "ui/form", "forms", "ui/request", "state/request"]
-shell = ["osd", "services/tray", "state/notifications", "state/calendar", "services/wm_adapter"]
+shell = ["osd", "services/tray", "state/notifications", "services/wm_adapter"]
 appearance = ["wallpaper", "state/theme_state", "ui/system_tab/appearance", "ui/system_tab/graphic"]
 devices = [
     "control_controller", "services/control_backend", "services/volume", "state/control_state",
@@ -97,17 +97,17 @@ settings = ["state/gaps", "ui/system_tab.rs", "ui/system_tab/files"]
 keyboard = ["state/kbd_state", "ui/system_tab/keyboard", "services/keyboard_mapping"]
 keyhub-prompt = ["state/keyhub", "ui/system_tab/keyhub"]
 ai-chat = [
-    "state/ai_state", "app/ai_attachments", "services/ai_backend", "services/ai_history",
+    "state/ai_state", "app/ai_attachments", "services/ai_backend",
     "services/ai_materials", "ui/ai_tab",
 ]
 formats = ["ui/markdown"]
 memo-ui = ["state/memo", "ui/memo_tab", "wayland/memo_transfer"]
-terminal = ["services/term_pty", "accessibility/terminal"]
+terminal = ["services/term_pty", "accessibility/terminal", "state/terminal"]
 translate-popup = ["state/translation", "ui/translate_tab"]
-explorer = ["apps", "state/explorer/apps", "ui/explorer/apps"]
+explorer = ["state/explorer/apps", "ui/explorer/apps"]
 file-preview = [
     "app/files", "services/file_preview", "services/files", "state/explorer/files",
-    "state/explorer/mod", "state/file_preview", "ui/explorer/files", "ui/explorer/header",
+    "state/explorer/mod", "ui/explorer/files", "ui/explorer/header",
     "ui/explorer/mod",
 ]
 git-files = ["app/git_files", "state/git_files", "ui/dashboard/git_files"]
@@ -184,6 +184,7 @@ explorer-flow = [
 terminal-flow = [
     "Application/Terminal/Protocol", "Application/Terminal/src/main",
     "Shell/Drawer/src/services/term_pty", "Shell/Drawer/src/ui/tabs",
+    "Shell/Drawer/src/state/terminal", "Shell/Drawer/src/state/kbd_state",
 ]
 translation-flow = [
     "Application/Translation/Protocol", "Application/Translation/Client",

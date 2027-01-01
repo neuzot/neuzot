@@ -104,7 +104,7 @@ impl Channels {
     async fn open_preview(&self, version: u32, #[zbus(connection)] bus: &Connection,
         #[zbus(header)] header: Header<'_>) -> fdo::Result<BusFd> {
         let lease = self.authorize(version, FILES_VERSION, bus, &header).await?;
-        start(lease, |stream| { let _ = preview::serve(stream); })
+        start(lease, preview::serve)
     }
 
     async fn open_watch(&self, version: u32, path: Vec<u8>, #[zbus(connection)] bus: &Connection,
