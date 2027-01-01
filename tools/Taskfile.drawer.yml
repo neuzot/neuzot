@@ -5,7 +5,7 @@ env:
 
 tasks:
   dev:
-    desc: Drawer 저장 시 테스트 후 자동 빌드 및 적용 (Ctrl+C로 복구)
+    desc: Drawer 저장 시 테스트 후 자동 빌드 및 적용 (Ctrl+C로 감시만 종료)
     cmds:
       - bash tools/drawer-dev.sh dev
 
@@ -21,12 +21,12 @@ tasks:
       - cargo build --locked --profile preview -p neuzot-drawer --bin neuzot-drawer --target-dir "$DRAWER_TARGET"
 
   install:
-    desc: 빌드한 Drawer를 사용자 개발 경로에 설치
+    desc: 다음 재시작에 적용할 Drawer 빌드 준비
     cmds:
       - bash tools/drawer-dev.sh install
 
   restart:
-    desc: 로컬 Drawer로 사용자 서비스 재시작
+    desc: 개발용 Drawer로 재시작하고 다음 로그인에도 유지
     cmds:
       - bash tools/drawer-dev.sh restart
 

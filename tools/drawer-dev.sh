@@ -4,9 +4,12 @@ set -euo pipefail
 unit=neuzot-drawer.service
 local_dir="$HOME/.local/lib/neuzot-drawer-dev"
 binary="$local_dir/neuzot-drawer"
+candidate="$binary.next"
 runtime="${XDG_RUNTIME_DIR:?systemd 사용자 세션이 필요합니다}"
-dropin="$runtime/systemd/user/$unit.d/90-drawer-watch.conf"
-pending="$dropin.restoring"
+config="${XDG_CONFIG_HOME:-$HOME/.config}"
+dropin="$config/systemd/user/$unit.d/90-drawer-watch.conf"
+legacy="$runtime/systemd/user/$unit.d/90-drawer-watch.conf"
+trial="$runtime/systemd/user/$unit.d/91-drawer-trial.conf"
 inactive="$runtime/neuzot-drawer-dev.inactive"
 
 fail() {
@@ -36,86 +39,123 @@ install_drawer() {
     stage=$(mktemp "$local_dir/.neuzot-drawer.XXXXXXXX")
     trap 'rm -f "$stage"' EXIT
     install -m755 "$DRAWER_TARGET/preview/neuzot-drawer" "$stage"
-    mv -fT "$stage" "$binary"
+    # A standalone install must not change what the next login starts.
+    mv -fT "$stage" "$candidate"
 }
 
 override() {
-    printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=%h/.local/lib/neuzot-drawer-dev/neuzot-drawer --replace'
-}
-
-check_override() {
-    [[ -f "$1" && ! -L "$1" ]] && cmp -s "$1" <(override) || fail "다른 설정을 보존합니다: $1"
-}
-
-restore() {
-    if [[ -e "$dropin" ]]; then
-        check_override "$dropin"
-        [[ ! -e "$pending" ]] || fail "복구 중인 설정을 확인하세요: $pending"
-        mv -T "$dropin" "$pending"
+    printf '%s\n' '[Service]' 'ExecStart='
+    if [[ $1 == "$trial" ]]; then
+        printf '%s\n' 'ExecStart=%h/.local/lib/neuzot-drawer-dev/neuzot-drawer.next --replace' 'Restart=no'
+    else
+        printf '%s\n' 'ExecStart=%h/.local/lib/neuzot-drawer-dev/neuzot-drawer --replace'
     fi
-    # Keep a retry marker until systemd has applied the original configuration.
-    [[ -e "$pending" ]] || return 0
-    check_override "$pending"
+}
+
+write_override() {
+    local tmp
+    mkdir -p "${1%/*}"
+    tmp=$(mktemp "$1.XXXXXXXX")
+    override "$1" > "$tmp"
+    ln -T "$tmp" "$1"
+    rm -f "$tmp"
+}
+
+check_overrides() {
+    local path file
+    for path in "$dropin" "$legacy" "$trial"; do
+        for file in "$path" "$path.restoring"; do
+            [[ -e "$file" || -L "$file" ]] || continue
+            [[ -f "$file" && ! -L "$file" ]] && cmp -s "$file" <(override "$path") ||
+                fail "다른 설정을 보존합니다: $file"
+        done
+    done
+}
+
+# Keep retry markers until systemd has applied the original configuration.
+recover() {
+    local path
+    check_overrides
+    for path in "$trial" "$dropin" "$legacy"; do
+        if [[ $1 != restore && $path != "$trial" && -x "$binary" ]]; then continue; fi
+        if [[ -e "$path" ]]; then mv -T "$path" "$path.restoring"; fi
+    done
+    [[ -e "$trial.restoring" || -e "$dropin.restoring" || -e "$legacy.restoring" ]] || return 0
     systemctl --user daemon-reload
-    if [[ -e "$inactive" ]]; then
+    systemctl --user reset-failed "$unit" 2>/dev/null || true
+    if [[ ! -e "$dropin" && -e "$inactive" ]]; then
         systemctl --user stop "$unit"
     else
         systemctl --user restart "$unit"
     fi
-    rm -f "$inactive" "$pending"
-    echo '기존 Drawer 서비스로 복귀했습니다.'
+    if [[ ! -e "$dropin" ]]; then rm -f "$inactive"; fi
+    if [[ -e "$trial.restoring" ]]; then rm -f "$candidate"; fi
+    rm -f "$trial.restoring" "$dropin.restoring" "$legacy.restoring"
 }
 
-finish_restart() {
-    local result=$?
-    if [[ -n "$stage" ]]; then rm -f "$stage"; fi
-    if (( result != 0 )); then restore; fi
+check_ready() {
+    check_overrides
+    [[ ! -e "$dropin.restoring" && ! -e "$legacy" && ! -e "$legacy.restoring" ]] ||
+        fail '먼저 task drawer:restore를 실행하세요.'
+    # A killed watcher may leave a trial in the current login session.
+    if [[ -e "$trial" || -e "$trial.restoring" || ( -e "$dropin" && ! -x "$binary" ) ]]; then
+        recover previous
+    fi
 }
 
 restart_drawer() {
     local pid
-    [[ -x "$binary" ]] || fail '먼저 task drawer:install을 실행하세요.'
-    [[ ! -e "$pending" ]] || fail '먼저 task drawer:restore를 실행하세요.'
-    stage=''
-    trap finish_restart EXIT
-    if [[ -e "$dropin" ]]; then
-        check_override "$dropin"
-    else
-        mkdir -p "$(dirname "$dropin")"
+    [[ -x "$candidate" || -x "$binary" ]] || fail '먼저 task drawer:install을 실행하세요.'
+    if [[ ! -e "$dropin" ]]; then
         if systemctl --user is-active --quiet "$unit"; then
             rm -f "$inactive"
         else
             touch "$inactive"
         fi
-        stage=$(mktemp "$dropin.XXXXXXXX")
-        override > "$stage"
-        ln -T "$stage" "$dropin"
-        systemctl --user daemon-reload
     fi
+
+    # Only a verified executable may replace the next login's Drawer.
+    if [[ ! -x "$candidate" ]]; then ln -T "$binary" "$candidate"; fi
+    trap 'trap "" INT TERM HUP; recover previous' EXIT
+    trap 'exit 1' INT TERM HUP
+    write_override "$trial"
+    systemctl --user daemon-reload
     systemctl --user restart "$unit"
     sleep 1
     pid=$(systemctl --user show "$unit" -p MainPID --value)
-    [[ "/proc/$pid/exe" -ef "$binary" ]] || fail 'Drawer 서비스 실행 경로를 확인하세요.'
-    echo "Drawer 적용 완료 (PID $pid)"
+    [[ "/proc/$pid/exe" -ef "$candidate" ]] || fail 'Drawer 서비스 실행 경로를 확인하세요.'
+
+    if [[ "$candidate" -ef "$binary" ]]; then
+        rm -f "$candidate"
+    else
+        mv -fT "$candidate" "$binary"
+    fi
+    if [[ ! -e "$dropin" ]]; then write_override "$dropin"; fi
+    check_overrides
+    mv -T "$trial" "$trial.restoring"
+    systemctl --user daemon-reload
+    rm -f "$trial.restoring"
+    trap - EXIT INT TERM HUP
+    echo "Drawer 적용 완료 (PID $pid). 감시 종료와 재부팅 후에도 유지됩니다."
 }
 
 case "$1" in
     dev)
         lock_session
         command -v watchexec >/dev/null || fail 'Watchexec가 필요합니다.'
-        [[ ! -e "$pending" ]] || fail '먼저 task drawer:restore를 실행하세요.'
+        check_ready
         export DRAWER_WATCH_PID=$$
-        trap 'trap "" INT TERM HUP; restore' EXIT
         trap 'exit 0' INT TERM HUP
-        watchexec --watch Shell/Drawer --debounce 400ms --on-busy-update queue \
+        watchexec --watch Shell/Drawer --debounce 1000ms --on-busy-update queue \
             --filter '*.rs' --filter '*.toml' --filter '*.wgsl' --filter '*.json' \
             --filter '**/assets/**' --ignore '**/target/**' --shell=none -- task drawer:apply
         ;;
     install|restart)
         # The watcher holds the lock across all its child tasks.
         if [[ -z ${DRAWER_WATCH_PID:-} ]]; then lock_session; fi
+        check_ready
         "${1}_drawer"
         ;;
-    restore) lock_session; restore ;;
+    restore) lock_session; recover restore ;;
     *) fail "알 수 없는 작업: $1" ;;
 esac
