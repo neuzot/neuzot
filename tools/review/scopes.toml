@@ -1,0 +1,216 @@
+# task review:check 는 작업 트리와 모든 하위 저장소의 담당 배정을 검사한다.
+# task review:list 로 범위를 선택하고 task review:show -- memo 로 검토할 파일을 확인한다.
+# task review:prepare -- memo 가 만드는 .review/memo.md 에서 읽은 파일만 [x]로 표시한다.
+# task review:verify -- memo 로 검증한다. 범위를 생략하면 교차 검토까지 전부 검사한다.
+# prepare 를 다시 실행하면 경로와 내용이 동일한 체크만 유지된다. 발견 사항은 별도로 기록한다.
+
+# [owners."기준 폴더"]의 각 경로는 파일, 같은 이름의 .rs, 하위 폴더를 포함한다.
+# 예: state/memo → state/memo.rs + state/memo/**. 모든 파일의 주 담당은 하나다.
+[owners."."]
+workspace = [
+    ".containerignore", ".gitignore", ".gitmodules", "Cargo.toml", "Cargo.lock", "README.md",
+    "Taskfile.yml",
+]
+architecture = [
+    "Integration/Boundaries", "check-invariants.sh", "tools/arch-check", "tools/feature.py",
+    "tools/review",
+]
+release = [".github", "LICENSE", "licenses"]
+packaging = ["os/rpm", "os/scripts"]
+os = [
+    "os/.gitattributes", "os/.gitmodules", "os/Containerfile", "os/Makefile", "os/config.toml",
+    "os/out/.gitignore", "os/rootfs", "os/user",
+]
+appearance = ["Appearance/Settings", "Appearance/Wallpaper"]
+devices = ["Device/Controls", "Device/D100H", "Input/Bindings", "Input/Mouse"]
+keyboard = ["Input/Keyboard"]
+text-input = ["Input/Text"]
+capture = ["Display", "Application/TextExtractor", "Application/ImageViewer"]
+session = ["Session/bin", "Session/Store"]
+portal = ["Session/Portal"]
+auth = ["Security/Lock", "Security/Polkit"]
+formats = ["Shared/Formats"]
+config = ["Shared/Config", "Shared/ShellCommon"]
+ui = ["Shared/UI", "Shared/FormModel"]
+views = ["Shared/Bus", "Shared/Protocol", "Shared/ViewHost", "Shared/ViewProvider"]
+memo = ["Application/Memo"]
+terminal = ["Application/Terminal"]
+translation = ["Application/Translation", "Shared/Translation"]
+translate-popup = ["Application/TranslatePopup"]
+ai-backend = ["Application/AiWorker", "Shared/LLM", "Shell/Drawer/ai-chat"]
+metrics = ["Shell/Drawer/metrics"]
+git-files = ["Storage/FileSystem"]
+shell = ["Shell/Notify", "Shell/Tray"]
+drawer = [
+    "tools/Taskfile.drawer.yml", "tools/drawer-dev.sh", "Shell/Drawer/.gitignore",
+    "Shell/Drawer/Cargo.toml", "Shell/Drawer/assets",
+]
+
+[owners.Compositor]
+comp-state = [".gitignore", "Cargo.toml", "src/main", "src/state", "src/layout", "src/overview", "tests"]
+comp-display = ["src/backend", "src/blur", "src/fx", "src/wallpaper", "src/xwayland"]
+comp-ipc = ["src/browser", "src/clipboard", "src/handlers", "src/ipc", "src/screencopy"]
+settings = ["Settings", "src/settings_cli", "src/config"]
+
+[owners."Security/KeyHub"]
+keyhub-api = [
+    "Cargo.toml", ".gitignore", "activation", "Client", "src/main", "src/secrets/api",
+    "src/secrets/policy", "src/secrets/portal", "src/secrets/service", "tests",
+]
+keyhub-vault = [
+    "src/secrets/collection", "src/secrets/crypto", "src/secrets/item", "src/secrets/mod",
+    "src/secrets/private", "src/secrets/session", "src/secrets/vault", "src/transition",
+]
+keyhub-prompt = ["Prompt", "src/secrets/dialog", "src/secrets/prompt"]
+
+[owners."Application/Explorer"]
+explorer = [
+    "Cargo.toml", "Protocol", "Service", "Settings", "integration", "src/apps", "src/lib",
+    "src/transport",
+]
+file-preview = ["src/attachment", "src/files", "src/pane", "src/preview"]
+
+[owners."Shell/Drawer/src"]
+drawer = [
+    "main", "app_state", "event_loop", "ipc", "runtime", "app/ipc_dispatch", "app/mod",
+    "services/mod", "services/drawer_persistence", "state/drawer", "state/mod",
+]
+drawer-actions = ["app/effects", "app/reducer", "app/requests"]
+drawer-layout = [
+    "ui/layout", "ui/mod", "ui/modals", "ui/popover", "ui/sidebar_context", "ui/tabs",
+    "ui/workspace", "state/popup", "state/scrollbar", "services/component_inspector",
+    "services/sidebar_status", "renderer", "frame_pacing", "shader", "zoom",
+]
+text-input = ["wayland/keyboard", "wayland/text_input", "input_edit"]
+drawer-input = [
+    "accessibility.rs", "app/pointer", "state/pointer", "wayland.rs", "wayland/pointer",
+    "wayland/tests", "app/clipboard", "services/shortcuts", "cheatsheet",
+]
+views = ["view_host", "ui/hosted", "ui/field", "ui/form", "forms", "ui/request", "state/request"]
+shell = ["osd", "services/tray", "state/notifications", "state/calendar", "services/wm_adapter"]
+appearance = ["wallpaper", "state/theme_state", "ui/system_tab/appearance", "ui/system_tab/graphic"]
+devices = [
+    "control_controller", "services/control_backend", "services/volume", "state/control_state",
+    "ui/control_center", "ui/system_tab/pointer",
+]
+settings = ["state/gaps", "ui/system_tab.rs", "ui/system_tab/files"]
+keyboard = ["state/kbd_state", "ui/system_tab/keyboard", "services/keyboard_mapping"]
+keyhub-prompt = ["state/keyhub", "ui/system_tab/keyhub"]
+ai-chat = [
+    "state/ai_state", "app/ai_attachments", "services/ai_backend", "services/ai_history",
+    "services/ai_materials", "ui/ai_tab",
+]
+formats = ["ui/markdown"]
+memo-ui = ["state/memo", "ui/memo_tab", "wayland/memo_transfer"]
+terminal = ["services/term_pty", "accessibility/terminal"]
+translate-popup = ["state/translation", "ui/translate_tab"]
+explorer = ["apps", "state/explorer/apps", "ui/explorer/apps"]
+file-preview = [
+    "app/files", "services/file_preview", "services/files", "state/explorer/files",
+    "state/explorer/mod", "state/file_preview", "ui/explorer/files", "ui/explorer/header",
+    "ui/explorer/mod",
+]
+git-files = ["app/git_files", "state/git_files", "ui/dashboard/git_files"]
+dashboard = [
+    "ui/dashboard.rs", "ui/dashboard/activity", "ui/dashboard/cost", "ui/dashboard/details",
+    "ui/dashboard/limits", "ui/dashboard/metrics", "ui/dashboard/overview", "ui/dashboard/panel",
+    "ui/dashboard/plots", "ui/dashboard/presentation", "services/dashboard", "services/diagram",
+]
+
+# 외부 포크도 별도 담당으로 분할한다.
+[owners.smithay]
+smithay-build = [
+    ".cargo_vcs_info.json", ".gitattributes", ".github", ".gitignore", ".rustfmt.toml",
+    "Cargo.toml", "Cargo.toml.orig", "LICENSE.txt", "clippy.toml", "compile_wlcs.sh",
+    "doc_index.html", "test_gbm_bo_create_with_modifiers2.c", "test_gbm_bo_get_fd_for_plane.c",
+    "benches", "build", "examples", "src/lib", "src/reexports",
+]
+smithay-utils = ["src/utils", "src/output"]
+smithay-desktop = ["src/desktop"]
+smithay-input = ["src/input"]
+smithay-xwayland = ["src/xwayland"]
+smithay-x11 = ["src/backend/x11"]
+
+[owners."smithay/src/backend"]
+smithay-backend = ["mod", "input", "libinput", "session", "udev", "winit"]
+smithay-allocator = ["allocator", "vulkan"]
+smithay-egl = ["egl"]
+smithay-drm = ["drm/device", "drm/dumb", "drm/error", "drm/exporter", "drm/gbm", "drm/mod", "drm/output"]
+smithay-drm-surface = ["drm/surface"]
+smithay-output = ["drm/compositor"]
+smithay-gles = ["renderer/gles", "renderer/glow"]
+smithay-elements = ["renderer/element"]
+smithay-render = [
+    "renderer/color", "renderer/damage", "renderer/mod", "renderer/sync", "renderer/test",
+    "renderer/utils",
+]
+smithay-multigpu = ["renderer/multigpu", "renderer/pixman"]
+
+[owners."smithay/src/wayland"]
+smithay-xdg = ["shell/xdg"]
+smithay-shell = [
+    "shell/mod", "shell/kde", "shell/wlr_layer", "foreign_toplevel_list", "xdg_activation",
+    "xdg_foreign", "xdg_system_bell", "xdg_toplevel_icon", "xdg_toplevel_tag",
+]
+smithay-selection = ["selection"]
+smithay-seat = [
+    "seat", "keyboard_shortcuts_inhibit", "pointer_constraints", "pointer_gestures",
+    "relative_pointer", "cursor_shape", "virtual_keyboard", "xwayland_keyboard_grab",
+]
+smithay-text = ["text_input", "input_method", "tablet_manager"]
+smithay-surface = [
+    "compositor", "alpha_modifier", "content_type", "commit_timing", "fifo", "fractional_scale",
+    "output", "presentation", "viewporter",
+]
+smithay-buffers = ["buffer", "dmabuf", "drm_lease", "drm_syncobj", "shm", "single_pixel_buffer"]
+smithay-session = [
+    "idle_inhibit", "idle_notify", "mod", "security_context", "session_lock", "socket",
+    "xwayland_shell",
+]
+
+# 서로 다른 주 담당이 맞물리는 호출부와 계약. 별도 체크리스트로 검토한다.
+[cross]
+memo-flow = [
+    "Application/Memo/Protocol", "Application/Memo/Service", "Application/Memo/src/ipc",
+    "Shell/Drawer/src/state/memo.rs", "Shell/Drawer/src/ui/memo_tab.rs",
+    "Shell/Drawer/src/wayland/memo_transfer",
+]
+explorer-flow = [
+    "Application/Explorer/Protocol", "Application/Explorer/Service/src/channels",
+    "Application/Explorer/src/transport", "Shell/Drawer/src/app/files",
+    "Shell/Drawer/src/services/files", "Shell/Drawer/src/services/file_preview",
+    "Shell/Drawer/src/view_host",
+]
+terminal-flow = [
+    "Application/Terminal/Protocol", "Application/Terminal/src/main",
+    "Shell/Drawer/src/services/term_pty", "Shell/Drawer/src/ui/tabs",
+]
+translation-flow = [
+    "Application/Translation/Protocol", "Application/Translation/Client",
+    "Application/Translation/src/channels", "Application/TranslatePopup/src/ipc",
+    "Shell/Drawer/src/state/translation", "Shell/Drawer/src/ui/translate_tab",
+]
+settings-flow = [
+    "Compositor/Settings/Protocol", "Compositor/Settings/Client", "Compositor/Settings/Service",
+    "Compositor/src/state/settings", "Shell/Drawer/src/state/gaps",
+    "Integration/Boundaries/settings",
+]
+ai-flow = [
+    "Application/AiWorker", "Shell/Drawer/ai-chat/src/ipc",
+    "Shell/Drawer/src/services/ai_backend", "Shell/Drawer/src/app/requests",
+    "Security/KeyHub/Client", "Shared/LLM/src/execution",
+]
+view-flow = [
+    "Shared/Protocol/src/view", "Shared/Protocol/src/transport", "Shared/ViewProvider",
+    "Shared/ViewHost/Core", "Shell/Drawer/src/view_host", "Shell/Drawer/src/ui/hosted",
+    "Shared/UI/src/view",
+]
+git-flow = [
+    "Storage/FileSystem/src/git", "Shell/Drawer/src/app/git_files",
+    "Shell/Drawer/src/state/git_files", "Shell/Drawer/src/ui/dashboard/git_files",
+]
+keyhub-flow = [
+    "Security/KeyHub/Client", "Security/KeyHub/src/secrets/api/access",
+    "Security/KeyHub/src/secrets/prompt", "Security/KeyHub/Prompt/src/main",
+    "Shell/Drawer/src/state/keyhub", "Shell/Drawer/src/ui/system_tab/keyhub",
+]

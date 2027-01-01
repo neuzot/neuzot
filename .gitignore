@@ -1,4 +1,6 @@
 /target
+/.review/
+/tools/review/__pycache__/
 
 # Local rendering output
 /canvas.png

@@ -8,3 +8,33 @@ tasks:
     desc: Drawer 개발 모드 실행 (task drawer:dev)
     cmds:
       - task: drawer:dev
+
+  review:check:
+    desc: 미배정 파일, 중복 담당, 빈 규칙, 누락된 서브모듈 검사
+    cmds:
+      - python3 tools/review/review.py check
+
+  review:list:
+    desc: 리뷰 범위별 파일 수와 진행 상황
+    cmds:
+      - python3 tools/review/review.py list
+
+  review:show:
+    desc: 담당 파일과 검토 상태 확인 (task review:show -- memo)
+    cmds:
+      - python3 tools/review/review.py show {{.CLI_ARGS}}
+
+  review:prepare:
+    desc: 로컬 체크리스트 생성 또는 갱신 (task review:prepare -- memo)
+    cmds:
+      - python3 tools/review/review.py prepare {{.CLI_ARGS}}
+
+  review:verify:
+    desc: 전체 또는 지정 범위의 미검토 및 변경 검사 (task review:verify -- memo)
+    cmds:
+      - python3 tools/review/review.py verify {{.CLI_ARGS}}
+
+  review:test:
+    desc: 리뷰 도구 회귀 테스트
+    cmds:
+      - python3 -B -m unittest discover -s tools/review
