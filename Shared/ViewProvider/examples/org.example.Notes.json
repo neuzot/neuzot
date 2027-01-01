@@ -1,0 +1,8 @@
+{
+  "bus": "org.example.Notes",
+  "name": "notes",
+  "title": "Notes",
+  "slots": ["drawer", "window"],
+  "major": 1,
+  "minor": 0
+}

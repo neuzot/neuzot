@@ -99,6 +99,7 @@ impl Window {
         if let Some(index) = selected {
             self.requested = Some(self.providers[index].bus.clone());
         }
+        self.editor = widgets::Editor::default();
         self.select(selected);
         if selected.is_none() && self.requested.is_some() {
             self.screen.error = Some("지정한 제공자를 찾을 수 없거나 이름이 중복됩니다.");
@@ -374,5 +375,29 @@ fn main() -> ExitCode {
             eprintln!("neuzot-view: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removing_user_registration_retires_connection_and_input() {
+        let context = egui::Context::default();
+        let notes = Manifest {
+            bus: "org.example.Notes".into(), name: "notes".into(), title: "Notes".into(),
+            slots: vec![WINDOW.into()], priority: 0, private: false, major: 1, minor: 0,
+        };
+        let mut window = Window::new(&context, WINDOW, Some(notes.bus.clone()));
+        window.providers(vec![notes.clone()]);
+        assert_eq!(window.selected, Some(0));
+        let (host, inbox) = connect(&context, WINDOW);
+        window.connection = Some((Session::new(host, notes), inbox));
+        window.query = "draft".into();
+        window.providers(vec![]);
+        assert!(window.connection.is_none());
+        assert!(window.selected.is_none());
+        assert!(window.query.is_empty());
     }
 }

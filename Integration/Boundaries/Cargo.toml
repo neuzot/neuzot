@@ -10,6 +10,7 @@ name = "boundaries"
 path = "boundary.rs"
 
 [dev-dependencies]
+neuzot-view-host-core = { path = "../../Shared/ViewHost/Core" }
 neuzot-ai-chat = { path = "../../Shell/Drawer/ai-chat" }
 neuzot-llm = { path = "../../Shared/LLM" }
 zeroize = "1"

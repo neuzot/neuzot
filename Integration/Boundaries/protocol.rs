@@ -60,3 +60,59 @@ fn framing_counts_json_bytes_and_rejects_bad_headers_and_bodies() {
         assert_eq!(recv::<serde_json::Value>(&mut input, 5).unwrap_err().kind(), kind);
     }
 }
+
+struct InputProbe(std::sync::mpsc::Sender<String>);
+
+#[zbus::interface(name = "org.neuzot.View1")]
+impl InputProbe {
+    fn open(&self, payload: &str) -> String {
+        self.0.send(serde_json::from_str::<Open>(payload).unwrap().query).unwrap();
+        // Stop at Open. The probe deliberately returns no usable frame.
+        String::new()
+    }
+}
+
+#[test]
+fn user_view_input_requires_live_consent() {
+    use neuzot_view_host_core::{Host, Update, discover};
+    use std::{fs, sync::mpsc, time::Duration};
+
+    if !crate::in_temp_home("protocol::user_view_input_requires_live_consent", true) { return; }
+    let data = include_bytes!("../../Shared/ViewProvider/examples/org.example.Notes.json");
+    let notes: Manifest = serde_json::from_slice(data).unwrap();
+    let (probe, inputs) = mpsc::channel();
+    let _service = zbus::blocking::connection::Builder::session().unwrap()
+        .name(notes.bus.as_str()).unwrap()
+        .serve_at(neuzot_proto::view::PATH, InputProbe(probe)).unwrap()
+        .build().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut host = Host::new(DRAWER, move |u| tx.send(u).is_ok());
+    let mut submit = |query: &str| {
+        assert!(host.refresh(&notes, query));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Update::Error(_)));
+        host.received();
+    };
+    let file = ".local/share/neuzot/views/org.example.Notes.json";
+    let policy = ".config/neuzot/views.json";
+    fs::create_dir_all(".local/share/neuzot/views").unwrap();
+    fs::create_dir_all(".config/neuzot").unwrap();
+    fs::write(file, data).unwrap();
+    assert!(!discover(DRAWER).contains(&notes));
+    submit("blocked");
+    assert!(inputs.try_recv().is_err());
+
+    let grant = r#"[{"bus":"org.example.Notes","name":"notes","private":false}]"#;
+    fs::write(policy, grant).unwrap();
+    assert!(discover(DRAWER).contains(&notes));
+    assert!(inputs.try_recv().is_err());
+    submit("allowed");
+    assert_eq!(inputs.try_recv().unwrap(), "allowed");
+
+    fs::remove_file(policy).unwrap();
+    submit("revoked");
+    fs::write(policy, grant).unwrap();
+    fs::remove_file(file).unwrap();
+    assert!(!discover(DRAWER).contains(&notes));
+    submit("unregistered");
+    assert!(inputs.try_recv().is_err());
+}

@@ -7,15 +7,58 @@ pub use session::{Change, Screen, Session};
 pub use neuzot_proto::view::Selection;
 
 use bus::Bus;
-use neuzot_proto::{transport::{Outcome, RequestId}, view::*};
+use neuzot_config::paths;
+use neuzot_proto::{discovery, transport::{Outcome, RequestId}, view::*};
+use std::{io::Read, path::Path};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::time::{Duration, Instant};
 
-/// Only package-owned manifests are eligible. No executable or user path is
-/// taken from a manifest, and enumeration never activates a service.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grant {
+    bus: String,
+    name: String,
+    private: bool,
+}
+
+fn grants(path: &Path) -> Option<Vec<Grant>> {
+    const MAX_POLICY: usize = 64 * 1024;
+    if !path.is_file() { return None; }
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() { return None; }
+    let mut data = Vec::new();
+    file.take(MAX_POLICY as u64 + 1).read_to_end(&mut data).ok()?;
+    if data.len() > MAX_POLICY { return None; }
+    serde_json::from_slice(&data).ok()
+}
+
+fn authorized(slot: &str, user: &Path, policy: &Path) -> Vec<Manifest> {
+    let Some(grants) = grants(policy).filter(|g| !g.is_empty()) else {
+        return discovery::discover(slot);
+    };
+    let mut providers = discovery::discover_with_user(slot, user);
+    providers.retain(|p| p.source() == Source::System || grants.iter().any(|g| {
+        g.bus == p.bus && g.name == p.name && g.private == p.private
+    }));
+    providers
+}
+
+/// Both renderers receive only mountable registrations. No bus activation here.
 pub fn discover(slot: &str) -> Vec<Manifest> {
-    neuzot_proto::discovery::discover(slot)
+    match (paths::user_views_dir(), paths::view_allowlist()) {
+        (Some(user), Some(policy)) => authorized(slot, &user, &policy),
+        _ => discovery::discover(slot),
+    }
+}
+
+fn permitted(slot: &str, provider: &Manifest, current: Option<&Lease>) -> bool {
+    match provider.source() {
+        // A reserved prefix alone is insufficient to open a system lease.
+        Source::System => current.is_some_and(|l| l.provider.same_view(provider))
+            || discovery::discover(slot).iter().any(|p| p.same_view(provider)),
+        Source::User => discover(slot).iter().any(|p| p.same_view(provider)),
+    }
 }
 
 const SCAN: Duration = Duration::from_secs(5);
@@ -90,6 +133,20 @@ impl Host {
         std::thread::spawn(move || {
             let mut current: Option<Lease> = None;
             while let Ok(job) = rx.recv() {
+                // A stale tab or a direct Host caller must not bypass revocation.
+                // Recheck before Open (including its query), refresh and actions.
+                let target = match &job {
+                    Job::Refresh(provider, ..) => Some(provider),
+                    Job::Activate(..) => current.as_ref().map(|lease| &lease.provider),
+                    _ => None,
+                };
+                if let Some(provider) = target
+                    && !permitted(slot, provider, current.as_ref())
+                {
+                    current = None;
+                    if !deliver(Update::Error("허용되지 않은 화면입니다")) { break; }
+                    continue;
+                }
                 let update = match job {
                     Job::Discover => Update::List(discover(slot)),
                     Job::Close => {
@@ -297,5 +354,37 @@ mod registration_tests {
         providers[0].minor = MINOR;
         assert_eq!(select_provider(&providers, None), None);
         assert_eq!(select_provider(&providers, Some("org.neuzot.One")), Some(0));
+    }
+
+    #[test]
+    fn grants_bind_registration_and_private_channel() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("view-policy-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let policy = dir.join("views.json");
+        let file = dir.join("org.example.Notes.json");
+        let data = include_bytes!("../../../ViewProvider/examples/org.example.Notes.json");
+        fs::write(&file, data).unwrap();
+        let mut notes: Manifest = serde_json::from_slice(data).unwrap();
+        let listed = |m: &Manifest| authorized(WINDOW, &dir, &policy).contains(m);
+        assert!(!listed(&notes));
+        fs::write(&policy, "{").unwrap();
+        assert!(!listed(&notes));
+        let grant = r#"[{"bus":"org.example.Notes","name":"notes","private":false}]"#;
+        fs::write(&policy, grant).unwrap();
+        assert!(listed(&notes));
+        fs::write(&policy, "[]").unwrap();
+        assert!(!listed(&notes));
+        fs::write(&policy, grant).unwrap();
+        notes.private = true;
+        notes.minor = MINOR;
+        fs::write(&file, serde_json::to_vec(&notes).unwrap()).unwrap();
+        assert!(!listed(&notes));
+        fs::write(&policy, grant.replace("false", "true")).unwrap();
+        assert!(listed(&notes));
+        assert_eq!(select_provider(&[notes.clone()], None), None);
+        fs::remove_file(file).unwrap();
+        assert!(!listed(&notes));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

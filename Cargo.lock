@@ -2749,6 +2749,7 @@ dependencies = [
  "neuzot-translation-client",
  "neuzot-translation-forms",
  "neuzot-ui",
+ "neuzot-view-host-core",
  "rustix 1.1.6",
  "serde_json",
  "tempfile",
@@ -3468,6 +3469,7 @@ name = "neuzot-view-host-core"
 version = "0.1.0"
 dependencies = [
  "neuzot-bus",
+ "neuzot-config",
  "neuzot-proto",
  "neuzot-ui",
  "serde",
