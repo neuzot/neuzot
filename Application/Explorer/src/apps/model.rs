@@ -7,7 +7,6 @@ pub type AppId = String;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppEntry {
     pub id: AppId,
-    #[allow(dead_code)]
     pub desktop_file: PathBuf,
     pub name: String,
     pub local_name: String,

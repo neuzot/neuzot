@@ -78,36 +78,16 @@ pub fn read_ui_config(path: &Path) -> io::Result<UiConfig> {
     UiConfig::read_checked(path)
 }
 
-/// A host keeps its last loaded snapshot alongside its editable copy.
-/// Commit only that delta, returning the merged settings for the next edit.
-pub fn save_ui_changes(before: &UiConfig, edited: &UiConfig) -> io::Result<UiConfig> {
+/// Rebase an action on the locked document, including changes from wallpaper
+/// and other open clients. The returned view exists only after the rename.
+pub fn update_ui_config(edit: impl FnOnce(&mut UiConfig) -> io::Result<()>) -> io::Result<UiConfig> {
     let user = UiLanguage::user_config_path();
-    let mut merged = None;
-    update_json(user.clone(), |raw| {
-        if !user.try_exists()? {
-            *raw = read_document(&UiLanguage::legacy_config_path())?;
-        }
-        let current = validate(raw)?;
-        neuzot_config::merge_changes(raw, before, edited, &current)?;
-        let updated = validate(raw)?;
-        updated.validate_appearance()?;
-        merged = Some(updated);
-        Ok(())
-    })?;
-    merged.ok_or_else(|| io::ErrorKind::InvalidData.into())
-}
-
-fn edit_at(
-    user: &Path,
-    legacy: &Path,
-    edit: impl FnOnce(&mut UiConfig) -> io::Result<()>,
-) -> io::Result<UiConfig> {
     let mut committed = None;
-    update_json(user.to_owned(), |raw| {
+    update_json(user.clone(), |raw| {
         // Import once under the destination lock. Even an empty object in the
         // new location supersedes the old settings. Preserve nested extensions.
         if !user.try_exists()? {
-            *raw = read_document(legacy)?;
+            *raw = read_document(&UiLanguage::legacy_config_path())?;
         }
         let mut cfg = validate(raw)?;
         edit(&mut cfg)?;
@@ -117,28 +97,6 @@ fn edit_at(
         Ok(())
     })?;
     Ok(committed.expect("update_json applied the edit"))
-}
-
-/// Rebase an action on the locked document, including changes from wallpaper
-/// and other open clients. The returned view exists only after the rename.
-pub fn update_ui_config(edit: impl FnOnce(&mut UiConfig) -> io::Result<()>) -> io::Result<UiConfig> {
-    edit_at(&UiLanguage::user_config_path(), &UiLanguage::legacy_config_path(), edit)
-}
-
-fn save_to(user: &Path, legacy: &Path, cfg: &UiConfig) -> io::Result<()> {
-    edit_at(user, legacy, |current| {
-        current.clone_from(cfg);
-        Ok(())
-    }).map(|_| ())
-}
-
-pub fn save_ui_config(cfg: &UiConfig) -> Option<SystemTime> {
-    let user = UiLanguage::user_config_path();
-    if let Err(e) = save_to(&user, &UiLanguage::legacy_config_path(), cfg) {
-        eprintln!("could not save {} ({e})", user.display());
-        return None;
-    }
-    fs::metadata(&user).and_then(|m| m.modified()).ok()
 }
 
 pub fn load_ui_config() -> (UiConfig, Option<SystemTime>) {

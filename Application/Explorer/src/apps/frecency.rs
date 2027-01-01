@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::paths;
 
@@ -39,7 +39,7 @@ pub fn restore_history(source: &std::path::Path) -> std::io::Result<()> {
     })
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct FrecencyFileV2 {
     schema_version: u32,
     entries: HashMap<String, FrecencyEntry>,
@@ -84,15 +84,6 @@ fn migrate_legacy_name_map(
         slot.last_used = slot.last_used.max(entry.last_used);
     }
     out
-}
-
-pub fn save_app_frecency(map: &HashMap<String, FrecencyEntry>) {
-    let path = history_path();
-    let file = FrecencyFileV2 {
-        schema_version: FRECENCY_SCHEMA_V2,
-        entries: map.clone(),
-    };
-    paths::atomic_write_json(&path, &file);
 }
 
 /// Merge one attempt under the same sibling lock as other configuration

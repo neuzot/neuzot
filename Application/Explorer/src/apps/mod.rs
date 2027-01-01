@@ -20,7 +20,7 @@ mod ranking;
 #[cfg(feature = "service")]
 pub use {
     catalog::load_desktop_apps,
-    frecency::{export_history, load_app_frecency, record_attempt, restore_history, save_app_frecency},
+    frecency::{export_history, load_app_frecency, record_attempt, restore_history},
     launch::start,
     model::{AppEntry, AppId, FrecencyEntry},
     monitor::{CatalogWatch, watch_appimages},
