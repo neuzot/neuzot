@@ -1,8 +1,6 @@
 //! Minimal Neuzot-specific architectural boundary rules.
 //!
-//! Rather than hardcoding dependency allowlists for all 50+ workspace packages,
-//! only the small set of UI/display packages and core leaf contracts are named;
-//! every other operational workspace package is automatically checked as headless.
+//! Operational packages outside the UI/display allowlist are checked as headless.
 
 #[derive(Debug, Clone)]
 pub struct DirectAllowlist {
@@ -39,7 +37,7 @@ pub struct Rules {
     pub forbidden_trees: Vec<ForbiddenTreeRule>,
 }
 
-/// Default Neuzot architecture rules aligned with `docs/neuzot-clean-architecture.md`.
+/// Dependency boundaries enforced by the workspace architecture check.
 pub fn neuzot_rules() -> Rules {
     Rules {
         ui_allowed: vec![
