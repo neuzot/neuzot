@@ -2,7 +2,7 @@
 use eframe::egui::{self, Key, Ui};
 use neuzot_proto::view::{Manifest, MAX_QUERY, POPUP, WINDOW};
 use neuzot_ui::view::egui as widgets;
-use neuzot_view_host::{Change, Host, Screen, Session, Update, resolve};
+use neuzot_view_host::{Change, Host, Screen, Session, Update, select_provider};
 use std::{
     process::ExitCode,
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -87,13 +87,7 @@ impl Window {
         let previous = std::mem::replace(&mut self.providers, providers);
         #[cfg(feature = "forms")]
         if self.slots.current().is_some() { return; }
-        let selected = if let Some(name) = &self.requested {
-            resolve(&self.providers, name)
-        } else {
-            // Do not reveal a private page just because it is the only
-            // installed provider. Explicit names and picker choices still work.
-            (self.providers.len() == 1 && !self.providers[0].private).then_some(0)
-        };
+        let selected = select_provider(&self.providers, self.requested.as_deref());
         if let Some((old, new)) = self.selected.zip(selected)
             && previous[old].same_view(&self.providers[new])
         {

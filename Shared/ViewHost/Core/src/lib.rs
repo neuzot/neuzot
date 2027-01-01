@@ -30,6 +30,16 @@ pub fn resolve(providers: &[Manifest], name: &str) -> Option<usize> {
     matches.next().is_none().then_some(index)
 }
 
+/// An explicit request must resolve exactly. Without one, never reveal a
+/// private page just because it is the only installed provider.
+pub fn select_provider(providers: &[Manifest], requested: Option<&str>) -> Option<usize> {
+    match (requested, providers) {
+        (Some(name), _) => resolve(providers, name),
+        (None, [only]) if !only.private => Some(0),
+        _ => None,
+    }
+}
+
 /// Only an acknowledged external action may move focus away from a view.
 /// Ordinary selections return a frame, including detail and navigation edits.
 pub struct Feedback {
@@ -255,5 +265,37 @@ impl Drop for Lease {
     fn drop(&mut self) {
         let cursor = Cursor { view: self.frame.view, known: self.frame.rev };
         self.bus.close(&cursor);
+    }
+}
+
+#[cfg(test)]
+mod registration_tests {
+    use super::*;
+
+    fn provider(bus: &str) -> Manifest {
+        Manifest {
+            bus: bus.into(), name: "sample".into(), title: "Sample".into(),
+            slots: vec![WINDOW.into()], priority: 0, private: false, major: MAJOR, minor: 0,
+        }
+    }
+
+    #[test]
+    fn ambiguous_alias_never_redirects_a_package_request() {
+        let providers = [provider("org.neuzot.One"), provider("org.neuzot.Two")];
+        assert_eq!(select_provider(&providers, Some("sample")), None);
+        assert_eq!(select_provider(&providers, None), None);
+        assert_eq!(select_provider(&providers, Some("org.neuzot.Two")), Some(1));
+        assert_eq!(select_provider(&providers[..1], Some("org.neuzot.Two")), None);
+        assert_eq!(select_provider(&providers[..1], Some("sample")), Some(0));
+    }
+
+    #[test]
+    fn private_provider_requires_explicit_selection() {
+        let mut providers = [provider("org.neuzot.One")];
+        assert_eq!(select_provider(&providers, None), Some(0));
+        providers[0].private = true;
+        providers[0].minor = MINOR;
+        assert_eq!(select_provider(&providers, None), None);
+        assert_eq!(select_provider(&providers, Some("org.neuzot.One")), Some(0));
     }
 }
