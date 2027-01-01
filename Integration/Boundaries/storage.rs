@@ -1,6 +1,6 @@
 use neuzot_explorer_core::files::{Change, Directory, Error};
 use neuzot_file_system::git::{self, Diff, Filter, ReadSession, ReadUpdate, Scope};
-use neuzot_memo_core::{drafts, storage};
+use neuzot_memo_core::storage;
 use std::{ffi::OsStr, fs, io, process::Command};
 use tempfile::tempdir;
 
@@ -17,11 +17,12 @@ fn memo_preserves_the_saved_note_and_both_conflicting_edits() -> io::Result<()> 
 
     let copy = storage::save(root, name, Some("base"), "stale edit")?;
     assert!(copy.recovered);
-    let (draft, recovered) = drafts::save(root, name, Some("base"), "unsent draft")?;
-    assert!(recovered);
-    assert_eq!(drafts::read(root, name)?, "latest");
-    assert_eq!(drafts::read(root, &copy.name)?, "stale edit");
-    assert_eq!(drafts::read(root, &draft)?, "unsent draft");
+    let draft = storage::save(root, name, Some("base"), "unsent draft")?;
+    assert!(draft.recovered);
+    assert_ne!(copy.name, draft.name);
+    assert_eq!(storage::read_text(&root.join(name))?, "latest");
+    assert_eq!(storage::read_text(&root.join(copy.name))?, "stale edit");
+    assert_eq!(storage::read_text(&root.join(draft.name))?, "unsent draft");
     Ok(())
 }
 
