@@ -84,7 +84,7 @@ drawer-layout = [
 text-input = ["wayland/keyboard", "wayland/text_input", "input_edit"]
 drawer-input = [
     "accessibility.rs", "app/pointer", "wayland.rs", "wayland/pointer",
-    "wayland/tests", "app/clipboard", "services/shortcuts", "cheatsheet",
+    "app/clipboard", "services/shortcuts", "cheatsheet",
 ]
 views = ["view_host", "ui/hosted", "ui/field", "ui/form", "forms", "ui/request", "state/request"]
 shell = ["osd", "services/tray", "state/notifications", "services/wm_adapter"]
@@ -116,6 +116,19 @@ dashboard = [
     "ui/dashboard/limits", "ui/dashboard/metrics", "ui/dashboard/overview", "ui/dashboard/panel",
     "ui/dashboard/plots", "ui/dashboard/presentation", "services/dashboard", "services/diagram",
 ]
+
+[owners."Shell/Drawer/tests/unit"]
+drawer = ["ipc", "app/ipc_dispatch"]
+drawer-input = ["wayland.rs"]
+text-input = ["wayland/text_input"]
+views = ["view_host"]
+terminal = ["accessibility/terminal", "state/terminal", "services/term_pty"]
+devices = ["services/control_backend"]
+git-files = ["ui/dashboard/git_files"]
+formats = ["ui/markdown"]
+appearance = ["ui/system_tab/appearance"]
+keyboard = ["ui/system_tab/keyboard"]
+translate-popup = ["ui/translate_tab"]
 
 # 외부 포크도 별도 담당으로 분할한다.
 [owners.smithay]
@@ -179,17 +192,17 @@ explorer-flow = [
     "Application/Explorer/Protocol", "Application/Explorer/Service/src/channels",
     "Application/Explorer/src/transport", "Shell/Drawer/src/app/files",
     "Shell/Drawer/src/services/files", "Shell/Drawer/src/services/file_preview",
-    "Shell/Drawer/src/view_host",
+    "Shell/Drawer/src/view_host", "Shell/Drawer/tests/unit/view_host",
 ]
 terminal-flow = [
     "Application/Terminal/Protocol", "Application/Terminal/src/main",
-    "Shell/Drawer/src/services/term_pty", "Shell/Drawer/src/ui/tabs",
-    "Shell/Drawer/src/state/terminal", "Shell/Drawer/src/state/kbd_state",
+    "Shell/Drawer/src/services/term_pty", "Shell/Drawer/tests/unit/services/term_pty", "Shell/Drawer/src/ui/tabs",
+    "Shell/Drawer/src/state/terminal", "Shell/Drawer/tests/unit/state/terminal", "Shell/Drawer/src/state/kbd_state",
 ]
 translation-flow = [
     "Application/Translation/Protocol", "Application/Translation/Client",
     "Application/Translation/src/channels", "Application/TranslatePopup/src/ipc",
-    "Shell/Drawer/src/state/translation", "Shell/Drawer/src/ui/translate_tab",
+    "Shell/Drawer/src/state/translation", "Shell/Drawer/src/ui/translate_tab", "Shell/Drawer/tests/unit/ui/translate_tab",
 ]
 settings-flow = [
     "Compositor/Settings/Protocol", "Compositor/Settings/Client", "Compositor/Settings/Service",
@@ -203,12 +216,12 @@ ai-flow = [
 ]
 view-flow = [
     "Shared/Protocol/src/view", "Shared/Protocol/src/transport", "Shared/ViewProvider",
-    "Shared/ViewHost/Core", "Shell/Drawer/src/view_host", "Shell/Drawer/src/ui/hosted",
+    "Shared/ViewHost/Core", "Shell/Drawer/src/view_host", "Shell/Drawer/tests/unit/view_host", "Shell/Drawer/src/ui/hosted",
     "Shared/UI/src/view",
 ]
 git-flow = [
     "Storage/FileSystem/src/git", "Shell/Drawer/src/app/git_files",
-    "Shell/Drawer/src/state/git_files", "Shell/Drawer/src/ui/dashboard/git_files",
+    "Shell/Drawer/src/state/git_files", "Shell/Drawer/src/ui/dashboard/git_files", "Shell/Drawer/tests/unit/ui/dashboard/git_files",
 ]
 keyhub-flow = [
     "Security/KeyHub/Client", "Security/KeyHub/src/secrets/api/access",
