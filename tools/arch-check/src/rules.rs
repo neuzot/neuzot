@@ -121,7 +121,12 @@ pub fn neuzot_rules() -> Rules {
             },
             FeatureOffRule {
                 package: "neuzot-ui",
-                forbidden_default_features: &["glass-renderer", "view-egui"],
+                forbidden_default_features: &[
+                    "glass-renderer",
+                    "view-egui",
+                    "wayland-dialog",
+                    "wayland-input",
+                ],
             },
             FeatureOffRule {
                 package: "neuzot-drawer",

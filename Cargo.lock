@@ -3174,13 +3174,10 @@ version = "0.1.0"
 dependencies = [
  "crossterm",
  "futures-lite",
- "glyphon",
  "libc",
  "neuzot-ui",
- "smithay-client-toolkit 0.21.1",
  "tempfile",
  "tokio",
- "wayland-client",
  "zbus",
  "zeroize",
 ]
@@ -3200,14 +3197,12 @@ version = "0.1.0"
 dependencies = [
  "crossterm",
  "futures-lite",
- "glyphon",
  "neuzot-bus",
  "neuzot-file-system",
  "neuzot-shell-common",
  "neuzot-ui",
  "rustix 1.1.6",
  "serde_json",
- "smithay-client-toolkit 0.21.1",
  "tempfile",
  "tokio",
  "wayland-client",
@@ -3449,7 +3444,9 @@ dependencies = [
  "resvg",
  "rustix 1.1.6",
  "serde",
+ "smithay-client-toolkit 0.21.1",
  "tiny-skia",
+ "wayland-client",
  "wgpu",
 ]
 
